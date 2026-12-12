@@ -115,11 +115,6 @@ fn profile_export(
     expected: u64,
     acknowledged: bool,
 ) -> AppResult<PreparedExport> {
-    if profile.managed_source.is_some() {
-        return Err(AppError::invalid_argument(
-            "托管配置不能导出到普通系统文件，请通过来源插件管理",
-        ));
-    }
     if profile.updated_at_unix_ms != expected {
         return Err(AppError::conflict(
             "proxy_config",
@@ -235,7 +230,6 @@ mod tests {
             path: None,
             content: Some(serde_json::json!({"outbounds":[]})),
             active: false,
-            managed_source: None,
             updated_at_unix_ms: 17,
             created_at_unix_ms: 17,
             capabilities: Default::default(),
@@ -266,17 +260,5 @@ mod tests {
     fn guest_window_has_no_document_authority() {
         assert!(require_host("plugin-guest").is_err());
         assert!(require_host("main").is_ok());
-    }
-    #[test]
-    fn managed_material_cannot_escape_via_an_ordinary_export() {
-        let mut managed = profile();
-        managed.managed_source = Some(crate::models::subscription::ManagedSubscriptionSource {
-            plugin_id: "trusted.publisher".into(),
-            provider_id: "provider".into(),
-            remote_subscription_id: "remote".into(),
-            revision: None,
-            source_name: None,
-        });
-        assert!(profile_export(&managed, 17, true).is_err());
     }
 }

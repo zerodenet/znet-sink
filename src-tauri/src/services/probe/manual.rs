@@ -28,6 +28,14 @@ const PROBE_STARTUP_BUDGET_MS: u64 = 30_000;
 const PROBE_CLEANUP_GRACE_MS: u64 = 5_000;
 const PROBE_BATCH_OVERHEAD_MS: u64 = 5_000;
 const PROBE_PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
+const PROBE_PERSIST_INTERVAL: Duration = Duration::from_secs(2);
+
+async fn persist_client_probe_results_blocking(app_handle: AppHandle) {
+    let _ = tokio::task::spawn_blocking(move || {
+        app_handle.state::<AppState>().persist_client_probe_results();
+    })
+    .await;
+}
 
 pub(crate) struct OutboundProbeBudget {
     concurrency: usize,
@@ -161,6 +169,7 @@ pub struct ProbeResult {
     pub kernel_message: Option<String>,
     pub client_error_code: Option<String>,
     timing: Option<ProbeTiming>,
+    diagnostics: crate::client_core::ProbeDialDiagnostics,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -211,6 +220,7 @@ fn normalize_outbound_probe_failure(
 
 /// Probe a single node through the core's full outbound proxy stack.
 /// No upfront health check — the probe itself handles timeout/failure.
+#[cfg(test)]
 pub async fn probe_single(state: &AppState, job_id: ProbeJobId, target_tag: &str) -> ProbeResult {
     probe_single_with_transport(state, job_id, target_tag, None, 5_000, None, None).await
 }
@@ -238,6 +248,7 @@ async fn probe_single_with_transport(
             kernel_message: None,
             client_error_code: Some("invalid_argument".to_string()),
             timing: None,
+            diagnostics: Default::default(),
         };
         log_probe_response(
             state,
@@ -270,6 +281,7 @@ async fn probe_single_with_transport(
                 kernel_message: None,
                 client_error_code: Some(error.code.to_string()),
                 timing: None,
+                diagnostics: Default::default(),
             };
             log_probe_response(
                 state,
@@ -352,6 +364,7 @@ async fn probe_single_with_transport(
                     .map(|failure| failure.client_message.clone()),
                 kernel_message,
                 client_error_code: normalized_failure.map(|failure| failure.client_error_code),
+                diagnostics: response.diagnostics,
                 timing: Some(ProbeTiming {
                     latency_kind: response.latency_kind,
                     cold_latency_ms: response.cold_latency_ms,
@@ -381,6 +394,7 @@ async fn probe_single_with_transport(
                 kernel_message: None,
                 client_error_code: Some(normalized_failure.client_error_code),
                 timing: None,
+                diagnostics: Default::default(),
             };
             log_probe_response(
                 state,
@@ -482,6 +496,9 @@ fn log_probe_response(
             "reachable": result.reachable,
             "latencyMs": result.latency_ms,
             "timing": result.timing.as_ref(),
+            "failure_stage": result.diagnostics.failure_stage.as_deref(),
+            "dial_operation": result.diagnostics.dial_operation.as_deref(),
+            "dial_io_kind": result.diagnostics.dial_io_kind.as_deref(),
             "clientErrorCode": result.client_error_code.as_deref(),
             "clientMessage": result.message.as_deref(),
             "kernelMessage": result.kernel_message.as_deref(),
@@ -546,12 +563,15 @@ async fn run_outbound_probe_job(
                             message: Some(error.message.clone()),
                             source: ProbeObservationSource::ManualOutbound,
                             observed_at_unix_ms: common::now_unix_ms(),
+                            diagnostics: Default::default(),
                         },
                     );
                 }
-                if let Some(update) = last {
-                    state.persist_client_probe_results();
-                    let _ = app_handle.emit(PROBE_JOB_UPDATED_EVENT, update);
+                if last.is_some() {
+                    persist_client_probe_results_blocking(app_handle.clone()).await;
+                    if let Some(update) = state.get_client_probe_job(job.id) {
+                        let _ = app_handle.emit(PROBE_JOB_UPDATED_EVENT, update);
+                    }
                 }
                 state.probe_runtime().cancel_execution(job.id);
                 return;
@@ -572,8 +592,10 @@ async fn run_outbound_probe_job(
     let ready_after_ms = started.elapsed().as_millis() as u64;
     let mut targets = job.target_tags.iter().cloned();
     let mut tasks = tokio::task::JoinSet::new();
-    let mut next_flush = tokio::time::Instant::now() + PROBE_PROGRESS_INTERVAL;
-    let mut dirty = false;
+    let mut next_ui_flush = tokio::time::Instant::now() + PROBE_PROGRESS_INTERVAL;
+    let mut next_persist_flush = tokio::time::Instant::now() + PROBE_PERSIST_INTERVAL;
+    let mut ui_dirty = false;
+    let mut persist_dirty = false;
     loop {
         while tasks.len() < budget.concurrency && !*cancelled.borrow() {
             let Some(target_tag) = targets.next() else {
@@ -585,9 +607,7 @@ async fn run_outbound_probe_job(
             tasks.spawn(async move {
                 let state = app.state::<AppState>();
                 let _lease = state.probe_runtime().acquire(job_id, &target_tag).await?;
-                if state
-                    .get_client_probe_job(job_id)
-                    .is_none_or(|job| job.state != ProbeJobState::Running)
+                if state.client_probe_job_state(job_id) != Some(ProbeJobState::Running)
                     || tokio::time::Instant::now() >= ready_deadline
                 {
                     return None;
@@ -609,6 +629,7 @@ async fn run_outbound_probe_job(
                     message: result.message,
                     source: ProbeObservationSource::ManualOutbound,
                     observed_at_unix_ms: common::now_unix_ms(),
+                    diagnostics: result.diagnostics,
                 })
             });
         }
@@ -620,23 +641,33 @@ async fn run_outbound_probe_job(
                 ProbeCompletion::Cancelled => break,
                 ProbeCompletion::Joined(Some(Ok(Some(result)))) => {
                     if let Some(update) = state.record_client_probe_result_in_memory(job.id, &job.scope, result) {
-                        dirty = true;
-                        if update.state.is_terminal() {
-                            state.persist_client_probe_results();
-                            dirty = false;
-                            let _ = app_handle.emit(PROBE_JOB_UPDATED_EVENT, update);
+                        // Desktop consumes full snapshots from the event stream;
+                        // mobile polls a cursor and needs no repeated full clones.
+                        ui_dirty = !cfg!(any(target_os = "android", target_os = "ios"));
+                        persist_dirty = true;
+                        if update.is_terminal() {
+                            persist_client_probe_results_blocking(app_handle.clone()).await;
+                            ui_dirty = false;
+                            persist_dirty = false;
+                            if let Some(snapshot) = state.get_client_probe_job(job.id) {
+                                let _ = app_handle.emit(PROBE_JOB_UPDATED_EVENT, snapshot);
+                            }
                         }
                     }
                 }
                 ProbeCompletion::Joined(_) => {}
             },
-            _ = tokio::time::sleep_until(next_flush), if dirty => {
-                state.persist_client_probe_results();
-                dirty = false;
-                next_flush = tokio::time::Instant::now() + PROBE_PROGRESS_INTERVAL;
+            _ = tokio::time::sleep_until(next_ui_flush), if ui_dirty => {
+                ui_dirty = false;
+                next_ui_flush = tokio::time::Instant::now() + PROBE_PROGRESS_INTERVAL;
                 if let Some(update) = state.get_client_probe_job(job.id).filter(|job| !job.state.is_terminal()) {
                     let _ = app_handle.emit(PROBE_JOB_UPDATED_EVENT, update);
                 }
+            }
+            _ = tokio::time::sleep_until(next_persist_flush), if persist_dirty => {
+                persist_dirty = false;
+                next_persist_flush = tokio::time::Instant::now() + PROBE_PERSIST_INTERVAL;
+                persist_client_probe_results_blocking(app_handle.clone()).await;
             }
             _ = tokio::time::sleep_until(ready_deadline) => {
                 expire_job(&app_handle, job.id);
@@ -656,8 +687,10 @@ async fn run_outbound_probe_job(
         lease.release().await;
     }
     while tasks.join_next().await.is_some() {}
-    if dirty {
-        state.persist_client_probe_results();
+    if persist_dirty {
+        persist_client_probe_results_blocking(app_handle.clone()).await;
+    }
+    if ui_dirty {
         if let Some(update) = state
             .get_client_probe_job(job.id)
             .filter(|job| !job.state.is_terminal())
@@ -799,6 +832,7 @@ fn record_policy_job_failure(
             message: Some(message),
             source: ProbeObservationSource::ManualPolicy,
             observed_at_unix_ms: common::now_unix_ms(),
+            diagnostics: Default::default(),
         },
     );
     if let Some(update) = update {
@@ -949,6 +983,7 @@ pub(super) fn complete_policy_jobs(app_handle: &AppHandle, event: &GuiPolicyProb
                 message: message.clone(),
                 source: ProbeObservationSource::ManualPolicy,
                 observed_at_unix_ms,
+                diagnostics: Default::default(),
             },
         );
         if let Some(update) = update {
@@ -994,6 +1029,106 @@ mod diagnostic_tests {
             assert_ne!(
                 entries[1].diagnostic_event,
                 Some(HostEvent::NodeProbe(ProbeEvent::Unreachable))
+            );
+        });
+    }
+
+    #[test]
+    fn probe_115_nodes_bounded_quick_checks_and_write_transactions() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::services::with_test_data_dir(dir.path(), || {
+            let tags: Vec<String> = (0..115).map(|i| format!("node-{i:03}")).collect();
+            let outbounds: Vec<serde_json::Value> = tags
+                .iter()
+                .map(|tag| {
+                    serde_json::json!({
+                        "tag": tag,
+                        "protocol": { "type": "direct" }
+                    })
+                })
+                .collect();
+            let active_profile = crate::models::proxy_config::ProxyConfigProfile {
+                id: "cfg-115".into(),
+                name: "115-node test".into(),
+                kernel: "zero".into(),
+                format: "json".into(),
+                path: None,
+                content: Some(serde_json::json!({
+                    "outbounds": outbounds,
+                    "route": { "final": { "type": "route", "outbound": "node-000" } }
+                })),
+                active: true,
+                preserve_rules: None,
+                prefer_profile_dns: None,
+                policy_selections: Default::default(),
+                created_at_unix_ms: 1,
+                updated_at_unix_ms: 1,
+                capabilities: Default::default(),
+            };
+            let state = AppState::with_domain_data(
+                Default::default(),
+                vec![active_profile],
+                vec![],
+                vec![],
+                vec![],
+            );
+            let scope = state.client_core_snapshot().scope;
+            let created_at = crate::services::common::now_unix_ms();
+            let job_update = state
+                .start_client_probe(StartProbeRequest {
+                    kind: ProbeJobKind::Outbound,
+                    target_tags: tags.clone(),
+                    timeout_ms: Some(60_000),
+                })
+                .expect("create 115-node probe job");
+            let job_id = job_update.job.id;
+
+            let checkpoint_every_ticks =
+                (PROBE_PERSIST_INTERVAL.as_millis() / PROBE_PROGRESS_INTERVAL.as_millis())
+                    .max(1) as usize;
+            let mut persist_dirty = false;
+            let mut ticks_since_persist = 0usize;
+
+            for (index, tag) in tags.iter().enumerate() {
+                let _ = state.record_client_probe_result_in_memory(
+                    job_id,
+                    &scope,
+                    ProbeTargetResult {
+                        target_tag: tag.clone(),
+                        reachable: true,
+                        latency_ms: Some(25 + (index as u64 % 50)),
+                        message: None,
+                        source: ProbeObservationSource::ManualOutbound,
+                        observed_at_unix_ms: created_at + (index as u64) * 50,
+                        diagnostics: Default::default(),
+                    },
+                );
+                persist_dirty = true;
+                ticks_since_persist += 1;
+                if ticks_since_persist >= checkpoint_every_ticks {
+                    state.persist_client_probe_results();
+                    persist_dirty = false;
+                    ticks_since_persist = 0;
+                }
+            }
+            if persist_dirty {
+                state.persist_client_probe_results();
+            }
+
+            let counters = crate::services::app_database::test_db_counters_for_dir(dir.path());
+            assert!(
+                counters.quick_checks <= 2,
+                "115-node probe round must run PRAGMA quick_check <= 2 times, ran {}",
+                counters.quick_checks
+            );
+            assert!(
+                counters.write_transactions <= 8,
+                "115-node probe round must run DB write transactions <= 8 times, ran {}",
+                counters.write_transactions
+            );
+            assert!(
+                counters.write_transactions >= 1,
+                "115-node probe round must persist final state at least once"
             );
         });
     }

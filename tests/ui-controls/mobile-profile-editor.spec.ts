@@ -54,14 +54,14 @@ test('desktop chooser reads file as raw u64 text and cancellation preserves it w
  expect((await calls(page)).filter((item:any)=>item.kind==='save')).toHaveLength(0);
 });
 
-for(const kind of ['managed','linked'])test(`${kind} source is read only with no legacy fallback or save controls`,async({page})=>{
+for(const kind of ['withheld','linked'])test(`${kind} source is read only with no legacy fallback or save controls`,async({page})=>{
  await page.goto('/?panel=mobile-configuration&fixture=profile-editor');
  await page.evaluate(value=>{(window as any).profileEditorFixture.readOnly=value;},kind);
  await page.getByRole('button',{name:'编辑代理配置 日常网络配置',exact:true}).click();
  await expect(page.getByRole('button',{name:'查看来源管理',exact:true})).toBeVisible();
  await expect(page.getByRole('button',{name:'仅保存本地配置',exact:true})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'选择配置文件',exact:true})).toHaveCount(0);
- if(kind==='managed')await expect(page.getByLabel('配置 JSON 原文')).toHaveCount(0);else{await expect(page.getByLabel('配置 JSON 原文')).toHaveValue(new RegExp(u64));await expect(page.getByLabel('配置 JSON 原文')).toHaveAttribute('readonly','');}
+ if(kind==='withheld')await expect(page.getByLabel('配置 JSON 原文')).toHaveCount(0);else{await expect(page.getByLabel('配置 JSON 原文')).toHaveValue(new RegExp(u64));await expect(page.getByLabel('配置 JSON 原文')).toHaveAttribute('readonly','');}
  expect((await calls(page)).filter((item:any)=>['save','validate','read-file'].includes(item.kind))).toHaveLength(0);
 });
 

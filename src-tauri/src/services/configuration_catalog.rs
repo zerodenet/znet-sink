@@ -4,7 +4,7 @@ use serde::Serialize;
 
 use crate::errors::AppResult;
 use crate::models::proxy_config::ProxyConfigProfile;
-use crate::models::subscription::{ManagedSubscriptionSource, SubscriptionProfile};
+use crate::models::subscription::SubscriptionProfile;
 use crate::services::common::lock;
 use crate::state::app_state::AppState;
 
@@ -19,7 +19,6 @@ pub struct ConfigurationEntry {
     pub format: String,
     pub path: Option<String>,
     pub updated_at_unix_ms: u64,
-    pub managed_source: Option<ManagedSubscriptionSource>,
     pub sources: Vec<SubscriptionProfile>,
     pub missing_profile: bool,
 }
@@ -47,7 +46,6 @@ fn project(
             format: profile.format.clone(),
             path: profile.path.clone(),
             updated_at_unix_ms: profile.updated_at_unix_ms,
-            managed_source: profile.managed_source.clone(),
             sources: Vec::new(),
             missing_profile: false,
         })
@@ -72,7 +70,6 @@ fn project(
                 format: source.format.clone(),
                 path: None,
                 updated_at_unix_ms: source.updated_at_unix_ms,
-                managed_source: source.managed_source.clone(),
                 sources: vec![source.redacted_for_ui()],
                 missing_profile: source.target_proxy_config_id.is_some(),
             });

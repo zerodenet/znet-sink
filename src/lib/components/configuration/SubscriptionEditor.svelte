@@ -21,7 +21,7 @@
     useProxy = source?.useProxy ?? false; useProxyTouched = false;
   });
   async function save() {
-    if (saving || source?.managedSource || savedId) return;
+    if (saving || savedId) return;
     saving = true; error = '';
     try {
       if (!name.trim() || !url.trim()) throw new Error('请输入名称和订阅地址');

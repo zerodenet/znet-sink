@@ -36,6 +36,7 @@ async function openUiPolishFixture(
     appBypassPackages?: string[];
     probeFixture?: boolean;
     forceGuide?: boolean;
+    dnsSettingsFixture?: boolean;
   },
 ) {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -54,6 +55,7 @@ async function openUiPolishFixture(
     appBypassMode?: 'all' | 'blacklist' | 'whitelist';
     appBypassPackages?: string[];
     probeFixture?: boolean;
+    dnsSettingsFixture?: boolean;
   }) => {
     if (opts.dogStyle) {
       try {
@@ -70,6 +72,18 @@ async function openUiPolishFixture(
       }
     }
     const calls: PolishFixtureCall[] = [];
+    const initialDns = {
+      enabled: true,
+      dnsHijack: false,
+      config: {
+        servers: { cf: { type: 'doh', host: 'cloudflare-dns.com', path: '/dns-query', port: 443 } },
+        default_server: 'cf',
+        answer: { type: 'fake_ip', cidr: '198.19.0.0/16', ttl_seconds: 3600, exclude_domains: [] },
+        dispatch: [{ condition: { type: 'domain', values: ['example.test'] }, server: 'cf' }],
+      },
+    };
+    let dns = initialDns;
+    let dnsVersion = 0;
     const connected = Boolean(opts.connected);
     let liveConnections: Array<Record<string, unknown>> = Array.isArray(opts.initialConnections)
       ? opts.initialConnections.map((item) => ({ ...item }))
@@ -657,10 +671,17 @@ async function openUiPolishFixture(
           case 'gui_probe_settings_get':
             return { url: 'https://www.gstatic.com/generate_204', timeoutMs: 5000 };
           case 'mobile_get_effective_dns_snapshot':
+            if (opts.dnsSettingsFixture) return { dns, digest: `dns-${dnsVersion}` };
             return {
               dns: { enabled: false, dnsHijack: true, config: null },
               digest: 'fixture-dns-digest',
             };
+          case 'mobile_save_effective_dns_cas': {
+            const input = args as { expectedDigest: string; dns: typeof initialDns };
+            if (input.expectedDigest !== `dns-${dnsVersion}`) throw new Error('DNS_CONFLICT: fixture');
+            dns = input.dns;
+            return { dns, digest: `dns-${++dnsVersion}` };
+          }
           case 'profile_settings_get':
           case 'gui_get_active_profile_settings':
             return {
@@ -688,6 +709,38 @@ async function openUiPolishFixture(
   await page.goto(`/mobile-v2-ui-polish.html?view=${view}${options?.forceGuide ? '&onboarding=1' : ''}`);
   await expect(page.locator('[data-fixture-ready="true"]')).toBeVisible();
 }
+
+test('Android DNS advanced options preserve hidden ranges and capture choice; read back the saved exception', async ({ page }) => {
+  await openUiPolishFixture(page, 'settings', { dnsSettingsFixture: true });
+  const openDns = () => page.getByRole('button', { name: /^DNS Fake-IP 模式/ }).click();
+  await openDns();
+  const advanced = page.getByRole('button', { name: /^高级选项/ });
+  await expect(advanced).toHaveAttribute('aria-expanded', 'false');
+  await advanced.click();
+  await expect(page.getByRole('button', { name: '代理节点 DNS' })).toBeVisible();
+  await expect(page.getByText('Fake-IPv4 网段')).toHaveCount(0);
+  await expect(page.getByRole('switch')).toHaveCount(0);
+  await page.getByRole('textbox', { name: 'Fake-IP 排除域名' }).fill('printer.example.test');
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  await openDns();
+  await advanced.click();
+  await expect(page.getByRole('textbox', { name: 'Fake-IP 排除域名' })).toHaveValue('printer.example.test');
+  await page.getByRole('radio', { name: '真实 IP' }).click();
+  await expect(page.getByRole('textbox', { name: 'Fake-IP 排除域名' })).toHaveCount(0);
+  const save = await page.evaluate(() => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] })
+    .__uiPolishCalls.find(({ command }) => command === 'mobile_save_effective_dns_cas'));
+  expect(save?.args).toMatchObject({ expectedDigest: 'dns-0', dns: {
+    dnsHijack: false, config: { answer: { cidr: '198.19.0.0/16', exclude_domains: ['printer.example.test'] },
+      dispatch: [{ server: 'cf' }] },
+  } });
+  expect((save?.args?.dns as { config: { answer: unknown } })?.config.answer).not.toHaveProperty('ipv6_cidr');
+});
+
+test('Android proxy settings do not expose a separate DNS capture switch', async ({ page }) => {
+  await openUiPolishFixture(page, 'tun', { connected: true, tunEnabled: true });
+  await expect(page.getByRole('switch', { name: 'TUN 模式' })).toBeChecked();
+  await expect(page.getByRole('switch', { name: /DNS/ })).toHaveCount(0);
+});
 
 test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () => {
   test('step 5 spotlight follows sibling layout shifts and scrolling without resizing the target', async ({ page }) => {
@@ -773,10 +826,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(activeCards).toHaveCount(1);
     await expect(activeCards.first()).toContainText('自动更新');
 
-    // Click "使用代理拉取订阅" -> ring transfers cleanly
-    await page.getByText('使用代理拉取订阅').click();
-    await expect(activeCards).toHaveCount(1);
-    await expect(activeCards.first()).toContainText('使用代理拉取订阅');
+    // Manual "使用代理拉取订阅" toggle is removed on mobile (host auto-falls back)
+    await expect(page.getByText('使用代理拉取订阅')).toHaveCount(0);
 
     // Click "高级选项" -> ring transfers cleanly
     await page.getByRole('button', { name: /高级选项/ }).click();
@@ -846,7 +897,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       await expect(warning).toHaveCount(0);
 
       if (addSheet) {
-        const add = page.getByRole('button', { name: '添加', exact: true });
+        const add = page.getByRole('button', { name: '导入订阅', exact: true });
         await add.click();
         await expect(page.getByRole('alert')).toContainText('测试拒绝添加配置');
         await page.getByRole('radio', { name: '本地' }).click();
@@ -2842,7 +2893,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(groupProbeBtn).toHaveAttribute('data-group-probe-state', 'idle');
     await expect(groupProbeBtn).toHaveText('测速');
 
-    // Click 测速 -> stays on group-detail, probes nested subgroups (3 unique leaf outbounds), shows Kubai progress toast & 测速中
+    // Click 测速 -> stays on group-detail, probes nested subgroups (3 unique leaf outbounds), shows Kubai progress toast & disabled 测速中
     await groupProbeBtn.click();
     await expect(fixtureRoot).toHaveAttribute('data-active-route', 'group-detail');
 
@@ -2852,14 +2903,16 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(toastText).toContainText('正在测速');
     await expect(groupProbeBtn).toHaveAttribute('data-group-probe-state', 'probing');
     await expect(groupProbeBtn).toContainText('测速中');
+    await expect(groupProbeBtn).toBeDisabled();
     await expect(page.locator('[data-node-probing="true"]').first()).toBeVisible();
 
-    // Wait for completion -> Kubai checkmark + 3/3 可用 + button changes to 重测 + subgroup rows display resolved latencies
+    // Wait for completion -> Kubai checkmark + 3/3 可用 + button re-enables as 重测 + subgroup rows display resolved latencies
     await expect(toastRoot).toHaveAttribute('data-toast-state', 'completed', { timeout: 10_000 });
     await expect(page.locator('[data-kubai-check-badge]')).toBeVisible();
     await expect(toastText).toHaveText('测速完成 · 3/3 可用');
     await expect(groupProbeBtn).toHaveAttribute('data-group-probe-state', 'reprobe');
     await expect(groupProbeBtn).toHaveText('重测');
+    await expect(groupProbeBtn).toBeEnabled();
     await expect(page.locator('[data-node-probing="true"]')).toHaveCount(0);
     await expect(page.getByText('42ms').first()).toBeVisible();
     await expect(page.getByText('88ms').first()).toBeVisible();
@@ -2871,6 +2924,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(toastRoot).toHaveAttribute('data-toast-state', 'progress');
     await expect(page.locator('[data-kubai-check-badge]')).toHaveCount(0);
     await expect(toastText).toHaveText('正在测速 0/3');
+    await expect(groupProbeBtn).toBeDisabled();
     const startingOffset = Number(await arc.getAttribute('stroke-dashoffset'));
     expect(startingOffset).toBeGreaterThan(50);
     await expect(toastText).toHaveText('正在测速 1/3');
@@ -2879,13 +2933,17 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     expect(advancedOffset).toBeLessThan(startingOffset);
     await expect(toastRoot).toHaveAttribute('data-toast-state', 'completed');
 
-    // Go back to NodesView and click top-right ⚡ -> probes in-place without leaving root, second click stops cleanly
+    // Go back to NodesView and click top-right ⚡ -> probes in-place without leaving root, button is disabled/grayed while running
     await page.getByRole('button', { name: '返回' }).click();
     await expect(fixtureRoot).toHaveAttribute('data-active-route', 'root');
-    await page.getByRole('button', { name: '全部测速' }).click();
+    const nodesProbeBtn = page.locator('[data-tour-target="node-probe"]');
+    await expect(nodesProbeBtn).toBeEnabled();
+    await nodesProbeBtn.click();
     await expect(fixtureRoot).toHaveAttribute('data-active-route', 'root');
     await expect(toastText).toContainText('正在测速');
-    await page.getByRole('button', { name: '停止测速' }).click();
-    await expect(toastText).toContainText('已停止测速');
+    await expect(nodesProbeBtn).toBeDisabled();
+    await expect(nodesProbeBtn).toHaveAttribute('aria-busy', 'true');
+    await expect(toastRoot).toHaveAttribute('data-toast-state', 'completed', { timeout: 10_000 });
+    await expect(nodesProbeBtn).toBeEnabled();
   });
 });

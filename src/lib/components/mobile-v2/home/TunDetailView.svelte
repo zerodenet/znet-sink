@@ -65,7 +65,7 @@
 				<Switch
 					size="ios"
 					aria-label="系统代理"
-					disabled={!mobileApp.systemProxySupported}
+					disabled={!mobileApp.systemProxySupported || mobileApp.isSwitchingSystemProxy}
 					bind:checked={() => mobileApp.systemProxyEnabled, (v) => void mobileApp.setSystemProxyEnabled(v)}
 				/>
 			</div>
@@ -86,6 +86,7 @@
 				<Switch
 					size="ios"
 					aria-label="TUN 模式"
+					disabled={mobileApp.isSwitchingTun}
 					bind:checked={() => mobileApp.tunEnabled, (v) => void mobileApp.setTunEnabled(v)}
 				/>
 			</div>
@@ -104,6 +105,7 @@
 				<Switch
 					size="ios"
 					aria-label="绕过局域网"
+					disabled={mobileApp.isSavingTunBypassLan}
 					bind:checked={() => mobileApp.tunBypassLan, (v) => void mobileApp.setTunBypassLan(v)}
 				/>
 			</div>
@@ -122,6 +124,7 @@
 				<Switch
 					size="ios"
 					aria-label="IPv6"
+					disabled={mobileApp.isSavingIpv6}
 					bind:checked={() => mobileApp.ipv6Enabled, (v) => void mobileApp.setIpv6Enabled(v)}
 				/>
 			</div>

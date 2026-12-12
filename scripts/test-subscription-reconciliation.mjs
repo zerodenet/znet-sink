@@ -515,7 +515,6 @@ test('local recovery failure and malformed confirmation never replay or signal c
     null,
     { id: 'other', updatedAtUnixMs: 16 },
     { id: 'source', updatedAtUnixMs: 14 },
-    { id: 'source', updatedAtUnixMs: 16, managedSource: {} },
     { id: 'source', updatedAtUnixMs: Number.MAX_SAFE_INTEGER + 1 },
   ]) {
     const state = harness(confirmedReceipt(), response);

@@ -5,6 +5,7 @@
   import NodesView from '$lib/components/mobile-v2/nodes/NodesView.svelte';
   import ConnectionsView from '$lib/components/mobile-v2/connections/ConnectionsView.svelte';
   import SettingsView from '$lib/components/mobile-v2/settings/SettingsView.svelte';
+  import DnsView from '$lib/components/mobile-v2/settings/DnsView.svelte';
   import TunDetailView from '$lib/components/mobile-v2/home/TunDetailView.svelte';
   import AdvancedSettingsView from '$lib/components/mobile-v2/settings/AdvancedSettingsView.svelte';
   import ClientUpdateView from '$lib/components/mobile-v2/settings/ClientUpdateView.svelte';
@@ -76,6 +77,8 @@
       <AdvancedSettingsView />
     {:else if mobileNav.currentRoute?.page === 'tun-detail'}
       <TunDetailView />
+    {:else if mobileNav.currentRoute?.page === 'dns'}
+      <DnsView />
     {:else if mobileNav.currentRoute?.page === 'connection-animation-settings'}
       <ConnectionAnimationSettingsView />
     {:else if mobileNav.currentRoute?.page === 'app-bypass'}

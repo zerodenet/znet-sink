@@ -1,4 +1,4 @@
-import type { ManagedSubscriptionSource, SubscriptionProfile } from '$lib/types/domain';
+import type { SubscriptionProfile } from '$lib/types/domain';
 import { subscriptionUsage } from '$lib/features/mobile/subscription-usage';
 
 /** One configuration, with zero or more historical update sources. No raw JSON in list IPC. */
@@ -11,26 +11,18 @@ export interface ConfigurationEntry {
   format: string;
   path: string | null;
   updatedAtUnixMs: number;
-  managedSource: ManagedSubscriptionSource | null;
   sources: SubscriptionProfile[];
   missingProfile: boolean;
 }
-export type ConfigurationKind = 'local' | 'subscription' | 'managed';
+export type ConfigurationKind = 'local' | 'subscription';
 export function configurationKind(entry: ConfigurationEntry): ConfigurationKind {
-  if (entry.managedSource || entry.sources.some(source => source.managedSource)) return 'managed';
   return entry.sources.length ? 'subscription' : 'local';
 }
 export function filterConfigurations(entries: ConfigurationEntry[], kind: string, query: string): ConfigurationEntry[] {
   const term = query.trim().toLowerCase();
   return entries.filter(entry => (kind === 'all' || configurationKind(entry) === kind)
-    && (!term || [entry.name, entry.path, entry.profileId, ...entry.sources.flatMap(source =>
-      [source.name, source.managedSource?.sourceName, source.managedSource?.pluginId])]
+    && (!term || [entry.name, entry.path, entry.profileId, ...entry.sources.map(source => source.name)]
       .some(value => value?.toLowerCase().includes(term))));
-}
-export function pluginLabel(pluginId: string): string {
-  const parts = pluginId.split('.').filter(Boolean);
-  const part = parts.at(-1) === 'znet-sink' ? parts.at(-2) : parts.at(-1);
-  return (part ?? pluginId).split(/[-_]/).map(value => value.charAt(0).toUpperCase() + value.slice(1)).join(' ');
 }
 export function canonicalSubscriptionFormat(value: string): string {
   const format = value.trim().toLowerCase();
@@ -46,7 +38,7 @@ export function subscriptionUsedBytes(source: SubscriptionProfile): number | nul
 export function configurationOptions(entries: ConfigurationEntry[]): { value: string; label: string; disabled: boolean }[] {
   return entries.map(entry => ({ value: entry.id,
     label: `${entry.name}${entry.hasContent ? '' : ' · 待更新'}`,
-    disabled: !entry.hasContent && !entry.sources.some(source => source.enabled && !source.managedSource),
+    disabled: !entry.hasContent && !entry.sources.some(source => source.enabled),
   }));
 }
 
@@ -63,7 +55,7 @@ export function acceptActivatedConfiguration(
     id: `profile:${profile.id}`, profileId: profile.id, name: profile.name,
     active: true, hasContent: profile.content != null, format: profile.format,
     path: profile.path ?? null, updatedAtUnixMs: profile.updatedAtUnixMs,
-    managedSource: profile.managedSource ?? null, sources: [...sources.values()], missingProfile: false,
+    sources: [...sources.values()], missingProfile: false,
   };
   let inserted = false;
   const next = entries.flatMap(entry => {

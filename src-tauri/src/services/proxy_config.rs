@@ -8,7 +8,7 @@ use crate::models::core_process::CoreProcessState;
 use crate::models::proxy_config::{
     ProxyConfigCapabilities, ProxyConfigImport, ProxyConfigProfile, ProxyConfigUpsert,
 };
-use crate::models::subscription::{ManagedSubscriptionSource, SubscriptionProfile};
+use crate::models::subscription::SubscriptionProfile;
 use crate::services::common::{
     generated_store_id, lock, normalize_optional, normalize_required, now_unix_ms,
 };
@@ -104,7 +104,6 @@ pub(crate) fn build_upsert_profiles(
         path,
         content: input.content,
         active,
-        managed_source: existing_profile.and_then(|profile| profile.managed_source.clone()),
         preserve_rules: input
             .preserve_rules
             .or_else(|| existing_profile.and_then(|profile| profile.preserve_rules)),
@@ -223,7 +222,7 @@ pub(crate) fn validate_profile_before_persist(
 }
 
 /// Async variant of `validate_profile_before_persist` that offloads CPU-heavy
-/// JSON serialization and `RuntimeConfig::parse` off the Tokio executor thread.
+/// rule composition, JSON serialization, and `RuntimeConfig::parse` off the Tokio executor thread.
 pub(crate) async fn validate_profile_before_persist_async(
     state: &AppState,
     next_profiles: &[ProxyConfigProfile],
@@ -249,29 +248,37 @@ pub(crate) async fn validate_profile_before_persist_async(
         Some(&profile.id),
         Some(source),
     );
-    let effective_source = if preserve_rules {
-        source.clone()
-    } else {
-        let mut stripped = source.clone();
-        crate::services::subscription::advanced::strip_imported_route_rules(&mut stripped);
-        stripped
-    };
-    let candidate =
-        crate::services::rule_overlay::compose_effective_candidate_with_app_and_options(
-            state,
-            &effective_source,
-            Some(&profile.id),
-            &app,
-            crate::configuration::composition::CompositionOptions { prefer_profile_dns },
-        )?;
-    let config_value = candidate.config;
-    tauri::async_runtime::spawn_blocking(move || validate_composed_zero_candidate(&config_value))
-        .await
-        .map_err(|error| AppError::internal(format!("profile validation worker failed: {error}")))?
+    let state_owned = state.clone();
+    let profile_id = profile.id.clone();
+    let source_owned = source.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let effective_source = if preserve_rules {
+            source_owned
+        } else {
+            let mut stripped = source_owned;
+            crate::services::subscription::advanced::strip_imported_route_rules(&mut stripped);
+            stripped
+        };
+        let candidate =
+            crate::services::rule_overlay::compose_effective_candidate_with_app_and_options(
+                &state_owned,
+                &effective_source,
+                Some(&profile_id),
+                &app,
+                crate::configuration::composition::CompositionOptions { prefer_profile_dns },
+            )?;
+        validate_composed_zero_candidate(&candidate.config)
+    })
+    .await
+    .map_err(|error| AppError::internal(format!("profile validation worker failed: {error}")))?
 }
 
 fn validate_composed_zero_candidate(config: &Value) -> AppResult<()> {
-    zero_config::RuntimeConfig::parse(&config.to_string()).map_err(|error| {
+    let text = config.to_string();
+    let started = std::time::Instant::now();
+    let parsed = zero_config::RuntimeConfig::parse(&text);
+    crate::services::subscription::log_import_stage("runtime_parse_composed", started);
+    parsed.map_err(|error| {
         crate::services::file_logger::emit(
             "warn",
             "proxy_config",
@@ -363,11 +370,6 @@ pub(crate) async fn upsert_ordinary_subscription_runtime(
     )?;
     let previous = lock(state.proxy_configs(), "proxy_config")?.clone();
     let (next, profile) = build_upsert_profiles(&previous, input.clone())?;
-    if profile.managed_source.is_some() || expected_source.managed_source.is_some() {
-        return Err(AppError::invalid_argument(
-            "普通订阅不能修改托管或受保护配置",
-        ));
-    }
     let previous_active = previous.iter().find(|profile| profile.active);
     let next_active = next.iter().find(|profile| profile.active);
     let runtime_changed = previous_active.map(|item| {
@@ -427,11 +429,21 @@ pub(crate) async fn upsert_ordinary_subscription_runtime(
         return Ok((profile, Some(next_source)));
     }
     if !running || !runtime_changed {
-        let subscriptions = lock(state.subscriptions(), "subscription")?.clone();
-        validate_profile_before_persist_async(state.inner(), &next, &subscriptions, &profile)
+        let previous_subscriptions = lock(state.subscriptions(), "subscription")?.clone();
+        let mut next_subscriptions = previous_subscriptions.clone();
+        let slot = next_subscriptions.iter_mut().find(|item| item.id == expected_source.id)
+            .ok_or_else(|| AppError::not_found("subscription", expected_source.id.clone()))?;
+        *slot = next_source.clone();
+        validate_profile_before_persist_async(state.inner(), &next, &next_subscriptions, &profile)
             .await?;
-        let profile = upsert_runtime_locked(app_handle.clone(), input).await?;
-        return Ok((profile, None));
+        let profile = upsert_runtime_transition_inner(
+            app_handle.clone(),
+            input,
+            ProfilePublication::Relational { previous_subscriptions, next_subscriptions },
+            true,
+        )
+        .await?;
+        return Ok((profile, Some(next_source)));
     }
     let active = next_active
         .filter(|active| active.id == profile.id)
@@ -543,26 +555,7 @@ pub(crate) async fn upsert_runtime_locked(
     app_handle: AppHandle,
     input: ProxyConfigUpsert,
 ) -> AppResult<ProxyConfigProfile> {
-    upsert_runtime_transition(app_handle, input, None, ProfilePublication::ProfilesOnly).await
-}
-
-pub(crate) async fn upsert_managed_subscription_runtime_locked(
-    app_handle: AppHandle,
-    input: ProxyConfigUpsert,
-    owner: ManagedSubscriptionSource,
-    previous_subscriptions: Vec<SubscriptionProfile>,
-    next_subscriptions: Vec<SubscriptionProfile>,
-) -> AppResult<ProxyConfigProfile> {
-    upsert_runtime_transition(
-        app_handle,
-        input,
-        Some(owner),
-        ProfilePublication::Relational {
-            previous_subscriptions,
-            next_subscriptions,
-        },
-    )
-    .await
+    upsert_runtime_transition(app_handle, input, ProfilePublication::ProfilesOnly).await
 }
 
 enum ProfilePublication {
@@ -616,62 +609,24 @@ impl ProfilePublication {
     }
 }
 
-/// Shared ownership projection for UI/runtime and OS job local publication.
-pub(super) fn prepare_owned_upsert(
-    previous: &[ProxyConfigProfile],
-    input: ProxyConfigUpsert,
-    managed_owner: Option<ManagedSubscriptionSource>,
-) -> AppResult<(Vec<ProxyConfigProfile>, ProxyConfigProfile)> {
-    let (mut next, mut profile) = build_upsert_profiles(previous, input)?;
-    let previous_target = previous.iter().find(|item| item.id == profile.id);
-    match (
-        &managed_owner,
-        previous_target.and_then(|item| item.managed_source.as_ref()),
-    ) {
-        (Some(expected), Some(actual)) if !actual.same_namespace(expected) => {
-            return Err(managed_config_ownership_conflict(
-                &profile.id,
-                expected,
-                Some(actual),
-            ));
-        }
-        (Some(expected), None) if previous_target.is_some() => {
-            return Err(managed_config_ownership_conflict(
-                &profile.id,
-                expected,
-                None,
-            ));
-        }
-        (None, Some(_)) => {
-            return Err(AppError::conflict(
-                "proxy_config",
-                profile.id,
-                "managed proxy configuration is owned by its plugin source",
-            ));
-        }
-        _ => {}
-    }
-    if let Some(owner) = managed_owner {
-        profile.managed_source = Some(owner.clone());
-        let target = next
-            .iter_mut()
-            .find(|item| item.id == profile.id)
-            .ok_or_else(|| AppError::internal("failed to prepare managed proxy config"))?;
-        target.managed_source = Some(owner);
-    }
-    Ok((next, profile))
-}
-
 async fn upsert_runtime_transition(
     app_handle: AppHandle,
     input: ProxyConfigUpsert,
-    managed_owner: Option<ManagedSubscriptionSource>,
     publication: ProfilePublication,
+) -> AppResult<ProxyConfigProfile> {
+    upsert_runtime_transition_inner(app_handle, input, publication, false).await
+}
+
+async fn upsert_runtime_transition_inner(
+    app_handle: AppHandle,
+    input: ProxyConfigUpsert,
+    publication: ProfilePublication,
+    skip_pre_validation: bool,
 ) -> AppResult<ProxyConfigProfile> {
     let state = app_handle.state::<AppState>();
     let previous = lock(state.proxy_configs(), "proxy_config")?.clone();
     let previous_active = previous.iter().find(|profile| profile.active).cloned();
-    let (next, profile) = prepare_owned_upsert(&previous, input, managed_owner)?;
+    let (next, profile) = build_upsert_profiles(&previous, input)?;
     let next_active = next.iter().find(|item| item.active).cloned();
     let runtime_changed = previous_active.as_ref().map(|item| {
         (
@@ -691,16 +646,54 @@ async fn upsert_runtime_transition(
     let running = core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
 
     if !running || !runtime_changed {
-        let current_subscriptions = match &publication {
+        if !skip_pre_validation {
+            let current_subscriptions = match &publication {
+                ProfilePublication::Relational {
+                    next_subscriptions, ..
+                } => next_subscriptions.clone(),
+                ProfilePublication::ProfilesOnly => {
+                    lock(state.subscriptions(), "subscription")?.clone()
+                }
+            };
+            validate_profile_before_persist_async(
+                state.inner(),
+                &next,
+                &current_subscriptions,
+                &profile,
+            )
+            .await?;
+        }
+        let state_for_commit = state.inner().clone();
+        let previous_for_commit = previous.clone();
+        let next_for_commit = next;
+        let publication_for_commit = match &publication {
+            ProfilePublication::ProfilesOnly => None,
             ProfilePublication::Relational {
-                next_subscriptions, ..
-            } => next_subscriptions.clone(),
-            ProfilePublication::ProfilesOnly => {
-                lock(state.subscriptions(), "subscription")?.clone()
-            }
+                previous_subscriptions,
+                next_subscriptions,
+            } => Some((previous_subscriptions.clone(), next_subscriptions.clone())),
         };
-        validate_profile_before_persist(state.inner(), &next, &current_subscriptions, &profile)?;
-        publication.commit(state.inner(), &previous, next)?;
+        tauri::async_runtime::spawn_blocking(move || {
+          let started = std::time::Instant::now();
+          let result = match publication_for_commit {
+            None => persist_profile_transition(
+                &state_for_commit,
+                &previous_for_commit,
+                next_for_commit,
+            ),
+            Some((prev_subs, next_subs)) => crate::configuration::persistence::commit_relational(
+                &state_for_commit,
+                &previous_for_commit,
+                &prev_subs,
+                next_for_commit,
+                next_subs,
+            ),
+          };
+          crate::services::subscription::log_import_stage("profile_persistence", started);
+          result
+        })
+        .await
+        .map_err(|error| AppError::internal(format!("profile commit worker failed: {error}")))??;
         if let Err(mut error) = retarget_active(state.clone()) {
             append_recovery(
                 &mut error,
@@ -786,23 +779,6 @@ async fn upsert_runtime_transition(
     }
 }
 
-fn managed_config_ownership_conflict(
-    id: &str,
-    expected: &ManagedSubscriptionSource,
-    actual: Option<&ManagedSubscriptionSource>,
-) -> AppError {
-    AppError {
-        code: "conflict",
-        message: "managed proxy configuration namespace is already owned".into(),
-        details: Some(serde_json::json!({
-            "resource": "proxy_config",
-            "id": id,
-            "expectedOwner": expected,
-            "actualOwner": actual,
-        })),
-    }
-}
-
 pub async fn import_runtime(
     app_handle: AppHandle,
     input: ProxyConfigImport,
@@ -856,7 +832,7 @@ pub fn remove(state: State<'_, AppState>, id: String) -> AppResult<()> {
     let id = normalize_required(id, "id")?;
     let previous = lock(state.proxy_configs(), "proxy_config")?.clone();
     if let Some(removed) = previous.iter().find(|profile| profile.id == id) {
-        legacy_removal_admission(removed, None)?;
+        legacy_removal_admission(removed)?;
     }
     let mut next = previous.clone();
     next.retain(|profile| profile.id != id);
@@ -1006,163 +982,13 @@ async fn activate_runtime_locked(
 }
 
 pub async fn remove_runtime(app_handle: AppHandle, id: String) -> AppResult<()> {
-    remove_runtime_owned(app_handle, id, None).await
-}
-
-pub(crate) async fn remove_managed_runtime(
-    app_handle: AppHandle,
-    id: String,
-    owner: ManagedSubscriptionSource,
-) -> AppResult<()> {
-    remove_runtime_owned(app_handle, id, Some(owner)).await
-}
-
-async fn remove_runtime_owned(
-    app_handle: AppHandle,
-    id: String,
-    managed_owner: Option<ManagedSubscriptionSource>,
-) -> AppResult<()> {
     let state = app_handle.state::<AppState>();
     let _operation = state.proxy_config_operation().lock().await;
-    let id = normalize_required(id, "id")?;
-    let (removed, replacement) = {
-        let profiles = lock(state.proxy_configs(), "proxy_config")?;
-        let removed = profiles
-            .iter()
-            .find(|profile| profile.id == id)
-            .cloned()
-            .ok_or_else(|| AppError::not_found("proxy_config", id.clone()))?;
-        let replacement = removed
-            .active
-            .then(|| profiles.iter().find(|profile| profile.id != id).cloned())
-            .flatten();
-        (removed, replacement)
-    };
-    let removed_edits = lock(state.app_config(), "app_config")?
-        .profile_edits
-        .get(&removed.id)
-        .cloned();
-    match (&managed_owner, removed.managed_source.as_ref()) {
-        (Some(expected), Some(actual)) if actual.same_namespace(expected) => {}
-        (Some(expected), actual) => {
-            return Err(managed_config_ownership_conflict(
-                &removed.id,
-                expected,
-                actual,
-            ));
-        }
-        (None, Some(_)) => {
-            return Err(AppError::conflict(
-                "proxy_config",
-                removed.id,
-                "managed proxy configuration can only be removed by its owning plugin source",
-            ));
-        }
-        (None, None) => {}
-    }
-    legacy_removal_admission(&removed, managed_owner.as_ref())?;
-    if !removed.active {
-        return remove(state.clone(), id);
-    }
-
-    let running = core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
-    let managed_proxy_enabled = if cfg!(any(target_os = "android", target_os = "ios")) {
-        false // This host owns no desktop proxy; this is not VPN state.
-    } else {
-        system_proxy_guard::is_enabled_by_guard().unwrap_or(false)
-    };
-    let Some(replacement) = replacement else {
-        if running {
-            stop_core(app_handle.clone()).await?;
-        } else if managed_proxy_enabled {
-            system_proxy_guard::disable_with_guard()?;
-        }
-        if let Err(error) = remove_with_replacement(state.clone(), id, None) {
-            if running {
-                let _ = restart_core(app_handle.clone()).await;
-            }
-            let _ = restore_managed_system_proxy_if_needed(state.inner(), managed_proxy_enabled);
-            return Err(error);
-        }
-        return Ok(());
-    };
-
-    if !running {
-        remove_with_replacement(state.clone(), id, Some(&replacement.id))?;
-        retarget_managed_system_proxy(state.inner())?;
-        return Ok(());
-    }
-
-    let content = replacement.content.clone().ok_or_else(|| {
-        AppError::invalid_argument("cannot promote a proxy config without parsed content")
-    })?;
-    let source = content.clone();
-    let content = crate::services::rule_overlay::compose_effective_config_for(
-        state.inner(),
-        &content,
-        Some(&replacement.id),
-    )?;
-    let options = ipc_options(state.inner())?;
-    let adapter = ZeroAdapter::new();
-    adapter
-        .validate_config(content.clone(), options.clone())
-        .await?;
-    match crate::configuration::capture_apply::apply_profile(
-        state.inner(),
-        &source,
-        Some(&replacement.id),
-        content,
-        options,
-    )
-    .await
-    {
-        Ok(receipt) => {
-            if let Err(mut error) =
-                remove_with_replacement(state.clone(), id, Some(&replacement.id))
-            {
-                append_recovery(&mut error, "runtime", receipt.restore(state.inner()).await);
-                return Err(error);
-            }
-            if let Err(mut error) = retarget_managed_system_proxy(state.inner()) {
-                // Restore client intent as well as the removed profile before
-                // recomposing its runtime during a failed deletion rollback.
-                append_recovery(
-                    &mut error,
-                    "local endpoint preferences",
-                    (|| {
-                        let mut app = lock(state.app_config(), "app_config")?.clone();
-                        crate::configuration::endpoints::restore_profile(
-                            &mut app,
-                            &removed.id,
-                            removed_edits.as_ref(),
-                        );
-                        crate::configuration::endpoints::store(state.inner(), app)
-                    })(),
-                );
-                append_recovery(
-                    &mut error,
-                    "profile storage",
-                    restore_removed_profile(state.clone(), removed.clone()),
-                );
-                append_recovery(&mut error, "runtime", receipt.restore(state.inner()).await);
-                append_recovery(
-                    &mut error,
-                    "system proxy",
-                    retarget_managed_system_proxy(state.inner()),
-                );
-                return Err(error);
-            }
-            Ok(())
-        }
-        Err(error) => Err(error),
-    }
+    remove(state.clone(), id)
 }
 
-fn legacy_removal_admission(
-    removed: &ProxyConfigProfile,
-    owner: Option<&ManagedSubscriptionSource>,
-) -> AppResult<()> {
-    if removed.active && owner.is_none() {
+fn legacy_removal_admission(removed: &ProxyConfigProfile) -> AppResult<()> {
+    if removed.active {
         let mut error = AppError::invalid_argument(
             "删除使用中的普通配置需要明确选择替代或停止；请从配置列表重新打开删除预检",
         );
@@ -1171,47 +997,8 @@ fn legacy_removal_admission(
         );
         return Err(error);
     }
-    if removed.active && cfg!(any(target_os = "android", target_os = "ios")) {
-        return Err(AppError::invalid_argument(
-            "平台 VPN/服务状态未确认，不能删除使用中的托管配置；请通过来源管理重新核对",
-        ));
-    }
     Ok(())
 }
-fn planned_removal(
-    previous: &[ProxyConfigProfile],
-    id: &str,
-    replacement: Option<&str>,
-) -> AppResult<Vec<ProxyConfigProfile>> {
-    let removed = previous
-        .iter()
-        .find(|p| p.id == id)
-        .ok_or_else(|| AppError::not_found("proxy_config", id))?;
-    if replacement.is_some_and(|r| r == id || !previous.iter().any(|p| p.id == r)) {
-        return Err(AppError::invalid_argument("删除计划中的替代配置无效"));
-    }
-    Ok(previous
-        .iter()
-        .filter(|p| p.id != id)
-        .cloned()
-        .map(|mut p| {
-            if removed.active {
-                p.active = replacement == Some(p.id.as_str());
-            }
-            p
-        })
-        .collect())
-}
-fn remove_with_replacement(
-    state: State<'_, AppState>,
-    id: String,
-    replacement: Option<&str>,
-) -> AppResult<()> {
-    let previous = lock(state.proxy_configs(), "proxy_config")?.clone();
-    let next = planned_removal(&previous, &id, replacement)?;
-    persist_profile_transition(state.inner(), &previous, next)
-}
-
 fn append_recovery(error: &mut AppError, component: &str, recovery: AppResult<()>) {
     if let Err(rollback) = recovery {
         error.message.push_str(&format!(
@@ -1263,42 +1050,9 @@ fn retarget_active(state: State<'_, AppState>) -> AppResult<()> {
     retarget_managed_system_proxy(state.inner())
 }
 
-fn restore_removed_profile(
-    state: State<'_, AppState>,
-    removed: ProxyConfigProfile,
-) -> AppResult<()> {
-    let previous = lock(state.proxy_configs(), "proxy_config")?.clone();
-    let mut next = previous.clone();
-    if removed.active {
-        for profile in &mut next {
-            profile.active = false;
-        }
-    }
-    next.push(removed.clone());
-    normalize_active_flag(&mut next);
-    persist_profile_transition(state.inner(), &previous, next)?;
-    Ok(())
-}
-
 pub(crate) fn restore_profiles(state: &AppState, previous: &[ProxyConfigProfile]) -> AppResult<()> {
     let current = lock(state.proxy_configs(), "proxy_config")?.clone();
     persist_profile_transition(state, &current, previous.to_vec())
-}
-
-async fn restart_core(app_handle: AppHandle) -> AppResult<()> {
-    crate::commands::core_process::restart_managed(app_handle)
-        .await?
-        .require_restored()
-        .map(|_| ())
-}
-
-async fn stop_core(app_handle: AppHandle) -> AppResult<()> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app_handle.state::<AppState>();
-        core_process::stop(app_handle.clone(), state).map(|_| ())
-    })
-    .await
-    .map_err(|error| AppError::internal(format!("core stop task failed: {error}")))?
 }
 
 fn local_proxy_endpoint(state: &AppState) -> AppResult<(String, u16, Vec<String>)> {
@@ -1319,18 +1073,6 @@ pub(crate) fn retarget_managed_system_proxy(state: &AppState) -> AppResult<()> {
     .map(|_| ())
 }
 
-fn enable_managed_system_proxy(state: &AppState) -> AppResult<()> {
-    let (host, port, bypass) = local_proxy_endpoint(state)?;
-    system_proxy_guard::enable_with_guard_and_bypass(&host, port, &bypass)
-}
-
-fn restore_managed_system_proxy_if_needed(state: &AppState, was_enabled: bool) -> AppResult<()> {
-    if was_enabled && !system_proxy_guard::is_enabled_by_guard().unwrap_or(false) {
-        enable_managed_system_proxy(state)?;
-    }
-    Ok(())
-}
-
 pub fn analyze_capabilities(config: Option<&Value>) -> ProxyConfigCapabilities {
     let mut capabilities = ProxyConfigCapabilities::default();
     let Some(config) = config else {
@@ -1348,8 +1090,9 @@ pub fn analyze_capabilities(config: Option<&Value>) -> ProxyConfigCapabilities {
         config,
         &["rule-providers", "rule_providers", "rule_sets", "ruleSets"],
     );
-    capabilities.has_selector = contains_kind(config, &["select", "selector"]);
-    capabilities.has_url_test = contains_kind(config, &["url-test", "urltest", "url_test"]);
+    let (has_selector, has_url_test) = detect_group_kinds(config);
+    capabilities.has_selector = has_selector;
+    capabilities.has_url_test = has_url_test;
 
     capabilities.feature_keys = [
         ("proxyNodes", capabilities.has_proxy_nodes),
@@ -1615,29 +1358,71 @@ fn has_non_empty_nested_array(config: &Value, paths: &[&[&str]]) -> bool {
     })
 }
 
-fn contains_kind(value: &Value, candidates: &[&str]) -> bool {
-    match value {
-        Value::Object(object) => {
-            if let Some(kind) = object
-                .get("type")
-                .or_else(|| object.get("kind"))
-                .and_then(Value::as_str)
-            {
-                if candidates
-                    .iter()
-                    .any(|candidate| kind.eq_ignore_ascii_case(candidate))
+/// Detect selector and url-test capabilities in a single pass while skipping massive
+/// routing tables (`route`, `rules`, `rule-providers`, `rule_providers`, `dns`, `runtime`)
+/// so a 20k-rule subscription does not recursively visit hundreds of thousands of JSON nodes.
+fn detect_group_kinds(config: &Value) -> (bool, bool) {
+    let mut has_selector = false;
+    let mut has_url_test = false;
+    fn walk(value: &Value, has_selector: &mut bool, has_url_test: &mut bool) {
+        if *has_selector && *has_url_test {
+            return;
+        }
+        match value {
+            Value::Object(object) => {
+                if let Some(kind) = object
+                    .get("type")
+                    .or_else(|| object.get("kind"))
+                    .and_then(Value::as_str)
                 {
-                    return true;
+                    if kind.eq_ignore_ascii_case("select") || kind.eq_ignore_ascii_case("selector")
+                    {
+                        *has_selector = true;
+                    } else if kind.eq_ignore_ascii_case("url-test")
+                        || kind.eq_ignore_ascii_case("urltest")
+                        || kind.eq_ignore_ascii_case("url_test")
+                    {
+                        *has_url_test = true;
+                    }
+                    if *has_selector && *has_url_test {
+                        return;
+                    }
+                }
+                for child in object.values() {
+                    walk(child, has_selector, has_url_test);
+                    if *has_selector && *has_url_test {
+                        return;
+                    }
                 }
             }
-
-            object
-                .values()
-                .any(|value| contains_kind(value, candidates))
+            Value::Array(items) => {
+                for item in items {
+                    walk(item, has_selector, has_url_test);
+                    if *has_selector && *has_url_test {
+                        return;
+                    }
+                }
+            }
+            _ => {}
         }
-        Value::Array(items) => items.iter().any(|value| contains_kind(value, candidates)),
-        _ => false,
     }
+    if let Some(root) = config.as_object() {
+        for (key, value) in root {
+            if matches!(
+                key.as_str(),
+                "route" | "rules" | "rule-providers" | "rule_providers" | "dns" | "runtime"
+            ) {
+                continue;
+            }
+            walk(value, &mut has_selector, &mut has_url_test);
+            if has_selector && has_url_test {
+                break;
+            }
+        }
+    } else {
+        walk(config, &mut has_selector, &mut has_url_test);
+    }
+    (has_selector, has_url_test)
 }
 
 #[cfg(test)]
@@ -1658,7 +1443,6 @@ mod tests {
             path: None,
             content: Some(json!({ "id": id })),
             active,
-            managed_source: None,
             preserve_rules: None,
             prefer_profile_dns: None,
             updated_at_unix_ms: 1,
@@ -1683,22 +1467,8 @@ mod tests {
 
     #[test]
     fn ordinary_active_legacy_remove_requires_fixed_preview() {
-        assert!(super::legacy_removal_admission(&profile("current", true), None).is_err());
-        assert!(super::legacy_removal_admission(&profile("inactive", false), None).is_ok());
-    }
-    #[test]
-    fn managed_deletion_publishes_exact_chosen_marker_and_stop_preserves_no_active() {
-        let previous = vec![
-            profile("current", true),
-            profile("first", false),
-            profile("chosen", false),
-        ];
-        let next = super::planned_removal(&previous, "current", Some("chosen")).unwrap();
-        assert_eq!(next.iter().find(|p| p.active).unwrap().id, "chosen");
-        let stopped = super::planned_removal(&previous, "current", None).unwrap();
-        assert!(stopped.iter().all(|p| !p.active));
-        let (edited, _) = build_upsert_profiles(&stopped, upsert("first", None)).unwrap();
-        assert!(edited.iter().all(|p| !p.active));
+        assert!(super::legacy_removal_admission(&profile("current", true)).is_err());
+        assert!(super::legacy_removal_admission(&profile("inactive", false)).is_ok());
     }
 
     #[test]
@@ -2010,7 +1780,6 @@ mod tests {
             path: None,
             content: Some(valid_content.clone()),
             active: true,
-            managed_source: None,
             updated_at_unix_ms: 1,
             created_at_unix_ms: 1,
             capabilities: Default::default(),

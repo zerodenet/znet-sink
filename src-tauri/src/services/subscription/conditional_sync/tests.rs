@@ -18,7 +18,6 @@ fn fixture() -> (SubscriptionProfile, ProxyConfigProfile) {
             json!({"inbounds":[],"outbounds":[{"tag":"direct","protocol":{"type":"direct"}}],"route":{"final":{"type":"direct"}}}),
         ),
         active: false,
-        managed_source: None,
         updated_at_unix_ms: 8,
         created_at_unix_ms: 8,
         capabilities: Default::default(),
@@ -44,7 +43,6 @@ fn exact_identity_rejects_source_material_and_unknown_result_changes() {
         "last_error",
         "revision",
         "last_sync",
-        "managed",
     ] {
         let mut changed = sub.clone();
         match field {
@@ -55,14 +53,7 @@ fn exact_identity_rejects_source_material_and_unknown_result_changes() {
             "last_error" => changed.last_error = Some("result unknown".into()),
             "revision" => changed.updated_at_unix_ms += 1,
             "last_sync" => changed.last_sync_at_unix_ms = Some(11),
-            _ => {
-                changed.managed_source = Some(
-                    serde_json::from_value(
-                        json!({"pluginId":"p","providerId":"s","remoteSubscriptionId":"r"}),
-                    )
-                    .unwrap(),
-                )
-            }
+            _ => unreachable!(),
         };
         assert!(!cache.matches(&changed, "custom", &profile), "{field}");
     }
@@ -514,7 +505,7 @@ fn explicit_reset_repairs_malformed_private_row_only_and_retains_unknown_barrier
 }
 
 #[test]
-fn reset_requires_source_revision_and_shared_claim_and_denies_managed() {
+fn reset_requires_source_revision_and_shared_claim() {
     let root = tempfile::tempdir().unwrap();
     let state = AppState::default();
     let (source, profile) = fixture();
@@ -547,17 +538,6 @@ fn reset_requires_source_revision_and_shared_claim_and_denies_managed() {
         "conflict"
     );
     drop(active_sync);
-    state.subscriptions().lock().unwrap()[0].managed_source = Some(
-        serde_json::from_value(json!({"pluginId":"p","providerId":"s","remoteSubscriptionId":"r"}))
-            .unwrap(),
-    );
-    assert_eq!(
-        reset_at(&state, root.path(), &source.id, source.updated_at_unix_ms)
-            .err()
-            .unwrap()
-            .code,
-        "invalid_argument"
-    );
     assert!(read(root.path(), state.capabilities(), &source.id)
         .unwrap()
         .0

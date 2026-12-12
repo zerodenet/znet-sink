@@ -102,6 +102,7 @@
 	let fallbackAutoCheck = $state(false);
 	let awaitingInstallPermissionReturn = $state(false);
 	let installPermissionDeniedHint = $state<string | null>(null);
+	let startingDownload = $state(false);
 	let destroyed = false;
 
 	const currentVersionRaw = $derived((runtimeVersion ?? mobileApp.appVersion ?? '').trim() || null);
@@ -468,10 +469,22 @@
 	}
 
 	async function handleDownloadApk() {
-		if (!latestRelease || !latestApkAsset || !androidCanDownload || !catalogState.catalogCurrent) {
+		if (
+			startingDownload ||
+			!androidReady ||
+			!latestRelease ||
+			!latestApkAsset ||
+			!androidCanDownload ||
+			!catalogState.catalogCurrent
+		) {
 			return;
 		}
-		await androidOwner.download(activeChannel, latestRelease.tagName, latestApkAsset, createOperationId());
+		startingDownload = true;
+		try {
+			await androidOwner.download(activeChannel, latestRelease.tagName, latestApkAsset, createOperationId());
+		} finally {
+			startingDownload = false;
+		}
 	}
 
 	async function handleRequestInstallPermission() {
@@ -763,11 +776,13 @@
 						<button
 							data-slot="surface-button"
 							type="button"
-							class="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-accent-solid px-4 text-[16px] leading-[22px] font-semibold text-white transition-opacity duration-150 active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+							disabled={!androidReady || startingDownload}
+							aria-busy={startingDownload}
+							class="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-accent-solid px-4 text-[16px] leading-[22px] font-semibold text-white transition-opacity duration-150 active:opacity-80 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 							onclick={() => void handleDownloadApk()}
 						>
 							<Download size={18} strokeWidth={1.75} aria-hidden="true" />
-							<span>下载并安装</span>
+							<span>{startingDownload ? '正在准备下载…' : '下载并安装'}</span>
 						</button>
 					{:else if isTauriRuntime}
 						<button

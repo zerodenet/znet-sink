@@ -9,7 +9,6 @@ export interface ProxyConfigProfile {
   content?: unknown;
   active: boolean;
   policySelections?: Record<string, string>;
-  managedSource?: ManagedSubscriptionSource;
   /** Whether to preserve routing rules bundled in this local config (default true). */
   preserveRules?: boolean;
   /** Whether to prefer DNS configuration bundled in this local config (default false). */
@@ -18,14 +17,6 @@ export interface ProxyConfigProfile {
   createdAtUnixMs: number;
   updatedAtUnixMs: number;
   capabilities: ProxyConfigCapabilities;
-}
-
-export interface ManagedSubscriptionSource {
-  pluginId: string;
-  providerId: string;
-  remoteSubscriptionId: string;
-  revision?: string;
-  sourceName?: string;
 }
 
 export interface ProxyConfigUpsert {
@@ -72,7 +63,6 @@ export interface SubscriptionProfile {
   kernel: string;
   format: string;
   targetProxyConfigId?: string;
-  managedSource?: ManagedSubscriptionSource;
   /** Persisted selector choices keyed by policy-group tag. */
   policySelections: Record<string, string>;
   /** Auto-sync interval in seconds. When set and enabled, the
@@ -108,8 +98,6 @@ export interface SubscriptionProfile {
   nodeCount?: number;
   uploadBytes?: number;
   downloadBytes?: number;
-  /** Provider-reported aggregate use for a managed subscription. */
-  usedBytes?: number;
   totalBytes?: number;
   /** Subscription expiry (ms since epoch). */
   expireAtUnixMs?: number;

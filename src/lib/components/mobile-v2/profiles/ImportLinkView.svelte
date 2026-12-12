@@ -3,7 +3,6 @@
 	import { Check, ChevronRight, ClipboardPaste, QrCode } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { Input } from '$lib/components/ui/input';
-	import { Switch } from '$lib/components/ui/switch';
 	import { Textarea } from '$lib/components/ui/textarea';
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
 	import {
@@ -26,7 +25,6 @@
 	let source = $state(initialSource);
 	let name = $state(initialDerivedName);
 	let lastAutoFilledName = $state(initialDerivedName);
-	let useProxy = $state(false);
 	let userAgent = $state('');
 	let uaPickerOpen = $state(false);
 	let submitting = $state(false);
@@ -115,7 +113,6 @@
 		try {
 			if (detected.kind === 'url') {
 				await mobileApp.importSubscriptionLink(trimmed, name.trim() || undefined, {
-					useProxy,
 					userAgent: userAgent.trim() || undefined,
 				});
 			} else {
@@ -232,23 +229,6 @@
 
 		{#if isRemoteUrlMode}
 			<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 mb-3">
-				<div class="m-divider-row flex min-h-[60px] items-center justify-between gap-3 px-4 py-2.5">
-					<div class="min-w-0 flex-1">
-						<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
-							使用代理拉取订阅
-						</div>
-						<div class="text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-							开启后优先通过本地或系统代理拉取，关闭则直连
-						</div>
-					</div>
-					<Switch
-						size="ios"
-						aria-label="使用代理拉取订阅"
-						bind:checked={useProxy}
-						disabled={submitting}
-					/>
-				</div>
-
 				<button
 					data-slot="surface-button"
 					type="button"

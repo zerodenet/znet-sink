@@ -54,7 +54,7 @@
 {:else if page === 'kernel' || page === 'updates'}
   <MobileVersions kernel={page === 'kernel'} />
 {:else if page === 'plugins' && mobilePlatform.runtimePlatform !== 'desktop'}
-  <div class="unavailable"><h2>移动插件执行待适配</h2><p>安装审阅、逐组件授权、管理页面和托管资源契约保留。移动执行容器、系统 IO、敏感材料加载与分发尚未验收，当前不能安装或运行组件。宿主导航与手动断开独立于插件。</p></div>
+  <div class="unavailable"><h2>移动端不支持插件</h2><p>当前移动端不能安装或运行插件组件。宿主导航与手动断开独立于插件。</p></div>
 {:else if error}
   <div class="unavailable" role="alert"><p>页面加载失败：{error}</p><Button onclick={load}>重试</Button></div>
 {:else if ActivePanel}

@@ -41,8 +41,6 @@
 		profileId?: string;
 	} = $props();
 
-	let switching = $state(false);
-	let updating = $state(false);
 	let saving = $state(false);
 	let advancedOpen = $state(false);
 	let uaPickerOpen = $state(false);
@@ -56,8 +54,6 @@
 
 	let draftName = $state('');
 	let draftUrl = $state('');
-	let draftUseProxy = $state(false);
-	let draftUseProxyTouched = $state(false);
 	let draftUserAgent = $state('');
 	let draftNodeFilter = $state('');
 	let draftWebsiteUrl = $state('');
@@ -75,6 +71,8 @@
 	const profile = $derived(
 		mobileApp.profiles.find((p) => p.id === profileId) ?? mobileApp.activeProfile,
 	);
+	const switching = $derived(mobileApp.isSwitchingProfile);
+	const updating = $derived(Boolean(profile && mobileApp.isUpdatingProfile(profile.id)));
 
 	$effect(() => {
 		if (!profile) return;
@@ -83,7 +81,6 @@
 			profile.name,
 			profile.url ?? '',
 			profile.userAgent ?? '',
-			String(profile.useProxy),
 			profile.nodeFilter ?? '',
 			profile.websiteUrl ?? '',
 			String(profile.hasDecryptPassword),
@@ -99,8 +96,6 @@
 			syncedProfileKey = key;
 			draftName = profile.name;
 			draftUrl = profile.url ?? '';
-			draftUseProxy = profile.useProxy ?? false;
-			draftUseProxyTouched = false;
 			draftUserAgent = profile.userAgent ?? '';
 			draftNodeFilter = profile.nodeFilter ?? '';
 			draftWebsiteUrl = profile.websiteUrl ?? '';
@@ -184,12 +179,6 @@
 		if (draftPreferProfileDns !== (profile.preferProfileDns ?? false)) return true;
 		if (isSubscription) {
 			if (trimmedUrl !== (profile.url ?? '')) return true;
-			if (
-				draftUseProxy !== (profile.useProxy ?? false) ||
-				(profile.useProxy === undefined && draftUseProxyTouched)
-			) {
-				return true;
-			}
 			if (draftUserAgent.trim() !== (profile.userAgent ?? '')) return true;
 			if (draftNodeFilter.trim() !== (profile.nodeFilter ?? '')) return true;
 			if (draftWebsiteUrl.trim() !== (profile.websiteUrl ?? '')) return true;
@@ -246,7 +235,6 @@
 						name: trimmedName,
 						url: trimmedUrl,
 						userAgent: draftUserAgent.trim(),
-						useProxy: draftUseProxyTouched || profile.useProxy !== undefined ? draftUseProxy : undefined,
 						nodeFilter: draftNodeFilter.trim(),
 						websiteUrl: draftWebsiteUrl.trim(),
 						decryptPassword:
@@ -294,24 +282,14 @@
 	}
 
 	async function handleSwitch() {
-		if (!profile || profile.active || switching) return;
-		switching = true;
-		try {
-			await mobileApp.selectProfile(profile.id);
-		} finally {
-			switching = false;
-		}
+		if (!profile || profile.active || mobileApp.isSwitchingProfile) return;
+		await mobileApp.selectProfile(profile.id);
 	}
 
 	async function handleUpdate() {
-		if (!profile || updating) return;
+		if (!profile || mobileApp.isUpdatingProfile(profile.id)) return;
 		clearSaveFeedback();
-		updating = true;
-		try {
-			await mobileApp.updateProfileSubscription(profile.id);
-		} finally {
-			updating = false;
-		}
+		await mobileApp.updateProfileSubscription(profile.id);
 	}
 
 	async function handleCopyUrl() {
@@ -418,28 +396,6 @@
 								请输入有效的 http:// 或 https:// 订阅链接
 							</p>
 						{/if}
-					</div>
-
-					<div class="m-divider-row flex min-h-[60px] items-center justify-between gap-3 px-4 py-2.5">
-						<div class="min-w-0 flex-1">
-							<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
-								使用代理拉取订阅
-							</div>
-							<div class="text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-								开启后优先通过本地或系统代理拉取，关闭则直连
-							</div>
-						</div>
-						<Switch
-							size="ios"
-							aria-label="使用代理拉取订阅"
-							checked={draftUseProxy}
-							onCheckedChange={(checked) => {
-								clearSaveFeedback();
-								draftUseProxy = checked;
-								draftUseProxyTouched = true;
-							}}
-							disabled={saving}
-						/>
 					</div>
 				{/if}
 			</Card>
@@ -918,7 +874,7 @@
 						type="button"
 						disabled={updating}
 						aria-busy={updating}
-						class="flex h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-blue-soft/70 disabled:text-m-blue disabled:opacity-100"
+						class="flex h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg disabled:active:scale-100"
 						onclick={handleUpdate}
 					>
 						<RefreshArrowIcon

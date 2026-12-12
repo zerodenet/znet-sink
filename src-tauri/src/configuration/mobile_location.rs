@@ -19,14 +19,12 @@ struct DirectoryProfile<'a> {
     format: &'a str,
     active: bool,
     updated_at_unix_ms: u64,
-    managed: bool,
     has_ordinary_material: bool,
 }
 #[derive(Serialize)]
 struct DirectorySubscription<'a> {
     id: &'a str,
     target: Option<&'a str>,
-    managed: bool,
     updated_at_unix_ms: u64,
 }
 fn unavailable(reason: &str) -> Snapshot {
@@ -65,7 +63,6 @@ pub(crate) fn snapshot(state: &AppState) -> AppResult<Snapshot> {
             format: &profile.format,
             active: profile.active,
             updated_at_unix_ms: profile.updated_at_unix_ms,
-            managed: profile.managed_source.is_some(),
             has_ordinary_material: profile.content.is_some(),
         });
     }
@@ -86,7 +83,6 @@ pub(crate) fn snapshot(state: &AppState) -> AppResult<Snapshot> {
         relationships.push(DirectorySubscription {
             id: &subscription.id,
             target: subscription.target_proxy_config_id.as_deref(),
-            managed: subscription.managed_source.is_some(),
             updated_at_unix_ms: subscription.updated_at_unix_ms,
         });
     }

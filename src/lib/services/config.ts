@@ -56,6 +56,17 @@ export async function listProxyConfigs(): Promise<ProxyConfigProfile[]> {
   return invoke('proxy_config_list');
 }
 
+export type ProxyConfigListItem = Omit<ProxyConfigProfile, 'path' | 'policySelections'> & {
+  nodeCount: number;
+  groupCount: number;
+};
+
+/** Mobile list snapshot: content is available only for the active row. */
+export async function listProxyConfigsWithActiveContent(): Promise<ProxyConfigListItem[]> {
+  void proxyConfigSignal.revision;
+  return invoke('proxy_config_list', { activeContentOnly: true });
+}
+
 export async function getProxyConfig(id: string): Promise<ProxyConfigProfile> {
   return invoke('proxy_config_get', { id });
 }
@@ -228,7 +239,7 @@ export async function recoverConfirmedSubscriptionLocal(
   } catch {
     throw new Error('本地保存未确认，原核对记录保留；请检查后再决定是否重新核对。');
   }
-  if (!result || result.id !== id || result.managedSource != null || !Number.isSafeInteger(result.updatedAtUnixMs)
+  if (!result || result.id !== id || !Number.isSafeInteger(result.updatedAtUnixMs)
     || result.updatedAtUnixMs < 0 || BigInt(result.updatedAtUnixMs) < BigInt(expectedUpdatedAtUnixMs)) {
     throw new Error('本地保存回执未确认，请刷新订阅状态核对；不要自动重复提交。');
   }

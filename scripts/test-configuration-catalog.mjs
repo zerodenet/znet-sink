@@ -11,24 +11,23 @@ function load(file, deps = {}) {
 const model = load('src/lib/features/configuration/catalog.ts', {
   '$lib/features/mobile/subscription-usage': load('src/lib/features/mobile/subscription-usage.ts'),
 });
-const entry = (extra = {}) => ({id:'profile:original',profileId:'original',name:'配置',active:false,hasContent:true,format:'json',path:null,sources:[],managedSource:null,...extra});
-test('source filtering groups legacy shared sources by configuration and finds their plugin names', () => {
-  const entries = [entry(),entry({id:'profile:shared',name:'来源配置',sources:[{name:'A'},{name:'B'}]}),
-    entry({id:'profile:owned',sources:[{managedSource:{pluginId:'org.example.owner',sourceName:'服务方'}}]})];
+const entry = (extra = {}) => ({id:'profile:original',profileId:'original',name:'配置',active:false,hasContent:true,format:'json',path:null,sources:[],...extra});
+test('source filtering groups legacy shared sources by configuration and finds their source names', () => {
+  const entries = [entry(),entry({id:'profile:shared',name:'来源配置',sources:[{name:'A'},{name:'B'}]})];
   assert.equal(model.filterConfigurations(entries,'subscription','').length,1);
-  assert.equal(model.filterConfigurations(entries,'managed','服务方')[0].id,'profile:owned');
+  assert.equal(model.filterConfigurations(entries,'all','B')[0].id,'profile:shared');
   assert.equal(model.filterConfigurations(entries,'local','')[0].profileId,'original');
 });
-test('provider aggregate quota is not fabricated as upload/download and missing usage remains unknown', () => {
-  assert.equal(model.subscriptionUsedBytes({usedBytes:375,uploadBytes:100,downloadBytes:200}),375);
+test('used traffic is derived only from both directions and missing usage remains unknown', () => {
+  assert.equal(model.subscriptionUsedBytes({uploadBytes:100,downloadBytes:200}),300);
   assert.equal(model.subscriptionUsedBytes({}),null);
   assert.equal(model.subscriptionUsedBytes({uploadBytes:0,downloadBytes:0}),0);
   assert.equal(model.subscriptionUsedBytes({uploadBytes:1}),null);
-  assert.equal(model.subscriptionUsedBytes({usedBytes:Number.MAX_SAFE_INTEGER+1}),null);
+  assert.equal(model.subscriptionUsedBytes({uploadBytes:Number.MAX_SAFE_INTEGER,downloadBytes:1}),null);
 });
 test('only usable configurations or enabled manual pending sources can be selected', () => {
   const choices = model.configurationOptions([entry(),entry({id:'subscription:pending',profileId:null,hasContent:false,sources:[{enabled:true}]}),
-    entry({id:'subscription:owned',hasContent:false,sources:[{enabled:true,managedSource:{pluginId:'owner'}}]})]);
+    entry({id:'subscription:paused',hasContent:false,sources:[{enabled:false}]})]);
   assert.deepEqual(choices.map(option => option.disabled),[false,false,true]);
 });
 function serviceHarness(failSync = false) {
@@ -54,8 +53,8 @@ test('pending sources sync once before explicit activation; failures never activ
   const rejected=serviceHarness(true);await assert.rejects(rejected.service.activateConfiguration(pending),/rejected/);
   assert.deepEqual(rejected.calls,[['sync','s']]);
 });
-test('managed pending content cannot bypass plugin ownership or use ordinary URL sync',async()=>{
-  const h=serviceHarness();await assert.rejects(h.service.activateConfiguration(entry({hasContent:false,sources:[{id:'owned',enabled:true,managedSource:{pluginId:'owner'}}]})),/来源插件/);
+test('pending content without an enabled source is rejected without syncing',async()=>{
+  const h=serviceHarness();await assert.rejects(h.service.activateConfiguration(entry({hasContent:false,sources:[{id:'paused',enabled:false}]})),/配置管理/);
   assert.deepEqual(h.calls,[]);
 });
 

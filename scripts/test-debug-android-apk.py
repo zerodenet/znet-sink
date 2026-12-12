@@ -54,13 +54,22 @@ MANIFEST = "\n".join([
      '          A: android:name(0x01010003)="android.intent.action.MY_PACKAGE_REPLACED"'])
 
 
-def native(abi="arm64-v8a", jni_entries=None):
+def native(abi="arm64-v8a", jni_entries=None, loads=(0x4000, 0x4000), *, build_id=True, unwind=True):
     jni_entries = VERIFIER.JNI_ENTRY_POINTS if jni_entries is None else jni_entries
     target = VERIFIER.target_for_abi(abi)
     header = bytearray(target["elfHeaderBytes"])
     header[:6] = b"\x7fELF" + bytes([target["elfClass"], 1])
     struct.pack_into("<HH", header, 16, 3, target["elfMachine"])
     elf64 = target["elfClass"] == 2
+    program_format = "<IIQQQQQQ" if elf64 else "<IIIIIIII"
+    program_bytes = struct.calcsize(program_format)
+    struct.pack_into("<Q" if elf64 else "<I", header, 32 if elf64 else 28, len(header))
+    struct.pack_into("<HH", header, 54 if elf64 else 42, program_bytes, len(loads) + 1)
+    programs = b""
+    for kind, align in [(1, align) for align in loads] + [(4, 4)]:
+        entry = (kind, 4, 0, 0, 0, len(header), len(header), align) if elf64 else (
+            kind, 0, 0, 0, len(header), len(header), 4, align)
+        programs += struct.pack(program_format, *entry)
     symbol_format = "<IBBHQQ" if elf64 else "<IIIBBH"
     section_format = "<IIQQQQIIQQ" if elf64 else "<IIIIIIIIII"
     strings = b"\0" + b"\0".join(name.encode() for name in jni_entries) + b"\0"
@@ -69,19 +78,32 @@ def native(abi="arm64-v8a", jni_entries=None):
         name_offset = strings.index(name.encode())
         symbol = (name_offset, 0x12, 0, 3, 0x1000 + index * 4, 4) if elf64 else (name_offset, 0x1000 + index * 4, 4, 0x12, 0, 3)
         symbols += struct.pack(symbol_format, *symbol)
-    symbol_offset, string_offset = len(header), len(header) + len(symbols)
+    symbol_offset = len(header) + len(programs)
+    string_offset = symbol_offset + len(symbols)
     text_offset = string_offset + len(strings)
     text = bytes(max(16, len(jni_entries) * 4))
     assets = b"/index.html\x00/_app/immutable/entry/app.hash.js\x00/_app/immutable/entry/start.hash.js\x00/_app/immutable/nodes/0.hash.js\x00/_app/immutable/nodes/2.hash.js"
-    section_offset = text_offset + len(text) + len(assets)
+    section_names = b"\0.dynsym\0.dynstr\0.text\0.shstrtab\0.eh_frame\0.note.gnu.build-id\0"
+    names_offset = text_offset + len(text) + len(assets)
+    frame_offset = names_offset + len(section_names)
+    frame = bytes(4) if unwind else b""
+    note_offset = frame_offset + len(frame)
+    note = struct.pack("<III", 4, 20, 3) + b"GNU\0" + b"\x12" * 20 if build_id else b""
+    section_offset = note_offset + len(note)
     struct.pack_into("<Q" if elf64 else "<I", header, 40 if elf64 else 32, section_offset)
-    struct.pack_into("<HH", header, 58 if elf64 else 46, struct.calcsize(section_format), 4)
-    sections = bytes(struct.calcsize(section_format))
-    for section in ((0, 11, 2, 0, symbol_offset, len(symbols), 2, 0, 4, struct.calcsize(symbol_format)),
-                    (0, 3, 0, 0, string_offset, len(strings), 0, 0, 1, 0),
-                    (0, 1, 6, 0x1000, text_offset, len(text), 0, 0, 4, 0)):
-        sections += struct.pack(section_format, *section)
-    return bytes(header) + symbols + strings + text + assets + sections
+    sections = [bytes(struct.calcsize(section_format))]
+    for name, fields in (
+        (b".dynsym", (11, 2, 0, symbol_offset, len(symbols), 2, 0, 4, struct.calcsize(symbol_format))),
+        (b".dynstr", (3, 0, 0, string_offset, len(strings), 0, 0, 1, 0)),
+        (b".text", (1, 6, 0x1000, text_offset, len(text), 0, 0, 4, 0)),
+        (b".shstrtab", (3, 0, 0, names_offset, len(section_names), 0, 0, 1, 0)),
+        (b".eh_frame", (1, 2, 0, frame_offset, len(frame), 0, 0, 4, 0)),
+        (b".note.gnu.build-id", (7, 2, 0, note_offset, len(note), 0, 0, 4, 0)),
+    ):
+        if fields[4]:
+            sections.append(struct.pack(section_format, section_names.index(name), *fields))
+    struct.pack_into("<HHH", header, 58 if elf64 else 46, struct.calcsize(section_format), len(sections), 4)
+    return bytes(header) + programs + symbols + strings + text + assets + section_names + frame + note + b"".join(sections)
 
 
 def dex(entries=None):
@@ -131,8 +153,8 @@ class DebugApkTests(unittest.TestCase):
         self.tool_outputs = {"signature": SIGNATURE, "badging": BADGING, "manifest": MANIFEST, "exit": 0}
         self.write_tools()
 
-    def write_zip(self):
-        with zipfile.ZipFile(self.apk, "w", compression=zipfile.ZIP_STORED) as archive:
+    def write_zip(self, compression=zipfile.ZIP_STORED):
+        with zipfile.ZipFile(self.apk, "w", compression=compression) as archive:
             for name, data in self.entries.items():
                 archive.writestr(name, data)
 
@@ -168,6 +190,7 @@ class DebugApkTests(unittest.TestCase):
         self.assertFalse(result["frontend"]["executionVerified"])
         self.assertEqual(len(result["nativeEntryPoints"]), len(VERIFIER.ENTRY_POINTS))
         self.assertEqual(result["jniFunctionExports"], list(VERIFIER.JNI_ENTRY_POINTS))
+        self.assertEqual(len(result["jniFunctionExports"]), 24)
         self.assertEqual(result["vpnRuntimeJniFunctionExports"], list(VERIFIER.VPN_RUNTIME_JNI_ENTRY_POINTS))
         self.assertTrue(result["nativeVpnRuntimePackaged"])
         self.assertEqual(result["platformManifest"]["jobServicePermission"], "android.permission.BIND_JOB_SERVICE")
@@ -299,6 +322,49 @@ class DebugApkTests(unittest.TestCase):
                 self.denied()
                 self.entries = original
 
+    def test_deflated_libraries_still_prove_alignment_build_id_unwind_and_jni(self):
+        self.write_zip(zipfile.ZIP_DEFLATED)
+        result = self.verify()
+        self.assertEqual(len(result["jniFunctionExports"]), 24)
+        self.assertEqual(len(result["nativeElf"]), 2)
+        for evidence in result["nativeElf"].values():
+            self.assertEqual(evidence, {"loadAlignments": [0x4000, 0x4000],
+                                        "buildId": "12" * 20, "ehFramePresent": True})
+
+    def test_each_deflated_library_rejects_one_misaligned_load_or_missing_metadata(self):
+        for library, exports in (("libgui_lib.so", VERIFIER.JNI_ENTRY_POINTS),
+                                  ("libznet_mobile_runtime.so", VERIFIER.VPN_RUNTIME_JNI_ENTRY_POINTS)):
+            path = f"lib/arm64-v8a/{library}"
+            original = self.entries[path]
+            for options, error in (({"loads": (0x4000, 0x1000)}, "16 KiB"),
+                                   ({"build_id": False}, "GNU Build ID"),
+                                   ({"unwind": False}, "eh_frame")):
+                with self.subTest(library=library, options=options):
+                    self.entries[path] = native(jni_entries=exports, **options)
+                    self.write_zip(zipfile.ZIP_DEFLATED)
+                    with self.assertRaisesRegex(ValueError, error):
+                        self.verify()
+                    self.assertFalse(self.receipt.exists())
+            self.entries[path] = original
+
+    def test_load_alignment_checks_both_elf_classes_and_malformed_headers(self):
+        for abi in ("arm64-v8a", "x86"):
+            with self.subTest(abi=abi):
+                self.assertEqual(VERIFIER.verify_elf_load_alignment(native(abi, loads=(0x4000, 0x10000))),
+                                 [0x4000, 0x10000])
+                for loads in ((), (0x1000,), (0x4000, 0x5000)):
+                    with self.assertRaises(ValueError):
+                        VERIFIER.verify_elf_load_alignment(native(abi, loads=loads))
+                elf64 = abi == "arm64-v8a"
+                invalid = bytearray(native(abi))
+                struct.pack_into("<H", invalid, 56 if elf64 else 44, 0xfffe)
+                with self.assertRaisesRegex(ValueError, "program header table"):
+                    VERIFIER.verify_elf_load_alignment(invalid)
+                incongruent = bytearray(native(abi))
+                struct.pack_into("<Q" if elf64 else "<I", incongruent, 64 + 16 if elf64 else 52 + 8, 0x1000)
+                with self.assertRaisesRegex(ValueError, "16 KiB"):
+                    VERIFIER.verify_elf_load_alignment(incongruent)
+
     def test_entry_points_may_be_split_across_real_multidex_filenames(self):
         self.entries["classes.dex"] = dex(VERIFIER.ENTRY_POINTS[:1])
         self.entries["classes2.dex"] = dex(VERIFIER.ENTRY_POINTS[1:2])
@@ -355,8 +421,9 @@ class DebugApkTests(unittest.TestCase):
             target = VERIFIER.target_for_abi(abi)
             elf64 = target["elfClass"] == 2
             size = 24 if elf64 else 16
-            first = target["elfHeaderBytes"] + size
             original = native(abi)
+            entry_bytes, count = struct.unpack_from("<HH", original, 54 if elf64 else 42)
+            first = target["elfHeaderBytes"] + entry_bytes * count + size
             mutations = []
             missing_name = bytearray(original)
             for index in range(len(VERIFIER.JNI_ENTRY_POINTS)):
@@ -383,6 +450,14 @@ class DebugApkTests(unittest.TestCase):
                 with self.subTest(abi=abi, index=mutations.index(mutation)):
                     with self.assertRaises(ValueError):
                         VERIFIER.verify_jni_exports(mutation)
+
+    def test_unexpected_gui_jni_exports_are_rejected(self):
+        for name in ("nativeRun", "nativeStop"):
+            with self.subTest(name=name):
+                exports = (*VERIFIER.JNI_ENTRY_POINTS,
+                           "Java_org_zerodenet_znetsink_nativeio_NativePluginJobs_" + name)
+                with self.assertRaisesRegex(ValueError, "Unexpected GUI JNI export"):
+                    VERIFIER.verify_jni_exports(native(jni_entries=exports))
 
     def test_dex_strings_or_references_do_not_prove_class_definitions(self):
         value = bytearray(dex())

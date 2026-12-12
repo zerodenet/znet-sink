@@ -17,7 +17,7 @@ function service() {
 }
 const Service=service();
 const text='{ "route":{"final":{"type":"direct"}}, "runtime":{"udp_upstream_idle_timeout_seconds":18446744073709551615} }';
-const snapshot=(binding='source-a',readOnly=false)=>({profileId:'a',profileName:'a',binding:readOnly?null:binding,sourceUpdatedAtUnixMs:'1',sourceJson:readOnly?null:text,localEditsJson:readOnly?null:'{}',effectiveJson:readOnly?null:text,readOnlyReason:readOnly?'插件托管，不提供正文':null,pendingApply:true,runtime:{running:false,confirmed:false,effectiveDigest:'same',reason:'运行待确认'}});
+const snapshot=(binding='source-a',readOnly=false)=>({profileId:'a',profileName:'a',binding:readOnly?null:binding,sourceUpdatedAtUnixMs:'1',sourceJson:readOnly?null:text,localEditsJson:readOnly?null:'{}',effectiveJson:readOnly?null:text,readOnlyReason:readOnly?'来源正文未提供':null,pendingApply:true,runtime:{running:false,confirmed:false,effectiveDigest:'same',reason:'运行待确认'}});
 const receipt = (state='confirmed') => ({state,transactionId:'original',profileId:'a',strategy:'hot_reload',effectiveDigest:'same',startedAtUnixMs:1,completedAtUnixMs:5,runtimeIdentity:{coreInstanceId:'core-a',configRevision:'18446744073709551615'}});
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject};};
 function fixture() {
@@ -33,8 +33,8 @@ test('native text including u64 MAX survives load, format, reset, plan and local
 test('external same timestamp source change preserves dirty draft and requires explicit discard refresh',async()=>{
  const f=fixture();await f.editor.load();f.editor.updateDraft(text+'  ');await f.editor.planApply();f.set(snapshot('source-b'));await f.editor.reconcileExternalSource();assert.equal(f.editor.draftJson,text+'  ');assert.equal(f.editor.conflict,true);assert.equal(f.editor.planResult,null);assert.equal(await f.editor.saveLocal(),false);assert.equal(await f.editor.load(),false);await f.editor.load(true);assert.equal(f.editor.draftJson,text);assert.equal(f.editor.conflict,false);
 });
-test('managed snapshots provide no three-view text and cannot plan, save or apply',async()=>{
- const f=fixture();f.set(snapshot('managed',true));await f.editor.load();assert.equal(f.editor.sourceJson,'');assert.equal(f.editor.localEditsJson,'');assert.equal(f.editor.effectiveJson,'');assert.equal(await f.editor.planApply(),false);assert.equal(await f.editor.saveLocal(),false);assert.equal(await f.editor.apply(),false);assert.equal(f.calls.filter(c=>['plan','save','apply'].includes(c[0])).length,0);
+test('withheld snapshots provide no three-view text and cannot plan, save or apply',async()=>{
+ const f=fixture();f.set(snapshot('withheld',true));await f.editor.load();assert.equal(f.editor.sourceJson,'');assert.equal(f.editor.localEditsJson,'');assert.equal(f.editor.effectiveJson,'');assert.equal(await f.editor.planApply(),false);assert.equal(await f.editor.saveLocal(),false);assert.equal(await f.editor.apply(),false);assert.equal(f.calls.filter(c=>['plan','save','apply'].includes(c[0])).length,0);
 });
 test('late load and validation never overwrite newer user input',async()=>{
  const f=fixture();const read=deferred();f.ports.snapshot=()=>read.promise;const loading=f.editor.load();f.editor.updateDraft(text+'  ');read.resolve(snapshot());assert.equal(await loading,false);assert.equal(f.editor.draftJson,text+'  ');

@@ -89,36 +89,42 @@ fn find_ready_builtin_artifact_path(items: &[RuleSetProfile], builtin_id: &str) 
         .iter()
         .find(|item| item.built_in && item.id == builtin_id)?;
     let artifact = profile.artifact.as_ref()?;
-    let bytes = fs::read(&artifact.path).ok()?;
-    let metadata = verify(&bytes, VerifyMode::FullChecksum).ok()?;
-    if metadata.body_checksum == artifact.checksum {
-        Some(artifact.path.clone())
-    } else {
-        None
-    }
+    crate::services::rule_overlay::verify_zrs_artifact_file(
+        Path::new(&artifact.path),
+        artifact.checksum,
+        &profile.name,
+    )
+    .ok()?;
+    Some(artifact.path.clone())
 }
 
 pub(crate) fn install_defaults(items: &mut Vec<RuleSetProfile>) -> AppResult<bool> {
     install_defaults_in(&data_dir()?, items)
 }
 
-pub(crate) fn install_defaults_in(base: &Path, items: &mut Vec<RuleSetProfile>) -> AppResult<bool> {
+/// Validates embedded built-in ZRS assets and extracts any missing/outdated files
+/// to disk without mutating `rule-sets.json` or holding the in-memory `rule_sets` lock.
+pub(crate) fn prepare_defaults_in(
+    base: &Path,
+    snapshot: &[RuleSetProfile],
+) -> AppResult<Vec<RuleSetProfile>> {
     let manifest: Manifest = serde_json::from_str(MANIFEST_JSON)
         .map_err(|error| AppError::internal(format!("invalid built-in rule manifest: {error}")))?;
     if manifest.schema != "znet.builtin-rules/v1" || manifest.version != 2 {
         return Err(AppError::internal("unsupported built-in rule manifest"));
     }
 
-    let mut changed = false;
+    let mut prepared = Vec::new();
     for asset in &manifest.assets {
-        let existing_index = items.iter().position(|item| item.id == asset.id);
-        if existing_index.is_some_and(|index| !items[index].built_in) {
+        let existing_index = snapshot.iter().position(|item| item.id == asset.id);
+        if existing_index.is_some_and(|index| !snapshot[index].built_in) {
             return Err(AppError::invalid_argument(format!(
                 "reserved built-in rule id is already used: {}",
                 asset.id
             )));
         }
-        if existing_index.is_some_and(|index| profile_is_current(&items[index], &manifest, &asset))
+        if existing_index
+            .is_some_and(|index| profile_is_current(&snapshot[index], &manifest, &asset))
         {
             continue;
         }
@@ -142,16 +148,15 @@ pub(crate) fn install_defaults_in(base: &Path, items: &mut Vec<RuleSetProfile>) 
             source_sha256: asset.source_sha256.clone(),
             ir_sha256: asset.ir_sha256.clone(),
         };
-        let previous = existing_index.map(|index| items[index].clone());
+        let previous = existing_index.map(|index| &snapshot[index]);
         let profile = RuleSetProfile {
             id: asset.id.clone(),
             name: asset.name.clone(),
-            enabled: previous.as_ref().map_or(true, |profile| profile.enabled),
+            enabled: previous.map_or(true, |profile| profile.enabled),
             built_in: true,
             provenance: Some(provenance),
             managed_by_subscription_id: None,
             common_binding: previous
-                .as_ref()
                 .and_then(|profile| profile.common_binding.clone())
                 .or_else(|| {
                     Some(CommonRuleBinding {
@@ -176,13 +181,48 @@ pub(crate) fn install_defaults_in(base: &Path, items: &mut Vec<RuleSetProfile>) 
             last_sync_at_unix_ms: None,
             last_error: None,
         };
-        match existing_index {
-            Some(index) => items[index] = profile,
-            None => items.push(profile),
+        prepared.push(profile);
+    }
+
+    Ok(prepared)
+}
+
+/// Merges prepared built-in rule set profiles into the latest locked `items` slice
+/// without dropping concurrently added custom/subscription rule sets or overwriting
+/// concurrent user changes to `enabled` / `common_binding`.
+pub(crate) fn merge_prepared_defaults(
+    items: &mut Vec<RuleSetProfile>,
+    prepared: Vec<RuleSetProfile>,
+) -> AppResult<bool> {
+    if prepared.is_empty() {
+        return Ok(false);
+    }
+    let mut changed = false;
+    for mut profile in prepared {
+        let existing_index = items.iter().position(|item| item.id == profile.id);
+        if existing_index.is_some_and(|index| !items[index].built_in) {
+            return Err(AppError::invalid_argument(format!(
+                "reserved built-in rule id is already used: {}",
+                profile.id
+            )));
+        }
+        if let Some(index) = existing_index {
+            profile.enabled = items[index].enabled;
+            if let Some(binding) = items[index].common_binding.clone() {
+                profile.common_binding = Some(binding);
+            }
+            items[index] = profile;
+        } else {
+            items.push(profile);
         }
         changed = true;
     }
+    Ok(changed)
+}
 
+pub(crate) fn install_defaults_in(base: &Path, items: &mut Vec<RuleSetProfile>) -> AppResult<bool> {
+    let prepared = prepare_defaults_in(base, items)?;
+    let changed = merge_prepared_defaults(items, prepared)?;
     if changed {
         domain_store::save_rule_sets_to_dir(base, items)?;
     }

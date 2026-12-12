@@ -95,9 +95,6 @@ fn local_snapshot(state: &AppState, id: &str, expected: u64) -> AppResult<LocalS
         .find(|source| source.id == id)
         .cloned()
         .ok_or_else(|| AppError::not_found("subscription", id))?;
-    if source.managed_source.is_some() {
-        return Err(AppError::invalid_argument("插件托管订阅须通过来源管理核对"));
-    }
     if source.updated_at_unix_ms != expected {
         return Err(changed(id));
     }
@@ -127,27 +124,16 @@ fn local_snapshot(state: &AppState, id: &str, expected: u64) -> AppResult<LocalS
         Some(profile) => {
             material.updated_at_unix_ms = Some(profile.updated_at_unix_ms.to_string());
             material.active = Some(profile.active);
-            if profile.managed_source.is_some() {
-                material.status = "ownership-mismatch";
-                material.validation = "not-inspected";
-                // Do not read or clone a managed/protected body through this path.
-                Some(fingerprint(&(
-                    profile.id.clone(),
-                    profile.updated_at_unix_ms,
-                    "managed",
-                ))?)
+            material.status = if profile.kernel == "zero"
+                && profile.content.as_ref().is_some_and(|body| {
+                    zero_config::RuntimeConfig::parse(&body.to_string()).is_ok()
+                }) {
+                "saved-valid"
             } else {
-                material.status = if profile.kernel == "zero"
-                    && profile.content.as_ref().is_some_and(|body| {
-                        zero_config::RuntimeConfig::parse(&body.to_string()).is_ok()
-                    }) {
-                    "saved-valid"
-                } else {
-                    "saved-invalid"
-                };
-                material.validation = "native-schema-only";
-                Some(fingerprint(profile)?)
-            }
+                "saved-invalid"
+            };
+            material.validation = "native-schema-only";
+            Some(fingerprint(profile)?)
         }
     };
     Ok(LocalSnapshot {

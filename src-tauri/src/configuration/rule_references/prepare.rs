@@ -15,7 +15,6 @@ pub(crate) struct Prepared {
 }
 fn blocker(profile: Option<&ProxyConfigProfile>, code: &'static str) -> Blocker {
     let reason = match code {
-        "managed_source" => "来源由插件或订阅托管；此入口不能检查或迁移受保护材料",
         "source_uninspectable" => "来源没有普通可读正文；无法证明删除不会留下引用",
         "unsupported_source" => "此来源或规则资源不支持普通规则集迁移",
         "source_schema_invalid" => "来源的原生条件结构无法安全检查；原材料保留",
@@ -154,17 +153,6 @@ pub(crate) fn prepare(
     let mut source_bytes = 0usize;
     for profile in profiles {
         // These checks precede any source-body access, including serialization.
-        if profile.managed_source.is_some()
-            || subscriptions.iter().any(|s| {
-                s.target_proxy_config_id.as_deref() == Some(&profile.id)
-                    && s.managed_source.is_some()
-            })
-        {
-            result
-                .blockers
-                .push(blocker(Some(profile), "managed_source"));
-            continue;
-        }
         if profile.content.is_none() {
             result
                 .blockers

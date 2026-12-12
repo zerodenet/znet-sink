@@ -20,10 +20,6 @@ pub(crate) fn source(state: &AppState) -> AppResult<Value> {
     Ok(current(state)?.1)
 }
 
-pub(crate) fn source_for_read(state: &AppState) -> AppResult<Value> {
-    Ok(current_for_read(state)?.1)
-}
-
 pub(crate) fn current(state: &AppState) -> AppResult<(AppConfig, Value)> {
     let app = lock(state.app_config(), "app_config")?.clone();
     let profile = lock(state.proxy_configs(), "proxy_config")?
@@ -106,6 +102,7 @@ pub(crate) fn endpoint_for_read(state: &AppState) -> AppResult<(String, u16)> {
 /// Prefers the live listener owned by the running managed kernel (avoiding stale
 /// or un-reloaded ports when `reload_after_update == false`), and falls back to
 /// sanitized read-only preferences only when no managed child is running.
+#[cfg(not(target_os = "android"))]
 pub(crate) fn plugin_network_proxy_url(state: &AppState) -> Option<String> {
     if let Some((host, port)) = state.runtime_host().running_http_proxy_endpoint() {
         return Some(crate::services::system_proxy::format_http_proxy_url(
@@ -271,6 +268,28 @@ pub(crate) fn apply_inbound_sniff(
         );
     }
     Ok(())
+}
+
+/// Resolve Android's DNS capture intent before the desktop TUN section is stripped.
+/// The explicit client TUN preference is independent of DNS server and answer edits.
+pub(crate) fn resolve_android_dns_hijack(
+    composed_flag: Option<bool>,
+    source: &Value,
+    app: &AppConfig,
+) -> Option<bool> {
+    app.client_edits
+        .as_ref()
+        .and_then(|edits| edits.get("tun.dnsHijack"))
+        .and_then(Value::as_bool)
+        .or(composed_flag)
+        .or_else(|| app.dns.enabled.then_some(app.dns.dns_hijack))
+        .or_else(|| {
+            if app.overrides.tun {
+                Some(app.tun.dns_hijack)
+            } else {
+                source.pointer("/runtime/tun/dns_hijack").and_then(Value::as_bool)
+            }
+        })
 }
 
 pub(crate) fn tun_params_for(

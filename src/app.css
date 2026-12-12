@@ -1,7 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "./lib/components/ui/controls.css";
-@import "flag-icons/css/flag-icons.min.css";
+@import "./lib/styles/flag-icons-4x3.css";
 
 @custom-variant m-dark (&:where([data-mobile-theme="dark"], [data-mobile-theme="dark"] *));
 @custom-variant m-orange (&:where([data-mobile-theme="orange"], [data-mobile-theme="orange"] *));
@@ -1207,7 +1207,7 @@ body {
 .m-kubai-text-swap {
   animation: m-kubai-text-swap 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
-/* Mobile v2 Home PowerOrb — connected outward network pulse */
+/* Mobile v2 Home PowerOrb — static connected halo and brief celebration */
 .m-power-layer {
   position: absolute;
   top: 50%;
@@ -1216,57 +1216,45 @@ body {
 }
 
 .m-power-mist.is-connected {
-  will-change: transform, opacity;
-  animation: m-power-mist-pulse 2.1s ease-in-out infinite;
+  opacity: 0.9;
 }
 
 .m-power-ring.is-connected {
-  will-change: transform, opacity;
-  animation: m-power-ring-relay 2.1s cubic-bezier(0.22, 0.85, 0.36, 1) infinite backwards;
-}
-
-.m-power-ring-inner.is-connected {
-  animation-delay: 80ms;
-}
-
-.m-power-ring-mid.is-connected {
-  animation-delay: 240ms;
-}
-
-.m-power-ring-outer.is-connected {
-  animation-delay: 400ms;
+  opacity: 0.85;
 }
 
 .m-power-wave {
   opacity: 0;
-  will-change: transform, opacity;
+  animation: m-power-celebrate 650ms cubic-bezier(0.16, 0.78, 0.28, 1) 2 forwards;
 }
 
-.m-power-wave-1 {
-  animation: m-power-wave-primary 2.1s cubic-bezier(0.16, 0.78, 0.28, 1) 0ms infinite backwards;
+/* Paint the halo into the pulse layer once; only its scale and opacity animate. */
+.m-power-wave::before,
+.m-power-collar::before {
+  content: '';
+  position: absolute;
+  inset: -16px;
 }
 
-.m-power-wave-2 {
-  animation: m-power-wave-secondary 2.1s cubic-bezier(0.16, 0.78, 0.28, 1) 440ms infinite backwards;
+.m-power-wave::before {
+  background: radial-gradient(circle,
+    transparent 41px,
+    color-mix(in srgb, var(--m-power-pulse-glow) 48%, transparent) 51px,
+    color-mix(in srgb, var(--m-power-pulse-glow) 42%, transparent) 53px,
+    color-mix(in srgb, var(--m-power-pulse-glow) 13%, transparent) 58px,
+    transparent 65px);
 }
 
-.m-power-wave-3 {
-  animation: m-power-wave-tertiary 2.1s cubic-bezier(0.16, 0.78, 0.28, 1) 1020ms infinite backwards;
+.m-power-collar::before {
+  background: radial-gradient(circle,
+    transparent 52px,
+    color-mix(in srgb, var(--m-power-pulse-glow) 42%, transparent) 54px,
+    color-mix(in srgb, var(--m-power-pulse-glow) 15%, transparent) 60px,
+    transparent 69px);
 }
 
 .m-power-collar {
-  will-change: transform, opacity;
-  animation: m-power-collar-beat 2.1s ease-out infinite;
-}
-
-.m-power-launch-wave {
-  will-change: transform, opacity;
-  animation: m-power-launch-burst 520ms cubic-bezier(0.16, 0.82, 0.28, 1) 1 forwards;
-}
-
-.m-power-dot-beacon {
-  will-change: transform, opacity;
-  animation: m-power-dot-ping 2.1s cubic-bezier(0.18, 0.75, 0.3, 1) infinite;
+  opacity: 0.55;
 }
 
 /* Mobile v2 Home PowerOrb — liquid water fill (--m-orb-level: 0 / 0.45 / 1) */
@@ -1277,57 +1265,68 @@ body {
   left: 0;
   /* level * (circle height + wave headroom) so the surface sits above the rim when full */
   height: calc(var(--m-orb-level, 0) * (100% + 15px));
-  background-repeat: no-repeat;
-  /* keep the mode gradient pinned to the 100px well, never rescaled by the rising box */
-  background-position: 50% 100%;
-  background-size: 100% 100px;
-  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 200' preserveAspectRatio='none'%3E%3Cpath d='M0 5C12 1 38 1 50 5C62 9 88 9 100 5L100 200L0 200Z' fill='%23fff'/%3E%3C/svg%3E");
-  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 200' preserveAspectRatio='none'%3E%3Cpath d='M0 5C12 1 38 1 50 5C62 9 88 9 100 5L100 200L0 200Z' fill='%23fff'/%3E%3C/svg%3E");
-  -webkit-mask-size: 100px 200px;
-  mask-size: 100px 200px;
-  -webkit-mask-repeat: repeat-x;
-  mask-repeat: repeat-x;
-  -webkit-mask-position: 0 0;
-  mask-position: 0 0;
-  pointer-events: none;
+  container-type: size;
+  overflow: hidden;
   transition: height 560ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-/* Front sheet: solid mode color, faster drift */
-.m-power-liquid-front {
-  animation:
-    m-power-liquid-drift-front 4.2s linear infinite,
-    m-power-liquid-drift-front-wk 4.2s linear infinite;
+.m-power-liquid-sheet {
+  position: absolute;
+  inset: 0;
 }
 
-/* Soft crest sheen just under the surface (masked together with the water) */
-.m-power-liquid-front::after {
-  content: '';
+.m-power-liquid-body {
+  position: absolute;
+  inset: 10px 0 0;
+  /* The well's radial highlight does not move with the crest. */
+  background-image: var(--m-power-liquid-crest, none), var(--m-power-liquid-gradient);
+  background-position: 0 -10px, 50% 100%, 50% 100%;
+  background-size: 100% 18px, 100% 100px, 100% 100px;
+  background-repeat: no-repeat;
+}
+
+.m-power-liquid-edge {
   position: absolute;
   top: 0;
-  right: 0;
-  left: 0;
-  height: 18px;
-  background: linear-gradient(
+  height: 10px;
+  background: var(--m-power-liquid-crest, none) 0 0 / 100% 18px no-repeat,
+    var(--m-power-liquid-tone) 0 calc(100cqh - 100px) / 100% 100px no-repeat;
+  -webkit-mask: var(--m-power-liquid-wave) 0 0 / var(--m-power-liquid-period) 10px repeat-x;
+  mask: var(--m-power-liquid-wave) 0 0 / var(--m-power-liquid-period) 10px repeat-x;
+  will-change: transform;
+}
+
+.m-power-liquid-front {
+  --m-power-liquid-period: 100px;
+  --m-power-liquid-wave: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 10' preserveAspectRatio='none'%3E%3Cpath d='M0 5C12 1 38 1 50 5C62 9 88 9 100 5V10H0Z' fill='%23fff'/%3E%3C/svg%3E");
+  --m-power-liquid-crest: linear-gradient(
     180deg,
     rgba(255, 255, 255, 0.38) 0%,
     rgba(255, 255, 255, 0.12) 42%,
     rgba(255, 255, 255, 0) 100%
   );
-  pointer-events: none;
 }
 
-/* Back sheet: lighter, slower, opposite phase */
+.m-power-liquid-front .m-power-liquid-edge {
+  left: calc(-1 * var(--m-power-liquid-period));
+  width: calc(100% + var(--m-power-liquid-period));
+  animation: m-power-liquid-drift-front 4.2s linear infinite;
+}
+
 .m-power-liquid-back {
   opacity: 0.5;
-  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 72 200' preserveAspectRatio='none'%3E%3Cpath d='M0 5C9 -1.67 27 -1.67 36 5C45 11.67 63 11.67 72 5L72 200L0 200Z' fill='%23fff'/%3E%3C/svg%3E");
-  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 72 200' preserveAspectRatio='none'%3E%3Cpath d='M0 5C9 -1.67 27 -1.67 36 5C45 11.67 63 11.67 72 5L72 200L0 200Z' fill='%23fff'/%3E%3C/svg%3E");
-  -webkit-mask-size: 72px 200px;
-  mask-size: 72px 200px;
-  animation:
-    m-power-liquid-drift-back 5s linear infinite,
-    m-power-liquid-drift-back-wk 5s linear infinite;
-  animation-delay: -1.7s;
+  --m-power-liquid-period: 72px;
+  --m-power-liquid-wave: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 72 10' preserveAspectRatio='none'%3E%3Cpath d='M0 5C9 -1.67 27 -1.67 36 5C45 11.67 63 11.67 72 5V10H0Z' fill='%23fff'/%3E%3C/svg%3E");
+}
+
+.m-power-liquid-back .m-power-liquid-edge {
+  left: 0;
+  width: calc(100% + var(--m-power-liquid-period));
+  animation: m-power-liquid-drift-back 5s linear -1.7s infinite;
+}
+
+[data-power-liquid-state]:not([data-power-liquid-state='connecting']) .m-power-liquid-edge {
+  animation-iteration-count: 1;
 }
 
 /* Very light glass-well inner shadow, only while the well holds water */
@@ -1371,236 +1370,36 @@ body {
   transition-delay: 340ms, 0ms, 0ms;
 }
 
-@keyframes m-power-mist-pulse {
-  0%, 100% {
-    opacity: 0.66;
-    transform: scale(0.96);
-  }
-  12% {
-    opacity: 1;
-    transform: scale(1.09);
-  }
-  25% {
-    opacity: 0.76;
-    transform: scale(1);
-  }
-  35% {
-    opacity: 0.94;
-    transform: scale(1.07);
-  }
-  53% {
-    opacity: 0.72;
-    transform: scale(0.98);
-  }
-  64% {
-    opacity: 0.86;
-    transform: scale(1.045);
-  }
-}
-
-@keyframes m-power-ring-relay {
-  0%, 82%, 100% {
-    opacity: 0.5;
-    transform: scale(1);
-  }
-  13% {
-    opacity: 1;
-    transform: scale(1.055);
-  }
-  27% {
-    opacity: 0.54;
-    transform: scale(0.992);
-  }
-  38% {
-    opacity: 0.92;
-    transform: scale(1.045);
-  }
-  53% {
-    opacity: 0.5;
-    transform: scale(0.995);
-  }
-  65% {
-    opacity: 0.8;
-    transform: scale(1.032);
-  }
-}
-
-@keyframes m-power-wave-primary {
+@keyframes m-power-celebrate {
   0% {
     opacity: 0;
-    transform: translate(-50%, -50%) scale(0.98);
+    transform: translate(-50%, -50%) scale(1);
   }
-  9% {
-    opacity: 0.95;
-    transform: translate(-50%, -50%) scale(1.08);
-  }
-  34% {
-    opacity: 0.6;
-    transform: translate(-50%, -50%) scale(1.36);
-  }
-  60% {
-    opacity: 0.22;
-    transform: translate(-50%, -50%) scale(1.6);
-  }
-  78%, 100% {
-    opacity: 0;
-    transform: translate(-50%, -50%) scale(1.72);
-  }
-}
-
-@keyframes m-power-wave-secondary {
-  0% {
-    opacity: 0;
-    transform: translate(-50%, -50%) scale(0.98);
-  }
-  9% {
-    opacity: 0.8;
-    transform: translate(-50%, -50%) scale(1.07);
-  }
-  34% {
-    opacity: 0.48;
-    transform: translate(-50%, -50%) scale(1.34);
-  }
-  60% {
-    opacity: 0.17;
-    transform: translate(-50%, -50%) scale(1.58);
-  }
-  78%, 100% {
-    opacity: 0;
-    transform: translate(-50%, -50%) scale(1.69);
-  }
-}
-
-@keyframes m-power-wave-tertiary {
-  0% {
-    opacity: 0;
-    transform: translate(-50%, -50%) scale(0.98);
-  }
-  9% {
-    opacity: 0.68;
-    transform: translate(-50%, -50%) scale(1.06);
-  }
-  34% {
-    opacity: 0.4;
-    transform: translate(-50%, -50%) scale(1.32);
-  }
-  60% {
-    opacity: 0.14;
-    transform: translate(-50%, -50%) scale(1.54);
-  }
-  78%, 100% {
-    opacity: 0;
-    transform: translate(-50%, -50%) scale(1.65);
-  }
-}
-
-@keyframes m-power-collar-beat {
-  0%, 100% {
-    opacity: 0.36;
-    transform: translate(-50%, -50%) scale(0.99);
-  }
-  8% {
-    opacity: 0.95;
-    transform: translate(-50%, -50%) scale(1.07);
-  }
-  19% {
-    opacity: 0.36;
-    transform: translate(-50%, -50%) scale(0.995);
-  }
-  29% {
-    opacity: 0.84;
-    transform: translate(-50%, -50%) scale(1.055);
-  }
-  44% {
-    opacity: 0.3;
-    transform: translate(-50%, -50%) scale(0.995);
-  }
-  56% {
-    opacity: 0.68;
-    transform: translate(-50%, -50%) scale(1.04);
-  }
-  76% {
-    opacity: 0.32;
-    transform: translate(-50%, -50%) scale(0.99);
-  }
-}
-
-@keyframes m-power-launch-burst {
-  0% {
-    opacity: 0.92;
-    transform: translate(-50%, -50%) scale(0.98);
-  }
-  45% {
-    opacity: 0.48;
-    transform: translate(-50%, -50%) scale(1.44);
+  18% {
+    opacity: 0.58;
   }
   100% {
     opacity: 0;
-    transform: translate(-50%, -50%) scale(1.74);
+    transform: translate(-50%, -50%) scale(1.61);
   }
 }
 
-/* Water surface drift: one full wave period per loop keeps the mask seamless. */
+/* Slide the painted strip one full tile; never animate the mask itself. */
 @keyframes m-power-liquid-drift-front {
   from {
-    mask-position: 0 0;
+    transform: translate3d(0, 0, 0);
   }
   to {
-    mask-position: 100px 0;
-  }
-}
-
-@keyframes m-power-liquid-drift-front-wk {
-  from {
-    -webkit-mask-position: 0 0;
-  }
-  to {
-    -webkit-mask-position: 100px 0;
+    transform: translate3d(var(--m-power-liquid-period), 0, 0);
   }
 }
 
 @keyframes m-power-liquid-drift-back {
   from {
-    mask-position: 0 0;
+    transform: translate3d(0, 0, 0);
   }
   to {
-    mask-position: -72px 0;
-  }
-}
-
-@keyframes m-power-liquid-drift-back-wk {
-  from {
-    -webkit-mask-position: 0 0;
-  }
-  to {
-    -webkit-mask-position: -72px 0;
-  }
-}
-
-@keyframes m-power-dot-ping {
-  0% {
-    opacity: 0.72;
-    transform: scale(1);
-  }
-  24% {
-    opacity: 0;
-    transform: scale(2.45);
-  }
-  27% {
-    opacity: 0;
-    transform: scale(1);
-  }
-  28% {
-    opacity: 0.58;
-    transform: scale(1);
-  }
-  54% {
-    opacity: 0;
-    transform: scale(2.25);
-  }
-  100% {
-    opacity: 0;
-    transform: scale(1);
+    transform: translate3d(calc(-1 * var(--m-power-liquid-period)), 0, 0);
   }
 }
 
@@ -1677,37 +1476,24 @@ body {
     transition-duration: 0.01ms !important;
   }
   .m-power-mist,
-  .m-power-ring,
-  .m-power-wave,
-  .m-power-collar,
-  .m-power-launch-wave,
-  .m-power-dot-beacon {
+  .m-power-ring {
     animation: none !important;
     transition: none !important;
     will-change: auto;
   }
-  .m-power-wave,
-  .m-power-launch-wave,
-  .m-power-dot-beacon {
-    display: none;
-  }
-  .m-power-mist.is-connected {
-    opacity: 0.9;
-    transform: scale(1);
-  }
-  .m-power-ring.is-connected {
-    opacity: 0.85;
-    transform: scale(1);
+  .m-power-wave {
+    /* Keep the shortened animation's end event for cleanup, without painting motion. */
+    visibility: hidden;
   }
   .m-power-liquid-rise,
+  .m-power-liquid-edge,
   .m-power-liquid-rim,
   .m-power-glyph {
     animation: none !important;
     transition: none !important;
   }
-  .m-power-collar {
-    opacity: 0.55;
-    transform: translate(-50%, -50%) scale(1);
+  .m-power-liquid-edge {
+    will-change: auto;
   }
   .m-live-dot-blink {
     animation: none !important;
@@ -1926,4 +1712,134 @@ body .about-root .update-banner-body {
   border-radius: 999px;
   background: color-mix(in srgb, var(--m-blue) 75%, transparent);
   pointer-events: none;
+}
+
+/* Mobile v2 ProfileAddSheet: subscription URL / content auto-growing input & header actions */
+.m-add-link-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+
+.m-add-link-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: -12px;
+  flex-shrink: 0;
+}
+
+.m-add-link-action {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  min-height: 40px;
+  margin-block: -10px;
+  border-radius: 12px;
+  color: var(--m-blue);
+  background: transparent;
+  transition: opacity 150ms ease;
+}
+
+.m-add-link-action::before {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border-radius: 10px;
+  background: transparent;
+  transition: background-color 150ms ease;
+  pointer-events: none;
+}
+
+.m-add-link-action:not(:disabled):active {
+  opacity: 0.78;
+}
+
+.m-add-link-action:not(:disabled):active::before {
+  background: color-mix(in srgb, var(--m-blue-soft) 75%, transparent);
+}
+
+.m-add-link-action > svg {
+  position: relative;
+  z-index: 1;
+}
+
+.m-add-link-action:disabled {
+  color: var(--m-disabled-fg);
+  cursor: not-allowed;
+  opacity: 1;
+}
+
+button.m-add-link-action:focus-visible {
+  outline: 2px solid var(--m-blue);
+  outline-offset: -2px;
+}
+
+.m-add-link-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 24px;
+  max-height: 96px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+  resize: none;
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 400;
+  color: var(--m-text);
+  caret-color: var(--m-blue);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  overflow-x: hidden;
+  overflow-y: hidden;
+  scroll-padding-block: 0;
+  field-sizing: content;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--m-muted) 42%, transparent) transparent;
+}
+
+.m-add-link-input[data-scrollable='true'] {
+  overflow-y: auto;
+  padding-right: 8px;
+}
+
+.m-add-link-input:focus-visible {
+  border: 0;
+  box-shadow: none;
+  outline: none;
+}
+
+.m-add-link-input::placeholder {
+  color: var(--m-placeholder);
+  font-weight: 400;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.m-add-link-input::-webkit-scrollbar {
+  width: 3px;
+}
+
+.m-add-link-input::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.m-add-link-input::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--m-muted) 42%, transparent);
+  border-radius: 999px;
 }

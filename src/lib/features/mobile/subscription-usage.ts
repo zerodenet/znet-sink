@@ -1,16 +1,16 @@
 import type {SubscriptionProfile} from '$lib/types/domain';
-type UsageInput=Pick<SubscriptionProfile,'usedBytes'|'uploadBytes'|'downloadBytes'|'totalBytes'>;
+type UsageInput=Pick<SubscriptionProfile,'uploadBytes'|'downloadBytes'|'totalBytes'>;
 const counter=(value:unknown):number|null=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0?value:null;
 /** Missing directions do not establish an aggregate, and unsafe DTO numbers
  * must never be rounded into an executable or apparently measured value. */
 export function subscriptionUsage(input:UsageInput){
   const upload=counter(input.uploadBytes),download=counter(input.downloadBytes),total=counter(input.totalBytes);
-  let used=counter(input.usedBytes);
-  let invalid=[input.usedBytes,input.uploadBytes,input.downloadBytes,input.totalBytes].some(value=>value!=null&&counter(value)===null);
-  if(used===null&&input.usedBytes==null&&upload!==null&&download!==null){
+  let used:number|null=null;
+  let invalid=[input.uploadBytes,input.downloadBytes,input.totalBytes].some(value=>value!=null&&counter(value)===null);
+  if(upload!==null&&download!==null){
     const sum=upload+download;if(Number.isSafeInteger(sum))used=sum;else invalid=true;
   }
-  return {used,upload,download,total,invalid,aggregate:input.usedBytes!=null,
+  return {used,upload,download,total,invalid,
     percent:used!==null&&total!==null&&total>0?Math.min(100,used/total*100):null,
     overQuota:used!==null&&total!==null&&used>total};
 }

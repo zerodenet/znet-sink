@@ -16,7 +16,6 @@ pub(crate) fn fixture() -> (tempfile::TempDir, AppState, Record) {
             json!({"inbounds":[],"outbounds":[{"tag":"direct","protocol":{"type":"direct"}}],"route":{"final":{"type":"direct"}}}),
         ),
         active: true,
-        managed_source: None,
         updated_at_unix_ms: 1,
         created_at_unix_ms: 1,
         capabilities: Default::default(),

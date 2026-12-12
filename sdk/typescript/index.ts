@@ -11,7 +11,7 @@ export type Capability =
   | 'materials.submit' | 'secrets.session.receive'
   | 'crypto.session.use' | 'crypto.device.use'
   | 'secrets.persistent.read' | 'secrets.persistent.write'
-  | 'subscriptions.manage' | 'runtime.protected.load';
+  | 'runtime.protected.load';
 
 export interface Permission { capability: Capability; scope: string }
 export type Method =
@@ -22,7 +22,7 @@ export type Method =
   | 'secret_receive' | 'configured_request' | 'crypto_use'
   | 'persistent_secret_get' | 'persistent_secret_put' | 'persistent_secret_delete'
   | 'crypto_key_generate' | 'crypto_sign' | 'crypto_verify' | 'crypto_digest' | 'crypto_hpke_key_generate' | 'crypto_hpke_seal' | 'crypto_hpke_open'
-  | 'subscription_apply' | 'subscription_metadata_update' | 'subscription_sync_complete' | 'subscription_remove' | 'protected_load';
+  | 'protected_load';
 
 export interface Call {
   version: typeof SDK_VERSION;
@@ -32,11 +32,6 @@ export interface Call {
   arguments?: unknown;
 }
 export interface Budget { timeout_ms?: number; max_result_bytes?: number }
-export interface ManagedSubscriptionUsage {
-  usedBytes: number;
-  totalBytes: number;
-  expireAtUnixMs: number;
-}
 /** Read-only execution facts. A result-unconfirmed attempt is never a replay permit. */
 export interface ScheduledAttempt {
   id: string;
@@ -104,18 +99,6 @@ export function createSdk(transport: Transport) {
       put: (taskId: string, action: string, intervalSeconds: number) => call<ScheduledTask>({ capability: 'tasks.schedule', scope: 'self' }, 'schedule_put', { taskId, action, intervalSeconds }),
       list: () => call<ScheduledTask[]>({ capability: 'tasks.schedule', scope: 'self' }, 'schedule_list'),
       delete: (taskId: string) => call<boolean>({ capability: 'tasks.schedule', scope: 'self' }, 'schedule_delete', { taskId }),
-    }),
-    subscriptions: Object.freeze({
-      completeSync: (providerId: string, remoteSubscriptionId: string, revision: string) =>
-        call({ capability: 'subscriptions.manage', scope: 'self' }, 'subscription_sync_complete', {
-          providerId, remoteSubscriptionId, revision,
-        }),
-      updateMetadata: (providerId: string, remoteSubscriptionId: string, usage: ManagedSubscriptionUsage) =>
-        call({ capability: 'subscriptions.manage', scope: 'self' }, 'subscription_metadata_update', {
-          providerId,
-          remoteSubscriptionId,
-          usage,
-        }),
     }),
     browser: Object.freeze({
       open: (origin: string, url: string) => call({ capability: 'browser.open', scope: origin }, 'browser_open', { url }),

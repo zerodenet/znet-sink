@@ -1,9 +1,9 @@
 //! Receipt-bound local completion. Never dispatches a runtime command or capture change.
 use super::*;
-use crate::services::{
-    app_config_store,
-    app_database::{self, workspace_recovery as db},
-};
+#[cfg(not(target_os = "android"))]
+use crate::services::app_database::{self, workspace_recovery as db};
+use crate::services::app_config_store;
+#[cfg(not(target_os = "android"))]
 pub(crate) use db::{Record, Stage};
 use std::path::PathBuf;
 pub(crate) fn directory(state: &AppState) -> AppResult<PathBuf> {
@@ -12,6 +12,9 @@ pub(crate) fn directory(state: &AppState) -> AppResult<PathBuf> {
     }
     crate::services::data_dir()
 }
+#[cfg(not(target_os = "android"))]
+mod desktop_recovery {
+    use super::*;
 pub(crate) fn metadata(state: &AppState, id: &str) -> AppResult<Option<db::Metadata>> {
     db::load_meta(&directory(state)?, id)
 }
@@ -368,9 +371,6 @@ pub(crate) fn finish_local(
 }
 
 #[cfg(test)]
-mod tests;
-
-#[cfg(test)]
 pub(crate) fn set_test_directory(state: &AppState, dir: PathBuf) {
     *state.configuration().plans.1.lock().unwrap() = Some(dir);
 }
@@ -399,6 +399,30 @@ pub(crate) fn completed_transaction(
     }
     Ok(meta.receipt.as_ref().map(|r| r.view(&meta)))
 }
+fn record_file_guards(
+    dir: &std::path::Path,
+    meta: &db::Metadata,
+) -> AppResult<(
+    crate::services::file_history::Guard,
+    crate::services::file_history::Guard,
+)> {
+    let (app, rules) = meta
+        .app_history
+        .as_ref()
+        .zip(meta.rules_history.as_ref())
+        .ok_or_else(|| AppError {
+            code: "file_history_unavailable",
+            message: "旧操作没有原文件的持久历史代次；保留历史，不能补造本地完成权限".into(),
+            details: None,
+        })?;
+    guard_files(dir, app, rules, &meta.app_digest, &meta.rules_digest)
+}
+}
+#[cfg(not(target_os = "android"))]
+pub(crate) use desktop_recovery::*;
+
+#[cfg(all(test, not(target_os = "android")))]
+mod tests;
 
 /// Caller holds AppState domain guards before acquiring these OS locks. Never
 /// take AppState mutexes or call a normal store wrapper while retaining them.
@@ -426,22 +450,4 @@ pub(crate) fn guard_files(
         return Err(conflict());
     }
     Ok((app_file, rules_file))
-}
-fn record_file_guards(
-    dir: &std::path::Path,
-    meta: &db::Metadata,
-) -> AppResult<(
-    crate::services::file_history::Guard,
-    crate::services::file_history::Guard,
-)> {
-    let (app, rules) = meta
-        .app_history
-        .as_ref()
-        .zip(meta.rules_history.as_ref())
-        .ok_or_else(|| AppError {
-            code: "file_history_unavailable",
-            message: "旧操作没有原文件的持久历史代次；保留历史，不能补造本地完成权限".into(),
-            details: None,
-        })?;
-    guard_files(dir, app, rules, &meta.app_digest, &meta.rules_digest)
 }

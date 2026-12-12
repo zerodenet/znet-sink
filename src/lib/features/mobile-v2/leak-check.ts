@@ -18,7 +18,7 @@ export interface DnsLeakAuditInput {
 	tunEnabled: boolean;
 	systemProxyEnabled: boolean;
 	dnsMode: DnsMode;
-	dnsHijack: boolean;
+	dnsHijack: boolean | null;
 	remoteDns: string;
 	directDns: string;
 }
@@ -191,6 +191,7 @@ export function formatProxyModeLabel(mode: ProxyMode | null): string {
 export function evaluateDnsLeakAudit(input: DnsLeakAuditInput): DnsLeakAuditResult {
 	const risks: string[] = [];
 	let needsDnsSettings = false;
+	const captureDisabled = input.tunEnabled && input.dnsHijack === false;
 
 	const takeoverLabel = input.tunEnabled
 		? 'TUN 虚拟网卡接管'
@@ -210,9 +211,11 @@ export function evaluateDnsLeakAudit(input: DnsLeakAuditInput): DnsLeakAuditResu
 		needsDnsSettings = true;
 		risks.push('内置 DNS 已关闭，域名解析将直接走系统默认 DNS，存在 DNS 泄漏风险。');
 	}
-	if (input.tunEnabled && !input.dnsHijack && input.dnsMode !== 'disabled') {
-		needsDnsSettings = true;
+	if (captureDisabled && input.dnsMode !== 'disabled') {
 		risks.push('TUN 模式下未开启 DNS 劫持（53 端口），直连 UDP/53 的应用可能绕过内核 DNS。');
+	}
+	if (input.tunEnabled && input.dnsHijack === null && input.dnsMode !== 'disabled') {
+		risks.push('无法确认 VPN 内的 DNS 接管状态。');
 	}
 	const remoteDnsDisplay = input.remoteDns.trim();
 	if (input.dnsMode !== 'disabled' && !remoteDnsDisplay) {
@@ -226,7 +229,7 @@ export function evaluateDnsLeakAudit(input: DnsLeakAuditInput): DnsLeakAuditResu
 			? 'neutral'
 			: input.dnsHijack
 				? 'neutral'
-				: input.tunEnabled
+				: captureDisabled
 					? 'risk'
 					: 'warn';
 
@@ -252,7 +255,7 @@ export function evaluateDnsLeakAudit(input: DnsLeakAuditInput): DnsLeakAuditResu
 		{
 			id: 'dns-hijack',
 			label: 'DNS 劫持（53 端口）',
-			value: input.dnsHijack ? '已开启' : '未开启',
+			value: input.dnsHijack === null ? '未确认' : input.dnsHijack ? '已开启' : '未开启',
 			tone: hijackTone,
 		},
 		{
@@ -272,14 +275,14 @@ export function evaluateDnsLeakAudit(input: DnsLeakAuditInput): DnsLeakAuditResu
 	const hasRisk =
 		!input.isConnected ||
 		input.dnsMode === 'disabled' ||
-		(input.tunEnabled && !input.dnsHijack);
+		captureDisabled;
 	const overallTone: AuditTone = hasRisk ? 'risk' : risks.length > 0 ? 'warn' : 'ok';
 
 	const headline = !input.isConnected
 		? '配置检查：未连接代理'
 		: input.dnsMode === 'disabled'
 			? '配置检查：内置 DNS 已关闭'
-			: input.tunEnabled && !input.dnsHijack
+			: captureDisabled
 				? '配置检查：TUN 下未开启 DNS 劫持'
 				: risks.length > 0
 					? '配置检查：存在潜在绕过项'

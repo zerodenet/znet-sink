@@ -2,7 +2,6 @@ use super::*;
 use crate::models::{
     app_config::AppConfig,
     proxy_config::{ProxyConfigCapabilities, ProxyConfigProfile},
-    subscription::ManagedSubscriptionSource,
 };
 fn source() -> Value {
     json!({"route":{"final":{"type":"direct"}},"runtime":{"udp_upstream_idle_timeout_seconds":18446744073709551615u64}})
@@ -19,7 +18,6 @@ fn profile() -> ProxyConfigProfile {
         path: None,
         content: Some(source()),
         active: true,
-        managed_source: None,
         updated_at_unix_ms: 1,
         created_at_unix_ms: 1,
         capabilities: ProxyConfigCapabilities::default(),
@@ -75,51 +73,38 @@ fn malformed_json_has_real_line_column_without_echoing_input() {
     assert!(!serde_json::to_string(&error).unwrap().contains("canary"));
 }
 #[test]
-fn managed_and_unavailable_material_snapshots_contain_no_views_and_all_preparation_is_denied() {
-    for managed in [true, false] {
-        let mut p = profile();
-        if managed {
-            p.managed_source = Some(ManagedSubscriptionSource {
-                plugin_id: "plugin".into(),
-                provider_id: "provider".into(),
-                remote_subscription_id: "source".into(),
-                revision: None,
-                source_name: None,
-            });
-            p.content = Some(json!({"secret-canary":"secret"}));
-        } else {
-            p.content = None;
+fn unavailable_material_snapshots_contain_no_views_and_all_preparation_is_denied() {
+    let mut p = profile();
+    p.content = None;
+    let state =
+        AppState::with_domain_data(AppConfig::default(), vec![p], vec![], vec![], vec![]);
+    let snapshot = local_snapshot(&state).unwrap();
+    assert!(snapshot.read_only_reason.is_some());
+    assert!(snapshot.binding.is_none());
+    assert!(
+        snapshot.source_json.is_none()
+            && snapshot.local_edits_json.is_none()
+            && snapshot.effective_json.is_none()
+    );
+    assert!(!serde_json::to_string(&snapshot)
+        .unwrap()
+        .contains("secret-canary"));
+    assert!(from_input(
+        &state,
+        &ConfigWorkspaceDraftInput {
+            binding: "fake".into(),
+            source_json: source().to_string()
         }
-        let state =
-            AppState::with_domain_data(AppConfig::default(), vec![p], vec![], vec![], vec![]);
-        let snapshot = local_snapshot(&state).unwrap();
-        assert!(snapshot.read_only_reason.is_some());
-        assert!(snapshot.binding.is_none());
-        assert!(
-            snapshot.source_json.is_none()
-                && snapshot.local_edits_json.is_none()
-                && snapshot.effective_json.is_none()
-        );
-        assert!(!serde_json::to_string(&snapshot)
-            .unwrap()
-            .contains("secret-canary"));
-        assert!(from_input(
-            &state,
-            &ConfigWorkspaceDraftInput {
-                binding: "fake".into(),
-                source_json: source().to_string()
-            }
-        )
-        .is_err());
-        assert!(save(
-            &state,
-            ConfigWorkspaceDraftInput {
-                binding: "fake".into(),
-                source_json: source().to_string()
-            }
-        )
-        .is_err());
-    }
+    )
+    .is_err());
+    assert!(save(
+        &state,
+        ConfigWorkspaceDraftInput {
+            binding: "fake".into(),
+            source_json: source().to_string()
+        }
+    )
+    .is_err());
 }
 #[test]
 fn source_same_timestamp_app_rules_and_a_b_a_invalidate_original_binding() {

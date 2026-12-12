@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    models::{proxy_config::ProxyConfigCapabilities, subscription::ManagedSubscriptionSource},
+    models::{proxy_config::ProxyConfigCapabilities, subscription::SubscriptionProfile},
     services::{app_config_store, app_database, domain_store},
 };
 
@@ -25,7 +25,6 @@ fn profile() -> ProxyConfigProfile {
         path: None,
         content: Some(source()),
         active: true,
-        managed_source: None,
         updated_at_unix_ms: 1,
         created_at_unix_ms: 1,
         capabilities: ProxyConfigCapabilities::default(),
@@ -69,21 +68,8 @@ fn prepare(f: &Fixture) -> Plan {
 fn persisted(f: &Fixture) -> AppConfig {
     app_config_store::load_or_default(&f.dir.path().join("app-config.json")).unwrap()
 }
-fn owner() -> ManagedSubscriptionSource {
-    ManagedSubscriptionSource {
-        plugin_id: "secret-canary".into(),
-        provider_id: "provider".into(),
-        remote_subscription_id: "remote".into(),
-        revision: None,
-        source_name: None,
-    }
-}
-fn subscription(managed: bool) -> SubscriptionProfile {
-    let mut s:SubscriptionProfile=serde_json::from_value(json!({"id":"sub","name":"sub","url":"https://example.invalid/?token=secret-canary","enabled":true,"kernel":"zero","format":"zero","targetProxyConfigId":"manual","updatedAtUnixMs":1,"lastSyncAtUnixMs":null,"lastError":null})).unwrap();
-    if managed {
-        s.managed_source = Some(owner());
-    }
-    s
+fn subscription() -> SubscriptionProfile {
+    serde_json::from_value(json!({"id":"sub","name":"sub","url":"https://example.invalid/?token=secret-canary","enabled":true,"kernel":"zero","format":"zero","targetProxyConfigId":"manual","updatedAtUnixMs":1,"lastSyncAtUnixMs":null,"lastError":null})).unwrap()
 }
 
 #[test]
@@ -287,47 +273,12 @@ fn disabled_saved_override_is_validated_and_preserves_intent_and_u64() {
     assert!(!serde_json::to_string(&e).unwrap().contains("secret-canary"));
 }
 #[test]
-fn managed_profile_managed_relation_and_missing_body_do_not_expose_dns_names() {
-    for kind in 0..3 {
-        let mut p = profile();
-        match kind {
-            0 => p.managed_source = Some(owner()),
-            1 => {}
-            _ => p.content = None,
-        };
-        let f = fixture(
-            vec![p],
-            if kind == 1 {
-                vec![subscription(true)]
-            } else {
-                vec![]
-            },
-        );
-        let s = snapshot(&f.state, "manual").unwrap();
-        assert!(s.binding.is_none());
-        assert!(s.servers.is_empty());
-        assert!(s.read_only_reason.is_some());
-        assert!(!serde_json::to_string(&s).unwrap().contains("secret-canary"));
-        assert!(preview(
-            &f.state,
-            PreviewInput {
-                profile_id: "manual".into(),
-                binding: "fake".into(),
-                server_name: "old".into(),
-                replacement_name: Some("new".into()),
-                rename_to: None,
-            }
-        )
-        .is_err());
-    }
-}
-#[test]
 fn ordinary_subscription_source_and_unread_rule_geoip_paths_remain_unchanged() {
     let mut p = profile();
     let source = p.content.as_mut().unwrap();
     source["route"]["rule_sets"] = json!([{"tag":"external","type":"file","path":"/unread/secret-canary.fifo","format":"zrs"}]);
     source["route"]["geoip_database"] = json!("/unread/secret-canary.mmdb");
-    let f = fixture(vec![p], vec![subscription(false)]);
+    let f = fixture(vec![p], vec![subscription()]);
     let before = app_database::load_domain_data(f.dir.path()).unwrap();
     let p = prepare(&f);
     assert_eq!(
@@ -428,7 +379,7 @@ fn expiration_scope_aba_and_midplan_ownership_changes_are_rejected() {
                 f.state.client_core_configuration_committed(Some(&original));
             }
             1 => {
-                lock(f.state.proxy_configs(), "p").unwrap()[0].managed_source = Some(owner());
+                lock(f.state.proxy_configs(), "p").unwrap()[0].content = None;
             }
             _ => {
                 lock(&f.state.dns_migration().plans, "plans")
@@ -617,7 +568,7 @@ fn legacy_guard_compares_explicit_overrides_and_real_default_fallback_and_preser
             .code,
         "dns_migration_preview_required"
     );
-    lock(f.state.proxy_configs(), "p").unwrap()[0].managed_source = Some(owner());
+    lock(f.state.proxy_configs(), "p").unwrap()[0].content = None;
     let mut next = old.clone();
     next.client_edits.as_mut().unwrap().remove("dns");
     let error = require_legacy_server_preserved(&f.state, &old, &next).unwrap_err();
@@ -636,7 +587,7 @@ fn rename_input(f: &Fixture, id: &str, name: &str) -> PreviewInput {
 
 #[test]
 fn rename_reopens_real_file_preserves_definition_u64_source_and_runtime_and_is_idempotent() {
-    let f = fixture(vec![profile()], vec![subscription(false)]);
+    let f = fixture(vec![profile()], vec![subscription()]);
     let graph = app_database::load_domain_data(f.dir.path()).unwrap();
     let before = persisted(&f);
     #[cfg(unix)]
@@ -850,7 +801,7 @@ fn rename_cancel_stale_snapshot_expiry_and_scope_or_ownership_changes_never_publ
                 assert_eq!(save(&f.state, &p.plan_id).unwrap().state, "rejected");
             }
             4 => {
-                lock(f.state.proxy_configs(), "p").unwrap()[0].managed_source = Some(owner());
+                lock(f.state.proxy_configs(), "p").unwrap()[0].content = None;
                 assert_eq!(save(&f.state, &p.plan_id).unwrap().state, "rejected");
             }
             _ => {
@@ -936,7 +887,6 @@ fn rename_source_promotion_rejects_multiple_profiles_and_unprojected_reference_m
         let mut other = profile();
         other.id = "other".into();
         other.active = false;
-        other.managed_source = Some(owner());
         other.content = Some(json!({"do-not-read":"secret-canary"}));
         let f = fixture(
             if mode == 1 {
@@ -982,13 +932,12 @@ fn rename_source_promotion_rejects_multiple_profiles_and_unprojected_reference_m
 }
 
 #[test]
-fn rename_existing_disabled_global_is_closed_scope_and_never_reads_or_changes_other_managed_source()
+fn rename_existing_disabled_global_is_closed_scope_and_never_reads_or_changes_other_source()
 {
     for global_kind in 0..3 {
         let mut other = profile();
         other.id = "other".into();
         other.active = false;
-        other.managed_source = Some(owner());
         other.content = Some(json!({"do-not-read":"secret-canary"}));
         let f = fixture(vec![profile(), other], vec![]);
         let mut app = lock(f.state.app_config(), "app").unwrap();
@@ -1041,44 +990,6 @@ fn rename_existing_disabled_global_is_closed_scope_and_never_reads_or_changes_ot
     }
 }
 
-#[test]
-fn rename_current_managed_source_or_relation_or_path_only_never_exposes_material() {
-    for mode in 0..3 {
-        let mut p = profile();
-        match mode {
-            0 => p.managed_source = Some(owner()),
-            1 => {}
-            _ => {
-                p.content = None;
-                p.path = Some("/unread/secret-canary.fifo".into());
-            }
-        }
-        let f = fixture(
-            vec![p],
-            if mode == 1 {
-                vec![subscription(true)]
-            } else {
-                vec![]
-            },
-        );
-        let snapshot = snapshot(&f.state, "manual").unwrap();
-        assert!(snapshot.binding.is_none());
-        assert!(snapshot.servers.is_empty());
-        let e = preview(
-            &f.state,
-            PreviewInput {
-                profile_id: "manual".into(),
-                binding: "fake".into(),
-                server_name: "old".into(),
-                replacement_name: None,
-                rename_to: Some("renamed".into()),
-            },
-        )
-        .unwrap_err();
-        assert_eq!(e.code, "dns_migration_read_only");
-        assert!(!serde_json::to_string(&e).unwrap().contains("secret-canary"));
-    }
-}
 
 #[test]
 fn rename_never_revives_a_previously_projected_dns_rule_set_reference() {
@@ -1226,7 +1137,6 @@ fn rename_mixed_legacy_global_flag_does_not_authorize_the_preferred_profile_dns(
         let mut other = profile();
         other.id = "other".into();
         other.active = false;
-        other.managed_source = Some(owner());
         other.content = Some(json!({"unread":"secret-canary"}));
         let f = fixture(
             if multiple {

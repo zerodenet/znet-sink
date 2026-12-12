@@ -793,9 +793,11 @@
 			data-slot="surface-button"
 			data-tour-hotspot="probe"
 			type="button"
+			disabled={probeRunning}
+			aria-busy={probeRunning}
 			onclick={handleSpotlightAction}
-			aria-label={probeRunning ? '停止节点测速' : '立即测试全部节点延迟'}
-			class="absolute z-10 cursor-pointer rounded-full bg-transparent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+			aria-label={probeRunning ? '正在测速中' : '立即测试全部节点延迟'}
+			class="absolute z-10 cursor-pointer rounded-full bg-transparent disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
 			style={`left: ${Math.round(spotlight.x)}px; top: ${Math.round(spotlight.y)}px; width: ${Math.round(spotlight.w)}px; height: ${Math.round(spotlight.h)}px;`}
 		></button>
 	{:else if currentStep.interactive === 'system-proxy'}

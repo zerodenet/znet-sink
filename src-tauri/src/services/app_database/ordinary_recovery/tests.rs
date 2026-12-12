@@ -14,7 +14,6 @@ fn profile(id: &str) -> ProxyConfigProfile {
             json!({"inbounds":[],"outbounds":[{"tag":"direct","protocol":{"type":"direct"}}],"route":{"final":{"type":"direct"}}}),
         ),
         active: id == "target",
-        managed_source: None,
         updated_at_unix_ms: 10,
         created_at_unix_ms: 10,
         capabilities: Default::default(),
@@ -24,12 +23,8 @@ fn source(id: &str, target: Option<&str>) -> SubscriptionProfile {
     serde_json::from_value(json!({"id":id,"name":id,"url":"https://provider.invalid/sub?token=ordinary-only","enabled":true,"kernel":"zero","format":"auto","targetProxyConfigId":target,"updatedAtUnixMs":10,"lastSyncAtUnixMs":9,"lastError":null})).unwrap()
 }
 fn baseline(dir: &Path) -> (Vec<ProxyConfigProfile>, Vec<SubscriptionProfile>) {
-    let mut other = profile("managed");
+    let mut other = profile("other");
     other.content = Some(json!({"protected-body":"other-managed-canary"}));
-    other.managed_source = Some(
-        serde_json::from_value(json!({"pluginId":"p","providerId":"s","remoteSubscriptionId":"r"}))
-            .unwrap(),
-    );
     let profiles = vec![profile("target"), other];
     let subs = vec![source("ordinary", Some("target"))];
     save_domain_data(dir, &profiles, &subs).unwrap();
@@ -269,12 +264,9 @@ fn interrupted_stages_never_replay_and_invalid_candidate_or_unknown_records_do_n
     assert!(load(root.path(), "operation").is_err());
 }
 #[test]
-fn managed_source_and_overlarge_candidate_reject_before_barrier_or_stage_and_errors_are_redacted() {
+fn overlarge_candidate_rejects_before_barrier_or_stage_and_errors_are_redacted() {
     let root = tempfile::tempdir().unwrap();
     let (profiles, subs) = baseline(root.path());
-    let mut candidate = input(&profiles, &subs, "operation");
-    candidate.next_profile.managed_source = profiles[1].managed_source.clone();
-    assert!(prepare(root.path(), candidate).is_err());
     let mut candidate = input(&profiles, &subs, "too-large");
     candidate.next_profile.name = "candidate-secret-canary".repeat(MAX_CANDIDATE_BYTES / 10);
     let error = prepare(root.path(), candidate).err().unwrap();

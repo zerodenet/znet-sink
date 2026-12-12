@@ -1,53 +1,39 @@
 //! Mobile UI composition. No UI-owned child, TUN, scheduler or exit teardown.
 //! Native forwarding must be owned by VpnService/PacketTunnelProvider when
 //! the complete runtime bridge is available.
-#[cfg(target_os = "ios")]
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Manager;
 
-#[cfg(target_os = "ios")]
-use crate::lifecycle::OnPhase;
-
 fn initialize_mobile_app(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    crate::services::launch_trace::mark("mobile_init_start");
     // Android/iOS private app container is resolved by the native
     // host. Never inherit HOME, desktop paths or a working directory.
     crate::services::install_mobile_data_dir(app.path().app_data_dir()?)
         .map_err(|error| std::io::Error::other(error.message))?;
-    crate::services::file_logger::init();
-    if let Err(error) = crate::services::data_dir().and_then(|dir| {
-        crate::models::debug::initialize_capture_recovery(&dir.join("capture-recovery.json"))
-    }) {
-        crate::services::file_logger::line(&error.message);
-    }
     #[cfg(target_os = "android")]
-    {
-        super::android_vpn::register_app_handle(app.handle().clone());
-        app.manage(
-            super::android_jobs::shared_state()
-                .map_err(|error| std::io::Error::other(error.message))?,
-        );
-    }
-    #[cfg(target_os = "ios")]
-    {
-        let data = Arc::new(Mutex::new(None));
-        crate::lifecycle::phases::ConfigPhase { data: data.clone() }
-            .run()
-            .map_err(|error| std::io::Error::other(error.message))?;
-        let startup = data
-            .lock()
-            .expect("mobile startup lock")
-            .take()
-            .expect("mobile config phase should provide startup data");
-        let state = crate::state::app_state::AppState::with_domain_data(
-            startup.app_config,
-            startup.domain_data.proxy_configs,
-            startup.domain_data.subscriptions,
-            startup.domain_data.rule_sets,
-            startup.logs,
-        );
-        crate::application::restore_persisted_runtime_state(&state);
-        app.manage(state);
-    }
+    super::android_vpn::register_app_handle(app.handle().clone());
+
+    // Single strict fail-closed load (S2): reads app-config.json and SQLite/rule-sets
+    // exactly once and hands the validated snapshot directly to AppState.
+    // Non-first-screen maintenance (file logger init, ZRS re-verification, log/debug
+    // rotation, job store recovery) runs asynchronously after RunEvent::Ready.
+    let dir = crate::services::data_dir()
+        .map_err(|error| std::io::Error::other(error.message))?;
+    let startup = crate::lifecycle::phases::load_mobile_strict_startup(&dir)
+        .map_err(|error| std::io::Error::other(error.message))?;
+    crate::services::launch_trace::mark("strict_load_done");
+
+    let state = crate::state::app_state::AppState::with_domain_data(
+        startup.app_config,
+        startup.domain_data.proxy_configs,
+        startup.domain_data.subscriptions,
+        startup.domain_data.rule_sets,
+        startup.logs,
+    );
+    crate::application::restore_persisted_probe_observations_only(&state);
+    crate::services::launch_trace::mark("probe_history_restored");
+    app.manage(state);
+    crate::services::launch_trace::mark("state_managed");
     Ok(())
 }
 
@@ -72,9 +58,24 @@ pub(crate) fn run() {
     // UI disappearance does not own service shutdown. Do not launch
     // desktop subscription/probe timers and call them mobile jobs.
     initialize_mobile_app(&app).expect("error while initializing mobile UI application");
-    app.run(|app, event| {
-        // Only trusted main-window lifecycle events authorize release checks.
-        // This owns metadata GETs, never VPN forwarding or installation.
+    let deferred_maintenance_started = AtomicBool::new(false);
+    app.run(move |app, event| {
+        if matches!(&event, tauri::RunEvent::Ready)
+            && !deferred_maintenance_started.swap(true, Ordering::AcqRel)
+        {
+            let maintenance_app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                // Yield past the initial WebView bootstrap IPC so first-frame paint
+                // and 24/24 latency backfill never contend with background maintenance.
+                tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    let state = maintenance_app.state::<crate::state::app_state::AppState>();
+                    crate::lifecycle::phases::run_deferred_mobile_maintenance(state.inner());
+                })
+                .await;
+            });
+        }
+        #[cfg(target_os = "ios")]
         match &event {
             tauri::RunEvent::Ready => crate::services::plugins::resume_native(app),
             tauri::RunEvent::WindowEvent {
@@ -91,6 +92,8 @@ pub(crate) fn run() {
             tauri::RunEvent::ExitRequested { .. } => crate::services::plugins::suspend_native(app),
             _ => {}
         }
+        // Only trusted main-window lifecycle events authorize release checks.
+        // This owns metadata GETs, never VPN forwarding or installation.
         match &event {
             tauri::RunEvent::Ready => crate::services::mobile_release_scheduler::resume(app),
             tauri::RunEvent::WindowEvent {

@@ -1,6 +1,6 @@
 #[cfg(feature = "tool-node-probe")]
 use crate::client_core::{
-    ClientCoreError, ProbeJobId, ProbeTargetResult, StartProbeOutcome, StartProbeRequest,
+    ClientCoreError, ProbeJobId, ProbeJobState, ProbeTargetResult, StartProbeOutcome, StartProbeRequest,
 };
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -19,8 +19,7 @@ use crate::models::{
     rule_set::RuleSetProfile, subscription::SubscriptionProfile,
 };
 
-/// One process-wide service owner can be shared by the UI and a cold Android
-/// JobService. Clones never duplicate grants, task flights or cached domain data.
+/// Process-wide service owner. Clones share task state and cached domain data.
 #[derive(Clone)]
 pub struct AppState(Arc<AppStateInner>);
 
@@ -35,12 +34,14 @@ pub struct AppStateInner {
     /// Distinguishes host lifetimes even when local scope counters restart at 1.
     /// Missing secure entropy disables recovery admission; no weak fallback.
     host_session_id: Option<String>,
+    #[cfg(not(target_os = "android"))]
     plugins: crate::services::plugins::Host,
     #[cfg(any(feature = "tool-dns", feature = "tool-route"))]
     tool_runtime: crate::services::tool_jobs::ToolRuntime,
     #[cfg(feature = "tool-node-probe")]
     probe_runtime: crate::services::probe::runtime::ProbeRuntime,
     client_core: Mutex<ClientCore>,
+    probe_history_write: Mutex<()>,
     capabilities: znet_client_core::capability::Manager,
     core_event_generation: Arc<AtomicU64>,
     observations: znet_engine_client::SubscriptionOwner,
@@ -57,9 +58,13 @@ pub struct AppStateInner {
     mobile_release_scheduler: crate::services::mobile_release_scheduler::MobileReleaseScheduler,
     runtime_bridge: znet_engine_client::bridge::RuntimeBridge,
     flow_closes: crate::services::flow_close::Owner,
+    #[cfg(not(target_os = "android"))]
     route_editor: crate::configuration::route_editor::Owner,
+    #[cfg(not(target_os = "android"))]
     dns_migration: crate::configuration::dns_migration::Owner,
+    #[cfg(not(target_os = "android"))]
     rule_migration: crate::configuration::rule_migration::Owner,
+    #[cfg(not(target_os = "android"))]
     runtime_network: crate::configuration::runtime_network::Owner,
     runtime_operation: tokio::sync::Mutex<()>,
     subscription_syncs: Mutex<HashSet<String>>,
@@ -95,7 +100,7 @@ impl Default for AppState {
 }
 
 impl AppState {
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "android")))]
     pub(crate) fn with_plugin_fixture(
         plugins: crate::services::plugins::Host,
         capabilities: znet_client_core::capability::Manager,
@@ -106,6 +111,7 @@ impl AppState {
         inner.capabilities = capabilities;
         state
     }
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn plugins(&self) -> &crate::services::plugins::Host {
         &self.plugins
     }
@@ -125,7 +131,9 @@ impl AppState {
         logs: Vec<LogEntry>,
     ) -> Self {
         let next_record_id = logs.iter().map(|entry| entry.id).max().unwrap_or(0);
+        #[allow(unused_mut)]
         let mut proxy_configs = normalize_proxy_configs(proxy_configs);
+        #[cfg(not(target_os = "android"))]
         crate::services::policy_selection::inherit_legacy_selections(
             &mut proxy_configs,
             &subscriptions,
@@ -136,11 +144,13 @@ impl AppState {
 
         Self(Arc::new(AppStateInner {
             host_session_id: new_host_session_id(),
+            #[cfg(not(target_os = "android"))]
             plugins: crate::services::plugins::Host::default(),
             #[cfg(any(feature = "tool-dns", feature = "tool-route"))]
             tool_runtime: crate::services::tool_jobs::ToolRuntime::default(),
             #[cfg(feature = "tool-node-probe")]
             probe_runtime: crate::services::probe::runtime::ProbeRuntime::default(),
+            probe_history_write: Mutex::new(()),
             capabilities: znet_client_core::capability::Manager::default(),
             client_core: Mutex::new(ClientCore::new(active_profile_id, config_revision)),
             core_event_generation: Arc::new(AtomicU64::default()),
@@ -161,9 +171,13 @@ impl AppState {
                 crate::services::mobile_release_scheduler::MobileReleaseScheduler::default(),
             runtime_bridge: znet_engine_client::bridge::RuntimeBridge::default(),
             flow_closes: crate::services::flow_close::Owner::default(),
+            #[cfg(not(target_os = "android"))]
             route_editor: crate::configuration::route_editor::Owner::default(),
+            #[cfg(not(target_os = "android"))]
             dns_migration: crate::configuration::dns_migration::Owner::default(),
+            #[cfg(not(target_os = "android"))]
             rule_migration: crate::configuration::rule_migration::Owner::default(),
+            #[cfg(not(target_os = "android"))]
             runtime_network: crate::configuration::runtime_network::Owner::default(),
             runtime_operation: tokio::sync::Mutex::new(()),
             subscription_syncs: Mutex::new(HashSet::new()),
@@ -335,18 +349,22 @@ impl AppState {
         &self.flow_closes
     }
 
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn route_editor(&self) -> &crate::configuration::route_editor::Owner {
         &self.route_editor
     }
 
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn dns_migration(&self) -> &crate::configuration::dns_migration::Owner {
         &self.dns_migration
     }
 
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn rule_migration(&self) -> &crate::configuration::rule_migration::Owner {
         &self.rule_migration
     }
 
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn runtime_network(&self) -> &crate::configuration::runtime_network::Owner {
         &self.runtime_network
     }
@@ -586,7 +604,7 @@ impl AppState {
         if updated.is_some() {
             self.persist_client_probe_results();
         }
-        updated
+        updated.and_then(|_| self.get_client_probe_job(id))
     }
 
     #[cfg(feature = "tool-node-probe")]
@@ -595,7 +613,7 @@ impl AppState {
         id: ProbeJobId,
         scope: &ClientScope,
         result: ProbeTargetResult,
-    ) -> Option<ProbeJobSnapshot> {
+    ) -> Option<ProbeJobState> {
         {
             let mut core = self
                 .client_core
@@ -609,7 +627,7 @@ impl AppState {
                 .jobs
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let updated = jobs.record_probe_result(id, scope, result);
+            let updated = jobs.record_probe_result_state(id, scope, result);
             for observation in jobs.take_observations() {
                 core.record_observation(observation);
             }
@@ -622,24 +640,34 @@ impl AppState {
 
     #[cfg(feature = "tool-node-probe")]
     pub(crate) fn persist_client_probe_results(&self) {
-        let core = self.client_core.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = crate::services::probe_history::save(&core.observations(None));
-        drop(core);
+        self.persist_probe_observations();
         self.checkpoint_probe_jobs();
     }
 
+    fn persist_probe_observations(&self) {
+        // Capture and flush in one write order. A slower older manual or
+        // scheduled snapshot must not overwrite a newer observation file.
+        let _write = self.probe_history_write.lock().unwrap_or_else(|e| e.into_inner());
+        let observations = {
+            let core = self.client_core.lock().unwrap_or_else(|e| e.into_inner());
+            core.observations(None)
+        };
+        if let Err(error) = crate::services::probe_history::save(&observations) {
+            crate::services::file_logger::emit("warn", "probe", "probe.history.persist_failed",
+                Some(serde_json::json!({ "code": error.code, "count": observations.len() })));
+        }
+    }
+
     pub(crate) fn record_client_probe_observation(&self, observation: ProbeObservation) -> bool {
-        let (recorded, observations) = {
+        let recorded = {
             let mut core = self
                 .client_core
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let recorded = core.record_observation(observation);
-            let observations = recorded.then(|| core.observations(None));
-            (recorded, observations)
+            core.record_observation(observation)
         };
-        if let Some(observations) = observations {
-            let _ = crate::services::probe_history::save(&observations);
+        if recorded {
+            self.persist_probe_observations();
         }
         recorded
     }
@@ -661,6 +689,14 @@ impl AppState {
             .restore_observations(observations);
     }
 
+    pub(crate) fn current_client_probe_history(&self) -> (ClientScope, Vec<ProbeObservation>, (usize, usize)) {
+        let core = self.client_core.lock().unwrap_or_else(|e| e.into_inner());
+        let scope = core.snapshot().scope;
+        let observations = core.observations_for_config(&scope);
+        let diagnostics = core.observation_scope_misses(&scope);
+        (scope, observations, diagnostics)
+    }
+
     #[cfg(feature = "tool-node-probe")]
     pub(crate) fn get_client_probe_job(&self, id: ProbeJobId) -> Option<ProbeJobSnapshot> {
         self.probe_runtime
@@ -668,6 +704,16 @@ impl AppState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get_probe_job(id)
+    }
+
+    #[cfg(feature = "tool-node-probe")]
+    pub(crate) fn get_client_probe_job_since(&self, id: ProbeJobId, since: usize) -> Option<ProbeJobSnapshot> {
+        self.probe_runtime.jobs.lock().unwrap_or_else(|e| e.into_inner()).get_probe_job_since(id, since)
+    }
+
+    #[cfg(feature = "tool-node-probe")]
+    pub(crate) fn client_probe_job_state(&self, id: ProbeJobId) -> Option<ProbeJobState> {
+        self.probe_runtime.jobs.lock().unwrap_or_else(|e| e.into_inner()).probe_job_state(id)
     }
 
     pub(crate) fn list_client_probe_jobs(
@@ -907,6 +953,29 @@ mod tests {
         logs::{LogEntry, LogLevel, LogSource},
         proxy_config::{ProxyConfigCapabilities, ProxyConfigProfile},
     };
+
+    #[test]
+    fn probe_revision_survives_profile_serialization_and_changes_with_node_edit() {
+        let profile = ProxyConfigProfile {
+            id: "probe-revision-fixture".into(), name: "fixture".into(), kernel: "zero".into(),
+            format: "zero-json".into(), path: None, active: true,
+            created_at_unix_ms: 1,
+            updated_at_unix_ms: 1, capabilities: Default::default(),
+            policy_selections: Default::default(), preserve_rules: Some(false), prefer_profile_dns: None,
+            content: Some(serde_json::json!({"outbounds":[{"tag":"node", "protocol": {"type":"socks5", "port":1080}}]})),
+        };
+        let make_state = |profile| AppState::with_domain_data(Default::default(), vec![profile], vec![], vec![], vec![]);
+        let before = make_state(profile.clone()).client_core_snapshot().scope;
+        let stored = serde_json::to_vec(&profile).unwrap();
+        let mut restored: ProxyConfigProfile = serde_json::from_slice(&stored).unwrap();
+        restored.updated_at_unix_ms += 1;
+        let after = make_state(restored.clone()).client_core_snapshot().scope;
+        assert_eq!(before.config_revision, after.config_revision);
+        restored.content.as_mut().unwrap()["outbounds"][0]["protocol"]["port"] = serde_json::json!(1081);
+        let edited = make_state(restored).client_core_snapshot().scope;
+        assert_eq!(after.profile_id, edited.profile_id);
+        assert_ne!(after.config_revision, edited.config_revision);
+    }
 
     #[test]
     fn host_recreation_with_identical_local_counters_has_a_distinct_session() {
@@ -1377,7 +1446,6 @@ mod tests {
             path: None,
             content: None,
             active,
-            managed_source: None,
             updated_at_unix_ms: 1,
             created_at_unix_ms: 1,
             capabilities: ProxyConfigCapabilities::default(),

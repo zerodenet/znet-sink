@@ -94,22 +94,6 @@ export function setMobileSystemBarStyle(
   });
 }
 
-export interface EffectiveDnsSnapshot {
-  dns: Record<string, unknown>;
-  digest: string;
-}
-
-export function getMobileEffectiveDnsSnapshot(): Promise<EffectiveDnsSnapshot> {
-  return invoke('mobile_get_effective_dns_snapshot');
-}
-
-export function saveMobileEffectiveDnsCas(
-  dns: Record<string, unknown>,
-  expectedDigest: string,
-): Promise<EffectiveDnsSnapshot> {
-  return invoke('mobile_save_effective_dns_cas', { dns, expectedDigest });
-}
-
 export interface MobileSubscriptionScheduleSnapshot {
   foreground: boolean;
   checking: boolean;

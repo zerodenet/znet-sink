@@ -115,14 +115,13 @@
   });}
   async function handleSave(){if(!canSave)return;if(await editor.save()){localNotice=null;await refresh();await onsaved?.();}}
   function openWorkspace(){if(saving)return;if(showEditor && dirty){pendingNavigation=openWorkspace;discardEditor=true;return;}showEditor=false;editor.close();if(mobileNavigation)mobileNavigation.open('workspace');else{store.settingsSection='config';store.activeTab='settings';}}
-  function openSource(){if(saving)return;showEditor=false;editor.close();const page=selectedProfile?.managedSource?'plugins':'subscriptions';if(mobileNavigation)mobileNavigation.open(page);else store.activeTab=page;}
+  function openSource(){if(saving)return;showEditor=false;editor.close();if(mobileNavigation)mobileNavigation.open('subscriptions');else store.activeTab='subscriptions';}
   async function requestRemove(profile:ProxyConfigProfile){if(!canRemove || busy || !await ensureLocated())return;deleteTarget=profile;deleteOpen=true;}
   async function profileRemoved(){if(deleteTarget?.id===editingId){showEditor=false;editor.close();}deleteTarget=null;deleteOpen=false;await refresh();await guiState.refreshNodeStateAfterConfigChange();}
   async function handleSetActive(id:string){if(!canEdit || busy || !await ensureLocated())return;activatingId=id;try{await setActiveProxyConfig(id);await refresh();await guiState.refreshNodeStateAfterConfigChange();}catch(error){handleAppError(error,'切换当前代理配置失败');}finally{activatingId=null;}}
   function editorDate(value:string|null){if(!value)return '未提供';const n=BigInt(value);return n<=8640000000000000n ? new Date(Number(n)).toLocaleString() : '时间超出可显示范围';}
   function formatDate(value:number){return new Intl.DateTimeFormat('zh-CN',{dateStyle:'medium',timeStyle:'short'}).format(value);}
-  function managedPluginLabel(pluginId:string){if(pluginId==='org.zerodenet.connect.znet-sink')return 'Connect';const segment=pluginId.split('.').filter(Boolean).at(-1)??pluginId;return segment.charAt(0).toUpperCase()+segment.slice(1);}
-  function getSourceLabel(profile:ProxyConfigProfile){if(profile.managedSource)return `由 ${managedPluginLabel(profile.managedSource.pluginId)} 托管`;return profile.path?'文件':'JSON';}
+  function getSourceLabel(profile:ProxyConfigProfile){return profile.path?'文件':'JSON';}
   $effect(() => { if (!editorOnly) void refresh(); });
 </script>
 
@@ -188,7 +187,7 @@
               class="row-open"
               onclick={() => openEdit(config)}
               disabled={busy}
-              aria-label={config.managedSource ? `插件托管代理配置 ${config.name}` : `编辑代理配置 ${config.name}`}
+              aria-label={`编辑代理配置 ${config.name}`}
             >
               <div class="row-main">
               <div class="row-top">
@@ -207,16 +206,12 @@
                 <span>{formatDate(config.updatedAtUnixMs)}</span>
                 <span>·</span>
                 <span class="row-path">{config.path ?? '内嵌 JSON'}</span>
-                {#if config.managedSource}
-                  <span>·</span>
-                  <span>来源: {config.managedSource.sourceName ?? config.managedSource.providerId}</span>
-                {/if}
               </div>
               </div>
             </button>
 
             <div class="row-actions">
-              {#if nativeFilesAvailable && !config.managedSource}
+              {#if nativeFilesAvailable}
                 <NativeProfileExport profile={config} disabled={busy} />
               {/if}
               {#if canEdit}
@@ -234,7 +229,7 @@
                 {/if}
               {/if}
 
-              {#if canRemove && !config.managedSource}
+              {#if canRemove}
                 <Button
                   variant="ghost"
                   size="icon-sm"

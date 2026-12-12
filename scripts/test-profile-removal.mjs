@@ -3,12 +3,12 @@ import { test } from 'node:test';
 import { RemovalSession } from '../src/lib/features/profile-removal/session.ts';
 import { removalInput } from '../src/lib/features/profile-removal/types.ts';
 import { createRemovalGateway } from '../src/lib/features/profile-removal/gateway.ts';
-const preview=()=>({targetId:'target',targetName:'source',targetVersion:'18446744073709551615',active:true,sourceType:'subscription',guard:'digest',subscriptions:[{id:'sub',name:'related'}],replacements:[{id:'first',name:'first',reason:null},{id:'chosen',name:'chosen',reason:null},{id:'managed',name:'plugin',reason:'protected'}],runtime:{state:'running',coreInstanceId:'core-a',configRevision:'18446744073709551615',managedPid:2},blockedReason:null,pending:false,overrideCount:1});
+const preview=()=>({targetId:'target',targetName:'source',targetVersion:'18446744073709551615',active:true,sourceType:'subscription',guard:'digest',subscriptions:[{id:'sub',name:'related'}],replacements:[{id:'first',name:'first',reason:null},{id:'chosen',name:'chosen',reason:null},{id:'blocked',name:'blocked',reason:'protected'}],runtime:{state:'running',coreInstanceId:'core-a',configRevision:'18446744073709551615',managedPid:2},blockedReason:null,pending:false,overrideCount:1});
 const result=(changes={})=>({status:'confirmed',message:'confirmed',removedId:'target',replacementId:'chosen',runtimeStopped:false,...changes});
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 function setup(){const g={preview:async()=>preview(),commit:async()=>result(),reconcile:async()=>result()};const removed=[];const s=new RemovalSession(g,()=>{},r=>removed.push(r));return {g,s,removed};}
 test('no automatic first replacement and guarded/protected/native-active targets refuse admission',()=>{
- const p=preview();assert.equal(removalInput(p,{kind:'replace',replacementId:''}),null);assert.equal(removalInput(p,{kind:'replace',replacementId:'managed'}),null);
+ const p=preview();assert.equal(removalInput(p,{kind:'replace',replacementId:''}),null);assert.equal(removalInput(p,{kind:'replace',replacementId:'blocked'}),null);
  assert.equal(removalInput({...p,blockedReason:'native VPN unknown'},{kind:'stop'}),null);assert.equal(removalInput({...p,pending:true},{kind:'stop'}),null);
  assert.equal(removalInput(p,{kind:'inactive'}),null);assert.deepEqual(removalInput(p,{kind:'replace',replacementId:'chosen'}),{targetId:'target',guard:'digest',action:{kind:'replace',replacementId:'chosen'}});
 });

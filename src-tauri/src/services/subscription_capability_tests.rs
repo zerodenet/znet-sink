@@ -94,7 +94,6 @@ fn subscription_unexpected_304_is_rejected_and_existing_material_is_untouched() 
             path: None,
             content: Some(json!({"inbounds":[],"outbounds":[{"tag":"direct","protocol":{"type":"direct"}}],"route":{"final":{"type":"direct"}}})),
             active: false,
-            managed_source: None,
             updated_at_unix_ms: 1,
             created_at_unix_ms: 1,
             capabilities: Default::default(),

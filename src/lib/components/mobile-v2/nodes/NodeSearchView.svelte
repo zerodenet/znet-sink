@@ -6,6 +6,8 @@
 	import RegionBadge from '$lib/components/mobile-v2/shared/RegionBadge.svelte';
 	import type { MobileNodeItem } from '$lib/features/mobile-v2/demo-data';
 	import {
+		EN_BASE_COLLATOR,
+		ZH_CN_COLLATOR,
 		cleanNodeDisplayName,
 		extractNodeRegion,
 		formatLatencyText,
@@ -33,32 +35,34 @@
 	}
 
 	function sortNodes(list: MobileNodeItem[], sortBy: NodeSortBy): MobileNodeItem[] {
-		const copy = [...list];
+		if (list.length <= 1) return [...list];
+		const keyed = list.map((node) => ({
+			node,
+			cleanName: cleanNodeDisplayName(node.tag),
+			reachable: isReachable(node),
+		}));
 		if (sortBy === 'name') {
-			return copy.sort((a, b) =>
-				cleanNodeDisplayName(a.tag).localeCompare(cleanNodeDisplayName(b.tag), 'zh-CN'),
-			);
-		}
-		if (sortBy === 'protocol') {
-			return copy.sort(
+			keyed.sort((a, b) => ZH_CN_COLLATOR.compare(a.cleanName, b.cleanName));
+		} else if (sortBy === 'protocol') {
+			keyed.sort(
 				(a, b) =>
-					a.protocol.localeCompare(b.protocol, 'en', { sensitivity: 'base' }) ||
-					cleanNodeDisplayName(a.tag).localeCompare(cleanNodeDisplayName(b.tag), 'zh-CN'),
+					EN_BASE_COLLATOR.compare(a.node.protocol, b.node.protocol) ||
+					ZH_CN_COLLATOR.compare(a.cleanName, b.cleanName),
 			);
+		} else {
+			keyed.sort((a, b) => {
+				if (a.reachable && b.reachable) {
+					return (
+						(a.node.delayMs as number) - (b.node.delayMs as number) ||
+						ZH_CN_COLLATOR.compare(a.cleanName, b.cleanName)
+					);
+				}
+				if (a.reachable) return -1;
+				if (b.reachable) return 1;
+				return ZH_CN_COLLATOR.compare(a.cleanName, b.cleanName);
+			});
 		}
-		return copy.sort((a, b) => {
-			const ra = isReachable(a);
-			const rb = isReachable(b);
-			if (ra && rb) {
-				return (
-					(a.delayMs as number) - (b.delayMs as number) ||
-					cleanNodeDisplayName(a.tag).localeCompare(cleanNodeDisplayName(b.tag), 'zh-CN')
-				);
-			}
-			if (ra) return -1;
-			if (rb) return 1;
-			return cleanNodeDisplayName(a.tag).localeCompare(cleanNodeDisplayName(b.tag), 'zh-CN');
-		});
+		return keyed.map((entry) => entry.node);
 	}
 
 	function latencyColorClass(delayMs: number | null | undefined, alive?: boolean): string {
@@ -102,6 +106,7 @@
 	const currentSelectedTag = $derived(mobileApp.currentNode?.tag ?? '');
 
 	async function handleSelectNode(node: MobileNodeItem) {
+		if (mobileApp.isSelectingNode) return;
 		const primaryGroup =
 			mobileApp.groups.find((g) => g.members.includes(node.tag))?.name ??
 			node.groups[0] ??
@@ -185,8 +190,9 @@
 						<button
 							data-slot="surface-button"
 							type="button"
+							disabled={mobileApp.isSelectingNode}
 							aria-pressed={isSelected}
-							class="flex min-h-[54px] w-full items-center gap-2.5 rounded-[var(--m-r-row)] px-2 py-2 text-left transition-colors active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue {isSelected
+							class="flex min-h-[54px] w-full items-center gap-2.5 rounded-[var(--m-r-row)] px-2 py-2 text-left transition-colors active:opacity-75 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue {isSelected
 								? 'bg-m-fill'
 								: ''}"
 							onclick={() => void handleSelectNode(node)}

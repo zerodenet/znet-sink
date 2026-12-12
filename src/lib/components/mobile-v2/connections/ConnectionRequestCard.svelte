@@ -25,7 +25,9 @@
 		onSelect: (conn: MobileConnectionItem) => void;
 	} = $props();
 
-	const identity = $derived(resolveConnectionAppIdentity(conn));
+	const identity = $derived(
+		resolveConnectionAppIdentity(conn, mobileApp.installedAppsByPackage),
+	);
 	const hops = $derived(resolveConnectionHops(conn));
 	const ruleLabel = $derived(formatConnectionRuleLabel(conn));
 	const activityTime = $derived(formatConnectionActivityTime(conn.startedAtUnixMs));
@@ -42,11 +44,16 @@
 	class="block w-full rounded-[16px] bg-m-card px-[10px] pt-[7px] pb-[6px] text-left shadow-[var(--m-conn-card-shadow)] transition-opacity duration-150 active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 >
 	<div class="flex items-center gap-2">
-		{#if identity.cardIconId}
-			<span class="flex size-[28px] flex-none items-center justify-center">
-				<AppServiceIcon id={identity.cardIconId} size={28} />
-			</span>
-		{/if}
+		<span class="flex size-[28px] flex-none items-center justify-center">
+			<AppServiceIcon
+				id={identity.cardIconId}
+				nativeIconUrl={identity.nativeIconUrl}
+				fallbackLabel={identity.processLabel ?? conn.host}
+				fallbackKey={identity.groupKey}
+				size={28}
+				tile
+			/>
+		</span>
 		<div class="min-w-0 flex-1">
 			<div class="truncate text-[14px] leading-[18px] font-medium text-m-text">
 				{conn.host}{#if typeof conn.port === 'number' && conn.port > 0 && conn.port !== 443 && conn.port !== 80}<span class="font-num tnum text-[12px] font-normal text-m-muted">:{conn.port}</span>{/if}

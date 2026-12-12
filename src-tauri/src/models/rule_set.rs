@@ -11,6 +11,7 @@ pub struct RuleSetProfile {
     pub built_in: bool,
     #[serde(default)]
     pub provenance: Option<RuleSetProvenance>,
+    /// Ordinary URL subscription that owns this derived rule-provider artifact.
     #[serde(default)]
     pub managed_by_subscription_id: Option<String>,
     #[serde(default)]

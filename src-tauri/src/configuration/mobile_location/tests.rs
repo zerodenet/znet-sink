@@ -4,7 +4,7 @@ use crate::{
     models::{
         app_config::AppConfig,
         proxy_config::{ProxyConfigCapabilities, ProxyConfigProfile},
-        subscription::{ManagedSubscriptionSource, SubscriptionProfile},
+        subscription::SubscriptionProfile,
     },
 };
 use serde_json::{json, Value};
@@ -23,7 +23,6 @@ fn profile(id: &str, active: bool) -> ProxyConfigProfile {
             json!({"private":"secret-canary-body","route":{"rules":[],"final":{"type":"direct"}}}),
         ),
         active,
-        managed_source: None,
         updated_at_unix_ms: u64::MAX,
         created_at_unix_ms: u64::MAX,
         capabilities: ProxyConfigCapabilities::default(),
@@ -155,16 +154,9 @@ fn inconsistent_directory_scope_or_relationship_has_no_executable_location() {
     assert!(view.reason.as_ref().unwrap().contains("尚未选择"));
 }
 #[test]
-fn protected_and_managed_profiles_expose_only_public_identity_and_lossless_scope() {
+fn local_and_unavailable_profiles_expose_only_public_identity_and_lossless_scope() {
     for protected in [false, true] {
         let mut p = profile("a", true);
-        p.managed_source = Some(ManagedSubscriptionSource {
-            plugin_id: "secret-canary-publisher".into(),
-            provider_id: "secret-canary-provider".into(),
-            remote_subscription_id: "secret-canary-remote".into(),
-            revision: None,
-            source_name: None,
-        });
         if protected {
             p.content = None;
         }

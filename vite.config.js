@@ -1,3 +1,4 @@
+import { brandIconsSource } from './scripts/brand-icons-vite.mjs';
 import { licenseInventory } from './scripts/license-vite.mjs';
 import { productComposition } from './scripts/product-composition.mjs';
 import { defineConfig } from "vite";
@@ -10,6 +11,7 @@ const host = process.env.TAURI_DEV_HOST;
 export default defineConfig(async () => ({
   plugins: [
     productComposition(),
+    brandIconsSource(),
     licenseInventory(),
     tailwindcss(),
     sveltekit()

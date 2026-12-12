@@ -153,6 +153,7 @@ fn prepare_effective_dns_cas_locked(
             ..Default::default()
         },
     )?;
+    #[cfg(not(target_os = "android"))]
     crate::configuration::dns_migration::require_legacy_server_preserved(
         state,
         &old_config,

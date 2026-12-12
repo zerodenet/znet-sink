@@ -51,12 +51,16 @@ pub(crate) struct Prepared {
     pub operation: ConfigWorkspaceOperation,
     pub confirmed_binding: Option<String>,
 }
+#[cfg(not(target_os = "android"))]
 #[derive(Default)]
 pub(crate) struct Plans(
     Mutex<BTreeMap<String, Prepared>>,
     Mutex<Option<std::path::PathBuf>>,
     Mutex<BTreeMap<String, recovery::Review>>,
 );
+#[cfg(target_os = "android")]
+#[derive(Default)]
+pub(crate) struct Plans((), Mutex<Option<std::path::PathBuf>>, ());
 pub(crate) fn conflict() -> AppError {
     AppError::conflict(
         "config_workspace",
@@ -72,9 +76,7 @@ pub(crate) fn pretty(value: &Value) -> AppResult<String> {
     serde_json::to_string_pretty(value).map_err(|_| AppError::internal("工作区文本编码失败"))
 }
 pub(crate) fn read_only(profile: &ProxyConfigProfile) -> Option<&'static str> {
-    if profile.managed_source.is_some() {
-        Some("此配置由插件来源托管；普通工作区不读取或改写正文，请到来源插件管理")
-    } else if profile.content.is_none() {
+    if profile.content.is_none() {
         Some("此来源没有可供普通工作区读取的正文；受保护或不支持的材料不能降级为普通配置")
     } else if profile.kernel != "zero" {
         Some("当前工作区只支持 Zero 原生配置")
@@ -82,6 +84,9 @@ pub(crate) fn read_only(profile: &ProxyConfigProfile) -> Option<&'static str> {
         None
     }
 }
+#[cfg(not(target_os = "android"))]
+mod desktop_ops {
+    use super::*;
 pub(crate) fn context(state: &AppState) -> AppResult<Context> {
     let profiles = lock(state.proxy_configs(), "proxy_config")?;
     let profile = profiles
@@ -195,7 +200,7 @@ fn source_for_input(context: &Context, text: &str) -> AppResult<Value> {
             "来源已有引用迁移覆盖；先明确处理原覆盖，再修改来源，不自动重新绑定",
         ));
     }
-    super::rule_references::apply(original, &value, metadata)?;
+    crate::configuration::rule_references::apply(original, &value, metadata)?;
     // from_input still validates the fully composed candidate using the real
     // native parser. No new material or file dependency bypass is authorized.
     Ok(value)
@@ -279,7 +284,7 @@ pub(crate) fn local_snapshot(state: &AppState) -> AppResult<ConfigWorkspaceSnaps
         &context.app,
     )?;
     let mut app = context.app.clone();
-    super::local_edits::migrate_legacy(&mut app, Some(&context.profile.id));
+    crate::configuration::local_edits::migrate_legacy(&mut app, Some(&context.profile.id));
     let mut edits = app.client_edits.unwrap_or_default();
     for key in ["endpoints", "routeRules", "ruleSetReferences"] {
         if let Some(value) = app
@@ -341,7 +346,7 @@ fn publish_at(
     target.updated_at_unix_ms = now_unix_ms().max(target.updated_at_unix_ms.saturating_add(1));
     target.capabilities = proxy_config::analyze_capabilities(target.content.as_ref());
     if let Some(directory) = directory {
-        return super::persistence::commit_checked(
+        return crate::configuration::persistence::commit_checked(
             state,
             &context.profiles,
             &context.subscriptions,
@@ -354,7 +359,7 @@ fn publish_at(
             Some((&context.binding.scope, context.binding.generation)),
         );
     }
-    super::persistence::commit_workspace_if_current(
+    crate::configuration::persistence::commit_workspace_if_current(
         state,
         &context.profiles,
         &context.subscriptions,
@@ -598,6 +603,9 @@ pub(crate) fn discard(state: &AppState, id: &str) -> AppResult<()> {
     }
     Ok(())
 }
+}
+#[cfg(not(target_os = "android"))]
+pub(crate) use desktop_ops::*;
 
 pub(crate) mod recovery;
 

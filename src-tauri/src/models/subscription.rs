@@ -11,10 +11,6 @@ pub struct SubscriptionProfile {
     pub kernel: String,
     pub format: String,
     pub target_proxy_config_id: Option<String>,
-    /// Stable ownership tuple for content projected by a signed plugin. This
-    /// namespace is disjoint from manually-created URL subscriptions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub managed_source: Option<ManagedSubscriptionSource>,
     /// Legacy mirror of selector preferences. v0.0.3 owns the authoritative
     /// choices on ProxyConfigProfile; this field remains SDK-compatible.
     #[serde(default)]
@@ -82,10 +78,6 @@ pub struct SubscriptionProfile {
     pub upload_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub download_bytes: Option<u64>,
-    /// Aggregate provider-reported usage for managed subscriptions. This is
-    /// not an upload/download measurement and must not be presented as one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub used_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_bytes: Option<u64>,
     /// Subscription expiry, as a Unix timestamp in milliseconds
@@ -122,7 +114,6 @@ impl std::fmt::Debug for SubscriptionProfile {
             .field("kernel", &self.kernel)
             .field("format", &self.format)
             .field("target_proxy_config_id", &self.target_proxy_config_id)
-            .field("managed_source", &self.managed_source)
             .field("policy_selections", &self.policy_selections)
             .field("update_interval_secs", &self.update_interval_secs)
             .field("user_agent", &self.user_agent)
@@ -151,7 +142,6 @@ impl std::fmt::Debug for SubscriptionProfile {
             .field("node_count", &self.node_count)
             .field("upload_bytes", &self.upload_bytes)
             .field("download_bytes", &self.download_bytes)
-            .field("used_bytes", &self.used_bytes)
             .field("total_bytes", &self.total_bytes)
             .field("expire_at_unix_ms", &self.expire_at_unix_ms)
             .field("updated_at_unix_ms", &self.updated_at_unix_ms)
@@ -159,64 +149,6 @@ impl std::fmt::Debug for SubscriptionProfile {
             .field("last_error", &self.last_error)
             .finish()
     }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ManagedSubscriptionSource {
-    pub plugin_id: String,
-    pub provider_id: String,
-    pub remote_subscription_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub revision: Option<String>,
-    /// Human-readable provider label for display only. It is deliberately
-    /// excluded from the ownership namespace.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_name: Option<String>,
-}
-
-impl ManagedSubscriptionSource {
-    pub fn same_namespace(&self, other: &Self) -> bool {
-        self.plugin_id == other.plugin_id
-            && self.provider_id == other.provider_id
-            && self.remote_subscription_id == other.remote_subscription_id
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct ManagedSubscriptionApply {
-    pub plugin_id: String,
-    pub provider_id: String,
-    pub remote_subscription_id: String,
-    pub source_name: String,
-    pub subscription_name: String,
-    pub content: String,
-    pub format: String,
-    pub revision: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ManagedSubscriptionUsage {
-    pub used_bytes: u64,
-    pub total_bytes: u64,
-    pub expire_at_unix_ms: u64,
-}
-
-#[derive(Clone, Debug)]
-pub struct ManagedSubscriptionMetadataUpdate {
-    pub plugin_id: String,
-    pub provider_id: String,
-    pub remote_subscription_id: String,
-    pub usage: ManagedSubscriptionUsage,
-}
-
-#[derive(Clone, Debug)]
-pub struct ManagedSubscriptionSyncComplete {
-    pub plugin_id: String,
-    pub provider_id: String,
-    pub remote_subscription_id: String,
-    pub revision: String,
 }
 
 #[derive(Clone, Deserialize)]

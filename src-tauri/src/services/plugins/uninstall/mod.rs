@@ -1,27 +1,15 @@
 //! Fixed inactive-plugin retirement. This owner never sends runtime commands,
 //! selects a replacement, retries an unknown delete or infers success from absence.
 mod files;
-mod resources;
 pub(super) mod storage;
 #[cfg(test)]
 mod tests;
 use super::*;
 use crate::{
+    client_core::ClientScope,
     configuration::workspace,
-    models::{
-        app_config::AppConfig,
-        plugin_uninstall::{Item, Preview, Profile, Resource, Status},
-        proxy_config::ProxyConfigProfile,
-        rule_set::RuleSetProfile,
-        subscription::SubscriptionProfile,
-    },
-    services::{
-        app_config_store,
-        app_database::workspace_recovery as db,
-        common::{lock, now_unix_ms},
-        domain_store,
-        file_history::{self, Domain},
-    },
+    models::plugin_uninstall::{Item, Preview, Resource, Status},
+    services::common::now_unix_ms,
     state::app_state::AppState,
 };
 use serde::{Deserialize, Serialize};
@@ -31,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 use znet_plugin_sandbox::distribution::store::{UninstallReceipt, UninstallReview};
-const NOTICE:&str="仅卸载本次列出的已核对插件登记、托管记录和独立数据；不切换配置或停止VPN。不可变ZRS产物、包缓存、共享主密钥和公共目录保留。逐项结果以原操作回执为准，未知不会自动重试";
+const NOTICE:&str="仅卸载本次列出的已核对插件登记和独立数据；不切换配置或停止VPN。配置、订阅、规则、包缓存、共享主密钥和公共目录保留。逐项结果以原操作回执为准，未知不会自动重试";
 const TTL: Duration = Duration::from_secs(300);
 #[derive(Default)]
 pub(super) struct Owner {
@@ -54,23 +42,21 @@ impl Owner {
 struct Prepared {
     native_generation: Option<String>,
     preview: Preview,
-    binding: workspace::Binding,
+    binding: Binding,
     root_epoch: storage::Epoch,
     registration: Registration,
     store: UninstallReview,
     components: Vec<String>,
     authorities: Vec<String>,
     policies: String,
-    resources: resources::ResourcePlan,
     files: Vec<files::FilePlan>,
     deadline: Instant,
 }
-struct Context {
-    profiles: Vec<ProxyConfigProfile>,
-    subs: Vec<SubscriptionProfile>,
-    rules: Vec<RuleSetProfile>,
-    app: AppConfig,
-    binding: workspace::Binding,
+#[derive(Clone, Serialize)]
+struct Binding {
+    host_session_id: String,
+    scope: ClientScope,
+    generation: u64,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -130,27 +116,6 @@ fn valid_receipt(record: &Record, item: &Item) -> bool {
                                 .is_some_and(|s| r.resource_ids.iter().any(|id| id == s))
                         })
                 })
-        }
-        "profile" | "subscription" => {
-            p.as_object().is_some_and(|o| o.len() == 4)
-                && h("beforeGraph")
-                && h("afterGraph")
-                && p["beforeEpoch"]
-                    .as_str()
-                    .and_then(|s| s.parse::<i64>().ok())
-                    .zip(p["afterEpoch"].as_str().and_then(|s| s.parse::<i64>().ok()))
-                    .is_some_and(|(b, a)| b >= 0 && a > b)
-        }
-        "profile_overlays" | "rule_set" => {
-            serde_json::from_value::<file_history::WriteReceipt>(p.clone()).is_ok_and(|r| {
-                r.owner_operation.as_deref() == Some(record.status.operation_id.as_str())
-                    && storage::hex(&r.before.store_id, 32)
-                    && storage::hex(&r.before.file_id, 64)
-                    && r.before.epoch > 0
-                    && r.before.store_id == r.after.store_id
-                    && r.before.file_id == r.after.file_id
-                    && r.before.epoch.checked_add(1) == Some(r.after.epoch)
-            })
         }
         "package_registration" => {
             serde_json::from_value::<UninstallReceipt>(p.clone()).is_ok_and(|r| {
@@ -365,45 +330,15 @@ fn unresolved(root: &Path, plugin: &str) -> AppResult<bool> {
         .iter()
         .any(|r| r.status.plugin_id == plugin && r.status.state != "completed"))
 }
-fn context(state: &AppState) -> AppResult<Context> {
-    let profiles = lock(state.proxy_configs(), "proxy_config")?;
-    let subs = lock(state.subscriptions(), "subscription")?;
-    let rules = lock(state.rule_sets(), "rule_set")?;
-    let app = lock(state.app_config(), "app_config")?;
+fn context(state: &AppState) -> AppResult<Binding> {
     let snapshot = state.client_core_snapshot();
     if snapshot.scope_generation.0 == 0 || snapshot.scope_generation.0 > 9_007_199_254_740_991 {
         return Err(preflight());
     }
-    let dir = workspace::recovery::directory(state)?;
-    let app_file = file_history::acquire(&dir.join("app-config.json"), Domain::AppConfig)
-        .map_err(|_| storage::error())?;
-    let rules_file = file_history::acquire(&dir.join("rule-sets.json"), Domain::RuleSets)
-        .map_err(|_| storage::error())?;
-    if app_config_store::read_current_locked(&app_file).map_err(|_| storage::error())? != *app
-        || digest(&domain_store::read_rule_sets_locked(&rules_file).map_err(|_| storage::error())?)?
-            != digest(&*rules)?
-    {
-        return Err(preflight());
-    }
-    let b = workspace::Binding {
+    Ok(Binding {
         host_session_id: state.host_session_id()?.into(),
-        domain_epoch: db::current_epoch(&dir)?,
-        app_history: app_file.token()?,
-        rules_history: rules_file.token()?,
         scope: snapshot.scope,
         generation: snapshot.scope_generation.0,
-        source_digest: storage::hash(b"plugin-uninstall-metadata"),
-        graph_digest: digest(&(&*profiles, &*subs))?,
-        app_digest: digest(&*app)?,
-        rules_digest: digest(&*rules)?,
-    };
-    db::with_graph_epoch(&dir, b.domain_epoch, &b.graph_digest, || Ok(()))?;
-    Ok(Context {
-        profiles: profiles.clone(),
-        subs: subs.clone(),
-        rules: rules.clone(),
-        app: app.clone(),
-        binding: b,
     })
 }
 pub(super) struct OperationGuard<'a> {
@@ -524,46 +459,7 @@ impl Host {
             .map(|c| c.manifest().component_id.clone())
             .collect();
         let (policies, authorities) = component_policy(state.capabilities(), plugin, &package)?;
-        let selected =
-            resources::collect(&c.profiles, &c.subs, &c.rules, &c.app, plugin, &components)?;
-        let mut reasons: Vec<String> = selected
-            .blockers
-            .iter()
-            .map(|b| {
-                let name = match b.kind {
-                    "profile" => c
-                        .profiles
-                        .iter()
-                        .find(|p| p.id == b.id)
-                        .map(|p| p.name.as_str()),
-                    "subscription" => c
-                        .subs
-                        .iter()
-                        .find(|p| p.id == b.id)
-                        .map(|p| p.name.as_str()),
-                    "rule_set" => c
-                        .rules
-                        .iter()
-                        .find(|p| p.id == b.id)
-                        .map(|p| p.name.as_str()),
-                    _ => None,
-                }
-                .map(|s| public_text(s, 96))
-                .unwrap_or_else(|| {
-                    if b.id.len() <= 160
-                        && !b.id.is_empty()
-                        && b.id
-                            .bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-                    {
-                        public_text(&b.id, 96)
-                    } else {
-                        "未匹配的记录".into()
-                    }
-                });
-                format!("{}：{}", name, blocker_text(b.reason_code))
-            })
-            .collect();
+        let mut reasons = Vec::new();
         if state
             .capabilities()
             .component_snapshots()
@@ -605,45 +501,6 @@ impl Host {
                 "verified-component",
             ));
         }
-        for p in &selected.profile_ids {
-            let name = c
-                .profiles
-                .iter()
-                .find(|v| &v.id == p)
-                .map(|p| p.name.as_str())
-                .unwrap_or("托管配置");
-            rows.push(resource("profile", p, name, "exact-managed-source"));
-        }
-        for p in &selected.subscription_ids {
-            let name = c
-                .subs
-                .iter()
-                .find(|v| &v.id == p)
-                .map(|p| p.name.as_str())
-                .unwrap_or("托管订阅");
-            rows.push(resource("subscription", p, name, "exact-managed-source"));
-        }
-        for r in &selected.rule_set_ids {
-            let name = c
-                .rules
-                .iter()
-                .find(|v| &v.id == r)
-                .map(|p| p.name.as_str())
-                .unwrap_or("规则集登记");
-            rows.push(resource("rule_set", r, name, "exact-managed-source"));
-        }
-        if selected
-            .profile_ids
-            .iter()
-            .any(|id| c.app.profile_edits.contains_key(id))
-        {
-            rows.push(resource(
-                "profile_overlays",
-                plugin,
-                "已列配置的客户端覆盖",
-                "exact-managed-source",
-            ));
-        }
         for f in &files {
             rows.push(resource(
                 &f.kind,
@@ -659,22 +516,10 @@ impl Host {
         if rows.len() > 128 {
             return Err(preflight());
         }
-        dependencies(&mut rows, &selected, &c, plugin);
-        if rows.iter().any(|r| r.protected_reason.is_some()) && reasons.is_empty() {
-            reasons.push("原资源的依赖尚未解除，不能卸载".into());
-        }
-        let active = selected
-            .active_profile_id
-            .as_ref()
-            .and_then(|id| c.profiles.iter().find(|p| &p.id == id))
-            .map(|p| Profile {
-                id: p.id.clone(),
-                name: public_text(&p.name, 128),
-            });
         let plan_id = storage::random()?;
         let epoch = guard.epoch()?;
         let binding = digest(&(
-            &c.binding,
+            &c,
             &epoch,
             &store,
             digest(&registration)?,
@@ -683,7 +528,6 @@ impl Host {
                 .iter()
                 .map(|f| (&f.key, &f.before))
                 .collect::<Vec<_>>(),
-            &selected,
         ))?;
         let preview = Preview {
             plan_id: plan_id.clone(),
@@ -693,23 +537,11 @@ impl Host {
             package_digest: package.digest,
             publisher_id: registration.publisher.id.clone(),
             publisher_fingerprint: publisher,
-            host_session_id: c.binding.host_session_id.clone(),
+            host_session_id: c.host_session_id.clone(),
             binding,
             expires_at_unix_ms: now_unix_ms().saturating_add(300_000).to_string(),
             can_execute: reasons.is_empty(),
             blocked_reasons: reasons,
-            active_profile: active.clone(),
-            replacement_candidates: selected
-                .replacements
-                .iter()
-                .filter(|r| r.eligible)
-                .map(|r| Profile {
-                    id: r.id.clone(),
-                    name: public_text(&r.name, 128),
-                })
-                .collect(),
-            requires_manual_switch: active.is_some(),
-            requires_stop: false,
             resources: rows,
             notice: NOTICE.into(),
         };
@@ -723,14 +555,13 @@ impl Host {
             Prepared {
                 native_generation: self.platform.review_generation(),
                 preview: preview.clone(),
-                binding: c.binding,
+                binding: c,
                 root_epoch: epoch,
                 registration,
                 store,
                 components,
                 authorities,
                 policies,
-                resources: selected,
                 files,
                 deadline: Instant::now() + TTL,
             },
@@ -776,134 +607,6 @@ fn public_text(value: &str, max: usize) -> String {
     }
     result
 }
-fn blocker_text(code: &str) -> &'static str {
-    match code {
-        "active_profile_requires_switch" => {
-            "当前仍使用此托管配置，请先在配置管理明确切换或断开并重新核对"
-        }
-        "active_identity_ambiguous" => "当前配置身份不唯一，不能选择默认替代",
-        "shared_resource" => "其他配置或覆盖仍引用此资源",
-        "ownership_collision" | "ownership_invalid" | "identity_invalid" => {
-            "资源身份或所有权无法核对，不能按名称或前缀删除"
-        }
-        "protected_source" | "source_uninspectable" => {
-            "来源受保护或材料不可检查，不能把缺少引用信息视为无引用"
-        }
-        "unsupported_source" | "source_schema_invalid" => "来源格式无法在此范围安全核对",
-        "metadata_invalid" | "orphan_metadata" => "客户端覆盖或孤立归属无法核对",
-        "resource_budget_exceeded" => "资源范围超出此卸载计划预算，未截断目标",
-        _ => "原插件材料或组件状态无法完整核对，请保留资源并先处理相关来源",
-    }
-}
-fn dependencies(
-    rows: &mut [Resource],
-    selected: &resources::ResourcePlan,
-    c: &Context,
-    plugin: &str,
-) {
-    for row in rows {
-        let profile_id = selected
-            .profile_ids
-            .iter()
-            .find(|id| resource("profile", id, "", "").resource_id == row.resource_id);
-        let sub_id = selected
-            .subscription_ids
-            .iter()
-            .find(|id| resource("subscription", id, "", "").resource_id == row.resource_id);
-        let rule_id = selected
-            .rule_set_ids
-            .iter()
-            .find(|id| resource("rule_set", id, "", "").resource_id == row.resource_id);
-        if let Some(profile) = profile_id {
-            for sub in c
-                .subs
-                .iter()
-                .filter(|s| s.target_proxy_config_id.as_ref() == Some(profile))
-            {
-                row.dependencies
-                    .push(format!("关联订阅：{}", public_text(&sub.name, 96)));
-            }
-        }
-        if let Some(sub) = sub_id {
-            if let Some(profile) = c
-                .subs
-                .iter()
-                .find(|s| &s.id == sub)
-                .and_then(|s| s.target_proxy_config_id.as_ref())
-                .and_then(|id| c.profiles.iter().find(|p| &p.id == id))
-            {
-                row.dependencies
-                    .push(format!("关联配置：{}", public_text(&profile.name, 96)));
-            }
-            for rule in c
-                .rules
-                .iter()
-                .filter(|r| r.managed_by_subscription_id.as_ref() == Some(sub))
-            {
-                row.dependencies
-                    .push(format!("托管规则集：{}", public_text(&rule.name, 96)));
-            }
-        }
-        if let Some(rule) = rule_id {
-            if let Some(sub) = c
-                .rules
-                .iter()
-                .find(|r| &r.id == rule)
-                .and_then(|r| r.managed_by_subscription_id.as_ref())
-                .and_then(|id| c.subs.iter().find(|s| &s.id == id))
-            {
-                row.dependencies
-                    .push(format!("归属订阅：{}", public_text(&sub.name, 96)));
-            }
-        }
-        if row.kind == "profile_overlays" {
-            for p in c.profiles.iter().filter(|p| {
-                selected.profile_ids.contains(&p.id) && c.app.profile_edits.contains_key(&p.id)
-            }) {
-                row.dependencies
-                    .push(format!("配置覆盖：{}", public_text(&p.name, 96)));
-            }
-        }
-        if row.kind == "component" {
-            row.dependencies
-                .push(format!("原已验证插件：{}", public_text(plugin, 96)));
-        }
-        for reference in &selected.shared_resources {
-            let matches = match reference.kind {
-                "profile" => profile_id.is_some_and(|id| id == &reference.id),
-                "rule_set" => rule_id.is_some_and(|id| id == &reference.id),
-                _ => false,
-            };
-            if matches {
-                let owner = reference
-                    .profile_id
-                    .as_ref()
-                    .and_then(|id| c.profiles.iter().find(|p| &p.id == id))
-                    .map(|p| public_text(&p.name, 96))
-                    .unwrap_or_else(|| "公共客户端覆盖".into());
-                let field = reference
-                    .field_path
-                    .as_deref()
-                    .map(|s| public_text(s, 160))
-                    .unwrap_or_default();
-                row.dependencies.push(format!("仍被引用：{owner} {field}"));
-                row.protected_reason = Some("共享引用尚未解除，不能卸载此资源".into());
-            }
-        }
-        for b in &selected.blockers {
-            let matches = profile_id.is_some_and(|id| id == &b.id)
-                || sub_id.is_some_and(|id| id == &b.id)
-                || rule_id.is_some_and(|id| id == &b.id);
-            if matches {
-                row.protected_reason = Some(blocker_text(b.reason_code).into());
-            }
-        }
-        if row.dependencies.len() > 128 {
-            row.dependencies.truncate(128);
-            row.protected_reason = Some("依赖数量超出预览预算；未授予删除权限".into());
-        }
-    }
-}
 fn resource(kind: &str, id: &str, name: &str, owner: &str) -> Resource {
     Resource {
         resource_id: format!("{kind}:{}", storage::hash(id.as_bytes())),
@@ -911,7 +614,6 @@ fn resource(kind: &str, id: &str, name: &str, owner: &str) -> Resource {
         name: public_text(name, 128),
         ownership: owner.into(),
         dependencies: vec![],
-        protected_reason: None,
     }
 }
 fn component_policy(
@@ -946,8 +648,7 @@ fn component_policy(
 }
 
 impl Host {
-    /// Caller holds proxy_config_operation. The same Host/root reservation spans
-    /// review, every mutation and receipt checkpoint; no nested operation mutex.
+    /// The same Host/root reservation spans review, mutation and receipt checkpoints.
     pub(crate) fn uninstall_execute(
         &self,
         state: &AppState,
@@ -990,7 +691,7 @@ impl Host {
             storage::Activity::acquire(&root, &prepared.preview.plugin_id, true)
                 .map_err(|_| preflight())?;
         let current = context(state)?;
-        if digest(&current.binding)? != digest(&prepared.binding)?
+        if digest(&current)? != digest(&prepared.binding)?
             || root_guard.epoch()? != prepared.root_epoch
         {
             return Err(preflight());
@@ -1008,60 +709,6 @@ impl Host {
             return Err(preflight());
         }
         files::verify(&root, &prepared.files)?;
-        let selected = resources::collect(
-            &current.profiles,
-            &current.subs,
-            &current.rules,
-            &current.app,
-            &prepared.preview.plugin_id,
-            &prepared.components,
-        )?;
-        if digest(&selected)? != digest(&prepared.resources)?
-            || !selected.blockers.is_empty()
-            || selected.active_profile_id.is_some()
-        {
-            return Err(preflight());
-        }
-        // Keep full data locks in the established order through the local mutation
-        // sequence. A fixed scope fence covers publication, never awaited IO.
-        let mut profiles = lock(state.proxy_configs(), "proxy_config")?;
-        let mut subs = lock(state.subscriptions(), "subscription")?;
-        let mut rules = lock(state.rule_sets(), "rule_set")?;
-        let mut app = lock(state.app_config(), "app_config")?;
-        let dir = workspace::recovery::directory(state)?;
-        let mut app_file = file_history::acquire(&dir.join("app-config.json"), Domain::AppConfig)
-            .map_err(|_| storage::error())?;
-        let mut rules_file = file_history::acquire(&dir.join("rule-sets.json"), Domain::RuleSets)
-            .map_err(|_| storage::error())?;
-        app_file.require(&prepared.binding.app_history)?;
-        rules_file.require(&prepared.binding.rules_history)?;
-        if digest(&(&*profiles, &*subs))? != prepared.binding.graph_digest
-            || digest(&*app)? != prepared.binding.app_digest
-            || digest(&*rules)? != prepared.binding.rules_digest
-            || app_config_store::read_current_locked(&app_file)? != *app
-            || digest(&domain_store::read_rule_sets_locked(&rules_file)?)? != digest(&*rules)?
-        {
-            return Err(preflight());
-        }
-        let next_profiles: Vec<_> = profiles
-            .iter()
-            .filter(|p| !selected.profile_ids.contains(&p.id))
-            .cloned()
-            .collect();
-        let next_subs: Vec<_> = subs
-            .iter()
-            .filter(|s| !selected.subscription_ids.contains(&s.id))
-            .cloned()
-            .collect();
-        let next_rules: Vec<_> = rules
-            .iter()
-            .filter(|r| !selected.rule_set_ids.contains(&r.id))
-            .cloned()
-            .collect();
-        let mut next_app = app.clone();
-        for p in &selected.profile_ids {
-            next_app.profile_edits.remove(p);
-        }
         let mut record = Record {
             schema: 1,
             status: Status {
@@ -1103,62 +750,78 @@ impl Host {
             )?,
             receipts: BTreeMap::new(),
         };
-        let mut graph_changed = false;
-        let result=state.with_client_scope_generation(&prepared.binding.scope,prepared.binding.generation,||{
-   if state.host_session_id()?!=prepared.binding.host_session_id || prepared.deadline<=Instant::now(){return Err(preflight())}
-   db::with_graph_epoch(&dir,prepared.binding.domain_epoch,&prepared.binding.graph_digest,||record_write(&root,&record))?;
-   self.uninstalls.plans.lock().map_err(|_|storage::error())?.remove(plan);
-   record.status.state="executing".into();record_write(&root,&record)?;
-   let component_items=items_of(&record,&["component"]);
-   self.perform(&root,&root_guard,&mut record,&component_items,||{
-    for c in &prepared.authorities{let key=format!("{}/{c}",prepared.preview.plugin_id);if !state.capabilities().remove_component(&key){return Err(preflight())}}
-    self.callbacks.cancel_plugin(&prepared.preview.plugin_id);self.sensitive.clear_plugin(&prepared.preview.plugin_id);
-    if state.capabilities().component_snapshots().iter().any(|p|p.running&&prepared.components.iter().any(|c|p.key==format!("{}/{c}",prepared.preview.plugin_id))){return Err(preflight())}
-    {let mut loaded=self.state.lock().map_err(|_|storage::error())?;loaded.loaded.retain(|_,l|l.component.manifest().plugin_id!=prepared.preview.plugin_id);loaded.pages.remove(&prepared.preview.plugin_id);}
-    Ok(serde_json::json!({"retiredComponents":component_items.clone(),"originalPolicyDigest":prepared.policies}))
-   })?;
-   let domain_items=items_of(&record,&["profile","subscription"]);let mut epoch=prepared.binding.domain_epoch;let mut graph=prepared.binding.graph_digest.clone();
-   if !domain_items.is_empty(){self.perform(&root,&root_guard,&mut record,&domain_items,||{
-    let next=db::save_domain_if_current(&dir,epoch,&graph,&next_profiles,&next_subs)?;
-    let after=digest(&(&next_profiles,&next_subs))?;
-    *profiles=next_profiles;*subs=next_subs;graph_changed=true;
-    let receipt=serde_json::json!({"beforeEpoch":epoch.to_string(),"afterEpoch":next.to_string(),"beforeGraph":graph,"afterGraph":after});epoch=next;graph=after;Ok(receipt)
-   })?;}
-   // Prevent a cooperating external relationship writer from changing the graph
-   // between the DB receipt and remaining fixed file removals. No nested DB work.
-   db::with_graph_epoch(&dir,epoch,&graph,||{
-    let app_items=items_of(&record,&["profile_overlays"]);if !app_items.is_empty(){self.perform(&root,&root_guard,&mut record,&app_items,||{
-     let receipt=app_config_store::save_owned_locked(&mut app_file,&next_app,operation)?;*app=next_app;serde_json::to_value(receipt).map_err(|_|storage::error())
-    })?;}
-    let rule_items=items_of(&record,&["rule_set"]);if !rule_items.is_empty(){self.perform(&root,&root_guard,&mut record,&rule_items,||{
-     let receipt=domain_store::save_rule_sets_owned_locked(&mut rules_file,&next_rules,operation)?;*rules=next_rules;serde_json::to_value(receipt).map_err(|_|storage::error())
-    })?;}
-    // Package registration first; subsequent failure remains independently
-    // discoverable even when no installed component/card remains.
-    let package_items=items_of(&record,&["package_registration"]);self.perform(&root,&root_guard,&mut record,&package_items,||{
-     let receipt:UninstallReceipt=Store::open_existing(&root).map_err(|_|storage::error())?.uninstall_checked(&prepared.registration,&prepared.store).map_err(|_|storage::error())?;
-     // Even a device/isolation-blocked package has host metadata and pages.
-     // Clear those only after its actual registration-removal receipt.
-     self.callbacks.cancel_plugin(&prepared.preview.plugin_id);self.sensitive.clear_plugin(&prepared.preview.plugin_id);
-     {let mut loaded=self.state.lock().map_err(|_|storage::error())?;loaded.loaded.retain(|_,l|l.component.manifest().plugin_id!=prepared.preview.plugin_id);loaded.pages.remove(&prepared.preview.plugin_id);}
-     serde_json::to_value(receipt).map_err(|_|storage::error())
-    })?;
-    for file in &prepared.files{let key=resource(&file.kind,&file.key,&file.name,"").resource_id;self.perform(&root,&root_guard,&mut record,&[key],||files::apply(&root,file))?;}
-    Ok(())
-   })?;
-   if record.status.items.iter().any(|i|i.state!="completed"){return Err(storage::error())}
-   record.status.state="completed".into();record.status.finished_at_unix_ms=Some(now_unix_ms().to_string());record.status.reason=Some("本次固定项目均取得本地回执；运行接管状态未更改，保留项见说明".into());record_write(&root,&record)?;Ok(())
-  });
-        let active = profiles.iter().find(|p| p.active).cloned();
-        drop(rules_file);
-        drop(app_file);
-        drop(app);
-        drop(rules);
-        drop(subs);
-        drop(profiles);
-        if graph_changed {
-            state.client_core_configuration_committed(active.as_ref());
-        }
+        let result = state.with_client_scope_generation(
+            &prepared.binding.scope,
+            prepared.binding.generation,
+            || {
+                if state.host_session_id()? != prepared.binding.host_session_id
+                    || prepared.deadline <= Instant::now()
+                {
+                    return Err(preflight());
+                }
+                record_write(&root, &record)?;
+                self.uninstalls
+                    .plans
+                    .lock()
+                    .map_err(|_| storage::error())?
+                    .remove(plan);
+                record.status.state = "executing".into();
+                record_write(&root, &record)?;
+                let plugin_id = &prepared.preview.plugin_id;
+                let component_items = items_of(&record, &["component"]);
+                self.perform(&root, &root_guard, &mut record, &component_items, || {
+                    for component in &prepared.authorities {
+                        if !state.capabilities().remove_component(&format!("{plugin_id}/{component}")) {
+                            return Err(preflight());
+                        }
+                    }
+                    self.callbacks.cancel_plugin(plugin_id);
+                    self.sensitive.clear_plugin(plugin_id);
+                    if state.capabilities().component_snapshots().iter().any(|snapshot| {
+                        snapshot.running && prepared.components.iter().any(|component| {
+                            snapshot.key == format!("{plugin_id}/{component}")
+                        })
+                    }) {
+                        return Err(preflight());
+                    }
+                    let mut loaded = self.state.lock().map_err(|_| storage::error())?;
+                    loaded.loaded.retain(|_, item| item.component.manifest().plugin_id != *plugin_id);
+                    loaded.pages.remove(plugin_id);
+                    Ok(serde_json::json!({
+                        "retiredComponents": component_items,
+                        "originalPolicyDigest": prepared.policies,
+                    }))
+                })?;
+                // Keep the receipt discoverable if later plugin file removal fails.
+                let package_items = items_of(&record, &["package_registration"]);
+                self.perform(&root, &root_guard, &mut record, &package_items, || {
+                    let receipt = Store::open_existing(&root)
+                        .map_err(|_| storage::error())?
+                        .uninstall_checked(&prepared.registration, &prepared.store)
+                        .map_err(|_| storage::error())?;
+                    // Device/isolation-blocked packages also have plugin metadata and pages.
+                    self.callbacks.cancel_plugin(plugin_id);
+                    self.sensitive.clear_plugin(plugin_id);
+                    let mut loaded = self.state.lock().map_err(|_| storage::error())?;
+                    loaded.loaded.retain(|_, item| item.component.manifest().plugin_id != *plugin_id);
+                    loaded.pages.remove(plugin_id);
+                    serde_json::to_value(receipt).map_err(|_| storage::error())
+                })?;
+                for file in &prepared.files {
+                    let key = resource(&file.kind, &file.key, &file.name, "").resource_id;
+                    self.perform(&root, &root_guard, &mut record, &[key], || {
+                        files::apply(&root, file)
+                    })?;
+                }
+                if record.status.items.iter().any(|item| item.state != "completed") {
+                    return Err(storage::error());
+                }
+                record.status.state = "completed".into();
+                record.status.finished_at_unix_ms = Some(now_unix_ms().to_string());
+                record.status.reason = Some("本次固定项目均取得本地回执；运行接管状态未更改，保留项见说明".into());
+                record_write(&root, &record)
+            },
+        );
         if result.is_err() {
             // Do not publish an in-memory success if its checkpoint failed. Reload the
             // durable record: executing is projected unknown, never retried.

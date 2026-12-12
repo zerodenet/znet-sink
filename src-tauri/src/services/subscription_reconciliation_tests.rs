@@ -5,7 +5,7 @@ fn state_fixture() -> AppState {
     let state = AppState::default();
     let source=serde_json::from_value(json!({"id":"ordinary","name":"Source","url":"https://example.invalid/?token=secret-canary","enabled":false,"kernel":"zero","format":"auto","targetProxyConfigId":"material","updatedAtUnixMs":15,"lastSyncAtUnixMs":10,"lastError":UNKNOWN_APPLY_MESSAGE,"policySelections":{"group":"direct"}})).unwrap();
     state.subscriptions().lock().unwrap().push(source);
-    state.proxy_configs().lock().unwrap().push(ProxyConfigProfile { preserve_rules: None, prefer_profile_dns: None,  policy_selections: Default::default(),id:"material".into(),name:"Saved".into(),kernel:"zero".into(),format:"zero-json".into(),path:None,content:Some(json!({"inbounds":[],"outbounds":[{"tag":"direct","protocol":{"type":"direct"}}],"route":{"final":{"type":"direct"}}})),active:false,managed_source:None,updated_at_unix_ms:11,created_at_unix_ms:11,capabilities:Default::default()});
+    state.proxy_configs().lock().unwrap().push(ProxyConfigProfile { preserve_rules: None, prefer_profile_dns: None,  policy_selections: Default::default(),id:"material".into(),name:"Saved".into(),kernel:"zero".into(),format:"zero-json".into(),path:None,content:Some(json!({"inbounds":[],"outbounds":[{"tag":"direct","protocol":{"type":"direct"}}],"route":{"final":{"type":"direct"}}})),active:false,updated_at_unix_ms:11,created_at_unix_ms:11,capabilities:Default::default()});
     state
 }
 #[test]
@@ -52,7 +52,7 @@ fn local_unknown_facts_are_read_only_even_when_runtime_is_readable() {
     assert!(state.capabilities().operations().is_empty());
 }
 #[test]
-fn missing_invalid_and_managed_material_are_separate_and_source_guards_are_strict() {
+fn missing_and_invalid_material_are_separate_and_source_guards_are_strict() {
     let state = state_fixture();
     assert_eq!(
         local_snapshot(&state, "ordinary", 16).err().unwrap().code,
@@ -65,17 +65,6 @@ fn missing_invalid_and_managed_material_are_separate_and_source_guards_are_stric
             .material
             .status,
         "saved-invalid"
-    );
-    state.proxy_configs().lock().unwrap()[0].managed_source = Some(
-        serde_json::from_value(json!({"pluginId":"p","providerId":"s","remoteSubscriptionId":"r"}))
-            .unwrap(),
-    );
-    assert_eq!(
-        local_snapshot(&state, "ordinary", 15)
-            .unwrap()
-            .material
-            .status,
-        "ownership-mismatch"
     );
     state.proxy_configs().lock().unwrap().clear();
     assert_eq!(
@@ -98,14 +87,7 @@ fn missing_invalid_and_managed_material_are_separate_and_source_guards_are_stric
         local_snapshot(&state, "ordinary", 15).err().unwrap().code,
         "invalid_argument"
     );
-    state.subscriptions().lock().unwrap()[0].managed_source = Some(
-        serde_json::from_value(json!({"pluginId":"p","providerId":"s","remoteSubscriptionId":"r"}))
-            .unwrap(),
-    );
-    assert_eq!(
-        local_snapshot(&state, "ordinary", 15).err().unwrap().code,
-        "invalid_argument"
-    );
+
 }
 #[test]
 fn late_same_revision_source_and_material_changes_cannot_publish_old_inspection() {

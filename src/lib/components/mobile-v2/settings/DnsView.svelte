@@ -4,7 +4,6 @@
 	import { Card } from '$lib/components/ui/card';
 	import { Input } from '$lib/components/ui/input';
 	import * as Select from '$lib/components/ui/select';
-	import { Switch } from '$lib/components/ui/switch';
 	import { Textarea } from '$lib/components/ui/textarea';
 	import * as SegmentedControl from '$lib/components/AppSegmentedControl';
 	import {
@@ -46,7 +45,6 @@
 		{ value: FOLLOW_DEFAULT_PRESET, label: '跟随默认' },
 		{ value: '223.5.5.5', label: '阿里 DNS (223.5.5.5)' },
 		{ value: '119.29.29.29', label: '腾讯 DNSPod (119.29.29.29)' },
-		{ value: 'system', label: '系统默认' },
 	];
 
 	function resolveDnsPresetChoice(
@@ -114,7 +112,6 @@
 	const initialNodeChoice = resolveDnsPresetChoice(initialNodeServer, NODE_DNS_PRESETS, true);
 
 	let mode = $state<DnsMode>(initialView?.mode ?? mobileApp.dnsMode);
-	let dnsHijack = $state(initialView?.dnsHijack ?? mobileApp.dnsHijack);
 	let defaultServer = $state(initialDefaultServer);
 	let directServer = $state(initialDirectServer);
 	let nodeServer = $state(initialNodeServer);
@@ -127,12 +124,9 @@
 	let addressFamily = $state<DnsAddressFamilyPolicy>(
 		initialView?.addressFamily ?? mobileApp.dnsAddressFamily,
 	);
-	let fakeIpCidr = $state(initialView?.fakeIpCidr ?? mobileApp.dnsFakeIpCidr);
-	let fakeIpIpv6Cidr = $state(initialView?.fakeIpIpv6Cidr ?? mobileApp.dnsFakeIpIpv6Cidr);
 	let fakeIpExcludeText = $state(
 		(initialView?.fakeIpExcludeDomains ?? mobileApp.dnsFakeIpExcludeDomains).join('\n'),
 	);
-	let dispatchCount = $state(initialView?.dispatchCount ?? mobileApp.dnsDispatchCount);
 	let baseConfigOverride = $state<AppDnsConfig | undefined>(undefined);
 	let initialReadDone = $state(Boolean(initialSnapshot));
 	let loadedBaseDns = $state<AppDnsConfig | undefined>(initialSnapshot?.dns);
@@ -159,15 +153,11 @@
 		const clonedBase = JSON.parse(JSON.stringify(snapshot.dns)) as AppDnsConfig;
 		const view = readMobileDnsFromConfig(clonedBase);
 		mode = view.mode;
-		dnsHijack = view.dnsHijack;
 		defaultServer = view.defaultServer;
 		directServer = view.directServer;
 		nodeServer = view.nodeServer;
 		addressFamily = view.addressFamily;
-		fakeIpCidr = view.fakeIpCidr;
-		fakeIpIpv6Cidr = view.fakeIpIpv6Cidr;
 		fakeIpExcludeText = view.fakeIpExcludeDomains.join('\n');
-		dispatchCount = view.dispatchCount;
 		loadedBaseDns = clonedBase;
 		loadedDigest = snapshot.digest;
 		baseConfigOverride = undefined;
@@ -230,13 +220,10 @@
 	const draftResult = $derived(
 		buildMobileDnsDraft(activeBaseConfig, {
 			mode,
-			dnsHijack,
 			defaultServer,
 			directServer,
 			nodeServer,
 			addressFamily,
-			fakeIpCidr,
-			fakeIpIpv6Cidr,
 			fakeIpExcludeDomains: fakeIpExcludeText,
 		}),
 	);
@@ -244,28 +231,20 @@
 	const draftErrors = $derived(
 		draftResult.issues.filter((issue) => issue.severity === 'error'),
 	);
+	const importedRangeError = $derived(draftErrors.some((issue) =>
+		issue.field === 'answer.cidr' || issue.field === 'answer.ipv6_cidr',
+	));
 	const nodePolicyError = $derived(
 		draftErrors.find((issue) => issue.field === 'policy.node_server')?.message ?? null,
 	);
-	const fakeIpCidrError = $derived(
-		draftErrors.find((issue) => issue.field === 'answer.cidr')?.message ?? null,
-	);
-	const fakeIpIpv6CidrError = $derived(
-		draftErrors.find((issue) => issue.field === 'answer.ipv6_cidr')?.message ?? null,
-	);
 	const advancedError = $derived(
-		!nodeValidation.ok
-			? nodeValidation.error
-			: (nodePolicyError ?? fakeIpCidrError ?? fakeIpIpv6CidrError ?? null),
+		!nodeValidation.ok ? nodeValidation.error : nodePolicyError,
 	);
 	const hasAdvancedError = $derived(mode !== 'disabled' && Boolean(advancedError));
 	const hasAdvancedChanges = $derived.by(() => {
 		if (!initialReadDone || !loadedView || mode === 'disabled') return false;
-		if (dnsHijack !== loadedView.dnsHijack) return true;
 		if (nodeServer.trim() !== loadedView.nodeServer.trim()) return true;
 		if (mode === 'fake_ip') {
-			if (fakeIpCidr.trim() !== loadedView.fakeIpCidr.trim()) return true;
-			if (fakeIpIpv6Cidr.trim() !== loadedView.fakeIpIpv6Cidr.trim()) return true;
 			if (fakeIpExcludeText.trim() !== loadedView.fakeIpExcludeDomains.join('\n').trim()) {
 				return true;
 			}
@@ -309,13 +288,7 @@
 
 	function handleModeChange(value: string) {
 		if (formDisabled) return;
-		const nextMode = value as DnsMode;
-		mode = nextMode;
-		if (nextMode === 'fake_ip') {
-			dnsHijack = true;
-		} else if (nextMode === 'disabled') {
-			dnsHijack = false;
-		}
+		mode = value as DnsMode;
 		clearFeedback();
 	}
 
@@ -358,21 +331,17 @@
 	function handleRestoreRecommended() {
 		if (formDisabled) return;
 		const targetMode: Exclude<DnsMode, 'disabled'> = mode === 'real' ? 'real' : 'fake_ip';
-		const recommended = createRecommendedMobileDnsDraft(targetMode);
+		const recommended = createRecommendedMobileDnsDraft(targetMode, loadedBaseDns);
 		baseConfigOverride = recommended.baseConfig;
 		mode = recommended.snapshot.mode;
-		dnsHijack = recommended.snapshot.dnsHijack;
 		defaultServer = recommended.snapshot.defaultServer;
 		directServer = recommended.snapshot.directServer;
 		nodeServer = recommended.snapshot.nodeServer;
 		addressFamily = recommended.snapshot.addressFamily;
-		fakeIpCidr = recommended.snapshot.fakeIpCidr;
-		fakeIpIpv6Cidr = recommended.snapshot.fakeIpIpv6Cidr;
 		fakeIpExcludeText = recommended.snapshot.fakeIpExcludeDomains.join('\n');
-		dispatchCount = recommended.snapshot.dispatchCount;
 		syncPresetSelections();
 		saveError = null;
-		resetNotice = '已载入推荐 DNS 配置，点击右上角「保存」生效。';
+		resetNotice = '已载入推荐 DNS 配置，尚未保存。';
 	}
 
 	async function handleSave() {
@@ -395,13 +364,10 @@
 			const saved = await mobileApp.saveDnsSettings(
 				{
 					mode,
-					dnsHijack,
 					defaultServer,
 					directServer,
 					nodeServer,
 					addressFamily,
-					fakeIpCidr,
-					fakeIpIpv6Cidr,
 					fakeIpExcludeDomains: fakeIpExcludeText,
 				},
 				{
@@ -505,13 +471,7 @@
 			{MODE_DESCRIPTIONS[mode]}
 		</p>
 
-		{#if mode === 'disabled'}
-			{#if dispatchCount > 0}
-				<p class="shrink-0 px-8 pt-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
-					已保留 <span class="font-num tnum">{dispatchCount}</span> 条桌面端分流规则，随时可切回启用。
-				</p>
-			{/if}
-		{:else}
+		{#if mode !== 'disabled'}
 			<!-- 分组 2：DNS 服务器 -->
 			<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
 				DNS 服务器
@@ -676,28 +636,8 @@
 				</button>
 
 				{#if advancedOpen}
-					<!-- 1. 接管全局 DNS（53 端口） -->
 					<div class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between gap-3 px-4">
-						<span class="text-[16px] leading-[22px] font-normal text-m-text">接管全局 DNS（53 端口）</span>
-						<Switch
-							size="ios"
-							aria-label="接管全局 DNS（53 端口）"
-							disabled={formDisabled}
-							bind:checked={
-								() => dnsHijack,
-								(v) => {
-									if (!formDisabled) {
-										dnsHijack = v;
-										clearFeedback();
-									}
-								}
-							}
-						/>
-					</div>
-
-					<!-- 2. 节点服务器解析 -->
-					<div class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between gap-3 px-4">
-						<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">节点服务器解析</span>
+						<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">代理节点 DNS</span>
 						<Select.Root
 							type="single"
 							value={nodeChoice}
@@ -705,7 +645,7 @@
 							onValueChange={handleNodeChoiceChange}
 						>
 							<Select.Trigger
-								aria-label="节点服务器解析"
+								aria-label="代理节点 DNS"
 								class={`${SELECT_TRIGGER_CLASS} ${!nodeValidation.ok || Boolean(nodePolicyError) ? 'text-m-red-text' : ''}`}
 							>
 								<span class="truncate">{nodeChoiceLabel}</span>
@@ -722,7 +662,7 @@
 						<label
 							class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center px-4 transition-colors focus-within:bg-m-fill/60"
 						>
-							<span class="sr-only">自定义节点服务器解析 DNS 地址</span>
+							<span class="sr-only">自定义代理节点 DNS 地址</span>
 							<Input
 								id="mobile-node-dns"
 								type="text"
@@ -732,7 +672,7 @@
 									customNodeDraft = nodeServer;
 									clearFeedback();
 								}}
-								placeholder="输入节点解析 DNS 地址"
+								placeholder="输入 DNS 地址"
 								autocomplete="off"
 								autocapitalize="off"
 								spellcheck={false}
@@ -743,48 +683,7 @@
 						</label>
 					{/if}
 
-					<!-- 3-5. Fake-IP 专项设置 -->
 					{#if mode === 'fake_ip'}
-						<label
-							class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center gap-3 px-4 transition-colors focus-within:bg-m-fill/60"
-						>
-							<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">Fake-IPv4 网段</span>
-							<Input
-								id="mobile-fakeip-cidr"
-								type="text"
-								disabled={formDisabled}
-								bind:value={fakeIpCidr}
-								oninput={clearFeedback}
-								placeholder="198.18.0.0/15"
-								autocomplete="off"
-								autocapitalize="off"
-								spellcheck={false}
-								aria-invalid={Boolean(fakeIpCidrError)}
-								aria-describedby="mobile-dns-advanced-note"
-								class={`${INLINE_INPUT_CLASS} min-w-0 flex-1 text-right`}
-							/>
-						</label>
-
-						<label
-							class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center gap-3 px-4 transition-colors focus-within:bg-m-fill/60"
-						>
-							<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">Fake-IPv6 网段</span>
-							<Input
-								id="mobile-fakeip-ipv6-cidr"
-								type="text"
-								disabled={formDisabled}
-								bind:value={fakeIpIpv6Cidr}
-								oninput={clearFeedback}
-								placeholder="fd00::/96"
-								autocomplete="off"
-								autocapitalize="off"
-								spellcheck={false}
-								aria-invalid={Boolean(fakeIpIpv6CidrError)}
-								aria-describedby="mobile-dns-advanced-note"
-								class={`${INLINE_INPUT_CLASS} min-w-0 flex-1 text-right`}
-							/>
-						</label>
-
 						<div class="m-divider-row m-divider-inset-text px-4 py-3 transition-colors focus-within:bg-m-fill/60">
 							<label
 								for="mobile-fakeip-exclude"
@@ -802,18 +701,8 @@
 								autocomplete="off"
 								autocapitalize="off"
 								spellcheck={false}
-								class="mt-1 min-h-[72px] rounded-none border-0 bg-transparent px-0 py-1.5 font-num tnum text-[15px] leading-[22px] font-normal text-m-text placeholder:text-m-placeholder shadow-none caret-m-blue focus-visible:border-0 focus-visible:shadow-none focus-visible:ring-0"
+								class="mt-1 min-h-[72px] resize-none rounded-none border-0 bg-transparent px-0 py-1.5 font-num tnum text-[15px] leading-[22px] font-normal text-m-text placeholder:text-m-placeholder shadow-none caret-m-blue focus-visible:border-0 focus-visible:shadow-none focus-visible:ring-0"
 							/>
-						</div>
-					{/if}
-
-					<!-- 6. 桌面端分流规则（仅 > 0 时显示） -->
-					{#if dispatchCount > 0}
-						<div class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between gap-3 px-4">
-							<span class="text-[16px] leading-[22px] font-normal text-m-text">桌面端分流规则</span>
-							<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
-								已保留 {dispatchCount} 条
-							</span>
 						</div>
 					{/if}
 				{/if}
@@ -825,7 +714,7 @@
 						? 'text-m-red-text'
 						: 'text-m-muted'}"
 				>
-					{advancedError ?? '修改以上参数不影响已保留的桌面端自定义 DNS 分流规则。'}
+					{advancedError ?? '代理节点 DNS 只用于解析代理节点的域名。'}
 				</p>
 			{/if}
 		{/if}
@@ -852,6 +741,9 @@
 			</p>
 		{/if}
 
+		{#if formDisabled === false && importedRangeError}
+			<p role="alert" class="mx-8 mt-4 text-[13px] leading-[18px] text-m-red-text">当前 Fake-IP 网段无效。请修正来源配置，或切换到真实 IP。</p>
+		{/if}
 		{#if saveError}
 			<p
 				role="alert"

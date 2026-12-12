@@ -44,13 +44,13 @@
 
 ### 2.3 重构后的设置子页体系
 
-- **代理设置（`TunDetailView.svelte`）**：整合 4 项核心开关（`系统代理`、`TUN 模式`、`绕过局域网`、`IPv6`），并提供 MTU、自定义绕过规则、协议栈与分应用绕过入口。
+- **代理设置（`TunDetailView.svelte`）**：提供系统代理、TUN 模式、绕过局域网、IPv6、协议栈和分应用代理入口。DNS 接管由有效配置决定，不在此页提供独立开关；DNS 泄漏检测页根据运行状态显示是否接管。
 - **测速设置（`UrlTestView.svelte`）**：
   - 在配置源头 `src-tauri/src/models/app_config.rs` 将默认测速地址切换为 Cloudflare（`https://cp.cloudflare.com/generate_204`），前端默认值与预设顺序（`Cloudflare` / `Google` / `Apple`）保持一致，历史持久化配置不受破坏。
   - 「测速地址」卡片采用 `测速源` 下拉框（`$lib/components/ui/select`，含 `Cloudflare` / `Google` / `Apple` / `自定义`）+ 下方地址展示（预设只读、仅 `自定义` 可编辑），配合行内 `延迟容差` 输入行与条件显示的「恢复配置值」。
   - 具备首读权威快照加载门控（`initialLoaded` 未完成前禁用编辑/保存）、按字段脏标记部分提交（未编辑字段绝不覆盖）、陈旧保存回调路由保护（`activeInstance && currentRoute?.page === 'url-test'`）与原始数字校验（不静默剔除 `-1` / `12.5` 等非法输入）。
 - **混合端口（`MixedPortView.svelte`）**：收口为单张 `本地入站` 卡片（`监听地址`、`端口`、`允许局域网连接` 开关），同样具备首读门控、按字段部分提交、陈旧保存回调路由保护与原始数字严格校验。
-- **DNS 设置（`DnsView.svelte`）**：接入后端原子锁保护 CAS 命令（`mobile_get_effective_dns_snapshot` / `mobile_save_effective_dns_cas`），表单草稿、基准配置与摘要来自同一份已完成读取，冲突时自动刷新并明确提示，杜绝静默覆盖桌面端分流规则或附加服务器。
+- **DNS 设置（`DnsView.svelte`）**：保留解析模式、上游 DNS 和 IP 版本。默认折叠的高级选项含代理节点 DNS，以及仅在 Fake-IP 模式下显示的排除域名。Fake-IP 网段不在手机表单编辑；保存其他 Fake-IP 设置不改变已有网段或可选的 IPv6 地址池。写入只走后端 CAS（`mobile_get_effective_dns_snapshot` / `mobile_save_effective_dns_cas`）；保存回执不是运行时应用回执。
 - **检查更新（`ClientUpdateView.svelte`）**：
   - 顶部 Hero 卡片集中展示 `ZNet Sink`、`Version`、`Core` 版本与全宽主按钮「检查更新」（有更新时提供「下载并安装」/「立即安装」/「前往发布页」）。
   - 中部新增「关于内核」卡片：第 1 行展示 `内核 Version`，第 2 行提供 `切换内核版本`（`bits-ui Select` 下拉框）与 `检查更新内核`（直连 `MobileReleaseBrowser(..., 'kernel')` 读取 `zerodenet/core` 发行目录）。

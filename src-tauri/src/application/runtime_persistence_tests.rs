@@ -24,6 +24,7 @@ fn cold_restart_restores_runtime_history_and_checkpoint_revisions() {
         let results: Vec<_> = tags[..449]
             .iter()
             .map(|tag| ProbeTargetResult {
+                diagnostics: Default::default(),
                 target_tag: tag.clone(),
                 reachable: true,
                 latency_ms: Some(42),

@@ -51,16 +51,7 @@ fn admission(
     profile: &ProxyConfigProfile,
     subscriptions: &[SubscriptionProfile],
 ) -> (bool, Option<&'static str>) {
-    if profile.managed_source.is_some()
-        || subscriptions.iter().any(|s| {
-            s.target_proxy_config_id.as_deref() == Some(&profile.id) && s.managed_source.is_some()
-        })
-    {
-        (
-            false,
-            Some("此配置由插件托管；普通编辑器不读取或修改正文，请到来源插件管理"),
-        )
-    } else if profile.content.is_none() {
+    if profile.content.is_none() {
         (
             false,
             Some("来源没有普通可读正文；受保护材料不能降级为普通配置"),
@@ -141,6 +132,7 @@ fn context(state: &AppState, id: Option<&str>) -> AppResult<Context> {
         if admission(target, &subscriptions).1.is_some() {
             return Err(readonly());
         }
+        #[cfg(not(target_os = "android"))]
         workspace::ensure_unblocked(state, &target.id)?;
     }
     let rules = lock(state.rule_sets(), "rule_set")?;
@@ -284,6 +276,7 @@ pub(crate) async fn save_locked(state: &AppState, input: SaveInput) -> AppResult
                 state, &source.id,
             )?;
         }
+        #[cfg(not(target_os = "android"))]
         if context.target.as_ref().is_some_and(|p| p.active) {
             match crate::services::core_process::refresh_status(state)?.state {
                 CoreProcessState::Running => {
@@ -341,7 +334,6 @@ pub(crate) fn save(state: &AppState, input: SaveInput) -> AppResult<Saved> {
                 path: None,
                 content: None,
                 active: false,
-                managed_source: None,
                 preserve_rules: None,
                 prefer_profile_dns: None,
                 updated_at_unix_ms: 0,

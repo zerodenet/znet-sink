@@ -50,12 +50,12 @@ fn required_sdk_methods_are_an_install_time_contract() {
     let source = "1";
     let mut declared = manifest(source);
     declared.required = vec![Request {
-        capability: Capability::SubscriptionsManage,
+        capability: Capability::StorageWrite,
         scope: "self".into(),
     }];
     declared.requires_methods = vec![
-        znet_sink_plugin_sdk::Method::SubscriptionMetadataUpdate,
-        znet_sink_plugin_sdk::Method::SubscriptionSyncComplete,
+        znet_sink_plugin_sdk::Method::StoragePut,
+        znet_sink_plugin_sdk::Method::StorageDelete,
     ];
     assert!(Component::load(&serde_json::to_vec(&declared).unwrap(), source).is_ok());
 
@@ -69,7 +69,7 @@ fn required_sdk_methods_are_an_install_time_contract() {
     let mut duplicate = declared;
     duplicate
         .requires_methods
-        .push(znet_sink_plugin_sdk::Method::SubscriptionSyncComplete);
+        .push(znet_sink_plugin_sdk::Method::StorageDelete);
     assert!(matches!(
         Component::load(&serde_json::to_vec(&duplicate).unwrap(), source),
         Err(Error::InvalidManifest)
@@ -265,7 +265,7 @@ fn ordinary_invocation_can_use_permission_checked_typed_host_call() {
 }
 
 #[test]
-fn scheduled_typed_host_call_carries_the_max_subscription_payload() {
+fn scheduled_typed_host_call_carries_large_sdk_payload() {
     let source = "JSON.parse(hostSdkCall('request')).value.length";
     let c = component(source);
     let request = request();

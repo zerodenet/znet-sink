@@ -29,7 +29,7 @@ assert.match(sourceManager, /subscriptionUsage\(sub\)/);
 assert.doesNotMatch(sourceManager, /sub\.(?:uploadBytes|downloadBytes) \?\? 0/);
 assert.match(sourceManager, /\{#if usage\.percent!==null\}/);
 assert.match(sourceManager, /来源已用 \{formatBytes\(usage\.used\)\} \/ 总量/);
-assert.doesNotMatch(sourceManager, /disabled=\{busy \|\| !sub\.enabled \|\| Boolean\(sub\.managedSource\)\}/);
+assert.doesNotMatch(sourceManager, /managedSource|来源插件|托管订阅/);
 assert.doesNotMatch(sourceManager, /title=\{sub\.lastError\}/);
 
 console.log('subscription contract checks passed');

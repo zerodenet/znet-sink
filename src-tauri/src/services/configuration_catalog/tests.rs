@@ -49,30 +49,6 @@ fn unsynced_and_missing_targets_remain_visible_without_name_matching() {
     assert!(!entries[1].active && !entries[1].has_content);
 }
 #[test]
-fn plugin_namespace_revision_and_provider_quota_survive_projection() {
-    let owner = ManagedSubscriptionSource {
-        plugin_id: "plugin.test".into(),
-        provider_id: "provider".into(),
-        remote_subscription_id: "remote".into(),
-        revision: Some("r7".into()),
-        source_name: Some("source".into()),
-    };
-    let mut config = profile("owned");
-    config.managed_source = Some(owner.clone());
-    let mut sub = source("managed", Some("owned"));
-    sub.managed_source = Some(owner.clone());
-    let entries = project(&[config], &[sub]);
-    assert_eq!(
-        serde_json::to_value(&entries[0].managed_source).unwrap(),
-        serde_json::to_value(owner).unwrap()
-    );
-    assert_eq!(entries[0].sources[0].used_bytes, Some(375));
-    assert_eq!(
-        entries[0].sources[0].policy_selections["Proxy"],
-        "selected-leaf"
-    );
-}
-#[test]
 fn deleting_a_source_preserves_the_existing_configuration_identity() {
     let config = profile("kept");
     let before = project(

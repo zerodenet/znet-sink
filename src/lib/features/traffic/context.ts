@@ -7,7 +7,7 @@ export function provideTrafficWorkspace() {
   const workspace = new TrafficWorkspace(trafficGateway);
   setContext(key, workspace);
   onMount(() => {
-    const synchronizeVisibility = () => workspace.session.setVisible(document.visibilityState !== 'hidden');
+    const synchronizeVisibility = () => workspace.session.setVisible(document.visibilityState === 'visible');
     synchronizeVisibility();
     document.addEventListener('visibilitychange', synchronizeVisibility);
     return () => document.removeEventListener('visibilitychange', synchronizeVisibility);

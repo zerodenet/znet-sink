@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { Globe } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
@@ -54,17 +53,25 @@
 
 	const matchingRequests = $derived.by(() => {
 		if (viewMode === 'rule-node') {
-			return filterTrafficRequests(visibleConnections, {
-				mode: 'rule-node',
-				nodeKey,
-				ruleKey,
-			});
+			return filterTrafficRequests(
+				visibleConnections,
+				{
+					mode: 'rule-node',
+					nodeKey,
+					ruleKey,
+				},
+				mobileApp.installedAppsByPackage,
+			);
 		}
-		return filterTrafficRequests(visibleConnections, {
-			mode: viewMode,
-			nodeKey,
-			appKey,
-		});
+		return filterTrafficRequests(
+			visibleConnections,
+			{
+				mode: viewMode,
+				nodeKey,
+				appKey,
+			},
+			mobileApp.installedAppsByPackage,
+		);
 	});
 
 	const resolvedNodeLabel = $derived(nodeLabel.trim() || '节点');
@@ -119,7 +126,7 @@
 		{:else}
 			<div class="mx-4 flex flex-col gap-2">
 				{#each matchingRequests as conn (conn.flowId)}
-					{@const identity = resolveConnectionAppIdentity(conn)}
+					{@const identity = resolveConnectionAppIdentity(conn, mobileApp.installedAppsByPackage)}
 					{@const hops = resolveConnectionHops(conn)}
 					{@const groupRuleLabel = resolveTrafficRuleIdentity(conn).label}
 					{@const activityTime = formatConnectionActivityTime(conn.startedAtUnixMs)}
@@ -131,18 +138,16 @@
 						class="block w-full rounded-[18px] bg-m-card px-3 pt-3 pb-2.5 text-left shadow-[var(--m-conn-card-shadow)] transition-opacity duration-150 active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 					>
 						<div class="flex items-center gap-2.5">
-							{#if identity.cardIconId}
-								<span class="grid size-[28px] flex-none place-items-center">
-									<AppServiceIcon id={identity.cardIconId} size={28} />
-								</span>
-							{:else}
-								<span
-									class="grid size-[28px] flex-none place-items-center rounded-[8px] bg-m-fill text-m-muted"
-									aria-hidden="true"
-								>
-									<Globe size={16} strokeWidth={1.75} />
-								</span>
-							{/if}
+							<span class="grid size-[28px] flex-none place-items-center">
+								<AppServiceIcon
+									id={identity.cardIconId}
+									nativeIconUrl={identity.nativeIconUrl}
+									fallbackLabel={identity.processLabel ?? conn.host}
+									fallbackKey={identity.groupKey}
+									size={28}
+									tile
+								/>
+							</span>
 
 							<div class="min-w-0 flex-1">
 								<div class="truncate text-[15px] leading-[20px] font-medium text-m-text">

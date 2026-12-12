@@ -61,6 +61,15 @@ export interface ProbeTargetResult {
   message?: string;
   source: ProbeObservationSource;
   observedAtUnixMs: number;
+  failureStage?: 'resolve_node' | 'connect_socket' | 'tls' | 'protocol' | 'http' | 'protect';
+  dialOperation?: 'resolve_node' | 'resolve_direct_target' | 'select_egress' | 'validate_dial_policy'
+    | 'create_socket' | 'protect_socket' | 'bind_source' | 'bind_interface' | 'connect_socket'
+    | 'configure_socket' | 'connect_timeout' | 'target_capacity';
+  dialIoKind?: 'connection_refused' | 'connection_reset' | 'connection_aborted' | 'not_connected'
+    | 'addr_in_use' | 'addr_not_available' | 'broken_pipe' | 'would_block' | 'invalid_input'
+    | 'invalid_data' | 'timed_out' | 'interrupted' | 'unsupported' | 'unexpected_eof'
+    | 'permission_denied' | 'not_found' | 'already_exists' | 'host_unreachable'
+    | 'network_unreachable' | 'network_down' | 'other';
 }
 
 export interface ProbeObservation extends ProbeTargetResult {
@@ -68,6 +77,11 @@ export interface ProbeObservation extends ProbeTargetResult {
   jobKind: ProbeJobKind;
   policyTag?: string;
   selectedTag?: string;
+}
+
+export interface ProbeHistorySnapshot {
+  scope: ClientScope;
+  observations: ProbeObservation[];
 }
 
 export interface ProbeJobSnapshot {

@@ -27,7 +27,13 @@
 
 	const visibleConnections = $derived(mobileApp.isConnected ? mobileApp.connections : []);
 	const appConnections = $derived(
-		filterConnectionsByAppKey(visibleConnections, appKey, sortMode, trafficDirection),
+		filterConnectionsByAppKey(
+			visibleConnections,
+			appKey,
+			sortMode,
+			trafficDirection,
+			mobileApp.installedAppsByPackage,
+		),
 	);
 
 	const staticExitContext = $derived<StaticExitStageContext>({
@@ -40,7 +46,9 @@
 		const trimmed = appLabel.trim();
 		if (trimmed) return trimmed;
 		const first = appConnections[0];
-		if (first) return resolveConnectionAppIdentity(first).stageLabel;
+		if (first) {
+			return resolveConnectionAppIdentity(first, mobileApp.installedAppsByPackage).stageLabel;
+		}
 		return '应用请求';
 	});
 

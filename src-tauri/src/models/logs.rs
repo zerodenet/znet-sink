@@ -3,9 +3,11 @@ use serde_json::Value;
 #[path = "logs/diagnostic.rs"]
 mod diagnostic;
 pub(crate) use diagnostic::{
-    HostDiagnosticEvent, HostOutcome, NodeSnapshotEvent, PluginAction, ProbeEvent, ProcessEvent,
-    RuleDependencyEvent, ScheduleEvent,
+    HostDiagnosticEvent, NodeSnapshotEvent, ProbeEvent, ProcessEvent, RuleDependencyEvent,
+    ScheduleEvent,
 };
+#[cfg(any(not(target_os = "android"), test))]
+pub(crate) use diagnostic::{HostOutcome, PluginAction};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

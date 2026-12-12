@@ -22,6 +22,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.doOnAttach
 import androidx.webkit.WebViewCompat
+import org.zerodenet.znetsink.nativeio.NativeLaunchTrace
 import org.zerodenet.znetsink.nativeio.NativeSystemIntegration
 import kotlin.math.max
 
@@ -33,6 +34,7 @@ class MainActivity : TauriActivity() {
   private var lastUiModeNight: Int = Configuration.UI_MODE_NIGHT_UNDEFINED
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    NativeLaunchTrace.beginLaunch()
     enableEdgeToEdge(
       statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
       navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
@@ -79,13 +81,17 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onWebViewCreate(webView: WebView) {
+    NativeLaunchTrace.mark("webview_create")
     super.onWebViewCreate(webView)
     // Explicitly disable the process-wide inspector in Release as well. USB
     // inspection is a development-build capability, never a saved preference.
     WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
     // Wry can set its Rust devtools flag after this creation hook. Attachment
     // follows that setter, so the installed Android variant remains authoritative.
-    webView.doOnAttach { WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG) }
+    webView.doOnAttach {
+      NativeLaunchTrace.mark("webview_attach")
+      WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
+    }
     hostWebView = webView
     if (!WebViewCompatibility.supported(activeAgent(webView))) {
       // Wry calls this hook BEFORE its URL load/setContentView. Disable modern JS now,

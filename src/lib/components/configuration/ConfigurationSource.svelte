@@ -1,11 +1,10 @@
 <script lang="ts">
   import type { SubscriptionProfile } from '$lib/types/domain';
-  import { pluginLabel } from '$lib/features/configuration/catalog';
   import { subscriptionUsage, subscriptionFailureSummary } from '$lib/features/mobile/subscription-usage';
   import { Button } from '$lib/components/ui/button';
-  let { source, busy, canRemove, canOpenPlugin, onupdate, onedit, onremove, onplugin, onmanage }: {
-    source: SubscriptionProfile; busy: boolean; canRemove: boolean; canOpenPlugin: boolean;
-    onupdate: () => void; onedit: () => void; onremove: () => void; onplugin: () => void; onmanage: () => void;
+  let { source, busy, canRemove, onupdate, onedit, onremove, onmanage }: {
+    source: SubscriptionProfile; busy: boolean; canRemove: boolean;
+    onupdate: () => void; onedit: () => void; onremove: () => void; onmanage: () => void;
   } = $props();
   const usage = $derived(subscriptionUsage(source));
   const used = $derived(usage.used);
@@ -20,10 +19,9 @@
   function date(value: number): string { return new Date(value).toLocaleString('zh-CN'); }
 </script>
 <section class="source" aria-label={`更新来源 ${source.name}`}>
-  <div class="source-heading"><strong>{source.name}</strong><span class="source-badge">{source.managedSource ? `由 ${pluginLabel(source.managedSource.pluginId)} 托管` : 'URL 订阅'}</span></div>
-  {#if !source.managedSource}<p class="metadata">更新地址：{source.url}</p>{/if}
-  {#if source.managedSource}<div>来源: {source.managedSource.sourceName ?? source.managedSource.providerId}</div>{/if}
-  <div class="metadata">{source.nodeCount == null ? '节点数未知' : `${source.nodeCount} 个节点`} · {source.managedSource ? '由插件更新' : !source.enabled ? '来源已停用' : source.updateIntervalSecs ? `每 ${source.updateIntervalSecs} 秒更新` : '手动更新'}</div>
+  <div class="source-heading"><strong>{source.name}</strong><span class="source-badge">URL 订阅</span></div>
+  <p class="metadata">更新地址：{source.url}</p>
+  <div class="metadata">{source.nodeCount == null ? '节点数未知' : `${source.nodeCount} 个节点`} · {!source.enabled ? '来源已停用' : source.updateIntervalSecs ? `每 ${source.updateIntervalSecs} 秒更新` : '手动更新'}</div>
   <div class="metadata" aria-label="来源同步时间">同步: {source.lastSyncAtUnixMs ? date(source.lastSyncAtUnixMs) : '尚未成功更新'}</div>
   {#if source.expireAtUnixMs != null}<div class="metadata">到期: {date(source.expireAtUnixMs)}（{source.expireAtUnixMs < Date.now() ? '已到期' : `剩 ${Math.ceil((source.expireAtUnixMs - Date.now()) / 86_400_000)} 天`}）</div>{/if}
   {#if used != null || source.totalBytes != null}
@@ -32,13 +30,10 @@
   {/if}
   {#if failure}<p role="alert" class="source-error">{failure.message}</p>{/if}
   <div class="source-actions">
-    {#if source.managedSource}<Button size="sm" variant="outline" disabled={!canOpenPlugin} onclick={onplugin}>前往来源插件</Button>
-    {:else}
-      <Button size="sm" variant="outline" disabled={busy || failure?.unknown} onclick={onupdate}>更新来源</Button>
-      <Button size="sm" variant="ghost" disabled={busy} onclick={onedit}>编辑来源设置</Button>
-      <Button size="sm" variant="ghost" disabled={busy || !canRemove} onclick={onremove}>移除来源</Button>
-      <Button size="sm" variant="outline" disabled={busy} onclick={onmanage}>来源状态与结果核对</Button>
-    {/if}
+    <Button size="sm" variant="outline" disabled={busy || failure?.unknown} onclick={onupdate}>更新来源</Button>
+    <Button size="sm" variant="ghost" disabled={busy} onclick={onedit}>编辑来源设置</Button>
+    <Button size="sm" variant="ghost" disabled={busy || !canRemove} onclick={onremove}>移除来源</Button>
+    <Button size="sm" variant="outline" disabled={busy} onclick={onmanage}>来源状态与结果核对</Button>
   </div>
 </section>
 <style>

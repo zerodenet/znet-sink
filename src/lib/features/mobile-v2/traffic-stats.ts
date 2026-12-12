@@ -10,6 +10,7 @@ import {
   type AppIconId,
   type StaticExitStageContext,
 } from '$lib/features/mobile-v2/connections-stage';
+import type { InstalledAndroidApp } from '$lib/services/mobile-app-bypass';
 import type { NodeIconStyle } from './state.svelte';
 
 export type TrafficStatsPeriod = 'today' | 'month' | 'three_months' | 'custom';
@@ -59,6 +60,7 @@ export interface TrafficAppDistributionItem {
   appKey: string;
   label: string;
   iconId: AppIconId | null;
+  nativeIconUrl?: string | null;
   count: number;
   downloadBytes: number;
   uploadBytes: number;
@@ -366,12 +368,16 @@ export function buildNodeTrafficDistribution(
 
 function aggregateConnectionsByApp(
   connections: readonly MobileConnectionItem[],
-  options: { includeZeroBytes: boolean },
+  options: {
+    includeZeroBytes: boolean;
+    installedAppsByPackage?: ReadonlyMap<string, InstalledAndroidApp> | null;
+  },
 ): TrafficAppDistributionItem[] {
   interface MutableAppBucket {
     appKey: string;
     label: string;
     iconId: AppIconId | null;
+    nativeIconUrl: string | null;
     hasProcessName: boolean;
     hosts: Set<string>;
     count: number;
@@ -382,7 +388,7 @@ function aggregateConnectionsByApp(
 
   const map = new Map<string, MutableAppBucket>();
   for (const conn of connections) {
-    const identity = resolveConnectionAppIdentity(conn);
+    const identity = resolveConnectionAppIdentity(conn, options.installedAppsByPackage);
     const down = safeNonNegativeBytes(conn.downloadBytes);
     const up = safeNonNegativeBytes(conn.uploadBytes);
     const startedAt = validTimestampMs(conn.startedAtUnixMs);
@@ -394,6 +400,7 @@ function aggregateConnectionsByApp(
         appKey: identity.groupKey,
         label: identity.stageLabel,
         iconId: identity.stageIconId ?? identity.cardIconId ?? null,
+        nativeIconUrl: identity.nativeIconUrl ?? null,
         hasProcessName: Boolean(identity.processLabel),
         hosts: new Set(),
         count: 0,
@@ -409,6 +416,9 @@ function aggregateConnectionsByApp(
     entry.uploadBytes += up;
     if (!entry.iconId && (identity.stageIconId || identity.cardIconId)) {
       entry.iconId = identity.stageIconId ?? identity.cardIconId;
+    }
+    if (!entry.nativeIconUrl && identity.nativeIconUrl) {
+      entry.nativeIconUrl = identity.nativeIconUrl;
     }
     if (cleanHost) entry.hosts.add(cleanHost);
     if (
@@ -431,6 +441,7 @@ function aggregateConnectionsByApp(
       appKey: entry.appKey,
       label: entry.label,
       iconId: entry.iconId,
+      nativeIconUrl: entry.nativeIconUrl,
       count: entry.count,
       downloadBytes: entry.downloadBytes,
       uploadBytes: entry.uploadBytes,
@@ -463,9 +474,13 @@ function aggregateConnectionsByApp(
 export function buildAppTrafficDistribution(
   connections: readonly MobileConnectionItem[],
   period: TrafficStatsPeriod,
+  installedAppsByPackage?: ReadonlyMap<string, InstalledAndroidApp> | null,
 ): TrafficAppDistributionItem[] {
   if (period !== 'today') return [];
-  return aggregateConnectionsByApp(connections, { includeZeroBytes: false });
+  return aggregateConnectionsByApp(connections, {
+    includeZeroBytes: false,
+    installedAppsByPackage,
+  });
 }
 
 /**
@@ -633,11 +648,15 @@ function aggregateConnectionsByNode(
 export function buildNodeAppBreakdown(
   connections: readonly MobileConnectionItem[],
   targetNodeKey: string,
+  installedAppsByPackage?: ReadonlyMap<string, InstalledAndroidApp> | null,
 ): TrafficAppDistributionItem[] {
   const matching = connections.filter((conn) =>
     connectionPassesThroughNode(conn, targetNodeKey),
   );
-  return aggregateConnectionsByApp(matching, { includeZeroBytes: true });
+  return aggregateConnectionsByApp(matching, {
+    includeZeroBytes: true,
+    installedAppsByPackage,
+  });
 }
 
 /**
@@ -649,11 +668,12 @@ export function buildAppNodeBreakdown(
   targetAppKey: string,
   nodeIconStyle: NodeIconStyle = 'letter',
   staticExit?: StaticExitStageContext | null,
+  installedAppsByPackage?: ReadonlyMap<string, InstalledAndroidApp> | null,
 ): TrafficNodeBreakdownItem[] {
   const target = targetAppKey.trim();
   if (!target) return [];
   const matching = connections.filter(
-    (conn) => resolveConnectionAppIdentity(conn).groupKey === target,
+    (conn) => resolveConnectionAppIdentity(conn, installedAppsByPackage).groupKey === target,
   );
   return aggregateConnectionsByNode(matching, nodeIconStyle, staticExit);
 }
@@ -682,6 +702,7 @@ export function buildRuleNodeBreakdown(
 export function filterTrafficRequests(
   connections: readonly MobileConnectionItem[],
   filter: TrafficRequestsFilter,
+  installedAppsByPackage?: ReadonlyMap<string, InstalledAndroidApp> | null,
 ): MobileConnectionItem[] {
   const normalizedNode = normalizeTrafficNodeKey(filter.nodeKey);
   const matching = connections.filter((conn) => {
@@ -689,7 +710,7 @@ export function filterTrafficRequests(
     if (filter.mode === 'rule-node') {
       return resolveTrafficRuleIdentity(conn).ruleKey === filter.ruleKey.trim();
     }
-    return resolveConnectionAppIdentity(conn).groupKey === filter.appKey.trim();
+    return resolveConnectionAppIdentity(conn, installedAppsByPackage).groupKey === filter.appKey.trim();
   });
 
   return matching.sort((a, b) => {

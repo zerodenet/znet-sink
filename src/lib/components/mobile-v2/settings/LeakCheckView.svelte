@@ -70,7 +70,8 @@
 			tunEnabled: mobileApp.tunEnabled,
 			systemProxyEnabled: mobileApp.systemProxyEnabled,
 			dnsMode: mobileApp.dnsMode,
-			dnsHijack: mobileApp.dnsHijack,
+			dnsHijack: isDemoPreview ? true : !mobileApp.tunEnabled ? false
+				: guiState.tunStatusError ? null : guiState.tunStatus?.dnsHijack ?? null,
 			remoteDns: mobileApp.remoteDns,
 			directDns: mobileApp.directDns,
 		}),
@@ -931,7 +932,7 @@
 					</div>
 				</div>
 
-				{#if !isDemoPreview && (dnsAudit.risks.length > 0 || dnsAudit.needsDnsSettings)}
+				{#if !isDemoPreview && (dnsAudit.risks.length > 1 || dnsAudit.needsDnsSettings)}
 					<div class="border-t-[0.5px] border-m-line px-4 py-3">
 						{#if dnsAudit.risks.length > 1}
 							<ul class="mb-2.5 space-y-1.5 text-[12px] leading-[18px] text-m-sub">
@@ -943,6 +944,7 @@
 								{/each}
 							</ul>
 						{/if}
+						{#if dnsAudit.needsDnsSettings}
 						<button
 							data-slot="surface-button"
 							type="button"
@@ -952,6 +954,7 @@
 							<SlidersHorizontal size={16} strokeWidth={1.75} aria-hidden="true" />
 							<span>去 DNS 设置</span>
 						</button>
+						{/if}
 					</div>
 				{/if}
 			</Card>

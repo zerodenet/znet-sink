@@ -9,6 +9,7 @@ use crate::errors::{AppError, AppResult};
 /// Create a `Command` that never spawns a visible console window on Windows.
 /// All external process invocations must use this instead of `Command::new`.
 pub(crate) fn background_command(program: &str) -> Command {
+    #[allow(unused_mut)]
     let mut cmd = Command::new(program);
     #[cfg(target_os = "windows")]
     {

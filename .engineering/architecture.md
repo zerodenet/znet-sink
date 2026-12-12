@@ -23,6 +23,12 @@ Lite and Pro use the same application commands and runtime state. Changing their
 
 ## Configuration, import, and migration
 
+Android is in initial development. For Android changes, including upstream merges and performance work, use the latest integration baseline's supported schema and APIs. Port live callers and tests to that contract; remove code used only by superseded development builds. For example, do not keep an old mobile IPC alias, dual storage reader, or migration for an unreleased schema. Reject unsupported data without overwriting it. This rule does not retire supported import formats, desktop contracts, or runtime safety checks.
+
+Do not design even a temporary backward-compatibility layer for Android client internals. Change producers and consumers together. Do not ship a version switch, translator, dual-write period, or retry against the superseded contract to ease a merge.
+
+Use the current client as the baseline for user-visible behavior. Before removing an Android path, verify its live workflows, settings, and effects against the replacement. If the new contract cannot express a current feature, implement it in the current owner or flag the gap for a product decision; do not silently drop it or substitute different behavior (for example, DNS inheritance for an explicit off setting).
+
 - Validate and normalize subscriptions and imported files at the import boundary. Keep original input, local edits, candidate configuration, and effective runtime state distinguishable. Imported data must not alter local UI preferences or acquire capabilities.
 - Define defaults and precedence at the configuration owner. For each changed setting, name its scope, what happens when it is missing, and what happens when two sources disagree. Do not reinterpret defaults in the UI or silently widen a profile-scoped change.
 - Verify an older persisted example and rejected or partially invalid input. A failed migration must leave the previous readable state intact. Make a migration safe to retry, or make it explicit how to detect that it already completed.
@@ -34,5 +40,7 @@ Lite and Pro use the same application commands and runtime state. Changing their
 - Test at the changed boundary and cover at least the accepted case and the rejected, incompatible, or unknown case. Check affected callers and any shared desktop/mobile contract, without treating that check as mobile platform qualification.
 
 ## Changing a boundary
+
+For upstream merges, current client behavior is a floor, not a ceiling. Retain new protocol support, performance improvements, and architecture upgrades from either side in the latest supported implementation. Verify protocol behavior through a live caller, performance with comparable fixtures, and ownership changes with contract tests. If a gain conflicts with an existing feature or safety guarantee, record the specific conflict and missing evidence for review rather than silently dropping either side or preserving parallel legacy paths.
 
 Change the owning API, type or schema before adding a workaround at its call sites. For a new rule, supply a counterexample and put the check at the smallest boundary that can reject it. Do not leave an exception that other callers can copy without an owner and a removal condition.

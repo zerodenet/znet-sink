@@ -292,6 +292,80 @@ impl VpnProbeStartRequest {
     }
 }
 
+pub const MIN_ANDROID_FETCH_TTL_SECONDS: u32 = 10;
+pub const DEFAULT_ANDROID_FETCH_TTL_SECONDS: u32 = 120;
+pub const MAX_ANDROID_FETCH_TTL_SECONDS: u32 = 120;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VpnFetchStartRequest {
+    pub profile_id: String,
+    pub config_json: String,
+    pub ttl_seconds: u32,
+}
+
+impl VpnFetchStartRequest {
+    pub fn valid(&self) -> bool {
+        let profile = self.profile_id.trim();
+        !profile.is_empty()
+            && profile.len() <= 128
+            && self.config_json.len() >= 2
+            && self.config_json.len() <= MAX_VPN_CONFIG_BYTES
+            && (MIN_ANDROID_FETCH_TTL_SECONDS..=MAX_ANDROID_FETCH_TTL_SECONDS)
+                .contains(&self.ttl_seconds)
+    }
+}
+
+/// Receipt from `NativeVpnRuntime.nativeFetchStart`. Custom `Debug` always
+/// redacts `http_proxy_url` so ephemeral loopback credentials never enter logs.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VpnFetchStartReceipt {
+    pub ok: bool,
+    #[serde(default)]
+    pub instance: Option<String>,
+    #[serde(default)]
+    pub http_proxy_url: Option<String>,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl std::fmt::Debug for VpnFetchStartReceipt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VpnFetchStartReceipt")
+            .field("ok", &self.ok)
+            .field("instance", &self.instance)
+            .field(
+                "http_proxy_url",
+                &self.http_proxy_url.as_ref().map(|_| "<redacted>"),
+            )
+            .field("port", &self.port)
+            .field("error", &self.error)
+            .finish()
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct VpnFetchStopRequest<'a> {
+    pub instance: &'a str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VpnFetchStopReceipt {
+    pub ok: bool,
+    pub stopped: bool,
+    pub was_running: bool,
+    #[serde(default)]
+    pub instance: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 #[cfg(any(target_os = "android", test))]
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

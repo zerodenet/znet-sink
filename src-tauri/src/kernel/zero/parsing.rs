@@ -323,6 +323,10 @@ pub fn parse_policy_selection(
 #[cfg(feature = "tool-node-probe")]
 pub fn parse_target_probe(value: &Value, target_tag: String) -> GuiTargetProbeResult {
     let result = nested_value(value, &["result"]).unwrap_or(value);
+    let token = |key: &str, allowed: &[&str]| {
+        result.get(key).and_then(Value::as_str)
+            .filter(|candidate| allowed.contains(candidate)).map(str::to_owned)
+    };
     GuiTargetProbeResult {
         target_tag: string_at(result, &["target_tag", "targetTag"]).unwrap_or(target_tag),
         reachable: bool_at(result, &["reachable", "healthy", "available"]).unwrap_or(false),
@@ -338,7 +342,38 @@ pub fn parse_target_probe(value: &Value, target_tag: String) -> GuiTargetProbeRe
         cold_latency_ms: u64_at(result, &["cold_latency_ms", "coldLatencyMs"]),
         transport_setup_ms: u64_at(result, &["transport_setup_ms", "transportSetupMs"]),
         admission_wait_ms: u64_at(result, &["admission_wait_ms", "admissionWaitMs"]),
+        diagnostics: crate::client_core::ProbeDialDiagnostics {
+            failure_stage: token("failure_stage", &["resolve_node", "connect_socket", "tls", "protocol", "http", "protect"]),
+            dial_operation: token("dial_operation", &[
+                "resolve_node", "resolve_direct_target", "select_egress", "validate_dial_policy",
+                "create_socket", "protect_socket", "bind_source", "bind_interface", "connect_socket",
+                "configure_socket", "connect_timeout", "target_capacity",
+            ]),
+            dial_io_kind: token("dial_io_kind", &[
+                "connection_refused", "connection_reset", "connection_aborted", "not_connected",
+                "addr_in_use", "addr_not_available", "broken_pipe", "would_block", "invalid_input",
+                "invalid_data", "timed_out", "interrupted", "unsupported", "unexpected_eof",
+                "permission_denied", "not_found", "already_exists", "host_unreachable",
+                "network_unreachable", "network_down", "other",
+            ]),
+        },
     }
+}
+
+#[cfg(all(test, feature = "tool-node-probe"))]
+#[test]
+fn probe_dial_diagnostics_only_forward_contract_tokens() {
+    let probe = parse_target_probe(&serde_json::json!({"result": {
+        "failure_stage": "connect_socket",
+        "dial_operation": "https://canary.example:443",
+        "dial_io_kind": "connection_refused",
+    }}), "probe".into());
+    let wire = serde_json::to_value(probe).unwrap();
+    assert_eq!(wire["failureStage"], "connect_socket");
+    assert_eq!(wire["dialIoKind"], "connection_refused");
+    assert!(wire.get("dialOperation").is_none());
+    let probe = parse_target_probe(&serde_json::json!({"dial_operation": null}), "probe".into());
+    assert_eq!(probe.diagnostics, Default::default());
 }
 
 pub fn parse_connection_list(value: &Value, limit: u32) -> GuiConnectionList {

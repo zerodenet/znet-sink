@@ -99,14 +99,6 @@ test('Lite includes a local active configuration alongside subscriptions and act
   await expect(page.getByRole('button',{name:'当前配置',exact:true})).toContainText('工作配置');
 });
 
-test('managed configurations show their actual name and source without a subscription target match', async ({page}, testInfo) => {
-  await page.goto('/?panel=mode-overview&mode=managed-config');
-  await expect(page.getByRole('button',{name:'切换配置来源'})).toContainText('狗梯 - company');
-  await expect(page.locator('.lite-entry-meta').first()).toHaveText('JSON · 狗梯');
-  await expect(page.getByText('本地/专业配置',{exact:false})).toHaveCount(0);
-  await page.screenshot({path:testInfo.outputPath('lite-managed-source.png'),fullPage:true});
-});
-
 test('unsynced sources sync before activation and disabled sources remain disabled', async ({page}) => {
   await page.goto('/?panel=mode-overview&mode=unsynced-source');
   const source = page.getByRole('button',{name:'切换配置来源'});

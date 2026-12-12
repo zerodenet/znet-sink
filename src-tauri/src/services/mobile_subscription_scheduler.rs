@@ -380,7 +380,6 @@ fn reconcile(checkpoint: &mut Checkpoint, profiles: &[SubscriptionProfile]) {
     checkpoint.records.retain(|id, record| {
         profiles.iter().any(|profile| {
             profile.id == *id
-                && profile.managed_source.is_none()
                 && (matches!(
                     record.status,
                     AttemptStatus::InProgress | AttemptStatus::ResultUnknown
@@ -408,16 +407,13 @@ fn select_due(
     let mut due: Vec<_> = profiles
         .iter()
         .filter(|profile| {
-            profile.enabled
-                && profile.managed_source.is_none()
+            subscription::scheduled(profile)
                 && valid_id(&profile.id)
                 && profile.update_interval_secs.is_some_and(|interval| {
-                    interval >= 60
-                        && now
-                            >= profile
-                                .last_sync_at_unix_ms
-                                .unwrap_or(0)
-                                .saturating_add(interval.saturating_mul(1000))
+                    now >= profile
+                        .last_sync_at_unix_ms
+                        .unwrap_or(0)
+                        .saturating_add(interval.saturating_mul(1000))
                 })
                 && checkpoint.records.get(&profile.id).is_none_or(|record| {
                     !matches!(

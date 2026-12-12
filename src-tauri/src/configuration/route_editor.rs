@@ -4,7 +4,6 @@ use crate::{
     errors::{AppError, AppResult},
     models::{
         app_config::AppConfig, proxy_config::ProxyConfigProfile, route_editor::*,
-        subscription::SubscriptionProfile,
     },
     services::{
         app_config_store,
@@ -79,17 +78,8 @@ fn validate_id(id: &str) -> AppResult<()> {
     }
     Ok(())
 }
-fn admission<'a>(
-    profile: &ProxyConfigProfile,
-    subscriptions: &[SubscriptionProfile],
-) -> Option<&'a str> {
-    if profile.managed_source.is_some()
-        || subscriptions.iter().any(|s| {
-            s.target_proxy_config_id.as_deref() == Some(&profile.id) && s.managed_source.is_some()
-        })
-    {
-        Some("此配置由插件托管；普通路由编辑器不读取或修改正文，请到来源插件管理")
-    } else if profile.content.is_none() {
+fn admission(profile: &ProxyConfigProfile) -> Option<&'static str> {
+    if profile.content.is_none() {
         Some("此来源没有普通可读正文；受保护或路径材料不在此入口读取")
     } else if profile.kernel != "zero" {
         Some("此入口只支持 Zero 原生配置")
@@ -110,7 +100,7 @@ fn context(state: &AppState, id: &str) -> AppResult<Context> {
     let subs = lock(state.subscriptions(), "subscription")?;
     let profile = profiles.iter().find(|p| p.id == id).ok_or_else(conflict)?;
     // No source clone, projection or temporary DTO before source admission.
-    if admission(profile, &subs).is_some() {
+    if admission(profile).is_some() {
         return Err(readonly());
     }
     workspace::ensure_unblocked(state, id)?;
@@ -193,12 +183,11 @@ pub(crate) fn snapshot(
     validate_id(profile_id)?;
     {
         let profiles = lock(state.proxy_configs(), "proxy_config")?;
-        let subs = lock(state.subscriptions(), "subscription")?;
         let profile = profiles
             .iter()
             .find(|p| p.id == profile_id)
             .ok_or_else(conflict)?;
-        let reason = admission(profile, &subs).or_else(|| {
+        let reason = admission(profile).or_else(|| {
             source_guard(profile.content.as_ref()?).err().map(|_| {
                 "来源的 schema、引用或文件依赖不适合此入口；规则集与 GeoIP 依赖不会在此读取"
             })
@@ -529,7 +518,7 @@ fn publish(
         .iter()
         .find(|p| p.id == profile_id)
         .ok_or_else(conflict)?;
-    if admission(profile, &subs).is_some() {
+    if admission(profile).is_some() {
         return Err(readonly());
     }
     let active = profiles.iter().find(|p| p.active).cloned();

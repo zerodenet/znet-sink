@@ -467,6 +467,7 @@ impl Host {
 
     /// Return the live HTTP-capable `(host, port)` currently bound by the running
     /// managed child process. Returns `None` for SOCKS5-only, bootstrap, or stopped.
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn running_http_proxy_endpoint(&self) -> Option<(String, u16)> {
         match self.owned_http_proxy()?.endpoint {
             crate::configuration::preferences::LocalHttpProxyEndpoint::Http { host, port } => {

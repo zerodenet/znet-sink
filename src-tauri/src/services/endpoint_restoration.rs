@@ -73,11 +73,6 @@ fn active(
         .find(|p| p.active)
         .cloned()
         .ok_or_else(|| conflict("当前没有活动配置"))?;
-    if profile.managed_source.is_some() {
-        return Err(conflict(
-            "托管配置的来源恢复由所属插件管理，不能通过普通配置路径恢复",
-        ));
-    }
     let source = profile
         .content
         .clone()

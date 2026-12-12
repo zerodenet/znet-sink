@@ -5,6 +5,13 @@
 //! are gated behind `#[cfg(target_os = "android")]`.
 
 use serde_json::{json, Value};
+#[cfg(target_os = "android")]
+use tauri_plugin_znet_native_io::{
+    VpnFetchStartRequest, DEFAULT_ANDROID_FETCH_TTL_SECONDS, MAX_ANDROID_FETCH_TTL_SECONDS,
+    MIN_ANDROID_FETCH_TTL_SECONDS,
+};
+#[cfg(any(target_os = "android", test))]
+use tauri_plugin_znet_native_io::VpnFetchStartReceipt;
 use tauri_plugin_znet_native_io::{
     VpnNativeSnapshot, VpnProbeStartRequest, VpnStartRequest, VpnStopReceipt,
     DEFAULT_ANDROID_TUN_IPV4, DEFAULT_ANDROID_TUN_IPV6, DEFAULT_ANDROID_TUN_MTU,
@@ -14,6 +21,7 @@ use znet_client_core::mobile::{
     reconcile, PlatformEvidence, RuntimeEvidence, RuntimeIdentity, VpnState,
 };
 
+use crate::configuration::preferences::resolve_android_dns_hijack;
 use crate::errors::{AppError, AppResult};
 use crate::models::dns_config::ClientDnsConfig;
 use crate::models::zero_runtime::{GuiTunFamilyEgress, GuiTunStatus};
@@ -44,7 +52,7 @@ mod platform {
     };
 
     use serde_json::{json, Value};
-    use tauri::{AppHandle, Manager, State};
+    use tauri::{AppHandle, State};
     use tauri_plugin_znet_native_io::{NativeIoExt, VpnCoreVersionReceipt, VpnNativeSnapshot};
 
     use crate::client_core::ProbeJobId;
@@ -120,6 +128,191 @@ mod platform {
         }
     }
 
+    pub(crate) struct FetchSessionLease {
+        instance: Option<String>,
+        http_proxy_url: String,
+    }
+
+    impl std::fmt::Debug for FetchSessionLease {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("FetchSessionLease")
+                .field("instance", &self.instance)
+                .field("http_proxy_url", &"<redacted>")
+                .finish()
+        }
+    }
+
+    impl FetchSessionLease {
+        pub(crate) fn instance(&self) -> &str {
+            self.instance.as_deref().unwrap_or("")
+        }
+
+        pub(crate) fn http_proxy_url(&self) -> &str {
+            &self.http_proxy_url
+        }
+
+        pub(crate) async fn release(mut self) -> AppResult<()> {
+            let Some(instance) = self.instance.take() else {
+                return Ok(());
+            };
+            stop_fetch_session_instance(instance).await
+        }
+    }
+
+    impl Drop for FetchSessionLease {
+        fn drop(&mut self) {
+            if let Some(instance) = self.instance.take() {
+                tauri::async_runtime::spawn(async move {
+                    let _ = stop_fetch_session_instance(instance).await;
+                });
+            }
+        }
+    }
+
+    async fn stop_fetch_session_instance(instance: String) -> AppResult<()> {
+        let Ok(app) = app_handle().cloned() else {
+            return Ok(());
+        };
+        let receipt = tauri::async_runtime::spawn_blocking(move || {
+            app.native_io()
+                .vpn_fetch_stop(&instance)
+                .map_err(|_| AppError::internal("临时订阅拉取会话停止结果未确认"))
+        })
+        .await
+        .map_err(|_| AppError::internal("临时订阅拉取会话停止任务异常"))??;
+        if !receipt.ok || !receipt.stopped {
+            return Err(AppError::internal("临时订阅拉取会话未能确认停止"));
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn start_fetch_session(
+        state: &AppState,
+        ttl_seconds: u32,
+    ) -> AppResult<FetchSessionLease> {
+        let request = super::prepare_android_fetch_start_request(state, ttl_seconds)?;
+        let app = app_handle()?.clone();
+        let receipt = tauri::async_runtime::spawn_blocking(move || {
+            app.native_io().vpn_fetch_start(&request).map_err(|error| {
+                let code = super::sanitize_fetch_error_code(Some(&error.to_string()));
+                crate::services::file_logger::emit(
+                    "warn",
+                    "android_vpn",
+                    "android_fetch_session.invoke_failed",
+                    Some(serde_json::json!({ "nativeError": code })),
+                );
+                AppError {
+                    code: "fetch_session_start_failed",
+                    message: format!("临时订阅拉取会话启动失败（{code}）"),
+                    details: Some(serde_json::json!({ "nativeError": code })),
+                }
+            })
+        })
+        .await
+        .map_err(|_| {
+            crate::services::file_logger::emit(
+                "warn",
+                "android_vpn",
+                "android_fetch_session.task_join_failed",
+                Some(serde_json::json!({ "nativeError": "fetch_start_task_aborted" })),
+            );
+            AppError {
+                code: "fetch_session_start_failed",
+                message: "临时订阅拉取会话启动任务异常".to_string(),
+                details: Some(serde_json::json!({ "nativeError": "fetch_start_task_aborted" })),
+            }
+        })??;
+        let (instance, http_proxy_url) = super::validate_fetch_start_receipt(receipt)?;
+        Ok(FetchSessionLease {
+            instance: Some(instance),
+            http_proxy_url,
+        })
+    }
+
+    /// Android Bionic `M_PURGE` (`bionic/libc/include/malloc.h`, API 28+):
+    /// instructs Scudo / jemalloc to return unused freed pages to the OS kernel.
+    const M_PURGE: libc::c_int = -101;
+    /// Android Bionic `M_PURGE_ALL` (`bionic/libc/include/malloc.h`, API 31+):
+    /// additionally drains per-thread Scudo TSD caches before returning pages
+    /// to the OS kernel; unsupported on API 28-30 (returns 0), where we fall
+    /// back to `M_PURGE`.
+    const M_PURGE_ALL: libc::c_int = -104;
+
+    /// Best-effort allocator purge executed off the async runtime after a
+    /// temporary probe runtime or VPN runtime confirms stop. Never called on
+    /// hot paths or in loops; failures are logged honestly and never fatal.
+    async fn purge_android_native_heap(reason: &'static str) {
+        let outcome = tauri::async_runtime::spawn_blocking(move || {
+            let started = std::time::Instant::now();
+            // Resolve `mallopt` dynamically via dlsym so minSdk 24 builds stay
+            // link-compatible (Bionic added `mallopt` in API 26, `M_PURGE` in API 28).
+            type MalloptFn = unsafe extern "C" fn(libc::c_int, libc::c_int) -> libc::c_int;
+            let sym = unsafe {
+                libc::dlsym(
+                    libc::RTLD_DEFAULT,
+                    b"mallopt\0".as_ptr().cast::<libc::c_char>(),
+                )
+            };
+            if sym.is_null() {
+                return (None, "unavailable", started.elapsed().as_millis() as u64);
+            }
+            // SAFETY: `dlsym` returned the process-global Bionic `mallopt(int, int) -> int`
+            // symbol, and `M_PURGE_ALL` (-104) / `M_PURGE` (-101) take only integer arguments.
+            let mallopt_fn: MalloptFn = unsafe { std::mem::transmute(sym) };
+            let ret_all = unsafe { mallopt_fn(M_PURGE_ALL, 0) };
+            if ret_all != 0 {
+                return (
+                    Some(ret_all),
+                    "M_PURGE_ALL",
+                    started.elapsed().as_millis() as u64,
+                );
+            }
+            let ret = unsafe { mallopt_fn(M_PURGE, 0) };
+            (Some(ret), "M_PURGE", started.elapsed().as_millis() as u64)
+        })
+        .await;
+        match outcome {
+            Ok((Some(ret), op, elapsed_ms)) => {
+                let ok = ret != 0;
+                crate::services::file_logger::emit(
+                    if ok { "info" } else { "warn" },
+                    "android_vpn",
+                    "android_native_heap.purge",
+                    Some(json!({
+                        "reason": reason,
+                        "op": op,
+                        "ret": ret,
+                        "ok": ok,
+                        "elapsedMs": elapsed_ms,
+                    })),
+                );
+            }
+            Ok((None, _, elapsed_ms)) => {
+                crate::services::file_logger::emit(
+                    "warn",
+                    "android_vpn",
+                    "android_native_heap.purge_unavailable",
+                    Some(json!({
+                        "reason": reason,
+                        "ok": false,
+                        "elapsedMs": elapsed_ms,
+                    })),
+                );
+            }
+            Err(_) => {
+                crate::services::file_logger::emit(
+                    "warn",
+                    "android_vpn",
+                    "android_native_heap.purge_task_failed",
+                    Some(json!({
+                        "reason": reason,
+                        "ok": false,
+                    })),
+                );
+            }
+        }
+    }
+
     async fn release_probe_session(job: ProbeJobId, instance: String) {
         let mut slot = probe_session_lock().lock().await;
         let Some(active) = slot.as_mut() else {
@@ -142,6 +335,10 @@ mod platform {
             crate::services::file_logger::line("probe session: previous stop unconfirmed");
         }
         PROBE_SESSION_CHANGED.notify_waiters();
+        drop(slot);
+        if confirmed {
+            purge_android_native_heap("vpn_probe_stop").await;
+        }
     }
 
     #[cfg(feature = "tool-node-probe")]
@@ -415,6 +612,13 @@ mod platform {
             owned: owned.clone(),
         });
         Some(owned)
+    }
+
+    pub(crate) fn launch_trace_snapshot(
+    ) -> Option<tauri_plugin_znet_native_io::NativeLaunchTraceSnapshot> {
+        app_handle()
+            .ok()
+            .and_then(|app| app.native_io().launch_trace_snapshot().ok())
     }
 
     pub(crate) fn native_snapshot() -> AppResult<VpnNativeSnapshot> {
@@ -762,6 +966,7 @@ mod platform {
         .and_then(|res| res);
 
         super::reconcile_disconnect_stop_results(initial_stop, second_stop)?;
+        purge_android_native_heap("vpn_disconnect").await;
 
         state.set_unconfirmed_runtime_mode(None);
         let status = connection_status(state.inner()).await?;
@@ -1381,10 +1586,11 @@ mod platform {
 pub(crate) use platform::{
     apply_profile_if_running_under_locks, begin_managed_proxy_dial, connect, connection_status,
     core_overview, detect_kernel_version, disconnect, dispatch_ipc_frame, is_proxy_running,
-    is_tun_running, lock_vpn_lifecycle, owned_managed_http_proxy, probe_outbound_via_probe_session,
-    reapply_tun_if_running, register_app_handle, runtime_status_for_policy_select, snapshot,
+    is_tun_running, launch_trace_snapshot, lock_vpn_lifecycle, native_snapshot,
+    owned_managed_http_proxy, probe_outbound_via_probe_session, reapply_tun_if_running,
+    register_app_handle, runtime_status_for_policy_select, snapshot, start_fetch_session,
     start_probe_session, system_proxy_disable, system_proxy_enable, system_proxy_status,
-    tun_disable, tun_enable, tun_status,
+    tun_disable, tun_enable, tun_status, FetchSessionLease,
 };
 
 pub(crate) fn strip_v1_revision_fields_from_query(query: &mut Value) {
@@ -1984,6 +2190,7 @@ pub(crate) fn prepare_android_probe_start_request(
     dns::resolve_dns_detours(&candidate, &mut probe_dns)?;
     candidate["runtime"]["dns"] = probe_dns;
     prune_android_probe_groups(&mut candidate, target_tags);
+    apply_android_probe_observability_bounds(&mut candidate);
     let config_json = serde_json::to_string(&candidate).map_err(|error| {
         AppError::internal(format!("failed to serialize Android probe config: {error}"))
     })?;
@@ -1993,6 +2200,275 @@ pub(crate) fn prepare_android_probe_start_request(
     };
     if !request.valid() {
         return Err(AppError::invalid_argument("临时测速配置超出允许范围"));
+    }
+    Ok(request)
+}
+
+/// Temporary offline probe sessions have no event-log or device-load subscribers.
+/// Tightening these Core runtime budgets prevents 1 Hz stats snapshots across
+/// 1,024 outbounds from accumulating ~94 MiB of in-memory `serde_json::Value` trees.
+const ANDROID_PROBE_EVENT_LOG_CAPACITY: u64 = 16;
+const ANDROID_PROBE_EVENT_LOG_STATS_MAX_BYTES: u64 = 65_536;
+const ANDROID_PROBE_DEVICE_LOAD_INTERVAL_SECONDS: u64 = 0;
+
+fn apply_android_probe_observability_bounds(candidate: &mut Value) {
+    if !candidate.get("runtime").is_some_and(Value::is_object) {
+        candidate["runtime"] = json!({});
+    }
+    if let Some(runtime) = candidate.get_mut("runtime").and_then(Value::as_object_mut) {
+        runtime.insert(
+            "event_log_capacity".to_string(),
+            json!(ANDROID_PROBE_EVENT_LOG_CAPACITY),
+        );
+        runtime.insert(
+            "event_log_stats_max_bytes".to_string(),
+            json!(ANDROID_PROBE_EVENT_LOG_STATS_MAX_BYTES),
+        );
+        runtime.insert(
+            "device_load_sample_interval_seconds".to_string(),
+            json!(ANDROID_PROBE_DEVICE_LOAD_INTERVAL_SECONDS),
+        );
+    }
+}
+
+/// Sanitize a native/plugin fetch error string into a bounded safe error code token.
+/// Never retains URLs, credentials, query strings, or free-form payloads.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn sanitize_fetch_error_code(raw: Option<&str>) -> String {
+    let Some(text) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return "fetch_start_failed".to_string();
+    };
+    if text.contains("://")
+        || text.contains('@')
+        || text.contains('?')
+        || text.contains('&')
+        || text.contains('/')
+    {
+        return "fetch_start_failed".to_string();
+    }
+    let cleaned: String = text
+        .chars()
+        .take(64)
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+        .collect();
+    if cleaned.is_empty() {
+        "fetch_start_failed".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Validate a `VpnFetchStartReceipt`, preserving sanitized native error codes in logs
+/// and `AppError.details` instead of swallowing failures (P1-B).
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn validate_fetch_start_receipt(
+    receipt: VpnFetchStartReceipt,
+) -> AppResult<(String, String)> {
+    let instance = receipt
+        .instance
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let http_proxy_url = receipt
+        .http_proxy_url
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if !receipt.ok || instance.is_none() || http_proxy_url.is_none() {
+        let native_code = sanitize_fetch_error_code(receipt.error.as_deref().or_else(|| {
+            if receipt.ok {
+                Some("fetch_proxy_endpoint_missing")
+            } else {
+                None
+            }
+        }));
+        crate::services::file_logger::emit(
+            "warn",
+            "android_vpn",
+            "android_fetch_session.start_failed",
+            Some(json!({
+                "nativeError": native_code,
+                "receiptOk": receipt.ok,
+            })),
+        );
+        return Err(AppError {
+            code: "fetch_session_start_failed",
+            message: format!("临时订阅拉取会话启动失败（{native_code}）"),
+            details: Some(json!({ "nativeError": native_code })),
+        });
+    }
+    Ok((instance.unwrap(), http_proxy_url.unwrap()))
+}
+
+fn is_non_proxy_outbound_tag_or_type(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "" | "direct" | "block" | "reject" | "dns" | "dns-out" | "dns_out"
+    )
+}
+
+/// Ensure the candidate config for `nativeFetchStart` has a valid
+/// `route.final = {"type":"route","outbound":"<tag>"}` (P1-A).
+///
+/// When the user's profile defaults to `direct` or `reject`, selects a valid proxy
+/// policy group (`select`/`selector`/`url_test`/`urltest`/`fallback`, then
+/// `load_balance`) or the first non-direct/block/dns proxy outbound tag so the
+/// isolated fetch session routes through a real proxy instead of failing with
+/// `fetch_selected_outbound_required`.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn ensure_fetch_route_final_outbound(candidate: &mut Value) -> AppResult<String> {
+    if let Some(existing) = candidate
+        .pointer("/route/final")
+        .filter(|route| route.get("type").and_then(Value::as_str) == Some("route"))
+        .and_then(|route| route.get("outbound").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|tag| !is_non_proxy_outbound_tag_or_type(tag))
+    {
+        return Ok(existing.to_owned());
+    }
+
+    let chosen_group = candidate
+        .get("policy_groups")
+        .and_then(Value::as_array)
+        .and_then(|groups| {
+            let preferred = groups.iter().find_map(|group| {
+                let kind = group
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase();
+                if !matches!(
+                    kind.as_str(),
+                    "select" | "selector" | "url_test" | "urltest" | "url-test" | "fallback"
+                ) {
+                    return None;
+                }
+                group
+                    .get("tag")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|tag| !is_non_proxy_outbound_tag_or_type(tag))
+                    .map(str::to_owned)
+            });
+            preferred.or_else(|| {
+                groups.iter().find_map(|group| {
+                    let kind = group
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_ascii_lowercase();
+                    if !matches!(kind.as_str(), "load_balance" | "load-balance" | "loadbalance") {
+                        return None;
+                    }
+                    group
+                        .get("tag")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|tag| !is_non_proxy_outbound_tag_or_type(tag))
+                        .map(str::to_owned)
+                })
+            })
+        });
+
+    let chosen = chosen_group.or_else(|| {
+        candidate
+            .get("outbounds")
+            .and_then(Value::as_array)
+            .and_then(|outbounds| {
+                outbounds.iter().find_map(|outbound| {
+                    let tag = outbound
+                        .get("tag")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or_default();
+                    if is_non_proxy_outbound_tag_or_type(tag) {
+                        return None;
+                    }
+                    let proto_type = outbound
+                        .pointer("/protocol/type")
+                        .and_then(Value::as_str)
+                        .or_else(|| outbound.get("protocol").and_then(Value::as_str))
+                        .or_else(|| outbound.get("type").and_then(Value::as_str))
+                        .unwrap_or_default();
+                    if is_non_proxy_outbound_tag_or_type(proto_type) {
+                        return None;
+                    }
+                    Some(tag.to_owned())
+                })
+            })
+    });
+
+    let Some(outbound_tag) = chosen else {
+        return Err(AppError {
+            code: "fetch_selected_outbound_required",
+            message: "当前已导入配置缺少可用于代理拉取的节点或策略组".to_string(),
+            details: Some(json!({ "nativeError": "fetch_selected_outbound_required" })),
+        });
+    };
+
+    if !candidate.get("route").is_some_and(Value::is_object) {
+        candidate["route"] = json!({});
+    }
+    candidate["route"]["final"] = json!({
+        "type": "route",
+        "outbound": outbound_tag,
+    });
+    Ok(outbound_tag)
+}
+
+/// Prepare a lightweight, TUN-free, main-switch-isolated fetch session request
+/// from the currently active (or first usable) imported profile so subscription
+/// auto-proxy fallback can route through the user's selected outbound without
+/// opening Android VPN/TUN or altering the main proxy switch.
+#[cfg(target_os = "android")]
+pub(crate) fn prepare_android_fetch_start_request(
+    state: &AppState,
+    ttl_seconds: u32,
+) -> AppResult<VpnFetchStartRequest> {
+    let profiles = lock(state.proxy_configs(), "proxy_config")?.clone();
+    let selected = profiles
+        .iter()
+        .find(|profile| profile.active && profile.content.as_ref().is_some_and(Value::is_object))
+        .or_else(|| {
+            profiles
+                .iter()
+                .find(|profile| profile.content.as_ref().is_some_and(Value::is_object))
+        })
+        .cloned()
+        .ok_or_else(|| AppError::invalid_argument("当前没有可用于拉取订阅的已导入配置"))?;
+    let content = selected
+        .content
+        .as_ref()
+        .ok_or_else(|| AppError::invalid_argument("已导入配置缺少内容"))?;
+    use crate::configuration::{composition, dns};
+
+    let app = lock(state.app_config(), "app_config")?.clone();
+    let prefer_profile_dns =
+        composition::resolve_prefer_profile_dns(state, Some(&selected.id), Some(content))?;
+    let (app, edited) =
+        crate::configuration::local_edits::resolve(&app, Some(&selected.id), content)?;
+    let mut candidate = core_config::strip_gui_only_fields(&edited);
+    composition::apply_profile_dns_preference(&mut candidate, content, &app, prefer_profile_dns)?;
+    sanitize_android_candidate_config(&mut candidate)?;
+    let mut fetch_dns = candidate["runtime"]["dns"].take();
+    dns::resolve_dns_detours(&candidate, &mut fetch_dns)?;
+    candidate["runtime"]["dns"] = fetch_dns;
+    ensure_fetch_route_final_outbound(&mut candidate)?;
+    let config_json = serde_json::to_string(&candidate).map_err(|error| {
+        AppError::internal(format!("failed to serialize Android fetch config: {error}"))
+    })?;
+    let ttl = if ttl_seconds == 0 {
+        DEFAULT_ANDROID_FETCH_TTL_SECONDS
+    } else {
+        ttl_seconds.clamp(MIN_ANDROID_FETCH_TTL_SECONDS, MAX_ANDROID_FETCH_TTL_SECONDS)
+    };
+    let request = VpnFetchStartRequest {
+        profile_id: selected.id,
+        config_json,
+        ttl_seconds: ttl,
+    };
+    if !request.valid() {
+        return Err(AppError::invalid_argument("临时拉取会话配置超出允许范围"));
     }
     Ok(request)
 }
@@ -2134,10 +2610,37 @@ pub(crate) fn prepare_android_start_request_for_profile(
 
     let effective = rule_overlay::compose_effective_config_for(state, content, Some(&profile.id))?;
     let mut candidate = core_config::strip_gui_only_fields(&effective);
+    let has_effective_dns = candidate
+        .pointer("/runtime/dns")
+        .is_some_and(Value::is_object);
     let candidate_dns_hijack = sanitize_android_candidate_config(&mut candidate)?;
+    // Main Android instances serve live traffic/flow snapshots, not event-log history.
+    // Apply these defaults only to the generated candidate; explicit profile values win.
+    if let Some(runtime) = candidate.get_mut("runtime").and_then(Value::as_object_mut) {
+        for (key, default) in [
+            ("event_log_capacity", 64),
+            ("event_log_stats_max_bytes", 262_144),
+            ("device_load_sample_interval_seconds", 0),
+        ] {
+            runtime.entry(key).or_insert_with(|| json!(default));
+        }
+    }
 
     let app_config = lock(state.app_config(), "app_config")?.clone();
-    let dns_hijack = resolve_android_dns_hijack(candidate_dns_hijack, content, &app_config);
+    // The Android sanitizer adds a protected internal resolver even when DNS
+    // mode was explicitly disabled. Do not advertise it as the VPN DNS then.
+    let explicitly_disabled = !has_effective_dns
+        && app_config
+            .client_edits
+            .as_ref()
+            .and_then(|edits| edits.get("dns"))
+            .and_then(|dns| dns.get("enabled").and_then(Value::as_bool))
+            == Some(false);
+    let dns_hijack = if explicitly_disabled {
+        Some(false)
+    } else {
+        resolve_android_dns_hijack(candidate_dns_hijack, content, &app_config)
+    };
     let resolved_tun = resolve_effective_android_tun_params(state)?;
     let tun_mtu = resolved_tun.mtu;
     let tun_ipv4 = resolved_tun.ipv4;
@@ -2230,30 +2733,6 @@ pub(crate) fn prepare_android_system_proxy_start_request(
         ));
     }
     Ok((profile_id, request))
-}
-
-pub(crate) fn resolve_android_dns_hijack(
-    candidate_tun_dns_hijack: Option<bool>,
-    source_content: &Value,
-    app_config: &crate::models::app_config::AppConfig,
-) -> Option<bool> {
-    if let Some(explicit) = candidate_tun_dns_hijack {
-        return Some(explicit);
-    }
-    if app_config.dns.enabled {
-        return Some(app_config.dns.dns_hijack);
-    }
-    if !app_config.overrides.tun {
-        if let Some(source_flag) = source_content
-            .pointer("/runtime/tun/dns_hijack")
-            .and_then(Value::as_bool)
-        {
-            return Some(source_flag);
-        }
-    } else {
-        return Some(app_config.tun.dns_hijack);
-    }
-    None
 }
 
 /// Remove desktop `runtime.tun` (external TUN is handed off via `start_tun_with_fd`),
@@ -2519,6 +2998,46 @@ mod tests {
     }
 
     #[test]
+    fn android_request_keeps_explicit_tun_dns_capture_separate_from_dns_mode() {
+        use crate::models::{app_config::AppConfig, proxy_config::ProxyConfigProfile};
+        let profile = ProxyConfigProfile {
+            id: "p1".into(),
+            name: "DNS capture test".into(),
+            kernel: "zero".into(),
+            format: "json".into(),
+            path: None,
+            content: Some(json!({"route": {"final": {"type": "direct"}}})),
+            active: true,
+            policy_selections: Default::default(),
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            updated_at_unix_ms: 0,
+            created_at_unix_ms: 0,
+            capabilities: Default::default(),
+        };
+        let request = |dns_enabled, capture| {
+            let mut cfg = AppConfig::default();
+            let mut dns = cfg.dns.clone();
+            dns.enabled = dns_enabled;
+            dns.dns_hijack = dns_enabled;
+            let edits = cfg.client_edits.as_mut().unwrap();
+            edits.insert("dns".into(), json!(dns));
+            edits.insert("tun.dnsHijack".into(), json!(capture));
+            let state = AppState::with_domain_data(cfg, vec![profile.clone()], vec![], vec![], vec![]);
+            prepare_android_start_request(&state).unwrap().1
+        };
+        let off = request(true, false);
+        assert_eq!(off.dns_hijack, Some(false));
+        assert!(!off.dns_servers.is_empty());
+        let on = request(true, true);
+        assert_eq!(on.dns_hijack, Some(true));
+        assert!(on.dns_servers.is_empty());
+        let disabled = request(false, true);
+        assert_eq!(disabled.dns_hijack, Some(false));
+        assert_eq!(off.config_json, on.config_json, "capture must not change the DNS profile");
+    }
+
+    #[test]
     fn offline_android_probe_request_keeps_explicit_dns_and_uses_a_direct_default_detour() {
         use crate::models::proxy_config::ProxyConfigProfile;
         let source = json!({
@@ -2538,7 +3057,6 @@ mod tests {
             content: Some(source.clone()),
             active: true,
             policy_selections: Default::default(),
-            managed_source: None,
             preserve_rules: None,
             prefer_profile_dns: Some(true),
             updated_at_unix_ms: 0,
@@ -2792,7 +3310,6 @@ mod tests {
             })),
             active: true,
             policy_selections: std::collections::BTreeMap::new(),
-            managed_source: None,
             preserve_rules: None,
             prefer_profile_dns: None,
             updated_at_unix_ms: 0,
@@ -3032,7 +3549,6 @@ mod tests {
                 })),
                 active: true,
                 policy_selections: Default::default(),
-                managed_source: None,
                 preserve_rules: None,
                 prefer_profile_dns: None,
                 updated_at_unix_ms: 0,
@@ -3079,6 +3595,70 @@ mod tests {
         let (_, proxy_req) = prepare_android_proxy_start_request(&state_empty_wl).unwrap();
         assert_eq!(proxy_req.bypass_mode, "all");
         assert!(proxy_req.bypass_packages.is_empty());
+    }
+
+    #[test]
+    fn online_vpn_and_proxy_default_only_missing_observability_settings() {
+        use crate::models::proxy_config::ProxyConfigProfile;
+
+        for (runtime, expected) in [
+            (None, (64, 262_144, 0)),
+            (
+                Some(json!({"event_log_stats_max_bytes": 131_072})),
+                (64, 131_072, 0),
+            ),
+            (
+                Some(json!({
+                    "event_log_capacity": 128,
+                    "event_log_stats_max_bytes": 524_288,
+                    "device_load_sample_interval_seconds": 30
+                })),
+                (128, 524_288, 30),
+            ),
+        ] {
+            let mut content = json!({"route": {"final": {"type": "direct"}}});
+            if let Some(runtime) = runtime {
+                content["runtime"] = runtime;
+            }
+            let profile = ProxyConfigProfile {
+                id: "prof-observability".into(),
+                name: "Observability".into(),
+                kernel: "zero".into(),
+                format: "json".into(),
+                path: None,
+                content: Some(content.clone()),
+                active: true,
+                policy_selections: Default::default(),
+                preserve_rules: None,
+                prefer_profile_dns: None,
+                updated_at_unix_ms: 0,
+                created_at_unix_ms: 0,
+                capabilities: Default::default(),
+            };
+            let state = AppState::with_domain_data(
+                Default::default(),
+                vec![profile],
+                vec![],
+                vec![],
+                vec![],
+            );
+
+            for request in [
+                prepare_android_start_request(&state).unwrap().1,
+                prepare_android_proxy_start_request(&state).unwrap().1,
+            ] {
+                let config: Value = serde_json::from_str(&request.config_json).unwrap();
+                let runtime = &config["runtime"];
+                assert_eq!(runtime["event_log_capacity"], expected.0);
+                assert_eq!(runtime["event_log_stats_max_bytes"], expected.1);
+                assert_eq!(runtime["device_load_sample_interval_seconds"], expected.2);
+            }
+
+            assert_eq!(
+                lock(state.proxy_configs(), "proxy_config").unwrap()[0].content,
+                Some(content)
+            );
+        }
     }
 
     #[test]
@@ -3157,7 +3737,6 @@ mod tests {
                 "route": { "final": { "type": "direct" } }
             })),
             active: true,
-            managed_source: None,
             preserve_rules: None,
             prefer_profile_dns: None,
             policy_selections: Default::default(),
@@ -3209,5 +3788,138 @@ mod tests {
         });
         inject_host_config_revision_if_missing(&mut runtime_result, 7);
         assert_eq!(runtime_result["runtime"]["config_revision"], 7);
+    }
+
+    #[test]
+    fn p1a_ensure_fetch_route_final_outbound_picks_group_then_proxy_node_or_fails_explicitly() {
+        // 1. Existing valid route.final is preserved untouched.
+        let mut with_route = json!({
+            "policy_groups": [{"tag": "Auto", "type": "url_test", "outbounds": ["hk-1"]}],
+            "outbounds": [{"tag": "hk-1", "protocol": {"type": "vless"}}],
+            "route": { "final": { "type": "route", "outbound": "ManualProxy" } }
+        });
+        assert_eq!(
+            ensure_fetch_route_final_outbound(&mut with_route).unwrap(),
+            "ManualProxy"
+        );
+        assert_eq!(with_route["route"]["final"]["outbound"], "ManualProxy");
+
+        // 2. Direct final automatically selects first selector/url_test/fallback group.
+        let mut direct_final_with_group = json!({
+            "policy_groups": [
+                {"tag": "LB", "type": "load_balance", "outbounds": ["hk-1"]},
+                {"tag": "ProxySelect", "type": "select", "outbounds": ["hk-1"]}
+            ],
+            "outbounds": [
+                {"tag": "direct", "protocol": {"type": "direct"}},
+                {"tag": "hk-1", "protocol": {"type": "trojan"}}
+            ],
+            "route": { "final": { "type": "direct" } }
+        });
+        assert_eq!(
+            ensure_fetch_route_final_outbound(&mut direct_final_with_group).unwrap(),
+            "ProxySelect"
+        );
+        assert_eq!(
+            direct_final_with_group["route"]["final"],
+            json!({"type": "route", "outbound": "ProxySelect"})
+        );
+
+        // 3. Reject final with no policy groups selects first non-direct/block/dns proxy outbound.
+        let mut reject_final_nodes_only = json!({
+            "outbounds": [
+                {"tag": "direct", "protocol": {"type": "direct"}},
+                {"tag": "block", "protocol": {"type": "block"}},
+                {"tag": "jp-1", "protocol": {"type": "vless"}}
+            ],
+            "route": { "final": { "type": "reject" } }
+        });
+        assert_eq!(
+            ensure_fetch_route_final_outbound(&mut reject_final_nodes_only).unwrap(),
+            "jp-1"
+        );
+        assert_eq!(
+            reject_final_nodes_only["route"]["final"],
+            json!({"type": "route", "outbound": "jp-1"})
+        );
+
+        // 4. Config with no proxy group or proxy node fails explicitly with fetch_selected_outbound_required.
+        let mut direct_only = json!({
+            "outbounds": [
+                {"tag": "direct", "protocol": {"type": "direct"}},
+                {"tag": "block", "protocol": {"type": "reject"}}
+            ],
+            "route": { "final": { "type": "direct" } }
+        });
+        let err = ensure_fetch_route_final_outbound(&mut direct_only).unwrap_err();
+        assert_eq!(err.code, "fetch_selected_outbound_required");
+    }
+
+    #[test]
+    fn p1b_and_p1c_validate_fetch_start_receipt_preserves_sanitized_native_error_and_ttl_bounds() {
+        // Native error code preserved in AppError.details.
+        let err = validate_fetch_start_receipt(VpnFetchStartReceipt {
+            ok: false,
+            instance: None,
+            http_proxy_url: None,
+            port: None,
+            error: Some("fetch_selected_outbound_required".to_string()),
+        })
+        .unwrap_err();
+        assert_eq!(err.code, "fetch_session_start_failed");
+        assert_eq!(
+            err.details.as_ref().and_then(|d| d.get("nativeError")),
+            Some(&json!("fetch_selected_outbound_required"))
+        );
+
+        // URL/credential-like payload in error is scrubbed.
+        let scrubbed = validate_fetch_start_receipt(VpnFetchStartReceipt {
+            ok: false,
+            instance: None,
+            http_proxy_url: None,
+            port: None,
+            error: Some("http://user:secret@127.0.0.1:9999/sub?token=abc".to_string()),
+        })
+        .unwrap_err();
+        let native_err = scrubbed
+            .details
+            .as_ref()
+            .and_then(|d| d.get("nativeError"))
+            .and_then(Value::as_str)
+            .unwrap();
+        assert_eq!(native_err, "fetch_start_failed");
+        assert!(!scrubbed.message.contains("secret"));
+        assert!(!scrubbed.message.contains("token"));
+
+        // P1-C: VpnFetchStartRequest TTL bounds aligned to 10..=120s.
+        let make_req = |ttl_seconds| tauri_plugin_znet_native_io::VpnFetchStartRequest {
+            profile_id: "p1".to_string(),
+            config_json: "{}".to_string(),
+            ttl_seconds,
+        };
+        assert!(!make_req(0).valid());
+        assert!(!make_req(9).valid());
+        assert!(make_req(10).valid());
+        assert!(make_req(120).valid());
+        assert!(!make_req(121).valid());
+        assert!(!make_req(300).valid());
+    }
+
+    #[test]
+    fn probe_observability_bounds_cap_event_log_and_disable_device_load_polling() {
+        let mut candidate = json!({
+            "outbounds": [{ "tag": "n1", "type": "direct" }],
+            "runtime": {
+                "latency_test_timeout_ms": 5000,
+                "event_log_capacity": 1024,
+                "event_log_stats_max_bytes": 8 * 1024 * 1024,
+                "device_load_sample_interval_seconds": 30
+            }
+        });
+        apply_android_probe_observability_bounds(&mut candidate);
+        assert_eq!(candidate["runtime"]["event_log_capacity"], json!(16));
+        assert_eq!(candidate["runtime"]["event_log_stats_max_bytes"], json!(65_536));
+        assert_eq!(candidate["runtime"]["device_load_sample_interval_seconds"], json!(0));
+        assert_eq!(candidate["runtime"]["latency_test_timeout_ms"], json!(5000));
     }
 }

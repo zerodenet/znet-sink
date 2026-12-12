@@ -1,7 +1,6 @@
 #[tauri::command]
 pub fn plugins_supported() -> bool {
     cfg!(any(
-        target_os = "android",
         target_os = "ios",
         target_os = "macos",
         target_os = "windows",
@@ -9,6 +8,7 @@ pub fn plugins_supported() -> bool {
     ))
 }
 
+#[cfg(not(target_os = "android"))]
 mod host {
     use crate::models::logs::PluginAction;
     use crate::{
@@ -40,16 +40,7 @@ mod host {
         method: Method,
         result: AppResult<serde_json::Value>,
     ) -> Reply {
-        if result.is_err()
-            || matches!(
-                method,
-                Method::SubscriptionApply
-                    | Method::SubscriptionMetadataUpdate
-                    | Method::SubscriptionSyncComplete
-                    | Method::SubscriptionRemove
-                    | Method::ProtectedLoad
-            )
-        {
+        if result.is_err() || method == Method::ProtectedLoad {
             let state = app.state::<AppState>();
             crate::services::logs::plugin_host_event(
                 state.inner(),
@@ -100,7 +91,7 @@ mod host {
     #[tauri::command]
     pub fn plugins_host_recheck(app: AppHandle, window: tauri::Window) -> AppResult<Snapshot> {
         crate::services::native_documents::require_host(window.label())?;
-        #[cfg(any(target_os = "android", target_os = "ios"))]
+        #[cfg(target_os = "ios")]
         crate::services::plugins::recheck_native(&app)?;
         let state = app.state::<AppState>();
         Ok(state.plugins().snapshot(state.capabilities()))
@@ -256,7 +247,7 @@ mod host {
         .await
     }
     /// All guest-selected VM action names share one component category. An
-    /// action called "uninstall" or "sdk.SubscriptionApply" is still not the
+    /// action called "uninstall" is still not the
     /// owning uninstall command or a typed SDK dispatch.
     fn invoke_component_with_log(
         state: &AppState,
@@ -303,218 +294,6 @@ mod host {
         component_id: String,
         call: SdkCall,
     ) -> Reply {
-        if call.method == Method::SubscriptionApply {
-            let timeout_ms = call.budget.timeout_ms;
-            let managed_call = call.clone();
-            let prepared = blocking(app.clone(), {
-                let plugin_id = plugin_id.clone();
-                let component_id = component_id.clone();
-                move |state| {
-                    state.plugins().prepare_managed_subscription(
-                        state.capabilities(),
-                        &plugin_id,
-                        &component_id,
-                        managed_call,
-                    )
-                }
-            })
-            .await;
-            return match prepared {
-                Ok(prepared) => sdk_reply_with_log(
-                    &app,
-                    &plugin_id,
-                    &component_id,
-                    call.method,
-                    match tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), {
-                        let (input, authorization) = prepared.into_parts();
-                        crate::services::subscription::apply_managed_authorized(
-                            app.clone(),
-                            input,
-                            move || authorization.check(),
-                        )
-                    })
-                    .await
-                    {
-                        Ok(result) => result.and_then(|profile| {
-                            serde_json::to_value(profile).map_err(|error| {
-                                crate::errors::AppError::internal(format!(
-                                    "无法序列化托管订阅结果：{error}"
-                                ))
-                            })
-                        }),
-                        Err(_) => Err(crate::errors::AppError {
-                            code: "plugin_sdk_deadline",
-                            message: "插件托管订阅操作超时".into(),
-                            details: None,
-                        }),
-                    },
-                ),
-                Err(error) => {
-                    sdk_reply_with_log(&app, &plugin_id, &component_id, call.method, Err(error))
-                }
-            };
-        }
-        if call.method == Method::SubscriptionMetadataUpdate {
-            let timeout_ms = call.budget.timeout_ms;
-            let metadata_call = call.clone();
-            let prepared = blocking(app.clone(), {
-                let plugin_id = plugin_id.clone();
-                let component_id = component_id.clone();
-                move |state| {
-                    state
-                        .plugins()
-                        .prepare_managed_subscription_metadata_update(
-                            state.capabilities(),
-                            &plugin_id,
-                            &component_id,
-                            metadata_call,
-                        )
-                }
-            })
-            .await;
-            return match prepared {
-                Ok(prepared) => sdk_reply_with_log(
-                    &app,
-                    &plugin_id,
-                    &component_id,
-                    call.method,
-                    match tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), {
-                        let app = app.clone();
-                        blocking(app.clone(), move |_| {
-                            crate::services::subscription::update_managed_metadata_authorized(
-                                app,
-                                prepared.input,
-                                move || prepared.authorization.check(),
-                            )
-                        })
-                    })
-                    .await
-                    {
-                        Ok(result) => result.and_then(|profile| {
-                            serde_json::to_value(profile).map_err(|error| {
-                                crate::errors::AppError::internal(format!(
-                                    "无法序列化托管订阅用量结果：{error}",
-                                ))
-                            })
-                        }),
-                        Err(_) => Err(crate::errors::AppError {
-                            code: "plugin_sdk_deadline",
-                            message: "插件托管订阅用量操作超时".into(),
-                            details: None,
-                        }),
-                    },
-                ),
-                Err(error) => {
-                    sdk_reply_with_log(&app, &plugin_id, &component_id, call.method, Err(error))
-                }
-            };
-        }
-        if call.method == Method::SubscriptionSyncComplete {
-            let timeout_ms = call.budget.timeout_ms;
-            let completion_call = call.clone();
-            let prepared = blocking(app.clone(), {
-                let plugin_id = plugin_id.clone();
-                let component_id = component_id.clone();
-                move |state| {
-                    state.plugins().prepare_managed_subscription_sync_complete(
-                        state.capabilities(),
-                        &plugin_id,
-                        &component_id,
-                        completion_call,
-                    )
-                }
-            })
-            .await;
-            return match prepared {
-                Ok(prepared) => sdk_reply_with_log(
-                    &app,
-                    &plugin_id,
-                    &component_id,
-                    call.method,
-                    match tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), {
-                        let app = app.clone();
-                        blocking(app.clone(), move |_| {
-                            crate::services::subscription::complete_managed_sync_authorized(
-                                app,
-                                prepared.input,
-                                move || prepared.authorization.check(),
-                            )
-                        })
-                    })
-                    .await
-                    {
-                        Ok(result) => result.and_then(|profile| {
-                            serde_json::to_value(profile).map_err(|error| {
-                                crate::errors::AppError::internal(format!(
-                                    "无法序列化托管订阅同步完成结果：{error}",
-                                ))
-                            })
-                        }),
-                        Err(_) => Err(crate::errors::AppError {
-                            code: "plugin_sdk_deadline",
-                            message: "插件托管订阅同步完成操作超时".into(),
-                            details: None,
-                        }),
-                    },
-                ),
-                Err(error) => {
-                    sdk_reply_with_log(&app, &plugin_id, &component_id, call.method, Err(error))
-                }
-            };
-        }
-        if call.method == Method::SubscriptionRemove {
-            let timeout_ms = call.budget.timeout_ms;
-            let removal_call = call.clone();
-            let prepared = blocking(app.clone(), {
-                let plugin_id = plugin_id.clone();
-                let component_id = component_id.clone();
-                move |state| {
-                    state.plugins().prepare_managed_subscription_removal(
-                        state.capabilities(),
-                        &plugin_id,
-                        &component_id,
-                        removal_call,
-                    )
-                }
-            })
-            .await;
-            return match prepared {
-                Ok(prepared) => sdk_reply_with_log(
-                    &app,
-                    &plugin_id,
-                    &component_id,
-                    call.method,
-                    match tokio::time::timeout(
-                        std::time::Duration::from_millis(timeout_ms),
-                        crate::services::subscription::remove_managed_authorized(
-                            app.clone(),
-                            prepared.subscription_id,
-                            prepared.remove_associated_config,
-                            plugin_id.clone(),
-                            move || prepared.authorization.check(),
-                        ),
-                    )
-                    .await
-                    {
-                        Ok(result) => result.and_then(|outcome| {
-                            serde_json::to_value(outcome).map_err(|error| {
-                                crate::errors::AppError::internal(format!(
-                                    "无法序列化托管订阅移除结果：{error}"
-                                ))
-                            })
-                        }),
-                        Err(_) => Err(crate::errors::AppError {
-                            code: "plugin_sdk_deadline",
-                            message: "插件托管订阅移除操作超时".into(),
-                            details: None,
-                        }),
-                    },
-                ),
-                Err(error) => {
-                    sdk_reply_with_log(&app, &plugin_id, &component_id, call.method, Err(error))
-                }
-            };
-        }
         let method = call.method;
         let log_plugin_id = plugin_id.clone();
         let log_component_id = component_id.clone();
@@ -932,8 +711,6 @@ mod host {
         confirm_owned_resources: bool,
     ) -> AppResult<crate::models::plugin_uninstall::Status> {
         page_host(&window)?;
-        let state = app.state::<AppState>();
-        let _operation = state.proxy_config_operation().lock().await;
         blocking(app.clone(), move |state| {
             let result = state.plugins().uninstall_execute(
                 state,
@@ -1013,10 +790,6 @@ mod host {
                 for action in [
                     "run",
                     "uninstall",
-                    "sdk.SubscriptionApply",
-                    "sdk.SubscriptionMetadataUpdate",
-                    "sdk.SubscriptionSyncComplete",
-                    "sdk.SubscriptionRemove",
                     "sdk.ProtectedLoad",
                     "scheduled.secret-canary",
                 ] {
@@ -1043,7 +816,7 @@ mod host {
                 }
                 let reopened =
                     crate::services::log_store::load_recent_from_path(&path, 20).unwrap();
-                assert_eq!(reopened.len(), 8);
+                assert_eq!(reopened.len(), 4);
                 assert!(reopened
                     .iter()
                     .all(|entry| entry.diagnostic_event.is_some_and(|event| matches!(
@@ -1057,4 +830,5 @@ mod host {
         }
     }
 }
+#[cfg(not(target_os = "android"))]
 pub use host::*;

@@ -12,7 +12,7 @@ pub use application::ClientCore;
 pub use domain::{
     ClientCoreError, ClientCoreSnapshot, ClientScope, ConfigRevision, CoreInstanceId,
     NodeGroupSnapshot, NodeId, NodeObservationSource, NodeScreenSnapshot, NodeSnapshot, PolicyId,
-    ProbeJobId, ProbeJobKind, ProbeJobSnapshot, ProbeJobState, ProbeObservation,
+    ProbeDialDiagnostics, ProbeJobId, ProbeJobKind, ProbeJobSnapshot, ProbeJobState, ProbeObservation,
     ProbeObservationSource, ProbeTargetResult, ProfileId, SnapshotRevision, SourceStatus,
     StartProbeOutcome, StartProbeRequest,
 };

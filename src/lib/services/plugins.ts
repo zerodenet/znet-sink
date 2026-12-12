@@ -1,7 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { proxyConfigSignal } from './proxy-config-signal.svelte';
-import { ruleSetSignal } from './rule-set-signal.svelte';
 export interface PluginPermission { capability: string; scope: string }
 export type PluginSdkMethod =
   | 'storage_get' | 'storage_put' | 'storage_delete' | 'storage_list' | 'storage_export' | 'storage_clear' | 'storage_migrate'
@@ -12,7 +10,7 @@ export type PluginSdkMethod =
   | 'persistent_secret_get' | 'persistent_secret_put' | 'persistent_secret_delete'
   | 'crypto_key_generate' | 'crypto_sign' | 'crypto_verify' | 'crypto_digest'
   | 'crypto_hpke_key_generate' | 'crypto_hpke_seal' | 'crypto_hpke_open'
-  | 'subscription_apply' | 'subscription_metadata_update' | 'subscription_sync_complete' | 'subscription_remove' | 'protected_load';
+  | 'protected_load';
 export interface PluginSdkBudget { timeout_ms?: number; max_result_bytes?: number }
 export interface PluginSdkCall { version: 1; request: PluginPermission; method: PluginSdkMethod; budget?: PluginSdkBudget; arguments?: unknown }
 export interface PluginSdkReply<T = unknown> {
@@ -26,7 +24,6 @@ export interface PluginPlatform {
   generation: string; executionAllowed: boolean; externalInstallationAllowed: boolean;
   isolation: 'bounded-in-process-interpreter'; reason: string | null;
   secureStorageAdapter?: boolean;
-  taskScheduling?: { mode: 'foreground-only' | 'android-job-scheduler'; state: 'available' | 'deferred'; reason: string };
 }
 export interface PluginConfigurationOption { value: string; label: string }
 export interface PluginConfigurationField {
@@ -118,10 +115,6 @@ export const pluginUninstallApi: import('$lib/features/plugin-uninstall/types').
 };
 /** Refresh observations after partial/unknown cleanup; no runtime reconciliation or writes. */
 export async function readPluginUninstallObservations(): Promise<PluginSnapshot | null> {
-  proxyConfigSignal.markChanged(true);
-  ruleSetSignal.markChanged();
-  const [snapshot] = await Promise.allSettled([
-    pluginApi.snapshot(), invoke('gui_tun_status'),
-  ]);
+  const [snapshot] = await Promise.allSettled([pluginApi.snapshot()]);
   return snapshot.status === 'fulfilled' ? snapshot.value : null;
 }

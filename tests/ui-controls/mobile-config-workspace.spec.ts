@@ -17,8 +17,8 @@ test('external same-millisecond source update retains dirty input until explicit
  await page.getByRole('button',{name:'继续编辑',exact:true}).click();expect(await editor.inputValue()).toBe(draft);
  await page.getByRole('button',{name:'刷新配置来源'}).click();await page.getByRole('button',{name:'放弃草稿并刷新'}).click();await expect(page.getByRole('alertdialog')).toHaveCount(0);await expect(page.getByRole('button',{name:'保存本地',exact:true})).toBeEnabled();
 });
-test('managed source exposes metadata reason and no source/override/effective text',async({page})=>{
- await page.goto(url);await expect(page.getByRole('textbox',{name:'来源配置 JSON'})).toBeVisible();await page.getByRole('button',{name:'切换托管来源'}).click();
+test('withheld source exposes metadata reason and no source/override/effective text',async({page})=>{
+ await page.goto(url);await expect(page.getByRole('textbox',{name:'来源配置 JSON'})).toBeVisible();await page.getByRole('button',{name:'切换为无正文来源'}).click();
  await expect(page.getByRole('status').filter({hasText:'普通工作区不读取正文'})).toBeVisible();await expect(page.getByRole('textbox',{name:'来源配置 JSON'})).toHaveCount(0);await expect(page.getByRole('button',{name:'保存本地',exact:true})).toBeDisabled();
  for(const name of ['客户端覆盖','最终生效']){await page.getByRole('button',{name,exact:true}).click();await expect(page.getByText('来源正文只读且未提供，请使用来源管理入口。')).toBeVisible();}
  await expect(page.getByText('18446744073709551615')).toHaveCount(0);

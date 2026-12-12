@@ -359,29 +359,7 @@ async fn update_all_with_state(state: &AppState) -> AppResult<RuleSetSyncAllOutc
     Ok(outcome)
 }
 
-/// Synchronize the rule providers owned by one proxy subscription and return
-/// the verified ZRS files that must be wired into `route.rule_sets`.
-///
-/// The provider files are prepared first and the domain store is replaced only
-/// after every provider succeeds. Published ZRS generations are immutable, so
-/// an interrupted batch can leave an unreferenced generation on disk without
-/// invalidating the last known-good configuration.
-pub(crate) async fn sync_managed_subscription_sources(
-    state: &AppState,
-    subscription_id: &str,
-    subscription_name: &str,
-    sources: Vec<ManagedRuleSetSource>,
-) -> AppResult<ManagedRuleSetSyncOutcome> {
-    sync_managed_subscription_sources_with_route(
-        state,
-        subscription_id,
-        subscription_name,
-        sources,
-        None,
-    )
-    .await
-}
-
+#[cfg(test)]
 pub(crate) async fn sync_managed_subscription_sources_with_route(
     state: &AppState,
     subscription_id: &str,
@@ -401,6 +379,7 @@ pub(crate) async fn sync_managed_subscription_sources_with_route(
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn sync_managed_subscription_sources_with_route_and_policy(
     state: &AppState,
     subscription_id: &str,
@@ -421,10 +400,19 @@ pub(crate) async fn sync_managed_subscription_sources_with_route_and_policy(
     .await
 }
 
+#[cfg(test)]
+pub(crate) static TEST_RULE_SYNC_BLACKHOLE_LOCK: std::sync::Mutex<()> =
+    std::sync::Mutex::new(());
+
 // Bound both in-flight requests and completed response bodies across subscription passes.
 const RULE_FETCH_WIDTH: usize = 6;
+pub(crate) const RULE_SYNC_TOTAL_BUDGET: Duration = Duration::from_secs(90);
 static RULE_FETCH_SLOTS: tokio::sync::Semaphore =
     tokio::sync::Semaphore::const_new(RULE_FETCH_WIDTH);
+
+fn is_fatal_route_policy_error(error: &AppError) -> bool {
+    error.code != "no_proxy_available"
+}
 
 fn independent_prefix(sources: &[ManagedRuleSetSource]) -> usize {
     independent_segment_len(sources).min(RULE_FETCH_WIDTH)
@@ -445,44 +433,7 @@ fn independent_segment_len(sources: &[ManagedRuleSetSource]) -> usize {
     sources.len()
 }
 
-pub(crate) async fn sync_managed_subscription_sources_authorized(
-    state: &AppState,
-    subscription_id: &str,
-    subscription_name: &str,
-    sources: Vec<ManagedRuleSetSource>,
-    authorize: Option<&(dyn Fn() -> AppResult<()> + Send + Sync)>,
-) -> AppResult<ManagedRuleSetSyncOutcome> {
-    sync_managed_subscription_sources_authorized_with_route(
-        state,
-        subscription_id,
-        subscription_name,
-        sources,
-        authorize,
-        None,
-    )
-    .await
-}
-
-pub(crate) async fn sync_managed_subscription_sources_authorized_with_route(
-    state: &AppState,
-    subscription_id: &str,
-    subscription_name: &str,
-    sources: Vec<ManagedRuleSetSource>,
-    authorize: Option<&(dyn Fn() -> AppResult<()> + Send + Sync)>,
-    route_resolver: Option<crate::services::subscription::RouteResolver>,
-) -> AppResult<ManagedRuleSetSyncOutcome> {
-    sync_managed_subscription_sources_authorized_with_route_and_policy(
-        state,
-        subscription_id,
-        subscription_name,
-        sources,
-        authorize,
-        route_resolver,
-        znet_client_capabilities::network::TargetAddressPolicy::PublicDomainsAllowProxied,
-    )
-    .await
-}
-
+#[cfg(test)]
 pub(crate) async fn sync_managed_subscription_sources_authorized_with_route_and_policy(
     state: &AppState,
     subscription_id: &str,
@@ -505,6 +456,7 @@ pub(crate) async fn sync_managed_subscription_sources_authorized_with_route_and_
     .await
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn sync_managed_subscription_sources_authorized_with_route_and_policy_and_progress(
     state: &AppState,
@@ -516,18 +468,47 @@ pub(crate) async fn sync_managed_subscription_sources_authorized_with_route_and_
     target_policy: znet_client_capabilities::network::TargetAddressPolicy,
     on_progress: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
 ) -> AppResult<ManagedRuleSetSyncOutcome> {
+    sync_managed_subscription_sources_authorized_with_route_and_policy_and_progress_and_budget(
+        state,
+        subscription_id,
+        subscription_name,
+        sources,
+        authorize,
+        route_resolver,
+        target_policy,
+        on_progress,
+        RULE_SYNC_TOTAL_BUDGET,
+    )
+    .await
+}
+
+/// Prepare verified ZRS generations for rule providers owned by an ordinary URL subscription.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn sync_managed_subscription_sources_authorized_with_route_and_policy_and_progress_and_budget(
+    state: &AppState,
+    subscription_id: &str,
+    subscription_name: &str,
+    sources: Vec<ManagedRuleSetSource>,
+    authorize: Option<&(dyn Fn() -> AppResult<()> + Send + Sync)>,
+    route_resolver: Option<crate::services::subscription::RouteResolver>,
+    target_policy: znet_client_capabilities::network::TargetAddressPolicy,
+    on_progress: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
+    total_budget: Duration,
+) -> AppResult<ManagedRuleSetSyncOutcome> {
     let check = || authorize.map_or(Ok(()), |authorize| authorize());
     check()?;
     let id_prefix = managed_rule_set_id_prefix(subscription_id);
     let current = lock(state.rule_sets(), "rule_set")?.clone();
     let previous_sources = owned_subscription_sources(&current, subscription_id)?;
     let now = now_unix_ms();
+    let sync_deadline = tokio::time::Instant::now() + total_budget;
     let total_sources = sources.len();
     let mut completed_sources = 0usize;
     let mut prepared = Vec::with_capacity(sources.len());
     let mut artifacts = Vec::with_capacity(sources.len());
     let mut failures = Vec::new();
     let mut omitted_tags = Vec::new();
+    let mut budget_exhausted = false;
 
     let batch =
         std::sync::Arc::new(znet_client_capabilities::network::ConditionalGetBatch::default());
@@ -569,15 +550,45 @@ pub(crate) async fn sync_managed_subscription_sources_authorized_with_route_and_
             planned.push((managed, id, previous, raw, normalized));
         }
 
+        if budget_exhausted || tokio::time::Instant::now() >= sync_deadline {
+            budget_exhausted = true;
+            for (managed, id, previous, raw, normalized) in planned {
+                let source = normalized.unwrap_or(raw);
+                push_managed_source_failure(
+                    &mut prepared,
+                    &mut artifacts,
+                    &mut failures,
+                    previous,
+                    id,
+                    subscription_id,
+                    subscription_name,
+                    &managed.tag,
+                    source,
+                    AppError::internal("规则集同步超过总期限，可稍后重试"),
+                    now,
+                );
+                completed_sources = completed_sources.saturating_add(1).min(total_sources);
+                if let Some(cb) = on_progress {
+                    cb(completed_sources, total_sources);
+                }
+            }
+            continue;
+        }
+
         // Pre-validate every source URL against the route policy BEFORE spawning any
-        // concurrent network workers so a route-policy rejection (e.g. NO_PROXY,
-        // scheme mismatch, or invalidated managed proxy) aborts with 0 dials.
+        // concurrent network workers so a fatal route-policy rejection (e.g. invalidated
+        // managed proxy or strict NO_PROXY exclusion) aborts with 0 dials. Non-fatal
+        // `no_proxy_available` errors never trigger `abort_all`.
+        let mut pre_failed: Vec<Option<AppError>> = vec![None; planned.len()];
         if let Some(resolver) = route_resolver.as_ref() {
-            for (_, _, _, _, normalized) in &planned {
+            for (index, (_, _, _, _, normalized)) in planned.iter().enumerate() {
                 if let Ok(source) = normalized {
                     if let Err(error) = resolver(&source.url) {
-                        route_policy_cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
-                        return Err(error);
+                        if is_fatal_route_policy_error(&error) {
+                            route_policy_cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                            return Err(error);
+                        }
+                        pre_failed[index] = Some(error);
                     }
                 }
             }
@@ -592,6 +603,25 @@ pub(crate) async fn sync_managed_subscription_sources_authorized_with_route_and_
         if authorize.is_some() {
             // Sequential authorized mode: check() runs between fetch and disk publish.
             for (index, (managed, id, previous, _raw, normalized)) in planned.iter().enumerate() {
+                if let Some(error) = pre_failed[index].take() {
+                    results[index] = Some(Err(error));
+                    completed_sources = completed_sources.saturating_add(1).min(total_sources);
+                    if let Some(cb) = on_progress {
+                        cb(completed_sources, total_sources);
+                    }
+                    continue;
+                }
+                if tokio::time::Instant::now() >= sync_deadline {
+                    budget_exhausted = true;
+                    results[index] = Some(Err(AppError::internal(
+                        "规则集同步超过总期限，可稍后重试",
+                    )));
+                    completed_sources = completed_sources.saturating_add(1).min(total_sources);
+                    if let Some(cb) = on_progress {
+                        cb(completed_sources, total_sources);
+                    }
+                    continue;
+                }
                 let source = match normalized {
                     Ok(source) => source,
                     Err(error) => {
@@ -610,17 +640,30 @@ pub(crate) async fn sync_managed_subscription_sources_authorized_with_route_and_
                             .is_some_and(|old| old.url == source.url && old.format == source.format)
                     })
                     .map(|item| item.source_state.clone());
-                let slot = RULE_FETCH_SLOTS
-                    .acquire()
+                let slot = match tokio::time::timeout_at(sync_deadline, RULE_FETCH_SLOTS.acquire())
                     .await
-                    .map_err(|_| AppError::internal("rule download slots closed"))?;
+                {
+                    Ok(Ok(slot)) => slot,
+                    Ok(Err(_)) => return Err(AppError::internal("rule download slots closed")),
+                    Err(_) => {
+                        budget_exhausted = true;
+                        results[index] = Some(Err(AppError::internal(
+                            "规则集同步超过总期限，可稍后重试",
+                        )));
+                        completed_sources = completed_sources.saturating_add(1).min(total_sources);
+                        if let Some(cb) = on_progress {
+                            cb(completed_sources, total_sources);
+                        }
+                        continue;
+                    }
+                };
                 let manager = state.capabilities().clone();
                 let batch_ref = batch.clone();
                 let mirror_pref_ref = mirror_preference.clone();
                 let request = source.clone();
                 let worker_route_resolver = route_resolver.clone();
                 let cancelled = window.subscribe();
-                let fetched = tauri::async_runtime::spawn_blocking(move || {
+                let fetch_task = tauri::async_runtime::spawn_blocking(move || {
                     let result = if cancelled.has_changed().is_err() {
                         Err(RuleFetchFailure::Source(AppError::internal(
                             "rule fetch cancelled",
@@ -638,19 +681,29 @@ pub(crate) async fn sync_managed_subscription_sources_authorized_with_route_and_
                     };
                     drop(slot);
                     result
-                })
-                .await
-                .map_err(|error| {
-                    RuleFetchFailure::Source(AppError::internal(format!(
-                        "rule download worker failed: {error}"
-                    )))
                 });
+                let fetched = match tokio::time::timeout_at(sync_deadline, fetch_task).await {
+                    Ok(joined) => joined.map_err(|error| {
+                        RuleFetchFailure::Source(AppError::internal(format!(
+                            "rule download worker failed: {error}"
+                        )))
+                    }),
+                    Err(_) => {
+                        budget_exhausted = true;
+                        Ok(Err(RuleFetchFailure::Source(AppError::internal(
+                            "规则集同步超过总期限，可稍后重试",
+                        ))))
+                    }
+                };
                 let response = match fetched {
                     Ok(Ok(outcome)) => Ok(outcome),
                     Ok(Err(RuleFetchFailure::RoutePolicy(error)))
                     | Err(RuleFetchFailure::RoutePolicy(error)) => {
-                        route_policy_cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
-                        return Err(error);
+                        if is_fatal_route_policy_error(&error) {
+                            route_policy_cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                            return Err(error);
+                        }
+                        Err(error)
                     }
                     Ok(Err(RuleFetchFailure::Source(error)))
                     | Err(RuleFetchFailure::Source(error)) => Err(error),
@@ -695,9 +748,24 @@ pub(crate) async fn sync_managed_subscription_sources_authorized_with_route_and_
             }
         } else {
             // Sliding concurrent pipeline: fetch + parse + compile + ZRS encode + disk publish
-            // all execute inside spawn_blocking workers bounded by RULE_FETCH_SLOTS.
+            // all execute inside spawn_blocking workers bounded by RULE_FETCH_SLOTS and total_budget.
             let mut join_set = tokio::task::JoinSet::new();
-            for (index, (managed, id, previous, _raw, normalized)) in planned.iter().enumerate() {
+            let mut window = Some(window);
+            'spawn_loop: for (index, (managed, id, previous, _raw, normalized)) in
+                planned.iter().enumerate()
+            {
+                if let Some(error) = pre_failed[index].take() {
+                    results[index] = Some(Err(error));
+                    completed_sources = completed_sources.saturating_add(1).min(total_sources);
+                    if let Some(cb) = on_progress {
+                        cb(completed_sources, total_sources);
+                    }
+                    continue;
+                }
+                if tokio::time::Instant::now() >= sync_deadline {
+                    budget_exhausted = true;
+                    break 'spawn_loop;
+                }
                 let source = match normalized {
                     Ok(source) => source,
                     Err(error) => {
@@ -710,35 +778,58 @@ pub(crate) async fn sync_managed_subscription_sources_authorized_with_route_and_
                     }
                 };
                 while join_set.len() >= max_concurrency {
-                    if let Some(joined) = join_set.join_next().await {
-                        let (done_index, outcome) = joined.map_err(|error| {
-                            AppError::internal(format!("rule pipeline worker panicked: {error}"))
-                        })?;
-                        match outcome {
-                            Ok(item) => {
-                                results[done_index] = Some(Ok(item));
+                    match tokio::time::timeout_at(sync_deadline, join_set.join_next()).await {
+                        Ok(Some(joined)) => {
+                            let (done_index, outcome) = joined.map_err(|error| {
+                                AppError::internal(format!(
+                                    "rule pipeline worker panicked: {error}"
+                                ))
+                            })?;
+                            match outcome {
+                                Ok(item) => {
+                                    results[done_index] = Some(Ok(item));
+                                }
+                                Err(RuleFetchFailure::RoutePolicy(error)) => {
+                                    if is_fatal_route_policy_error(&error) {
+                                        route_policy_cancelled
+                                            .store(true, std::sync::atomic::Ordering::SeqCst);
+                                        drop(window.take());
+                                        join_set.abort_all();
+                                        return Err(error);
+                                    }
+                                    results[done_index] = Some(Err(error));
+                                }
+                                Err(RuleFetchFailure::Source(error)) => {
+                                    results[done_index] = Some(Err(error));
+                                }
                             }
-                            Err(RuleFetchFailure::RoutePolicy(error)) => {
-                                route_policy_cancelled
-                                    .store(true, std::sync::atomic::Ordering::SeqCst);
-                                drop(window);
-                                join_set.abort_all();
-                                return Err(error);
-                            }
-                            Err(RuleFetchFailure::Source(error)) => {
-                                results[done_index] = Some(Err(error));
+                            completed_sources =
+                                completed_sources.saturating_add(1).min(total_sources);
+                            if let Some(cb) = on_progress {
+                                cb(completed_sources, total_sources);
                             }
                         }
-                        completed_sources = completed_sources.saturating_add(1).min(total_sources);
-                        if let Some(cb) = on_progress {
-                            cb(completed_sources, total_sources);
+                        Ok(None) => break,
+                        Err(_) => {
+                            budget_exhausted = true;
+                            drop(window.take());
+                            join_set.abort_all();
+                            break 'spawn_loop;
                         }
                     }
                 }
-                let slot = RULE_FETCH_SLOTS
-                    .acquire()
+                let slot = match tokio::time::timeout_at(sync_deadline, RULE_FETCH_SLOTS.acquire())
                     .await
-                    .map_err(|_| AppError::internal("rule download slots closed"))?;
+                {
+                    Ok(Ok(slot)) => slot,
+                    Ok(Err(_)) => return Err(AppError::internal("rule download slots closed")),
+                    Err(_) => {
+                        budget_exhausted = true;
+                        drop(window.take());
+                        join_set.abort_all();
+                        break 'spawn_loop;
+                    }
+                };
                 let prior = previous
                     .filter(|item| {
                         item.source
@@ -752,7 +843,11 @@ pub(crate) async fn sync_managed_subscription_sources_authorized_with_route_and_
                 let mirror_pref_ref = mirror_preference.clone();
                 let request = source.clone();
                 let worker_route_resolver = route_resolver.clone();
-                let cancelled = window.subscribe();
+                let Some(cancelled) = window.as_ref().map(|w| w.subscribe()) else {
+                    drop(slot);
+                    budget_exhausted = true;
+                    break 'spawn_loop;
+                };
                 let data_root_owned = data_root.clone();
                 let id_owned = id.clone();
                 let tag_owned = managed.tag.clone();
@@ -809,27 +904,60 @@ pub(crate) async fn sync_managed_subscription_sources_authorized_with_route_and_
                     (index, result)
                 });
             }
-            while let Some(joined) = join_set.join_next().await {
-                let (done_index, outcome) = joined.map_err(|error| {
-                    AppError::internal(format!("rule pipeline worker panicked: {error}"))
-                })?;
-                match outcome {
-                    Ok(item) => {
-                        results[done_index] = Some(Ok(item));
-                    }
-                    Err(RuleFetchFailure::RoutePolicy(error)) => {
-                        route_policy_cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
-                        drop(window);
-                        join_set.abort_all();
-                        return Err(error);
-                    }
-                    Err(RuleFetchFailure::Source(error)) => {
-                        results[done_index] = Some(Err(error));
+            if !budget_exhausted {
+                while !join_set.is_empty() {
+                    match tokio::time::timeout_at(sync_deadline, join_set.join_next()).await {
+                        Ok(Some(joined)) => {
+                            let (done_index, outcome) = joined.map_err(|error| {
+                                AppError::internal(format!(
+                                    "rule pipeline worker panicked: {error}"
+                                ))
+                            })?;
+                            match outcome {
+                                Ok(item) => {
+                                    results[done_index] = Some(Ok(item));
+                                }
+                                Err(RuleFetchFailure::RoutePolicy(error)) => {
+                                    if is_fatal_route_policy_error(&error) {
+                                        route_policy_cancelled
+                                            .store(true, std::sync::atomic::Ordering::SeqCst);
+                                        drop(window.take());
+                                        join_set.abort_all();
+                                        return Err(error);
+                                    }
+                                    results[done_index] = Some(Err(error));
+                                }
+                                Err(RuleFetchFailure::Source(error)) => {
+                                    results[done_index] = Some(Err(error));
+                                }
+                            }
+                            completed_sources =
+                                completed_sources.saturating_add(1).min(total_sources);
+                            if let Some(cb) = on_progress {
+                                cb(completed_sources, total_sources);
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(_) => {
+                            budget_exhausted = true;
+                            drop(window.take());
+                            join_set.abort_all();
+                            break;
+                        }
                     }
                 }
-                completed_sources = completed_sources.saturating_add(1).min(total_sources);
-                if let Some(cb) = on_progress {
-                    cb(completed_sources, total_sources);
+            }
+            if budget_exhausted {
+                for slot in &mut results {
+                    if slot.is_none() {
+                        *slot = Some(Err(AppError::internal(
+                            "规则集同步超过总期限，可稍后重试",
+                        )));
+                        completed_sources = completed_sources.saturating_add(1).min(total_sources);
+                        if let Some(cb) = on_progress {
+                            cb(completed_sources, total_sources);
+                        }
+                    }
                 }
             }
         }
@@ -1009,6 +1137,36 @@ pub(crate) fn subscription_sources(
     owned_subscription_sources(&lock(state.rule_sets(), "rule_set")?, subscription_id)
 }
 
+/// Return previously verified ZRS artifacts already owned by `subscription_id`
+/// for the requested managed rule-set tags, enabling Stage-1 immediate commit
+/// while fresh rule-set downloads run in the background.
+pub(crate) fn existing_managed_subscription_artifacts(
+    state: &AppState,
+    subscription_id: &str,
+    tags: &std::collections::BTreeSet<String>,
+) -> AppResult<Vec<ManagedRuleSetArtifact>> {
+    let id_prefix = managed_rule_set_id_prefix(subscription_id);
+    let current = lock(state.rule_sets(), "rule_set")?;
+    let mut artifacts = Vec::new();
+    for tag in tags {
+        let id = managed_rule_set_id(&id_prefix, tag);
+        if let Some(profile) = current
+            .iter()
+            .find(|item| item.id == id && item.managed_by_subscription_id.as_deref() == Some(subscription_id))
+        {
+            if let Some(artifact) = profile.artifact.as_ref() {
+                if Path::new(&artifact.path).is_file() {
+                    artifacts.push(ManagedRuleSetArtifact {
+                        tag: tag.clone(),
+                        path: artifact.path.clone(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(artifacts)
+}
+
 // Caller owns this subscription's in-flight claim and has proved that runtime
 // dispatch has not started. Immutable ZRS files remain available to old readers.
 pub(crate) fn restore_subscription_sources(
@@ -1025,28 +1183,6 @@ pub(crate) fn restore_subscription_sources(
     }
     let next = replace_subscription_sources(&rules, subscription_id, previous)?;
     domain_store::save_rule_sets(&next)?;
-    *rules = next;
-    Ok(())
-}
-
-/// A plugin rollback retains the original authority too: revocation/uninstall
-/// must not resurrect an old rule catalog while cleanup waits for a file lock.
-pub(crate) fn restore_subscription_sources_authorized(
-    state: &AppState,
-    subscription_id: &str,
-    previous: Vec<RuleSetProfile>,
-    authorize: &dyn Fn() -> AppResult<()>,
-) -> AppResult<()> {
-    let mut rules = lock(state.rule_sets(), "rule_set")?;
-    if subscription_sources_match(
-        &owned_subscription_sources(&rules, subscription_id)?,
-        &previous,
-    )? {
-        return Ok(());
-    }
-    let next = replace_subscription_sources(&rules, subscription_id, previous)?;
-    authorize()?;
-    domain_store::save_rule_sets_authorized(&next, authorize)?;
     *rules = next;
     Ok(())
 }
@@ -1174,30 +1310,6 @@ pub(crate) fn remove_managed_subscription_rule_sets(
     // Immutable ZRS generations are retained until a later garbage-collection
     // pass because a running kernel may still have one memory-mapped.
     domain_store::save_rule_sets(&next)?;
-    *items = next;
-    Ok(removed)
-}
-
-pub(crate) fn remove_managed_subscription_rule_sets_authorized(
-    state: &AppState,
-    subscription_id: &str,
-    authorize: &dyn Fn() -> AppResult<()>,
-) -> AppResult<usize> {
-    let mut items = lock(state.rule_sets(), "rule_set")?;
-    // Exact namespace and ownership must both match; a colliding tag/prefix
-    // never authorizes deleting an ordinary or foreign resource.
-    owned_subscription_sources(&items, subscription_id)?;
-    let mut next = items.clone();
-    let before = next.len();
-    next.retain(|item| item.managed_by_subscription_id.as_deref() != Some(subscription_id));
-    let removed = before.saturating_sub(next.len());
-    if removed == 0 {
-        return Ok(0);
-    }
-    // Immutable ZRS generations are retained until a later garbage-collection
-    // pass because a running kernel may still have one memory-mapped.
-    authorize()?;
-    domain_store::save_rule_sets_authorized(&next, authorize)?;
     *items = next;
     Ok(removed)
 }
@@ -2228,6 +2340,7 @@ fn convert_clash(content: &str, display_name: &str) -> AppResult<Value> {
     convert_clash_with_policy(content, display_name, false)
 }
 
+#[cfg(test)]
 pub(crate) fn convert_managed_clash_source(content: &str, display_name: &str) -> AppResult<Value> {
     convert_clash_with_policy(content, display_name, true)
 }
@@ -4765,6 +4878,282 @@ DST-PORT,443
                 assert!(res.is_err());
             }
         }
+    }
+
+    #[test]
+    fn no_proxy_available_never_triggers_abort_all_while_managed_proxy_lost_still_aborts() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use znet_client_capabilities::network::{HopRoute, Route};
+
+        let dir = tempfile::tempdir().unwrap();
+        crate::services::with_test_data_dir(dir.path(), || {
+            let good_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let good_addr = good_listener.local_addr().unwrap();
+            let good_url = format!("http://{good_addr}/ok.yaml");
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = good_listener.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let body = b"payload:\n  - DOMAIN-SUFFIX,example.com\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+                stream.write_all(body).unwrap();
+            });
+
+            let no_proxy_resolver: crate::services::subscription::RouteResolver =
+                Arc::new(move |url: &str| {
+                    if url.contains("missing-proxy") {
+                        return Err(AppError {
+                            code: "no_proxy_available",
+                            message: "代理不可用".into(),
+                            details: None,
+                        });
+                    }
+                    Ok(HopRoute::Static(Route::Direct))
+                });
+
+            let state = AppState::new(AppConfig::default());
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+
+            let outcome = rt
+                .block_on(
+                    sync_managed_subscription_sources_authorized_with_route_and_policy_and_progress_and_budget(
+                        &state,
+                        "sub-no-abort",
+                        "Sub No Abort",
+                        vec![
+                            ManagedRuleSetSource {
+                                tag: "first-no-proxy".into(),
+                                url: "http://127.0.0.1:9/missing-proxy.yaml".into(),
+                                format: "clash-classical-yaml".into(),
+                                update_interval_secs: None,
+                                user_agent: None,
+                            },
+                            ManagedRuleSetSource {
+                                tag: "second-ok".into(),
+                                url: good_url,
+                                format: "clash-classical-yaml".into(),
+                                update_interval_secs: None,
+                                user_agent: None,
+                            },
+                        ],
+                        None,
+                        Some(no_proxy_resolver),
+                        znet_client_capabilities::network::TargetAddressPolicy::Any,
+                        None,
+                        Duration::from_secs(10),
+                    ),
+                )
+                .expect("no_proxy_available must NOT abort the whole batch");
+            assert_eq!(outcome.artifacts.len(), 1);
+            assert_eq!(outcome.artifacts[0].tag, "second-ok");
+            assert_eq!(outcome.failures.len(), 1);
+            assert_eq!(outcome.failures[0].tag, "first-no-proxy");
+            server.join().unwrap();
+
+            // Contrast: `managed_proxy_lost` MUST still abort immediately with 0 dials to sibling.
+            let untouched = TcpListener::bind("127.0.0.1:0").unwrap();
+            untouched.set_nonblocking(true).unwrap();
+            let untouched_url = format!("http://{}/never.yaml", untouched.local_addr().unwrap());
+            let lost_resolver: crate::services::subscription::RouteResolver = Arc::new(|_| {
+                Err(AppError {
+                    code: "managed_proxy_lost",
+                    message: "managed proxy lost".into(),
+                    details: None,
+                })
+            });
+            let err = rt
+                .block_on(
+                    sync_managed_subscription_sources_authorized_with_route_and_policy_and_progress_and_budget(
+                        &state,
+                        "sub-lost-abort",
+                        "Sub Lost Abort",
+                        vec![
+                            ManagedRuleSetSource {
+                                tag: "lost-1".into(),
+                                url: "http://127.0.0.1:9/a.yaml".into(),
+                                format: "clash-classical-yaml".into(),
+                                update_interval_secs: None,
+                                user_agent: None,
+                            },
+                            ManagedRuleSetSource {
+                                tag: "lost-2".into(),
+                                url: untouched_url,
+                                format: "clash-classical-yaml".into(),
+                                update_interval_secs: None,
+                                user_agent: None,
+                            },
+                        ],
+                        None,
+                        Some(lost_resolver),
+                        znet_client_capabilities::network::TargetAddressPolicy::Any,
+                        None,
+                        Duration::from_secs(10),
+                    ),
+                )
+                .unwrap_err();
+            assert_eq!(err.code, "managed_proxy_lost");
+            assert!(matches!(
+                untouched.accept(),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock
+            ));
+        });
+    }
+
+    #[test]
+    fn forty_three_rule_sources_with_five_blackhole_and_two_404_complete_within_budget_and_isolate_failures() {
+        let _serial = TEST_RULE_SYNC_BLACKHOLE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        crate::services::with_test_data_dir(dir.path(), || {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let stop_server = Arc::new(AtomicBool::new(false));
+            let stop_flag = stop_server.clone();
+            let server_handle = std::thread::spawn(move || {
+                let mut workers = Vec::new();
+                while !stop_flag.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let worker_stop = stop_flag.clone();
+                            workers.push(std::thread::spawn(move || {
+                                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                                let mut reader = BufReader::new(match stream.try_clone() {
+                                    Ok(s) => s,
+                                    Err(_) => return,
+                                });
+                                let mut first_line = String::new();
+                                if reader.read_line(&mut first_line).is_err() {
+                                    return;
+                                }
+                                if first_line.contains("/blackhole-") {
+                                    let start = std::time::Instant::now();
+                                    while !worker_stop.load(Ordering::Relaxed)
+                                        && start.elapsed() < Duration::from_secs(10)
+                                    {
+                                        std::thread::sleep(Duration::from_millis(50));
+                                    }
+                                    return;
+                                }
+                                if first_line.contains("/missing-") {
+                                    let _ = stream.write_all(
+                                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found",
+                                    );
+                                    return;
+                                }
+                                let body = b"payload:\n  - DOMAIN-SUFFIX,ok.example\n";
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    body.len()
+                                );
+                                let _ = stream.write_all(resp.as_bytes());
+                                let _ = stream.write_all(body);
+                            }));
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+                for worker in workers {
+                    let _ = worker.join();
+                }
+            });
+
+            let mut sources = Vec::with_capacity(43);
+            for i in 0..36 {
+                sources.push(ManagedRuleSetSource {
+                    tag: format!("ok_{i}"),
+                    url: format!("http://{addr}/ok-{i}.yaml"),
+                    format: "clash-classical-yaml".into(),
+                    update_interval_secs: None,
+                    user_agent: None,
+                });
+            }
+            for i in 0..2 {
+                sources.push(ManagedRuleSetSource {
+                    tag: format!("missing_{i}"),
+                    url: format!("http://{addr}/missing-{i}.yaml"),
+                    format: "clash-classical-yaml".into(),
+                    update_interval_secs: None,
+                    user_agent: None,
+                });
+            }
+            for i in 0..5 {
+                sources.push(ManagedRuleSetSource {
+                    tag: format!("blackhole_{i}"),
+                    url: format!("http://{addr}/blackhole-{i}.yaml"),
+                    format: "clash-classical-yaml".into(),
+                    update_interval_secs: None,
+                    user_agent: None,
+                });
+            }
+
+            let state = AppState::new(AppConfig::default());
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+
+            let budget = Duration::from_secs(2);
+            let started = std::time::Instant::now();
+            let outcome = rt
+                .block_on(
+                    sync_managed_subscription_sources_authorized_with_route_and_policy_and_progress_and_budget(
+                        &state,
+                        "sub-43",
+                        "Sub 43",
+                        sources,
+                        None,
+                        None,
+                        znet_client_capabilities::network::TargetAddressPolicy::Any,
+                        None,
+                        budget,
+                    ),
+                )
+                .expect("43-source sync with 5 blackhole + 2 404 must not fail the batch");
+            let elapsed = started.elapsed();
+
+            stop_server.store(true, Ordering::Relaxed);
+            let _ = server_handle.join();
+
+            assert!(
+                elapsed <= Duration::from_secs(4),
+                "43-source sync must respect total budget (2s), took {elapsed:?}"
+            );
+            assert_eq!(outcome.artifacts.len(), 36, "all 36 healthy sources must compile");
+            assert_eq!(outcome.failures.len(), 7, "5 blackhole + 2 404 must be isolated");
+            let stored = lock(state.rule_sets(), "rule_set").unwrap();
+            let retryable_failures = stored
+                .iter()
+                .filter(|item| {
+                    item.managed_by_subscription_id.as_deref() == Some("sub-43")
+                        && item.last_error.is_some()
+                })
+                .count();
+            assert_eq!(
+                retryable_failures, 7,
+                "all 7 failed rule sources must remain persisted with last_error for retry"
+            );
+        });
     }
 }
 

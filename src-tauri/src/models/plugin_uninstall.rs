@@ -8,13 +8,6 @@ pub struct Resource {
     pub name: String,
     pub ownership: String,
     pub dependencies: Vec<String>,
-    pub protected_reason: Option<String>,
-}
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Profile {
-    pub id: String,
-    pub name: String,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,10 +24,6 @@ pub struct Preview {
     pub expires_at_unix_ms: String,
     pub can_execute: bool,
     pub blocked_reasons: Vec<String>,
-    pub active_profile: Option<Profile>,
-    pub replacement_candidates: Vec<Profile>,
-    pub requires_manual_switch: bool,
-    pub requires_stop: bool,
     pub resources: Vec<Resource>,
     pub notice: String,
 }

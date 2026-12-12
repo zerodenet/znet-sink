@@ -38,15 +38,9 @@ fn require_route_rules_source(
         return Ok(());
     };
     let profiles = common::lock(state.proxy_configs(), "proxy_config")?;
-    let subscriptions = common::lock(state.subscriptions(), "subscription")?;
     let allowed = profiles.iter().find(|p| p.id == id).is_some_and(|profile| {
         profile.kernel == "zero"
             && profile.content.is_some()
-            && profile.managed_source.is_none()
-            && !subscriptions.iter().any(|subscription| {
-                subscription.target_proxy_config_id.as_deref() == Some(id)
-                    && subscription.managed_source.is_some()
-            })
     });
     if !allowed {
         return Err(AppError {
@@ -623,29 +617,117 @@ fn compose_with(
     crate::configuration::rules::compose_with(base, enabled, profiles, verify_artifact)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct VerifiedZrsFileStamp {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    len: u64,
+    modified_unix_nanos: u128,
+}
+
+fn zrs_file_stamp(path: &std::path::Path) -> Option<VerifiedZrsFileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    let modified_unix_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|ts| ts.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(VerifiedZrsFileStamp {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            len: meta.len(),
+            modified_unix_nanos,
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Some(VerifiedZrsFileStamp {
+            len: meta.len(),
+            modified_unix_nanos,
+        })
+    }
+}
+
+fn verified_zrs_cache(
+) -> &'static std::sync::Mutex<std::collections::HashMap<(std::path::PathBuf, u32), VerifiedZrsFileStamp>>
+{
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<(std::path::PathBuf, u32), VerifiedZrsFileStamp>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Verify an immutable ZRS artifact with full-checksum validation on first access or
+/// whenever its on-disk `(dev, ino, size, mtime)` stamp changes. Avoids re-reading and
+/// re-hashing multi-MB immutable ZRS files synchronously on every config composition.
+pub(crate) fn verify_zrs_artifact_file(
+    path: &std::path::Path,
+    expected_checksum: u32,
+    display_name: &str,
+) -> AppResult<()> {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let key = (canonical, expected_checksum);
+    let current_stamp = zrs_file_stamp(path);
+    if let Some(stamp) = current_stamp {
+        if let Ok(cache) = verified_zrs_cache().lock() {
+            if cache.get(&key) == Some(&stamp) {
+                return Ok(());
+            }
+        }
+    }
+    let bytes = fs::read(path).map_err(|error| {
+        if let Ok(mut cache) = verified_zrs_cache().lock() {
+            cache.remove(&key);
+        }
+        AppError::invalid_argument(format!(
+            "规则集 '{}' 的 ZRS 文件不可读: {error}",
+            display_name
+        ))
+    })?;
+    let metadata = verify(&bytes, VerifyMode::FullChecksum).map_err(|error| {
+        if let Ok(mut cache) = verified_zrs_cache().lock() {
+            cache.remove(&key);
+        }
+        AppError::invalid_argument(format!(
+            "规则集 '{}' 的 ZRS 校验失败: {error}",
+            display_name
+        ))
+    })?;
+    if metadata.body_checksum != expected_checksum {
+        if let Ok(mut cache) = verified_zrs_cache().lock() {
+            cache.remove(&key);
+        }
+        return Err(AppError::invalid_argument(format!(
+            "规则集 '{}' 的 ZRS 校验值不匹配",
+            display_name
+        )));
+    }
+    if let Some(stamp) = current_stamp.or_else(|| zrs_file_stamp(path)) {
+        if let Ok(mut cache) = verified_zrs_cache().lock() {
+            if cache.len() >= 256 {
+                cache.clear();
+            }
+            cache.insert(key, stamp);
+        }
+    }
+    Ok(())
+}
+
 fn verify_artifact(
     profile: &RuleSetProfile,
     artifact: &crate::models::rule_set::ZrsArtifact,
 ) -> AppResult<()> {
-    let bytes = fs::read(&artifact.path).map_err(|error| {
-        AppError::invalid_argument(format!(
-            "规则集 '{}' 的 ZRS 文件不可读: {error}",
-            profile.name
-        ))
-    })?;
-    let metadata = verify(&bytes, VerifyMode::FullChecksum).map_err(|error| {
-        AppError::invalid_argument(format!(
-            "规则集 '{}' 的 ZRS 校验失败: {error}",
-            profile.name
-        ))
-    })?;
-    if metadata.body_checksum != artifact.checksum {
-        return Err(AppError::invalid_argument(format!(
-            "规则集 '{}' 的 ZRS 校验值不匹配",
-            profile.name
-        )));
-    }
-    Ok(())
+    verify_zrs_artifact_file(
+        std::path::Path::new(&artifact.path),
+        artifact.checksum,
+        &profile.name,
+    )
 }
 
 fn active_content(state: &AppState) -> AppResult<Option<Value>> {
@@ -943,7 +1025,6 @@ mod tests {
                 path: None,
                 content: Some(base),
                 active: true,
-                managed_source: None,
                 updated_at_unix_ms: 0,
                 created_at_unix_ms: 0,
                 capabilities: ProxyConfigCapabilities::default(),
@@ -1070,7 +1151,6 @@ mod tests {
                 path: None,
                 content: Some(base),
                 active: true,
-                managed_source: None,
                 updated_at_unix_ms: 0,
                 created_at_unix_ms: 0,
                 capabilities: ProxyConfigCapabilities::default(),
@@ -1123,7 +1203,6 @@ mod tests {
                 path: None,
                 content: Some(base),
                 active: true,
-                managed_source: None,
                 updated_at_unix_ms: 0,
                 created_at_unix_ms: 0,
                 capabilities: ProxyConfigCapabilities::default(),
@@ -1214,7 +1293,6 @@ mod tests {
                 path: None,
                 content: None,
                 active: true,
-                managed_source: None,
                 updated_at_unix_ms: 0,
                 created_at_unix_ms: 0,
                 capabilities: ProxyConfigCapabilities::default(),
@@ -1310,7 +1388,6 @@ mod tests {
                 "route": { "final": { "type": "direct" } }
             })),
             active: true,
-            managed_source: None,
             updated_at_unix_ms: 1,
             created_at_unix_ms: 1,
             capabilities: ProxyConfigCapabilities::default(),
@@ -1336,7 +1413,6 @@ mod tests {
                 "route": { "rules": [], "final": { "type": "direct" } }
             })),
             active: true,
-            managed_source: None,
             preserve_rules: None,
             prefer_profile_dns: None,
             policy_selections: Default::default(),
@@ -1494,7 +1570,6 @@ mod tests {
             path: None,
             content: Some(base.clone()),
             active: true,
-            managed_source: None,
             updated_at_unix_ms: 0,
             created_at_unix_ms: 0,
             capabilities: ProxyConfigCapabilities::default(),
@@ -1534,7 +1609,6 @@ mod tests {
                 path: None,
                 content: Some(base.clone()),
                 active: true,
-                managed_source: None,
                 updated_at_unix_ms: 0,
                 created_at_unix_ms: 0,
                 capabilities: ProxyConfigCapabilities::default(),
@@ -1578,7 +1652,6 @@ mod tests {
                 path: None,
                 content: None,
                 active: true,
-                managed_source: None,
                 updated_at_unix_ms: 0,
                 created_at_unix_ms: 0,
                 capabilities: ProxyConfigCapabilities::default(),

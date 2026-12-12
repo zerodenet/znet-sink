@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    models::{proxy_config::ProxyConfigCapabilities, subscription::ManagedSubscriptionSource},
+    models::{proxy_config::ProxyConfigCapabilities, subscription::SubscriptionProfile},
     services::{app_config_store, app_database, domain_store},
 };
 
@@ -23,7 +23,6 @@ fn profile() -> ProxyConfigProfile {
         path: None,
         content: Some(source()),
         active: true,
-        managed_source: None,
         updated_at_unix_ms: 1,
         created_at_unix_ms: 1,
         capabilities: ProxyConfigCapabilities::default(),
@@ -60,21 +59,8 @@ fn draft(f: &Fixture) -> PreviewInput {
 fn prepare(f: &Fixture) -> Plan {
     preview(&f.state, draft(f)).unwrap()
 }
-fn owner() -> ManagedSubscriptionSource {
-    ManagedSubscriptionSource {
-        plugin_id: "secret-canary".into(),
-        provider_id: "provider".into(),
-        remote_subscription_id: "remote".into(),
-        revision: None,
-        source_name: None,
-    }
-}
-fn subscription(managed: bool) -> SubscriptionProfile {
-    let mut s:SubscriptionProfile=serde_json::from_value(json!({"id":"sub","name":"sub","url":"https://example.invalid/secret-canary","enabled":true,"kernel":"zero","format":"zero","targetProxyConfigId":"manual","updatedAtUnixMs":1,"lastSyncAtUnixMs":null,"lastError":null})).unwrap();
-    if managed {
-        s.managed_source = Some(owner());
-    }
-    s
+fn subscription() -> SubscriptionProfile {
+    serde_json::from_value(json!({"id":"sub","name":"sub","url":"https://example.invalid/secret-canary","enabled":true,"kernel":"zero","format":"zero","targetProxyConfigId":"manual","updatedAtUnixMs":1,"lastSyncAtUnixMs":null,"lastError":null})).unwrap()
 }
 
 #[test]
@@ -142,43 +128,8 @@ fn saves_only_profile_overlay_reopens_actual_app_file_and_preserves_sqlite_sourc
     );
 }
 #[test]
-fn managed_profile_and_managed_relation_never_expose_rows_even_with_explicit_from_source() {
-    for linked in [false, true] {
-        let mut p = profile();
-        if !linked {
-            p.managed_source = Some(owner());
-        }
-        let f = fixture(
-            p,
-            if linked {
-                vec![subscription(true)]
-            } else {
-                vec![]
-            },
-        );
-        for explicit in [false, true] {
-            let s = snapshot(&f.state, "manual", explicit).unwrap();
-            assert!(s.binding.is_none());
-            assert!(s.rows.is_empty());
-            assert!(s.targets.is_empty());
-            assert!(s.read_only_reason.is_some());
-            assert!(!serde_json::to_string(&s).unwrap().contains("secret-canary"));
-        }
-        assert!(preview(
-            &f.state,
-            PreviewInput {
-                profile_id: "manual".into(),
-                binding: "fake".into(),
-                mode: Mode::Replace,
-                rows: vec![]
-            }
-        )
-        .is_err());
-    }
-}
-#[test]
 fn ordinary_subscription_accepts_overlay_without_writing_subscription_or_source() {
-    let f = fixture(profile(), vec![subscription(false)]);
+    let f = fixture(profile(), vec![subscription()]);
     let before = workspace::digest(
         &app_database::load_domain_data(f.dir.path())
             .unwrap()

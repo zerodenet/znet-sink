@@ -5,13 +5,13 @@
   import ProfileRemovalDialog from '$lib/components/mobile/ProfileRemovalDialog.svelte';
   import DraggableModal from '$lib/components/DraggableModal.svelte';
   import { untrack } from 'svelte';
-  import { Search, RefreshCw, Plus, Ellipsis, Check, Pencil, FileJson, CloudDownload, Puzzle, CalendarDays, Clock3 } from '@lucide/svelte';
+  import { Search, RefreshCw, Plus, Ellipsis, Check, Pencil, FileJson, CloudDownload, CalendarDays, Clock3 } from '@lucide/svelte';
   import { store } from '$lib/services/store.svelte';
   import { guiState } from '$lib/services/gui-state.svelte';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
   import { createLatestRequestGate } from '$lib/services/latest-request-gate.js';
   import { listConfigurations, type ConfigurationEntry } from '$lib/services/configuration-catalog';
-  import { configurationKind, filterConfigurations, pluginLabel } from '$lib/features/configuration/catalog';
+  import { configurationKind, filterConfigurations } from '$lib/features/configuration/catalog';
   import { setActiveProxyConfig, syncSubscription, syncAllSubscriptions,
     removeSubscription, getSubscriptionRemovalPreview } from '$lib/services/config';
   import { getAppErrorMessage } from '$lib/services/core';
@@ -43,7 +43,6 @@
   const gate = createLatestRequestGate();
   const filtered = $derived(filterConfigurations(entries, kind, query));
   const busy = $derived(busyId !== null);
-  const canOpenPlugin = $derived(store.isNavOperable('plugins'));
   const canEdit = $derived(store.isActionOperable('proxyConfig.upsert'));
   const canRemove = $derived(store.isActionOperable('proxyConfig.remove'));
 
@@ -87,7 +86,7 @@
   }
   function editLocal(entry?: ConfigurationEntry) { editingProfileId = entry?.profileId ?? null; showLocal = true; }
   function update(source: SubscriptionProfile) {
-    if (!canEdit || source.managedSource || subscriptionFailureSummary(source.lastError)?.unknown) return;
+    if (!canEdit || subscriptionFailureSummary(source.lastError)?.unknown) return;
     void run(source.id, async () => { await syncSubscription(source.id); toast.success('配置来源已更新'); });
   }
   function activate(entry: ConfigurationEntry) {
@@ -106,7 +105,7 @@
     <div class="toolbar-top">
       <div class="title-block"><h2>配置管理</h2></div>
       <div class="current-block">
-        <Button size="sm" variant="outline" disabled={busy || !canEdit || unresolved || !entries.some(entry => entry.sources.some(source => source.enabled && !source.managedSource))} onclick={() => run('all', async () => {
+        <Button size="sm" variant="outline" disabled={busy || !canEdit || unresolved || !entries.some(entry => entry.sources.some(source => source.enabled))} onclick={() => run('all', async () => {
           const result = await syncAllSubscriptions();
           if (result.failed) toast.warning(`更新完成：成功 ${result.succeeded}/${result.total}，失败 ${result.failed}`);
           else toast.success(`已更新 ${result.succeeded} 个来源`);
@@ -117,7 +116,7 @@
     </div>
     <div class="filters">
       <Segmented.Root value={kind} onValueChange={(value) => kind = value} aria-label="配置来源类型">
-        <Segmented.Item value="all">全部</Segmented.Item><Segmented.Item value="local">本地</Segmented.Item><Segmented.Item value="subscription">订阅</Segmented.Item><Segmented.Item value="managed">插件托管</Segmented.Item>
+        <Segmented.Item value="all">全部</Segmented.Item><Segmented.Item value="local">本地</Segmented.Item><Segmented.Item value="subscription">订阅</Segmented.Item>
       </Segmented.Root>
       <div class="toolbar-search"><span class="search-icon"><Search class="size-4" /></span><Input bind:value={query} class="pl-9" aria-label="搜索配置" placeholder="搜索配置或来源名称" /></div>
     </div>
@@ -130,15 +129,15 @@
     {:else}<div class="config-list">
       {#each filtered as entry (entry.id)}
         {@const kind = configurationKind(entry)}
-        {@const source = entry.sources.find(item => !item.managedSource)}
+        {@const source = entry.sources[0]}
         {@const single = entry.sources.length === 1 ? entry.sources[0] : null}
         {@const usage = single && subscriptionUsage(single)}
-        {@const Icon = kind === 'local' ? FileJson : kind === 'managed' ? Puzzle : CloudDownload}
+        {@const Icon = kind === 'local' ? FileJson : CloudDownload}
         <article class="config-card" class:active={entry.active} aria-label={`配置 ${entry.name}`}>
           <div class="identity">
             <span class="source-icon"><Icon class="size-5" /></span>
             <div class="heading"><h3>{entry.name}</h3>
-              <p class="metadata">{kind === 'local' ? entry.path ? '本地文件' : '本地 JSON' : kind === 'managed' ? '插件托管' : '远端 URL'}{entry.sources.length > 1 ? ` · ${entry.sources.length} 个更新来源` : ''}{!entry.hasContent ? ' · 待更新' : ''}</p>
+              <p class="metadata">{kind === 'local' ? entry.path ? '本地文件' : '本地 JSON' : '远端 URL'}{entry.sources.length > 1 ? ` · ${entry.sources.length} 个更新来源` : ''}{!entry.hasContent ? ' · 待更新' : ''}</p>
             </div>
             {#if entry.active}<span class="in-use"><Check class="size-3.5" />使用中</span>{/if}
           </div>
@@ -160,17 +159,15 @@
           {/if}
           <div class="card-actions">
             <div class="tools">
-              {#if kind !== 'managed' && canEdit && (!entry.hasContent || kind === 'local' || store.uiMode === 'pro')}
+              {#if canEdit && (!entry.hasContent || kind === 'local' || store.uiMode === 'pro')}
                 <Button size="sm" variant="ghost" disabled={busy} aria-label={entry.hasContent ? '编辑配置' : '编辑更新来源'} onclick={(event) => {
                   if (!entry.hasContent && entry.sources.length > 1) { detailId = entry.id; return; }
                   editTrigger = event.currentTarget;
                   if (entry.hasContent) editLocal(entry);
                   else if (single) { editingSource = single; showSource = true; }
                 }}><Pencil class="size-4" />编辑</Button>
-              {:else if kind === 'managed'}
-                <Button size="sm" variant="ghost" disabled={!canOpenPlugin} onclick={() => store.openTab('plugins')}><Puzzle class="size-4" />前往来源插件</Button>
               {/if}
-              {#if entry.hasContent && source && kind !== 'managed'}
+              {#if entry.hasContent && source}
                 <Button size="icon-sm" variant="ghost" aria-label={entry.sources.length > 1 ? '选择更新来源' : '更新配置'} title={entry.sources.length > 1 ? '选择更新来源' : '更新配置'} disabled={busy || !canEdit || (entry.sources.length === 1 && !!subscriptionFailureSummary(source.lastError)?.unknown)} onclick={() => { if (entry.sources.length === 1) update(source); else detailId = entry.id; }}><RefreshCw class="size-4" /></Button>
               {/if}
               <Button size="icon-sm" variant="ghost" aria-label="更多配置操作" title="配置详情" onclick={() => detailId = entry.id}><Ellipsis class="size-4" /></Button>
@@ -178,7 +175,7 @@
             {#if !entry.active}
               {#if entry.hasContent && entry.profileId}
                 <Button size="sm" variant="outline" disabled={busy || !canEdit} data-desktop-guide-target="activate" onclick={() => activate(entry)}>启用配置</Button>
-              {:else if kind !== 'managed' && source}
+              {:else if source}
                 <Button size="sm" variant="outline" disabled={busy || !canEdit || !!subscriptionFailureSummary(source.lastError)?.unknown} onclick={() => update(source)}>更新配置</Button>
               {/if}
             {/if}
@@ -209,14 +206,11 @@
         {#if configurationKind(detail) === 'local'}
           {#if canEdit}<Button variant="outline" onclick={() => { editLocal(detail); detailId = null; }}>编辑配置</Button>{/if}
           {#if canRemove}<Button variant="ghost" onclick={() => { localDelete = detail!; detailId = null; removalOpen = true; }}>删除配置</Button>{/if}
-        {:else if !detail.sources.length && detail.managedSource}
-          <Button variant="outline" disabled={!canOpenPlugin} onclick={() => { detailId = null; store.openTab('plugins'); }}>前往来源插件 · {pluginLabel(detail.managedSource.pluginId)}</Button>
         {/if}
         {#each detail.sources as source (source.id)}
-          <ConfigurationSource {source} {canRemove} {canOpenPlugin} busy={busy || !canEdit} onupdate={() => update(source)}
+          <ConfigurationSource {source} {canRemove} busy={busy || !canEdit} onupdate={() => update(source)}
             onedit={() => { detailId = null; editingSource = source; showSource = true; }}
             onremove={() => { detailId = null; requestSourceRemoval(source); }}
-            onplugin={() => { detailId = null; store.openTab('plugins'); }}
             onmanage={() => { detailId = null; managingSource = source.id; }} />
         {/each}
         {#if operationError}<p role="alert" class="error">{operationError}</p>{/if}
@@ -231,7 +225,6 @@
   <Dialog.Body class="grid gap-3">
     <Button variant="outline" onclick={() => { showCreate = false; editLocal(); }}>本地文件或 JSON</Button>
     <Button variant="outline" onclick={() => { showCreate = false; editingSource = null; showSource = true; }}>URL 订阅</Button>
-    <Button variant="outline" onclick={() => { showCreate = false; store.openTab('plugins'); }}>插件托管</Button>
   </Dialog.Body>
 </Dialog.Content></Dialog.Root>
 <ProfileRemovalDialog targetId={localDelete?.profileId ?? null} bind:open={removalOpen} onremoved={async () => { localDelete = null; removalOpen = false; await saved(); }} />

@@ -48,9 +48,7 @@ class NativeIoArgs {
 /** Rust-only local plugin. Rust deliberately registers no JavaScript invoke handler. */
 @TauriPlugin
 class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
-    private val vault by lazy { NativeVault(activity.applicationContext) }
     private val permissions by lazy { NativePermissions(activity) }
-    private val readingVault = AtomicBoolean(false)
 
     @Command
     fun readClipboardText(invoke: Invoke) = NativeClipboard.readCommand(activity, destroyed, invoke)
@@ -69,15 +67,6 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun appUpdate(invoke: Invoke) = NativeAppUpdates.command(activity, invoke)
-
-    @Command
-    fun pluginJobsStatus(invoke: Invoke) {
-        if (invoke.getArgs().length() != 0 || destroyed.get()) { invoke.reject("invalid-job-status-request"); return }
-        try { worker.execute {
-            try { invoke.resolve(JSObject(NativePluginJobs.snapshot(activity.applicationContext))) }
-            catch (_: Exception) { invoke.reject("job-status-unavailable") }
-        } } catch (_: RejectedExecutionException) { invoke.reject("job-status-unavailable") }
-    }
 
     @Command
     fun listInstalledApps(invoke: Invoke) {
@@ -244,45 +233,6 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             }
         }
     }
-    @Command
-    fun readPluginVaultMaster(invoke: Invoke) {
-        val raw = invoke.getArgs()
-        if (raw.keys().asSequence().any { it != "create" } || raw.opt("create") !is Boolean || destroyed.get()) {
-            invoke.reject("invalid-secure-store-request"); return
-        }
-        val create = raw.getBoolean("create")
-        if (!readingVault.compareAndSet(false, true)) {
-            invoke.resolve(JSObject().put("status", "unavailable").put("reason", "secure-store-unavailable")); return
-        }
-        try { worker.execute {
-            try {
-                check(!destroyed.get())
-                val key = vault.load(create)
-                if (key == null) invoke.resolve(JSObject().put("status", "missing"))
-                else try { invoke.resolve(JSObject().put("status", "available").put("keyBase64", Base64.encodeToString(key, Base64.NO_WRAP))) }
-                finally { key.fill(0) }
-            } catch (_: Exception) {
-                invoke.resolve(JSObject().put("status", "unavailable").put("reason", "secure-store-unavailable"))
-            } finally { readingVault.set(false) }
-        } } catch (_: RejectedExecutionException) {
-            readingVault.set(false)
-            invoke.resolve(JSObject().put("status", "unavailable").put("reason", "secure-store-unavailable"))
-        }
-    }
-    @Command
-    fun readHostEnvironment(invoke: Invoke) {
-        val width = activity.resources.configuration.smallestScreenWidthDp
-        if (width <= 0 || destroyed.get()) {
-            invoke.reject("host-environment-unavailable")
-            return
-        }
-        try { worker.execute {
-            if (destroyed.get()) invoke.reject("host-environment-unavailable")
-            else invoke.resolve(JSObject().put("platform", "android")
-                .put("deviceClass", if (width >= 600) "tablet" else "phone")
-                .put("secureVaultApi", vault.available()))
-        } } catch (_: RejectedExecutionException) { invoke.reject("host-environment-unavailable") }
-    }
     private class Operation(val invoke: Invoke, val args: NativeIoArgs, val action: String) {
         val completed = AtomicBoolean(false)
         val awaitingSystemResult = AtomicBoolean(false)
@@ -419,6 +369,20 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             }
         } catch (_: RejectedExecutionException) {
             invoke.reject("vpn-version-unavailable")
+        }
+    }
+
+    @Command
+    fun launchTraceSnapshot(invoke: Invoke) {
+        if (invoke.getArgs().length() != 0 || destroyed.get()) {
+            invoke.reject("invalid-launch-trace-request")
+            return
+        }
+        try {
+            val payload = NativeLaunchTrace.snapshotJson()
+            invoke.resolve(JSObject(payload.toString()))
+        } catch (_: Exception) {
+            invoke.reject("launch-trace-unavailable")
         }
     }
 
@@ -1070,6 +1034,79 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    @Command
+    fun vpnFetchStart(invoke: Invoke) {
+        if (destroyed.get()) {
+            invoke.resolve(JSObject().put("ok", false).put("error", "activity-unavailable"))
+            return
+        }
+        val raw = invoke.getArgs()
+        val allowed = setOf("profileId", "configJson", "ttlSeconds")
+        val profileId = (raw.opt("profileId") as? String)?.trim()
+        val configJson = raw.opt("configJson") as? String
+        val ttlSeconds = (raw.opt("ttlSeconds") as? Number)?.toInt()
+            ?: NativeVpnPolicy.DEFAULT_FETCH_TTL_SECONDS
+        if (raw.keys().asSequence().any { it !in allowed } ||
+            profileId.isNullOrEmpty() ||
+            profileId.length > 128 ||
+            configJson.isNullOrEmpty() ||
+            configJson.toByteArray(Charsets.UTF_8).size > NativeVpnPolicy.MAX_CONFIG_BYTES ||
+            ttlSeconds !in NativeVpnPolicy.MIN_FETCH_TTL_SECONDS..NativeVpnPolicy.MAX_FETCH_TTL_SECONDS
+        ) {
+            invoke.resolve(JSObject().put("ok", false).put("error", "invalid-fetch-start-request"))
+            return
+        }
+        if (!NativeVpnRuntime.isAvailable()) {
+            invoke.resolve(JSObject().put("ok", false).put("error", "bundled-kernel-unavailable"))
+            return
+        }
+        try {
+            vpnWorker.execute {
+                val rawReceipt = NativeVpnRuntime.safeFetchStart(activity, profileId, configJson, ttlSeconds)
+                try {
+                    invoke.resolve(JSObject(rawReceipt))
+                } catch (_: Exception) {
+                    invoke.resolve(JSObject().put("ok", false).put("error", "invalid-fetch-start-receipt"))
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            invoke.resolve(JSObject().put("ok", false).put("error", "activity-recreated"))
+        }
+    }
+
+    @Command
+    fun vpnFetchStop(invoke: Invoke) {
+        val raw = invoke.getArgs()
+        val allowed = setOf("instance")
+        val instance = (raw.opt("instance") as? String)?.trim()
+        if (destroyed.get() ||
+            raw.keys().asSequence().any { it !in allowed } ||
+            instance.isNullOrEmpty() ||
+            instance.length > 128
+        ) {
+            invoke.reject("invalid-vpn-fetch-stop-request")
+            return
+        }
+        try {
+            vpnWorker.execute {
+                val rawReceipt = NativeVpnRuntime.safeFetchStop(instance)
+                try {
+                    invoke.resolve(JSObject(rawReceipt))
+                } catch (_: Exception) {
+                    invoke.resolve(
+                        JSObject()
+                            .put("ok", false)
+                            .put("stopped", false)
+                            .put("wasRunning", false)
+                            .put("error", "invalid-fetch-stop-receipt"),
+                    )
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            invoke.reject("vpn-fetch-stop-unavailable")
+        }
+    }
+
     private fun parseVpnStartArgs(raw: JSObject): NativeVpnPolicy.VpnStartSpec {
         val allowed = setOf(
             "profileId",
@@ -1184,7 +1221,6 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             activity.lifecycle.addObserver(observer)
         }
         permissions.register(activity)
-        NativePluginJobs.ensure(activity.applicationContext)
         NativeAppUpdates.resume(activity.applicationContext)
         cleanStaging()
     }
@@ -1195,7 +1231,6 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             if (pendingId != null) {
                 schedulePostResumeConsentReconcile(pendingId)
             }
-            NativePluginJobs.ensure(activity.applicationContext)
             NativeAppUpdates.resume(activity.applicationContext)
             cleanStaging()
         }

@@ -94,7 +94,7 @@ async function fixture(page: Page, discover = false, count = 1, configurable = f
         if (command === 'plugins_page_check' || command === 'plugins_page_close') return;
         if (command === 'plugins_page_document') {
           pageLoads++;
-          const html = `<!doctype html><html><body><main data-znet-layout="settings"><nav data-znet-settings-nav><div data-znet-nav-title>Connect</div><button data-znet-settings-item aria-current="step">来源</button></nav><section data-znet-settings-content><header data-znet-page-header><h1>Connect 管理</h1></header><div data-znet-panel><output id="config">正在读取配置</output><label data-znet-field><span>来源名称</span><input aria-label="来源名称" /></label><button id="login" data-variant="primary">登录并同步</button><button id="usage">更新用量</button><button id="usage-error">验证错误</button><output id="result"></output><output id="host-error"></output></div></section></main><script>(async()=>{const value=await znetPlugin.configuration.get('identity');document.getElementById('config').textContent='配置 '+value.path})().catch(error=>{document.getElementById('config').textContent=error.message});document.getElementById('login').onclick=async()=>{await znetPlugin.storage.putJson('identity','state','device/session',{credential:'remote-issued'});const value=await znetPlugin.invoke('identity','login',{account:'demo'});document.getElementById('result').textContent='订阅 '+value.subscriptions.length};document.getElementById('usage').onclick=async()=>{const value=await znetPlugin.subscriptions.updateMetadata('identity','https://example.com','1',{usedBytes:123,totalBytes:1000,expireAtUnixMs:1800000000000});document.getElementById('result').textContent='用量 '+value.usedBytes};document.getElementById('usage-error').onclick=async()=>{try{await znetPlugin.subscriptions.updateMetadata('identity','https://example.com','bad',{usedBytes:123,totalBytes:0,expireAtUnixMs:1800000000000})}catch(error){document.getElementById('host-error').textContent=JSON.stringify({code:error.code,message:error.message,fieldPath:error.fieldPath,diagnostics:error.diagnostics,retryAfterMs:error.retryAfterMs})}}</script></body></html>`;
+          const html = `<!doctype html><html><body><main data-znet-layout="settings"><nav data-znet-settings-nav><div data-znet-nav-title>Connect</div><button data-znet-settings-item aria-current="step">来源</button></nav><section data-znet-settings-content><header data-znet-page-header><h1>Connect 管理</h1></header><div data-znet-panel><output id="config">正在读取配置</output><label data-znet-field><span>来源名称</span><input aria-label="来源名称" /></label><button id="login" data-variant="primary">登录并同步</button><button id="state">读取状态</button><button id="state-error">验证错误</button><output id="result"></output><output id="host-error"></output></div></section></main><script>(async()=>{const value=await znetPlugin.configuration.get('identity');document.getElementById('config').textContent='配置 '+value.path})().catch(error=>{document.getElementById('config').textContent=error.message});document.getElementById('login').onclick=async()=>{await znetPlugin.storage.putJson('identity','state','device/session',{credential:'remote-issued'});const value=await znetPlugin.invoke('identity','login',{account:'demo'});document.getElementById('result').textContent='订阅 '+value.subscriptions.length};document.getElementById('state').onclick=async()=>{const value=await znetPlugin.storage.get('identity','state','device/session');document.getElementById('result').textContent='状态 '+value};document.getElementById('state-error').onclick=async()=>{try{await znetPlugin.storage.get('identity','state','bad')}catch(error){document.getElementById('host-error').textContent=JSON.stringify({code:error.code,message:error.message,fieldPath:error.fieldPath,diagnostics:error.diagnostics,retryAfterMs:error.retryAfterMs})}}</script></body></html>`;
           return {plugin_id:component.plugin_id,page_id:'manage',html,document_review:'signed-document',components:structuredClone(components)};
         }
         if (command === 'plugins_storage_put' || command === 'plugins_invoke' || command === 'plugins_page_invoke') {
@@ -109,19 +109,19 @@ async function fixture(page: Page, discover = false, count = 1, configurable = f
           if (args.call.method === 'storage_put' && args.call.request.capability === 'plugin.storage.write') {
             return { version: 1, ok: true, value: true };
           }
-          if (args.call.method !== 'subscription_metadata_update' || args.call.request.capability !== 'subscriptions.manage') throw new Error('方法与权限不匹配');
-          if (args.call.arguments.usage.totalBytes === 0) return {
+          if (args.call.method !== 'storage_get' || args.call.request.capability !== 'plugin.storage.read') throw new Error('方法与权限不匹配');
+          if (args.call.arguments.key === 'bad') return {
             version: 1,
             ok: false,
             error: {
               code: 'invalid_request',
-              message: 'totalBytes 必须大于 0',
-              field_path: 'usage.totalBytes',
-              diagnostics: ['服务端配额无效'],
+              message: 'timeout_ms 超出范围',
+              field_path: 'budget.timeout_ms',
+              diagnostics: ['预算无效'],
               retry_after_ms: 250,
             },
           };
-          return { version: 1, ok: true, value: { usedBytes: args.call.arguments.usage.usedBytes } };
+          return { version: 1, ok: true, value: 'remote-issued' };
         }
         if (command === 'plugins_authorize') {
           if (args.review.revision !== component.review.revision) throw { message: '插件状态或授权已变化，请重新检查并确认权限' };
@@ -325,26 +325,22 @@ test('a signed plugin management page owns its workflow through the bound host s
   const calls = await page.evaluate(() => (window as any).__pluginFixture.calls);
   expect(calls.map((call: any) => call.command)).toEqual(['plugins_page_sdk_call', 'plugins_page_invoke']);
   expect(calls.every((call: any) => call.args.review.key === 'org.example.plugin/identity' && call.args.documentReview === 'signed-document')).toBe(true);
-  await frame.getByRole('button', { name: '更新用量', exact: true }).click();
-  await expect(frame.getByText('用量 123', { exact: true })).toBeVisible();
+  await frame.getByRole('button', { name: '读取状态', exact: true }).click();
+  await expect(frame.getByText('状态 remote-issued', { exact: true })).toBeVisible();
   await frame.getByRole('button', { name: '验证错误', exact: true }).click();
   await expect(frame.locator('#host-error')).toHaveText(JSON.stringify({
     code: 'invalid_request',
     message: '参数无效，请核对输入与当前组件状态',
-    fieldPath: 'usage.totalBytes',
+    fieldPath: 'budget.timeout_ms',
     diagnostics: [],
     retryAfterMs: 250,
   }));
-  const sdkCalls = await page.evaluate(() => (window as any).__pluginFixture.calls.filter((call: any) => call.command === 'plugins_page_sdk_call' && call.args.call.method === 'subscription_metadata_update'));
+  const sdkCalls = await page.evaluate(() => (window as any).__pluginFixture.calls.filter((call: any) => call.command === 'plugins_page_sdk_call' && call.args.call.method === 'storage_get'));
   expect(sdkCalls).toHaveLength(2);
   expect(sdkCalls[0].args.call).toMatchObject({
-    request: { capability: 'subscriptions.manage', scope: 'self' },
-    method: 'subscription_metadata_update',
-    arguments: {
-      providerId: 'https://example.com',
-      remoteSubscriptionId: '1',
-      usage: { usedBytes: 123, totalBytes: 1000, expireAtUnixMs: 1800000000000 },
-    },
+    request: { capability: 'plugin.storage.read', scope: 'self' },
+    method: 'storage_get',
+    arguments: { area: 'state', key: 'device/session' },
   });
 
   for (const size of [{ width: 900, height: 650 }, { width: 1680, height: 960 }]) {

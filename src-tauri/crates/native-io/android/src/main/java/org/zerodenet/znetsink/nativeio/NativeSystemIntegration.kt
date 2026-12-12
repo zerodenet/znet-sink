@@ -42,7 +42,6 @@ object NativeSystemIntegration {
     private const val TARGET_APP_DETAILS = "app_details"
 
     private val HEX_BAR_COLOR_REGEX = Regex("^#[0-9A-Fa-f]{6}$")
-    private const val DEFAULT_LIGHT_STATUS_COLOR = "#F2F2F7"
     private const val DEFAULT_LIGHT_NAV_COLOR = "#FFFFFF"
     private const val DEFAULT_DARK_NAV_COLOR = "#151518"
     internal const val DEFAULT_LIGHT_STATUS_COLOR_INT: Int = 0xFFF2F2F7.toInt()

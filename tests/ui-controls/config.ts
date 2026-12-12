@@ -116,11 +116,6 @@ const profiles: ProxyConfigProfile[] = ['main', 'work'].map((id, i) => ({
   content: { route: { final: { type: 'outbound', outbound: 'proxy' } } },
   capabilities: {} as ProxyConfigProfile['capabilities'],
 }));
-if (new URLSearchParams(location.search).get('mode') === 'managed-config') {
-  profiles[0].name = '狗梯 - company';
-  profiles[0].format = 'json';
-  profiles[0].managedSource = {pluginId:'connect',providerId:'provider',remoteSubscriptionId:'company',sourceName:'狗梯'};
-}
 const isDesktopGuideFixture = () => new URLSearchParams(location.search).get('panel') === 'desktop-guide';
 if (isDesktopGuideFixture() && !new URLSearchParams(location.search).has('existing-profile')) profiles.splice(0);
 export const listProxyConfigs = async () => { void proxyConfigSignal.revision; if(new URLSearchParams(location.search).get('fixture')==='mobile-location')return mobileLocationProfiles();return new URLSearchParams(location.search).get('fixture')==='rule-migration'
@@ -137,7 +132,6 @@ const mixedCards = new URLSearchParams(location.search).get('mode') === 'unified
 if (mixedCards && catalogSources) {
   catalogSources.push(
     {...catalogSources[2], id:'uncertain-card', name:'未知结果配置', lastError:'结果未确认'},
-    {...catalogSources[2], id:'plugin-card', name:'托管配置', managedSource:{pluginId:'connect',providerId:'provider',remoteSubscriptionId:'remote'}},
   );
 }
 if (new URLSearchParams(location.search).get('mode') === 'unified-preview' && catalogSources) {
@@ -145,21 +139,21 @@ if (new URLSearchParams(location.search).get('mode') === 'unified-preview' && ca
   profiles.push({...profiles[1], id:'remote-office', name:'办公专线'});
   catalogSources.push({...catalogSources[0], id:'office-url', name:'办公专线', targetProxyConfigId:'remote-office',
     updateIntervalSecs:new URLSearchParams(location.search).has('manual-update') ? 0 : 3600,
-    usedBytes:18.5 * 2 ** 30, totalBytes:80 * 2 ** 30, lastSyncAtUnixMs:Date.UTC(2026,11,1), expireAtUnixMs:Date.UTC(2026,11,31)});
-  catalogSources[0].usedBytes = 32;
-  catalogSources[1].usedBytes = 120;
+    uploadBytes:2.5 * 2 ** 30, downloadBytes:16 * 2 ** 30, totalBytes:80 * 2 ** 30, lastSyncAtUnixMs:Date.UTC(2026,11,1), expireAtUnixMs:Date.UTC(2026,11,31)});
+  Object.assign(catalogSources[0], {uploadBytes:16, downloadBytes:16});
+  Object.assign(catalogSources[1], {uploadBytes:60, downloadBytes:60});
   if (new URLSearchParams(location.search).has('zero')) {
-    Object.assign(catalogSources.at(-1)!, {usedBytes:0, expireAtUnixMs:1});
+    Object.assign(catalogSources.at(-1)!, {uploadBytes:0, downloadBytes:0, expireAtUnixMs:1});
   }
-  profiles.push({...profiles[1], id:'lab', name:'实验室 · IPv6 测试环境', managedSource:{pluginId:'connect',providerId:'provider',remoteSubscriptionId:'lab'}});
+  profiles.push({...profiles[1], id:'lab', name:'实验室 · IPv6 测试环境'});
   profiles.push({...profiles[1], id:'home', name:'家庭网络'});
   profiles.forEach(profile => { profile.updatedAtUnixMs = Date.UTC(2026,10,28); });
 }
-let managedLastSync = 1;
+let usageLastSync = 1;
 let syncedSourceTarget: string | undefined;
 let recoveredOrdinarySource = false;
 window.addEventListener('fixture-subscription-synced', (event) => {
-  managedLastSync = (event as CustomEvent<number>).detail;
+  usageLastSync = (event as CustomEvent<number>).detail;
 });
 export const listSubscriptions = async (): Promise<SubscriptionProfile[]> => {
   if(catalogSources) return structuredClone(catalogSources);
@@ -168,7 +162,7 @@ export const listSubscriptions = async (): Promise<SubscriptionProfile[]> => {
     {id:'unknown',name:'额度已提供但用量未知',totalBytes:100},
     {id:'partial',name:'只有上传已采样',uploadBytes:10,totalBytes:100},
     {id:'zero',name:'明确的零用量',uploadBytes:0,downloadBytes:0,totalBytes:100},
-    {id:'unsafe',name:'数值无法确认',usedBytes:Number.MAX_SAFE_INTEGER+1,totalBytes:100},
+    {id:'unsafe',name:'数值无法确认',uploadBytes:Number.MAX_SAFE_INTEGER+1,downloadBytes:0,totalBytes:100},
     {id:'paused',name:'自动暂停仍可手动',enabled:false,totalBytes:100,lastError:'source failed https://example.test?token=private-canary'},
     {id:'cache',name:'条件记录损坏',lastError:'订阅条件请求记录无法读取、校验或保存；配置材料未因此删除，请检查本地存储后重试'},
     {id:'uncertain',name:'原运行提交待核对',lastError:'订阅材料准备或运行提交结果未确认；请先核对已保存材料和运行状态，不要自动重放'},
@@ -177,20 +171,19 @@ export const listSubscriptions = async (): Promise<SubscriptionProfile[]> => {
   if (mode === 'source-failure') {
     return profiles.map(profile => ({id:`sub-${profile.id}`,name:`订阅-${profile.name}`,url:'https://example.test/sub',enabled:true,kernel:'zero',format:'zero',targetProxyConfigId:profile.id,policySelections:{},updatedAtUnixMs:1}));
   }
-  if (mode === 'local-with-subscriptions' || mode === 'managed-config') {
+  if (mode === 'local-with-subscriptions') {
     return [{id:'sub-work',name:'工作订阅',url:'https://example.test/sub',enabled:true,kernel:'zero',format:'zero',targetProxyConfigId:'work',policySelections:{},updatedAtUnixMs:1}];
   }
   if (mode === 'unsynced-source') {
     return [{id:'new-sub',name:'新订阅',url:'https://example.test/sub',enabled:true,kernel:'zero',format:'zero',targetProxyConfigId:syncedSourceTarget,policySelections:{},updatedAtUnixMs:1},
       {id:'disabled-sub',name:'停用订阅',url:'https://example.test/disabled',enabled:false,kernel:'zero',format:'zero',policySelections:{},updatedAtUnixMs:1}];
   }
-  if (mode === 'managed-usage') {
+  if (mode === 'usage') {
     return [{
-      id: 'managed-connect', name: '狗梯 / Developer Licenses', url: 'https://example.com', enabled: true,
+      id: 'usage-source', name: '带额度的订阅', url: 'https://example.com', enabled: true,
       kernel: 'zero', format: 'zero', targetProxyConfigId: 'work', policySelections: {}, updatedAtUnixMs: 1,
-      lastSyncAtUnixMs: managedLastSync,
-      usedBytes: 375, totalBytes: 1000, expireAtUnixMs: 1_800_000_000_000,
-      managedSource: { pluginId: 'org.zerodenet.connect.znet-sink', providerId: 'https://example.com', remoteSubscriptionId: '1', sourceName: '狗梯', revision: 'r1' },
+      lastSyncAtUnixMs: usageLastSync,
+      uploadBytes: 125, downloadBytes: 250, totalBytes: 1000, expireAtUnixMs: 1_800_000_000_000,
     }];
   }
   return [];

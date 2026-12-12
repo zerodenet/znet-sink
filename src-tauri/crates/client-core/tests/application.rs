@@ -20,6 +20,7 @@ fn request(tags: &[&str]) -> StartProbeRequest {
 
 fn result(tag: &str, reachable: bool, at: u64) -> ProbeTargetResult {
     ProbeTargetResult {
+        diagnostics: Default::default(),
         target_tag: tag.to_string(),
         reachable,
         latency_ms: reachable.then_some(42),
@@ -454,4 +455,58 @@ fn lifecycle_generation_detects_unobserved_config_aba_without_treating_observati
         core.snapshot().scope_generation.0,
         started.scope_generation.0 + 1
     );
+}
+
+#[test]
+fn probe_jobs_trim_only_older_terminal_payloads_while_preserving_running_jobs_and_observations() {
+    let mut core = core();
+    let scope = core.snapshot().scope;
+
+    // Complete 3 terminal jobs + keep 1 running job in flight.
+    let job1 = core.start_probe(request(&["n1", "n2"]), 100).unwrap().job;
+    core.record_probe_result(job1.id, &scope, result("n1", true, 101));
+    core.record_probe_result(job1.id, &scope, result("n2", false, 102));
+
+    let running = core.start_probe(request(&["r1", "r2"]), 110).unwrap().job;
+    core.record_probe_result(running.id, &scope, result("r1", true, 111));
+
+    let job2 = core.start_probe(request(&["n3"]), 120).unwrap().job;
+    core.record_probe_result(job2.id, &scope, result("n3", true, 121));
+
+    let job3 = core.start_probe(request(&["n4"]), 130).unwrap().job;
+    core.record_probe_result(job3.id, &scope, result("n4", true, 131));
+
+    // Oldest terminal job (job1) has its heavy result/target vectors trimmed,
+    // while retaining its summary counters and terminal state.
+    let trimmed = core.get_probe_job(job1.id).unwrap();
+    assert_eq!(trimmed.state, ProbeJobState::PartiallyFailed);
+    assert_eq!(trimmed.completed, 2);
+    assert_eq!(trimmed.succeeded, 1);
+    assert_eq!(trimmed.failed, 1);
+    assert!(trimmed.results.is_empty());
+    assert!(trimmed.target_tags.is_empty());
+
+    // Newest 2 terminal jobs (job2, job3) retain full results.
+    assert_eq!(core.get_probe_job(job2.id).unwrap().results.len(), 1);
+    assert_eq!(core.get_probe_job(job3.id).unwrap().results.len(), 1);
+
+    // Running job is NEVER trimmed and still accepts its remaining target.
+    let still_running = core.get_probe_job(running.id).unwrap();
+    assert_eq!(still_running.state, ProbeJobState::Running);
+    assert_eq!(still_running.results.len(), 1);
+    assert_eq!(still_running.target_tags.len(), 2);
+    let finished = core
+        .record_probe_result(running.id, &scope, result("r2", true, 140))
+        .unwrap();
+    assert_eq!(finished.state, ProbeJobState::Completed);
+    assert_eq!(finished.results.len(), 2);
+
+    // Observations in ClientCore remain completely untouched for cold-start backfill.
+    let obs = core.observations_for_config(&scope);
+    assert!(obs.iter().any(|o| o.target_tag == "n1"));
+    assert!(obs.iter().any(|o| o.target_tag == "n2"));
+    assert!(obs.iter().any(|o| o.target_tag == "n3"));
+    assert!(obs.iter().any(|o| o.target_tag == "n4"));
+    assert!(obs.iter().any(|o| o.target_tag == "r1"));
+    assert!(obs.iter().any(|o| o.target_tag == "r2"));
 }

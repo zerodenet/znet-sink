@@ -1,8 +1,5 @@
 use std::sync::Mutex;
-use znet_sink_plugin_sdk::{
-    Budget, Call, Capability, Client, ManagedSubscriptionUsage, Method, Reply, Request, Transport,
-    SDK_VERSION,
-};
+use znet_sink_plugin_sdk::{Budget, Call, Capability, Client, Method, Reply, Request, Transport, SDK_VERSION};
 
 #[test]
 fn scopes_and_budgets_fail_closed() {
@@ -32,7 +29,6 @@ fn scopes_and_budgets_fail_closed() {
     .capability
     .accepts_scope("provider_origin"));
     assert!(!Capability::NetworkConfiguredRequest.accepts_scope("https://example.com"));
-    assert!(Capability::SubscriptionsManage.accepts_scope("self"));
     assert!(!Call {
         budget: Budget {
             timeout_ms: 0,
@@ -83,40 +79,14 @@ fn typed_client_constructs_plugin_log_request() {
 }
 
 #[test]
-fn typed_client_constructs_managed_subscription_metadata_request() {
-    let client = Client::new(Capture::default());
-    client
-        .update_subscription_metadata(
-            "https://example.com",
-            "1",
-            ManagedSubscriptionUsage {
-                used_bytes: 123,
-                total_bytes: 1000,
-                expire_at_unix_ms: 1_800_000_000_000,
-            },
-        )
-        .unwrap();
-    let calls = client.transport().0.lock().unwrap();
-    assert_eq!(calls[0].request.capability, Capability::SubscriptionsManage);
-    assert_eq!(calls[0].request.scope, "self");
-    assert_eq!(calls[0].method, Method::SubscriptionMetadataUpdate);
-    assert_eq!(calls[0].arguments["usage"]["usedBytes"], 123);
-    assert_eq!(
-        Method::SubscriptionMetadataUpdate.capability(),
-        Capability::SubscriptionsManage
-    );
-}
-
-#[test]
-fn typed_client_constructs_revision_checked_sync_completion() {
-    let client = Client::new(Capture::default());
-    client
-        .complete_subscription_sync("https://example.com", "1", "rev-2")
-        .unwrap();
-    let calls = client.transport().0.lock().unwrap();
-    assert_eq!(calls[0].request.capability, Capability::SubscriptionsManage);
-    assert_eq!(calls[0].request.scope, "self");
-    assert_eq!(calls[0].method, Method::SubscriptionSyncComplete);
-    assert_eq!(calls[0].arguments["revision"], "rev-2");
-    assert!(calls[0].arguments.get("lastSyncAtUnixMs").is_none());
+fn removed_subscription_capability_and_methods_are_rejected() {
+    assert!(serde_json::from_str::<Capability>(r#""subscriptions.manage""#).is_err());
+    for method in [
+        "subscription_apply",
+        "subscription_metadata_update",
+        "subscription_sync_complete",
+        "subscription_remove",
+    ] {
+        assert!(serde_json::from_value::<Method>(serde_json::json!(method)).is_err());
+    }
 }

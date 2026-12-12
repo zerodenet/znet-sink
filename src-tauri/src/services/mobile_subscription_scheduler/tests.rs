@@ -48,7 +48,7 @@ fn restored_in_progress_is_unknown_and_not_automatically_replayed() {
     assert!(select_due(&confirmed, &checkpoint, 90001).is_empty());
 }
 #[test]
-fn due_selection_filters_owned_manual_disabled_and_invalid_intervals() {
+fn due_selection_filters_manual_disabled_and_invalid_sources() {
     let mut profiles = vec![
         profile("due"),
         profile("fresh"),
@@ -60,16 +60,9 @@ fn due_selection_filters_owned_manual_disabled_and_invalid_intervals() {
     profiles[2].enabled = false;
     profiles[3].update_interval_secs = None;
     profiles[4].update_interval_secs = Some(0);
-    let mut managed = profile("managed");
-    managed.managed_source = Some(crate::models::subscription::ManagedSubscriptionSource {
-        plugin_id: "plugin".into(),
-        provider_id: "https://provider.example".into(),
-        remote_subscription_id: "source".into(),
-        revision: None,
-        source_name: None,
-    });
-    profiles.push(managed);
-
+    let mut invalid = profile("invalid-url");
+    invalid.url = "example.identifier".into();
+    profiles.push(invalid);
     assert_eq!(
         select_due(&profiles, &Checkpoint::default(), 100_000)
             .iter()

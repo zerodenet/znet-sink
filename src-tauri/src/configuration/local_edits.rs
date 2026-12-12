@@ -204,7 +204,7 @@ pub(crate) fn resolve(
                 if value.is_null() && !field_allows_null(key) {
                     return Err(AppError::invalid_argument(format!("{key} 不能为空")));
                 }
-                if matches!(field, "autoRoute" | "strictRoute") && !value.is_boolean() {
+                if matches!(field, "autoRoute" | "strictRoute" | "dnsHijack") && !value.is_boolean() {
                     return Err(AppError::invalid_argument(format!(
                         "{key} must be a boolean"
                     )));

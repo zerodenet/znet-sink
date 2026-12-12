@@ -76,7 +76,7 @@ function loadPureHelpersFromState(dnsConfigHelpers, coreErrorHelpers) {
     'setDnsMode',
     'validateDnsDraft',
     'getAppErrorInfo',
-    `${jsSlice}\nreturn { CONNECTION_DOG_OPTIONS, isConnectionDogStyle, getConnectionDogLabel, validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, computeDnsSnapshotDigest, checkDnsConcurrency, buildMobileDnsPatch, readEffectiveTunDualStack, readEffectiveTunMtu, readEffectiveTunSniff, readEffectiveTunSniffOverrideDestination, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage, resolveDisconnectFailureDisposition, resolveMobileLivePollingScope, resolveMobileSessionBytes, resolveMobileConnectionVisualState, shouldApplyLiveSessionUpdate, isNoActiveProxyConfigMessage, resolveMobileProxyMode, resolveMobileProxyModeUnconfirmed, shouldMobilePowerToggleDisconnect, resolveMobilePowerOpAction, commitPlatformSnapshot, MOBILE_TOAST_DURATION_MS, inferMobileToastTone, createMobileToastPayload, resolveAndroidTunToggleOutcome, applySubscriptionReceiptToProfile, mergeProxyConfigsWithSubscriptions, resolveNodeProbeTargets, resolveNodeProbeBannerState, resolveMobileSystemProxySupported, resolveAndroidSystemProxyToggleOutcome, SUBSCRIPTION_SYNC_PROGRESS_EVENT, shouldAutoActivateImportedSubscription, resolveFallbackActivatableProfileId, isAutomaticPolicyGroupKind, resolveNextProgressToastState, formatSubscriptionSyncStageLabel, UNEXPECTED_DISCONNECT_MESSAGE, evaluateUnexpectedDisconnectTransition };`,
+    `${jsSlice}\nreturn { CONNECTION_DOG_OPTIONS, isConnectionDogStyle, getConnectionDogLabel, validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, readEffectiveTunDualStack, readEffectiveTunMtu, readEffectiveTunSniff, readEffectiveTunSniffOverrideDestination, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage, resolveDisconnectFailureDisposition, resolveMobileLivePollingScope, resolveMobileSessionBytes, resolveMobileConnectionVisualState, shouldApplyLiveSessionUpdate, isNoActiveProxyConfigMessage, resolveMobileProxyMode, resolveMobileProxyModeUnconfirmed, shouldMobilePowerToggleDisconnect, resolveMobilePowerOpAction, commitPlatformSnapshot, MOBILE_TOAST_DURATION_MS, inferMobileToastTone, createMobileToastPayload, resolveAndroidTunToggleOutcome, applySubscriptionReceiptToProfile, mergeProxyConfigsWithSubscriptions, resolveNodeProbeTargets, resolveNodeProbeBannerState, resolveMobileSystemProxySupported, resolveAndroidSystemProxyToggleOutcome, SUBSCRIPTION_SYNC_PROGRESS_EVENT, shouldAutoActivateImportedSubscription, resolveFallbackActivatableProfileId, isAutomaticPolicyGroupKind, resolveNextProgressToastState, formatSubscriptionSyncStageLabel, UNEXPECTED_DISCONNECT_MESSAGE, evaluateUnexpectedDisconnectTransition, resolveMobileUptimeSeconds, createVisibilityPausedInterval };`,
   );
   return factory(
     bypassDefaults,
@@ -164,7 +164,7 @@ test('F3: validateRemoteDnsInput & validateOptionalDnsInput accept IPv4, IPv6, D
 test('F3: canonical 3-mode DNS (fake_ip / real / disabled), dnsHijack, servers, address_family, Fake-IP fields, and untouched desktop preservation', () => {
   const existing = {
     enabled: true,
-    dnsHijack: true,
+    dnsHijack: false,
     config: {
       servers: {
         cloudflare: {
@@ -205,8 +205,8 @@ test('F3: canonical 3-mode DNS (fake_ip / real / disabled), dnsHijack, servers, 
       },
       answer: {
         type: 'fake_ip',
-        cidr: '198.18.0.0/15',
-        ipv6_cidr: 'fd00::/96',
+        cidr: '198.18.0.0/16',
+        ipv6_cidr: 'fc00::/64',
         ttl_seconds: 43200,
         max_entries: 4096,
         exclude_domains: ['local.test'],
@@ -218,32 +218,27 @@ test('F3: canonical 3-mode DNS (fake_ip / real / disabled), dnsHijack, servers, 
   const initial = helpers.readMobileDnsFromConfig(existing);
   assert.deepEqual(initial, {
     mode: 'fake_ip',
-    dnsHijack: true,
     defaultServer: 'https://cloudflare-dns.com/dns-query',
     directServer: 'https://dns.alidns.com/dns-query',
     nodeServer: 'https://dns.alidns.com/dns-query',
     addressFamily: 'prefer_ipv4',
-    fakeIpCidr: '198.18.0.0/15',
-    fakeIpIpv6Cidr: 'fd00::/96',
     fakeIpExcludeDomains: ['local.test'],
-    dispatchCount: 2,
   });
 
   // 2. Update default/direct/node servers, address_family, and Fake-IP fields in fake_ip mode
-  const fakeIpPatch = helpers.buildMobileDnsPatch(existing, {
+  const fakeIpPatchResult = helpers.buildMobileDnsDraft(existing, {
     mode: 'fake_ip',
-    dnsHijack: true,
     defaultServer: 'https://dns.google/dns-query',
     directServer: '223.5.5.5',
     nodeServer: 'https://dns.alidns.com/dns-query',
     addressFamily: 'prefer_ipv6',
-    fakeIpCidr: '198.18.0.0/16',
-    fakeIpIpv6Cidr: 'fc00::/64',
     fakeIpExcludeDomains: 'local.test, *.lan\nprinter.home, local.test',
   });
+  assert.equal(fakeIpPatchResult.ok, true, fakeIpPatchResult.error);
+  const fakeIpPatch = fakeIpPatchResult.projected;
 
   assert.equal(fakeIpPatch.enabled, true);
-  assert.equal(fakeIpPatch.dnsHijack, true);
+  assert.equal(fakeIpPatch.dnsHijack, false);
   assert.equal(fakeIpPatch.config.default_server, 'cloudflare');
   assert.equal(fakeIpPatch.config.servers.cloudflare.host, 'dns.google');
   assert.equal(fakeIpPatch.config.servers.cloudflare.detour, '$route_final');
@@ -269,29 +264,24 @@ test('F3: canonical 3-mode DNS (fake_ip / real / disabled), dnsHijack, servers, 
   const afterFakeIp = helpers.readMobileDnsFromConfig(fakeIpPatch);
   assert.deepEqual(afterFakeIp, {
     mode: 'fake_ip',
-    dnsHijack: true,
     defaultServer: 'https://dns.google/dns-query',
     directServer: '223.5.5.5',
     nodeServer: 'https://dns.alidns.com/dns-query',
     addressFamily: 'prefer_ipv6',
-    fakeIpCidr: '198.18.0.0/16',
-    fakeIpIpv6Cidr: 'fc00::/64',
     fakeIpExcludeDomains: ['local.test', '*.lan', 'printer.home'],
-    dispatchCount: 2,
   });
 
-  // 3. Switch to real IP mode with dnsHijack disabled, ipv4_only, and cleared directServer
-  const realPatch = helpers.buildMobileDnsPatch(fakeIpPatch, {
+  // 3. Switch to real IP mode without changing capture, using ipv4_only, and cleared directServer
+  const realPatchResult = helpers.buildMobileDnsDraft(fakeIpPatch, {
     mode: 'real',
-    dnsHijack: false,
     defaultServer: 'https://dns.google/dns-query',
     directServer: '',
     nodeServer: '119.29.29.29',
     addressFamily: 'ipv4_only',
-    fakeIpCidr: '198.18.0.0/16',
-    fakeIpIpv6Cidr: '',
     fakeIpExcludeDomains: '',
   });
+  assert.equal(realPatchResult.ok, true, realPatchResult.error);
+  const realPatch = realPatchResult.projected;
   assert.equal(realPatch.enabled, true);
   assert.equal(realPatch.dnsHijack, false);
   assert.equal(realPatch.config.answer.type, 'real');
@@ -303,24 +293,21 @@ test('F3: canonical 3-mode DNS (fake_ip / real / disabled), dnsHijack, servers, 
 
   const afterReal = helpers.readMobileDnsFromConfig(realPatch);
   assert.equal(afterReal.mode, 'real');
-  assert.equal(afterReal.dnsHijack, false);
   assert.equal(afterReal.directServer, '');
   assert.equal(afterReal.nodeServer, '119.29.29.29');
   assert.equal(afterReal.addressFamily, 'ipv4_only');
-  assert.equal(afterReal.dispatchCount, 2);
 
   // 4. Switch to disabled mode: turns off enabled & dnsHijack while preserving servers, dispatch, and policy
-  const disabledPatch = helpers.buildMobileDnsPatch(realPatch, {
+  const disabledPatchResult = helpers.buildMobileDnsDraft(realPatch, {
     mode: 'disabled',
-    dnsHijack: true, // must be forced false when disabled
     defaultServer: '9.9.9.9',
     directServer: '',
     nodeServer: '119.29.29.29',
     addressFamily: 'ipv6_only',
-    fakeIpCidr: '198.18.0.0/15',
-    fakeIpIpv6Cidr: '',
     fakeIpExcludeDomains: '',
   });
+  assert.equal(disabledPatchResult.ok, true, disabledPatchResult.error);
+  const disabledPatch = disabledPatchResult.projected;
   assert.equal(disabledPatch.enabled, false);
   assert.equal(disabledPatch.dnsHijack, false);
   assert.equal(disabledPatch.config.policy.address_family, 'ipv6_only');
@@ -328,85 +315,49 @@ test('F3: canonical 3-mode DNS (fake_ip / real / disabled), dnsHijack, servers, 
   assert.deepEqual(disabledPatch.config.servers.corp, existing.config.servers.corp);
   const afterDisabled = helpers.readMobileDnsFromConfig(disabledPatch);
   assert.equal(afterDisabled.mode, 'disabled');
-  assert.equal(afterDisabled.dnsHijack, false);
   assert.equal(afterDisabled.defaultServer, '9.9.9.9');
-  assert.equal(afterDisabled.dispatchCount, 2);
 });
 
 test('F3: canonical validateDnsDraft catches invalid Fake-IP CIDR, invalid IPv6 CIDR, and missing node_server with detour', () => {
   const recommended = helpers.createRecommendedMobileDnsDraft('fake_ip');
   assert.equal(recommended.snapshot.mode, 'fake_ip');
-  assert.equal(recommended.snapshot.dnsHijack, true);
   assert.equal(recommended.snapshot.defaultServer, 'https://cloudflare-dns.com/dns-query');
   assert.equal(recommended.snapshot.directServer, '');
   assert.equal(recommended.snapshot.nodeServer, 'https://dns.alidns.com/dns-query');
   assert.equal(recommended.snapshot.addressFamily, 'prefer_ipv4');
-  assert.equal(recommended.snapshot.fakeIpCidr, '198.18.0.0/15');
-  assert.equal(recommended.snapshot.dispatchCount, 0);
 
-  // Valid recommended config builds cleanly with 0 errors
-  const validBuilt = helpers.buildMobileDnsDraft(recommended.baseConfig, {
-    mode: recommended.snapshot.mode,
-    dnsHijack: recommended.snapshot.dnsHijack,
-    defaultServer: recommended.snapshot.defaultServer,
-    directServer: recommended.snapshot.directServer,
-    nodeServer: recommended.snapshot.nodeServer,
-    addressFamily: recommended.snapshot.addressFamily,
-    fakeIpCidr: recommended.snapshot.fakeIpCidr,
-    fakeIpIpv6Cidr: recommended.snapshot.fakeIpIpv6Cidr,
-    fakeIpExcludeDomains: recommended.snapshot.fakeIpExcludeDomains,
-  });
-  assert.equal(validBuilt.ok, true);
-
-  // Invalid Fake-IP IPv4 CIDR rejected
-  const badCidr = helpers.buildMobileDnsDraft(recommended.baseConfig, {
-    mode: 'fake_ip',
-    dnsHijack: true,
-    defaultServer: recommended.snapshot.defaultServer,
-    directServer: '',
-    nodeServer: recommended.snapshot.nodeServer,
-    addressFamily: 'prefer_ipv4',
-    fakeIpCidr: '198.18.0.0',
-    fakeIpIpv6Cidr: '',
-    fakeIpExcludeDomains: '',
-  });
-  assert.equal(badCidr.ok, false);
-  assert.ok(badCidr.issues.some((i) => i.field === 'answer.cidr'));
-
-  // Invalid Fake-IP IPv6 CIDR rejected
-  const badIpv6Cidr = helpers.buildMobileDnsDraft(recommended.baseConfig, {
-    mode: 'fake_ip',
-    dnsHijack: true,
-    defaultServer: recommended.snapshot.defaultServer,
-    directServer: '',
-    nodeServer: recommended.snapshot.nodeServer,
-    addressFamily: 'prefer_ipv4',
-    fakeIpCidr: '198.18.0.0/15',
-    fakeIpIpv6Cidr: '198.18.0.0/15',
-    fakeIpExcludeDomains: '',
-  });
-  assert.equal(badIpv6Cidr.ok, false);
-  assert.ok(badIpv6Cidr.issues.some((i) => i.field === 'answer.ipv6_cidr'));
-
-  // Clearing node_server while detoured default_server exists is caught by canonical validateDnsDraft
-  const missingNode = helpers.buildMobileDnsDraft(recommended.baseConfig, {
-    mode: 'fake_ip',
-    dnsHijack: true,
-    defaultServer: recommended.snapshot.defaultServer,
-    directServer: '',
-    nodeServer: '',
-    addressFamily: 'prefer_ipv4',
-    fakeIpCidr: '198.18.0.0/15',
-    fakeIpIpv6Cidr: '',
-    fakeIpExcludeDomains: '',
-  });
+  const input = recommended.snapshot;
+  assert.equal(helpers.buildMobileDnsDraft(recommended.baseConfig, input).ok, true);
+  for (const [ranges, field] of [
+    [{ cidr: '198.18.0.0' }, 'answer.cidr'],
+    [{ ipv6_cidr: '198.18.0.0/15' }, 'answer.ipv6_cidr'],
+  ]) {
+    const imported = structuredClone(recommended.baseConfig);
+    Object.assign(imported.config.answer, ranges);
+    const result = helpers.buildMobileDnsDraft(imported, input);
+    assert.equal(result.ok, false);
+    assert.ok(result.issues.some((issue) => issue.field === field));
+  }
+  const missingNode = helpers.buildMobileDnsDraft(recommended.baseConfig, { ...input, nodeServer: '' });
   assert.equal(missingNode.ok, false);
-  assert.ok(missingNode.issues.some((i) => i.field === 'policy.node_server'));
+  assert.ok(missingNode.issues.some((issue) => issue.field === 'policy.node_server'));
+
+  for (const ipv6 of [undefined, 'fd42::/96']) {
+    const imported = structuredClone(recommended.baseConfig);
+    imported.config.answer.cidr = '198.19.0.0/16';
+    imported.config.answer.ipv6_cidr = ipv6;
+    const edit = helpers.buildMobileDnsDraft(imported, { ...input, addressFamily: 'prefer_ipv6' });
+    assert.equal(edit.ok, true);
+    assert.equal(edit.projected.config.answer.cidr, '198.19.0.0/16');
+    assert.equal(edit.projected.config.answer.ipv6_cidr, ipv6);
+    const reset = helpers.createRecommendedMobileDnsDraft('fake_ip', imported);
+    assert.equal(reset.baseConfig.config.answer.cidr, '198.19.0.0/16');
+    assert.equal(reset.baseConfig.config.answer.ipv6_cidr, ipv6);
+  }
 
   // Recommended real mode has dnsHijack=false and real answer
   const recommendedReal = helpers.createRecommendedMobileDnsDraft('real');
   assert.equal(recommendedReal.snapshot.mode, 'real');
-  assert.equal(recommendedReal.snapshot.dnsHijack, false);
   assert.equal(recommendedReal.baseConfig.config.answer.type, 'real');
 });
 
@@ -467,6 +418,7 @@ test('F3: mergeBypassLanRules preserves existing custom bypass rules when toggli
 
 test('F3/F5/F6/F9/F12/F13: settings views and state.svelte.ts honor data honesty, touch targets, and disabled styling', () => {
   const dnsView = readFileSync('src/lib/components/mobile-v2/settings/DnsView.svelte', 'utf8');
+  const tunView = readFileSync('src/lib/components/mobile-v2/home/TunDetailView.svelte', 'utf8');
   const batteryView = readFileSync('src/lib/components/mobile-v2/settings/BatteryView.svelte', 'utf8');
   const logsView = readFileSync('src/lib/components/mobile-v2/settings/LogsView.svelte', 'utf8');
   const mixedPortView = readFileSync('src/lib/components/mobile-v2/settings/MixedPortView.svelte', 'utf8');
@@ -483,7 +435,7 @@ test('F3/F5/F6/F9/F12/F13: settings views and state.svelte.ts honor data honesty
   assert.match(stateSrc, /setDnsAddressFamilyPolicy\(/);
   assert.match(stateSrc, /validateDnsDraft\(/);
   assert.match(stateSrc, /createRecommendedDnsConfig\(/);
-  assert.match(stateSrc, /buildMobileDnsPatch\(/);
+  assert.match(stateSrc, /buildMobileDnsDraft\(/);
   assert.match(stateSrc, /mergeBypassLanRules\(/);
   assert.match(dnsView, /validateRemoteDnsInput\(/);
   assert.match(dnsView, /validateOptionalDnsInput\(/);
@@ -492,7 +444,7 @@ test('F3/F5/F6/F9/F12/F13: settings views and state.svelte.ts honor data honesty
   assert.match(dnsView, /value="fake_ip"/);
   assert.match(dnsView, /value="real"/);
   assert.match(dnsView, /value="disabled"/);
-  assert.match(dnsView, /接管全局 DNS（53 端口）/);
+  assert.doesNotMatch(tunView, /接管 VPN 内的 DNS|setTunDnsHijack/);
   assert.match(dnsView, /默认 DNS/);
   assert.match(dnsView, /国内直连 DNS/);
   assert.match(dnsView, /IP 版本/);
@@ -501,11 +453,9 @@ test('F3/F5/F6/F9/F12/F13: settings views and state.svelte.ts honor data honesty
   assert.match(dnsView, /仅 IPv4/);
   assert.match(dnsView, /仅 IPv6/);
   assert.match(dnsView, /高级选项/);
-  assert.match(dnsView, /节点服务器解析/);
+  assert.match(dnsView, /代理节点 DNS/);
   assert.match(dnsView, /from '\$lib\/components\/ui\/select'/);
   assert.match(dnsView, /from '\$lib\/components\/ui\/textarea'/);
-  assert.match(dnsView, /桌面端分流规则/);
-  assert.match(dnsView, /已保留 \{dispatchCount\} 条/);
   assert.match(dnsView, /恢复推荐配置/);
   assert.match(settingsView, /formatMobileDnsSummary\(/);
 
@@ -809,8 +759,9 @@ test('PC Parity & Plan A Contracts: UrlTestView, MixedPortView, SettingsView, Tu
 
   // Navigation & Shell route registration
   assert.match(navSrc, /'url-test'/);
-  assert.match(shellSrc, /import UrlTestView from '\.\/settings\/UrlTestView\.svelte'/);
+  assert.match(shellSrc, /(?:import UrlTestView from '\.\/settings\/UrlTestView\.svelte'|const loadUrlTestView = \(\) =>\s*import\('\.\/settings\/UrlTestView\.svelte'\))/);
   assert.match(shellSrc, /activeRoute\.page === 'url-test'/);
+  assert.match(shellSrc, /activeRoute\.page === 'url-test'\}\s*(?:<UrlTestView\b|<LazyMobileView\s+loader=\{loadUrlTestView\})/);
 
   // State wiring with ProfileSettings + AppConfig
   assert.match(stateSrc, /getProfileSettings\(\)/);
@@ -950,7 +901,7 @@ test('PC Parity & Plan A Contracts: UrlTestView, MixedPortView, SettingsView, Tu
   }
 });
 
-test('P0-1: Mobile DNS preserves desktop dispatch rules, extra servers, and policy from effective ClientSettings and guards concurrent edits', () => {
+test('P0-1: Mobile DNS preserves desktop dispatch rules, extra servers, and policy from effective ClientSettings and uses host CAS', () => {
   const effectiveDesktopDns = {
     enabled: true,
     dnsHijack: true,
@@ -1014,17 +965,16 @@ test('P0-1: Mobile DNS preserves desktop dispatch rules, extra servers, and poli
 
   // Saving a single mobile DNS field (address_family) preserves all desktop servers, dispatch rules, cache, and policy
   const snap = helpers.readMobileDnsFromConfig(effectiveDesktopDns);
-  const patched = helpers.buildMobileDnsPatch(effectiveDesktopDns, {
+  const patchedResult = helpers.buildMobileDnsDraft(effectiveDesktopDns, {
     mode: snap.mode,
-    dnsHijack: snap.dnsHijack,
     defaultServer: snap.defaultServer,
     directServer: snap.directServer,
     nodeServer: snap.nodeServer,
     addressFamily: 'prefer_ipv6',
-    fakeIpCidr: snap.fakeIpCidr,
-    fakeIpIpv6Cidr: snap.fakeIpIpv6Cidr,
     fakeIpExcludeDomains: snap.fakeIpExcludeDomains,
   });
+  assert.equal(patchedResult.ok, true, patchedResult.error);
+  const patched = patchedResult.projected;
 
   assert.deepEqual(patched.config.servers, effectiveDesktopDns.config.servers);
   assert.deepEqual(patched.config.dispatch, effectiveDesktopDns.config.dispatch);
@@ -1038,28 +988,10 @@ test('P0-1: Mobile DNS preserves desktop dispatch rules, extra servers, and poli
   assert.deepEqual(patched.config.policy.reject_address_cidrs, ['127.0.0.0/8']);
   assert.equal(patched.config.policy.address_family, 'prefer_ipv6');
 
-  // Concurrency guard: missing digest fails, matching digest passes, mutated effective config fails
-  const unloaded = helpers.checkDnsConcurrency(null, effectiveDesktopDns);
-  assert.equal(unloaded.ok, false);
-
-  const initialDigest = helpers.computeDnsSnapshotDigest(effectiveDesktopDns);
-  const matching = helpers.checkDnsConcurrency(initialDigest, effectiveDesktopDns);
-  assert.equal(matching.ok, true);
-
-  const concurrentlyEdited = JSON.parse(JSON.stringify(effectiveDesktopDns));
-  concurrentlyEdited.config.dispatch.push({
-    condition: { type: 'domain', values: ['extra.example'] },
-    server: 'corp_dns',
-  });
-  const conflict = helpers.checkDnsConcurrency(initialDigest, concurrentlyEdited);
-  assert.equal(conflict.ok, false);
-  assert.match(conflict.error, /已被其他页面修改/);
-
-  // Source contracts: effective DNS is read via getClientSettings / loadGlobalDnsSettings and never overwritten from raw app_config
+  // The host CAS is the single live read/write authority.
   const dnsView = readFileSync('src/lib/components/mobile-v2/settings/DnsView.svelte', 'utf8');
-  assert.match(stateSrc, /getClientSettings\(\)/);
-  assert.match(stateSrc, /loadGlobalDnsSettings\(\)/);
-  assert.match(stateSrc, /checkDnsConcurrency\(/);
+  assert.match(stateSrc, /invokeMobileEffectiveDnsSnapshot\(\)/);
+  assert.match(stateSrc, /invokeMobileSaveEffectiveDnsCas\(nextDns, expectedDigest\)/);
   assert.match(stateSrc, /this\.dnsLoadState !== 'loaded'/);
   assert.doesNotMatch(stateSrc, /syncDnsStateFromConfig\(cfg\.dns\)/);
   assert.match(dnsView, /mobileApp\.refreshEffectiveDns\(\)/);
@@ -1097,17 +1029,16 @@ test('P2-1: Editing default_server when referenced by dispatch rule or fallback_
     },
   };
 
-  const dispatchPatched = helpers.buildMobileDnsPatch(sharedByDispatch, {
+  const dispatchPatchedResult = helpers.buildMobileDnsDraft(sharedByDispatch, {
     mode: 'real',
-    dnsHijack: true,
     defaultServer: 'https://dns.google/dns-query',
     directServer: '',
     nodeServer: '',
     addressFamily: 'prefer_ipv4',
-    fakeIpCidr: '198.18.0.0/15',
-    fakeIpIpv6Cidr: '',
     fakeIpExcludeDomains: '',
   });
+  assert.equal(dispatchPatchedResult.ok, true, dispatchPatchedResult.error);
+  const dispatchPatched = dispatchPatchedResult.projected;
 
   // Original shared_cf server MUST NOT be mutated; dispatch rule keeps pointing at unmodified shared_cf
   assert.deepEqual(dispatchPatched.config.servers.shared_cf, sharedByDispatch.config.servers.shared_cf);
@@ -1144,17 +1075,16 @@ test('P2-1: Editing default_server when referenced by dispatch rule or fallback_
     },
   };
 
-  const fallbackPatched = helpers.buildMobileDnsPatch(sharedByFallback, {
+  const fallbackPatchedResult = helpers.buildMobileDnsDraft(sharedByFallback, {
     mode: 'real',
-    dnsHijack: false,
     defaultServer: '9.9.9.9',
     directServer: '223.5.5.5',
     nodeServer: '',
     addressFamily: 'prefer_ipv4',
-    fakeIpCidr: '198.18.0.0/15',
-    fakeIpIpv6Cidr: '',
     fakeIpExcludeDomains: '',
   });
+  assert.equal(fallbackPatchedResult.ok, true, fallbackPatchedResult.error);
+  const fallbackPatched = fallbackPatchedResult.projected;
 
   assert.deepEqual(fallbackPatched.config.servers.remote, sharedByFallback.config.servers.remote);
   assert.deepEqual(fallbackPatched.config.policy.direct_fallback_servers, ['remote']);
@@ -1237,8 +1167,9 @@ test('P1-4: Android client update entry is reachable via Settings -> 检查更�
   const updateViewSrc = readFileSync('src/lib/components/mobile-v2/settings/ClientUpdateView.svelte', 'utf8');
 
   assert.match(navSrc, /'client-update'/);
-  assert.match(shellSrc, /import ClientUpdateView from '\.\/settings\/ClientUpdateView\.svelte'/);
+  assert.match(shellSrc, /(?:import ClientUpdateView from '\.\/settings\/ClientUpdateView\.svelte'|const loadClientUpdateView = \(\) =>\s*import\('\.\/settings\/ClientUpdateView\.svelte'\))/);
   assert.match(shellSrc, /activeRoute\.page === 'client-update'/);
+  assert.match(shellSrc, /activeRoute\.page === 'client-update'\}\s*(?:<ClientUpdateView\b|<LazyMobileView\s+loader=\{loadClientUpdateView\})/);
   assert.match(settingsSrc, /mobileNav\.open\('client-update'\)/);
   assert.match(settingsSrc, />检查更新</);
   assert.match(settingsSrc, /检查客户端与内核新版本、切换发布通道/);
@@ -1573,8 +1504,9 @@ test('Mobile v2 7-Theme System: ThemeSettingsView (Switch + 2+3+2 grid), Setting
 
   // Navigation & shell wiring
   assert.match(navSrc, /'theme-settings'/);
-  assert.match(shellSrc, /import ThemeSettingsView from '\.\/settings\/ThemeSettingsView\.svelte'/);
+  assert.match(shellSrc, /(?:import ThemeSettingsView from '\.\/settings\/ThemeSettingsView\.svelte'|const loadThemeSettingsView = \(\) =>\s*import\('\.\/settings\/ThemeSettingsView\.svelte'\))/);
   assert.match(shellSrc, /activeRoute\.page === 'theme-settings'/);
+  assert.match(shellSrc, /activeRoute\.page === 'theme-settings'\}\s*(?:<ThemeSettingsView\b|<LazyMobileView\s+loader=\{loadThemeSettingsView\})/);
   assert.match(shellSrc, /mobileTheme\.init\(\)/);
 
   // SettingsView 外观 card: Row 1 主题设置 above Row 2 节点图标
@@ -2003,36 +1935,24 @@ test('Subscription useProxy: payload persistence, Mobile v2 ProfileAddSheet / Pr
   assert.match(stateSrc, /useProxy:\s*typeof options\.useProxy === 'boolean' \? options\.useProxy : existingSub\.useProxy/);
   assert.match(stateSrc, /useProxy:\s*existing\.useProxy/);
 
-  // 4. ProfileAddSheet.svelte contract: primary card Switch below 自动更新, default false, removed obsolete 更新通道
+  // 4. ProfileAddSheet.svelte contract: manual useProxy toggle removed (mobile defaults to auto direct-first + proxy fallback)
   const addSheetSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8');
-  assert.match(addSheetSrc, /let useProxy = \$state\(false\);/);
-  assert.match(addSheetSrc, /aria-label="使用代理拉取订阅"/);
-  assert.match(addSheetSrc, /开启后优先通过本地或系统代理拉取，关闭则直连/);
-  assert.match(addSheetSrc, /<Switch[\s\S]*?size="ios"[\s\S]*?aria-label="使用代理拉取订阅"[\s\S]*?bind:checked=\{useProxy\}/);
+  assert.doesNotMatch(addSheetSrc, /let useProxy = \$state\(/);
+  assert.doesNotMatch(addSheetSrc, /aria-label="使用代理拉取订阅"/);
+  assert.doesNotMatch(addSheetSrc, /使用代理拉取订阅/);
   assert.doesNotMatch(addSheetSrc, /更新通道/);
-  const autoUpdateIdx = addSheetSrc.indexOf('自动更新');
-  const useProxyIdx = addSheetSrc.indexOf('使用代理拉取订阅');
-  const advancedIdx = addSheetSrc.indexOf('高级选项');
-  assert.ok(
-    autoUpdateIdx > 0 && useProxyIdx > autoUpdateIdx && advancedIdx > useProxyIdx,
-    '使用代理拉取订阅 must sit right below 自动更新 and above 高级选项',
-  );
 
-  // 5. ProfileDetailView.svelte contract: synced with profile.useProxy ?? false, in hasDraftChanges, saved via renameProfile
+  // 5. ProfileDetailView.svelte contract: manual useProxy toggle removed (auto policy handled by host)
   const detailViewSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDetailView.svelte', 'utf8');
-  assert.match(detailViewSrc, /let draftUseProxy = \$state\(false\);/);
-  assert.match(detailViewSrc, /draftUseProxy = profile\.useProxy \?\? false;/);
-  assert.match(detailViewSrc, /draftUseProxy !== \(profile\.useProxy \?\? false\)/);
-  assert.match(detailViewSrc, /mobileApp\.updateSubscriptionOptions\(profile\.id,\s*\{[\s\S]*?useProxy:\s*draftUseProxy/);
-  assert.match(detailViewSrc, /aria-label="使用代理拉取订阅"/);
-  assert.match(detailViewSrc, /开启后优先通过本地或系统代理拉取，关闭则直连/);
+  assert.doesNotMatch(detailViewSrc, /let draftUseProxy = \$state\(/);
+  assert.doesNotMatch(detailViewSrc, /aria-label="使用代理拉取订阅"/);
+  assert.doesNotMatch(detailViewSrc, /使用代理拉取订阅/);
 
-  // 6. ImportLinkView.svelte contract: Switch bound to useProxy and forwarded to importSubscriptionLink
+  // 6. ImportLinkView.svelte contract: manual useProxy toggle removed (auto policy handled by host)
   const importLinkSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportLinkView.svelte', 'utf8');
-  assert.match(importLinkSrc, /let useProxy = \$state\(false\);/);
-  assert.match(importLinkSrc, /mobileApp\.importSubscriptionLink\(trimmed,\s*name\.trim\(\) \|\| undefined,\s*\{[\s\S]*?useProxy[\s\S]*?\}\)/);
-  assert.match(importLinkSrc, /aria-label="使用代理拉取订阅"/);
-  assert.match(importLinkSrc, /开启后优先通过本地或系统代理拉取，关闭则直连/);
+  assert.doesNotMatch(importLinkSrc, /let useProxy = \$state\(/);
+  assert.doesNotMatch(importLinkSrc, /aria-label="使用代理拉取订阅"/);
+  assert.doesNotMatch(importLinkSrc, /使用代理拉取订阅/);
 
   // 7. Plan A + 4-theme guards across modified mobile-v2 profile components
   for (const [name, src] of [
@@ -2548,12 +2468,11 @@ test('DnsView Oil-UI Refactor: preset mapping, non-destructive custom fallback, 
   assert.match(dnsView, /支持 IP、https:\/\/ \(DoH\)、tls:\/\/ \(DoT\)、quic:\/\/ \(DoQ\) 或 system。/);
   assert.match(dnsView, /输入 IP 或 https:\/\/、tls:\/\/ 地址/);
   assert.match(dnsView, /输入国内 DNS 地址/);
-  assert.match(dnsView, /aria-label="接管全局 DNS（53 端口）"/);
-  assert.match(dnsView, /Fake-IPv4 网段/);
-  assert.match(dnsView, /Fake-IPv6 网段/);
+  assert.match(dnsView, /aria-label="代理节点 DNS"/);
+  assert.doesNotMatch(dnsView, /接管全局 DNS|Fake-IPv[46] 网段/);
   assert.match(dnsView, /Fake-IP 排除域名/);
   assert.match(dnsView, /每行或逗号分隔，如 \*\.lan, local\.test/);
-  assert.match(dnsView, /修改以上参数不影响已保留的桌面端自定义 DNS 分流规则。/);
+  assert.match(dnsView, /代理节点 DNS 只用于解析代理节点的域名。/);
   assert.match(dnsView, /syncPresetSelections\(\)/);
   assert.match(dnsView, /\[&::-webkit-scrollbar\]:hidden \[scrollbar-width:none\]/);
 
@@ -2632,7 +2551,7 @@ test('Profiles UX polish: URL auto-fills empty name intelligently (<=32 chars) &
 
   // formatSubscriptionTraffic: null when absent or local, exact thresholds (<70% blue, 70-90% amber, >90% red)
   assert.equal(formatSubscriptionTraffic(null), null);
-  assert.equal(formatSubscriptionTraffic({ kind: 'local', usedBytes: 100, totalBytes: 200 }), null);
+  assert.equal(formatSubscriptionTraffic({ kind: 'local', uploadBytes: 50, downloadBytes: 50, totalBytes: 200 }), null);
   assert.equal(formatSubscriptionTraffic({ kind: 'subscription' }), null);
   const lowTraffic = formatSubscriptionTraffic({
     kind: 'subscription',
@@ -2647,21 +2566,24 @@ test('Profiles UX polish: URL auto-fills empty name intelligently (<=32 chars) &
 
   const warnTraffic = formatSubscriptionTraffic({
     kind: 'subscription',
-    usedBytes: 80_000_000_000,
+    uploadBytes: 20_000_000_000,
+    downloadBytes: 60_000_000_000,
     totalBytes: 100_000_000_000,
   });
   assert.equal(warnTraffic?.barColorClass, 'bg-m-amber');
 
   const dangerTraffic = formatSubscriptionTraffic({
     kind: 'subscription',
-    usedBytes: 95_000_000_000,
+    uploadBytes: 5_000_000_000,
+    downloadBytes: 90_000_000_000,
     totalBytes: 100_000_000_000,
   });
   assert.equal(dangerTraffic?.barColorClass, 'bg-m-red');
 
   const usedOnlyTraffic = formatSubscriptionTraffic({
     kind: 'subscription',
-    usedBytes: 12_500_000_000,
+    uploadBytes: 2_500_000_000,
+    downloadBytes: 10_000_000_000,
   });
   assert.equal(usedOnlyTraffic?.usageLabel, '已用 12.50 GB');
   assert.equal(usedOnlyTraffic?.clampedPercent, null);
@@ -3089,7 +3011,10 @@ test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Fr
   assert.doesNotMatch(stateSrc, /preferProfileDns:\s*existingCfg\.preferProfileDns,\s*\}\);\s*\}\s*\} else \{/);
   assert.match(stateSrc, /pendingImportSubscriptionByUrl/);
   assert.match(stateSrc, /existingSubscriptionId:\s*createdSubscriptionId/);
-  assert.match(stateSrc, /lastProbeAtMs:\s*previousGroupByName\.get\(g\.name\)\?\.lastProbeAtMs \?\? 0/);
+  assert.match(
+    stateSrc,
+    /lastProbeAtMs:\s*Math\.max\(previousGroupByName\.get\(g\.name\)\?\.lastProbeAtMs \?\? 0,\s*restoredLastProbeAtMs\)/,
+  );
   assert.doesNotMatch(stateSrc, /lastProbeAtMs:\s*Date\.now\(\),\s*members,/);
 
   // 6. +page.svelte: desktop-only initializeRuntime / coreEvents & store.loadError fallback
@@ -3101,11 +3026,9 @@ test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Fr
   // 7. Portless connections: never render trailing colon when port is absent or <= 0
   const connRequestCardSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionRequestCard.svelte', 'utf8');
   const connDetailSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDetailView.svelte', 'utf8');
-  const ruleDetailSrc = readFileSync('src/lib/components/mobile-v2/rules/RuleDetailView.svelte', 'utf8');
   for (const [name, src] of [
     ['ConnectionRequestCard', connRequestCardSrc],
     ['ConnectionDetailView', connDetailSrc],
-    ['RuleDetailView', ruleDetailSrc],
   ]) {
     assert.match(src, /typeof [^&]+port === 'number' && [^}]+port > 0/, `${name} must guard port > 0 before rendering colon`);
   }
@@ -3224,7 +3147,7 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
     directDns: '',
   });
   assert.equal(tunWithoutHijack.overallTone, 'risk');
-  assert.equal(tunWithoutHijack.needsDnsSettings, true);
+  assert.equal(tunWithoutHijack.needsDnsSettings, false);
   assert.ok(tunWithoutHijack.risks.some((r) => r.includes('未开启 DNS 劫持')));
 
   const disconnectedProxy = leakCheck.evaluateProxyLeakAudit({
@@ -3501,10 +3424,12 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   // Navigation & Shell registration
   assert.match(navSrc, /'leak-check'/);
   assert.match(navSrc, /'static-exit-proxy'/);
-  assert.match(shellSrc, /import LeakCheckView from '\.\/settings\/LeakCheckView\.svelte'/);
-  assert.match(shellSrc, /import StaticExitProxyView from '\.\/settings\/StaticExitProxyView\.svelte'/);
+  assert.match(shellSrc, /(?:import LeakCheckView from '\.\/settings\/LeakCheckView\.svelte'|const loadLeakCheckView = \(\) =>\s*import\('\.\/settings\/LeakCheckView\.svelte'\))/);
+  assert.match(shellSrc, /(?:import StaticExitProxyView from '\.\/settings\/StaticExitProxyView\.svelte'|const loadStaticExitProxyView = \(\) =>\s*import\('\.\/settings\/StaticExitProxyView\.svelte'\))/);
   assert.match(shellSrc, /activeRoute\.page === 'leak-check'/);
   assert.match(shellSrc, /activeRoute\.page === 'static-exit-proxy'/);
+  assert.match(shellSrc, /activeRoute\.page === 'leak-check'\}\s*(?:<LeakCheckView\b|<LazyMobileView\s+loader=\{loadLeakCheckView\})/);
+  assert.match(shellSrc, /activeRoute\.page === 'static-exit-proxy'\}\s*(?:<StaticExitProxyView\b|<LazyMobileView\s+loader=\{loadStaticExitProxyView\})/);
 
   // SettingsView entries
   assert.match(settingsSrc, /静态出口代理/);
@@ -6512,7 +6437,7 @@ test('UI Polish Blueprint, Settings Grouping & Zero Core Traffic Sniffing Contra
   assert.match(addSheet, /data-active-card=\{activeCard === 'remote-source' \? 'true' : undefined\}/);
   assert.match(addSheet, /data-active-card=\{activeCard === 'remote-name' \? 'true' : undefined\}/);
   assert.match(addSheet, /data-active-card=\{activeCard === 'remote-interval' \? 'true' : undefined\}/);
-  assert.match(addSheet, /data-active-card=\{activeCard === 'remote-proxy' \? 'true' : undefined\}/);
+  assert.doesNotMatch(addSheet, /data-active-card=\{activeCard === 'remote-proxy' \? 'true' : undefined\}/);
   assert.match(addSheet, /data-active-card=\{activeCard === 'remote-advanced' \? 'true' : undefined\}/);
   assert.match(addSheet, /return tab === 'local' \? null : 'remote-source';/);
   assert.doesNotMatch(addSheet, /data-active-card=\{activeCard === 'local-source'/);
@@ -6540,8 +6465,9 @@ test('UI Polish Blueprint, Settings Grouping & Zero Core Traffic Sniffing Contra
   // 5. AdvancedSettingsView route + real Zero Core sniffing controls + MTU & bypass
   assert.match(navSrc, /'settings-advanced'/);
   assert.match(historySyncSrc, /'settings-advanced'/);
-  assert.match(shellSrc, /import AdvancedSettingsView from '\.\/settings\/AdvancedSettingsView\.svelte'/);
+  assert.match(shellSrc, /(?:import AdvancedSettingsView from '\.\/settings\/AdvancedSettingsView\.svelte'|const loadAdvancedSettingsView = \(\) =>\s*import\('\.\/settings\/AdvancedSettingsView\.svelte'\))/);
   assert.match(shellSrc, /activeRoute\.page === 'settings-advanced'/);
+  assert.match(shellSrc, /activeRoute\.page === 'settings-advanced'\}\s*(?:<AdvancedSettingsView\b|<LazyMobileView\s+loader=\{loadAdvancedSettingsView\})/);
   assert.match(advancedView, /<MobileSubHeader title="高级设置" \/>/);
 
   // 6. Plan C: Compact X-style centered 48px headers on Nodes / Connections / Settings with safe-area-inset-top
@@ -6666,7 +6592,7 @@ test('Audit-sol fixes #3-#8: focus ring, WCAG contrast tokens, disabled children
 
   // #6: Compact filter chips prevent wrapped pseudo-element vertical overlap (6px + 6px <= 12px gap-y-3)
   assert.match(logsViewSrc, /flex-wrap gap-x-2 gap-y-3 px-4 pt-1\.5 pb-3/);
-  assert.match(rulesViewSrc, /flex-wrap items-center gap-x-1\.5 gap-y-3 px-4 pt-2 pb-2\.5/);
+  assert.match(rulesViewSrc, /flex-wrap items-center gap-x-1\.5 gap-y-3 px-4 pt-0\.5 pb-2/);
 
   // #7: ConnectionRequestCard uses real hop resolution and connections-stage preserves region fallback
   const connReqCardSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionRequestCard.svelte', 'utf8');
@@ -6714,8 +6640,8 @@ test('HomeView plain side-by-side System Proxy + TUN toggles and independent pow
   assert.match(pairSection, /mobileApp\.setSystemProxyEnabled/);
   assert.match(pairSection, /mobileApp\.tunEnabled/);
   assert.match(pairSection, /mobileApp\.setTunEnabled/);
-  assert.match(pairSection, /disabled=\{systemProxyUnsupported\}/);
-  assert.match(pairSection, /disabled=\{vpnUnsupported\}/);
+  assert.match(pairSection, /disabled=\{systemProxyUnsupported \|\| mobileApp\.isSwitchingSystemProxy\}/);
+  assert.match(pairSection, /disabled=\{vpnUnsupported \|\| mobileApp\.isSwitchingTun\}/);
   assert.match(homeSrc, /systemProxyUnsupported[\s\S]*?'需 Android 10\+'[\s\S]*?'暂不支持'/);
   assert.doesNotMatch(pairSection, /ChevronRight/, 'plain capture cards must not show chevrons');
 
@@ -6893,10 +6819,9 @@ test('HomeView profile info card, inline refresh beside name, conditional traffi
   const {
     formatProfileTimestamp,
     formatLocalProfileImportTime,
-    isManagedProfileSource,
     canRefreshProfileSubscription,
   } = new Function(
-    `${tsJs}\nreturn { formatProfileTimestamp, formatLocalProfileImportTime, isManagedProfileSource, canRefreshProfileSubscription };`,
+    `${tsJs}\nreturn { formatProfileTimestamp, formatLocalProfileImportTime, canRefreshProfileSubscription };`,
   )();
   const twoMinAgo = Date.now() - 2 * 60 * 1000;
   const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
@@ -6938,24 +6863,10 @@ test('HomeView profile info card, inline refresh beside name, conditional traffi
     /createdAtMs: Date\.now\(\) - 12 \* 24 \* 60 \* 60 \* 1000/,
     'demo local backup profile needs a real creation time older than its update time',
   );
-  assert.equal(
-    canRefreshProfileSubscription({ kind: 'subscription', managedSource: null }),
-    true,
-  );
-  assert.equal(
-    canRefreshProfileSubscription({
-      kind: 'subscription',
-      managedSource: { pluginId: 'org.example.plugin', providerId: 'p1', remoteSubscriptionId: 'r1' },
-    }),
-    false,
-  );
-  assert.equal(canRefreshProfileSubscription({ kind: 'local', managedSource: null }), false);
-  assert.equal(
-    isManagedProfileSource({
-      managedSource: { pluginId: 'org.example.plugin', providerId: 'p1', remoteSubscriptionId: 'r1' },
-    }),
-    true,
-  );
+  assert.equal(canRefreshProfileSubscription({ kind: 'subscription' }), true);
+  assert.equal(canRefreshProfileSubscription({ kind: 'local' }), false);
+  assert.equal(canRefreshProfileSubscription(null), false);
+  assert.doesNotMatch(helpersSrc, /managedSource|isManagedProfileSource/);
 
   // 2. Compact node basic info sits under PowerOrb and ABOVE the profile card, with old node row removed from profile card
   const powerIdx = homeSrc.indexOf('<PowerOrb');
@@ -6977,15 +6888,15 @@ test('HomeView profile info card, inline refresh beside name, conditional traffi
   assert.doesNotMatch(profileCardSection, /<RegionBadge\b/, 'profile card must not keep the old node row below config');
   assert.doesNotMatch(profileCardSection, /上次延迟/, 'profile card must not keep old latency row');
 
-  // 3. Profile info card: avatar, name + fusion subscription-list download icon beside name (unmanaged remote subscriptions only), only ChevronRight on right
+  // 3. Profile info card: avatar, name + fusion subscription-list download icon beside name (remote subscriptions only), only ChevronRight on right
   assert.match(profileCardSection, /<ProfileAvatar[\s\S]*?seed=\{activeProfile\.id\}[\s\S]*?size="lg"/);
   assert.match(
     profileCardSection,
     /\{activeProfile\.name\}[\s\S]*?\{#if canRefreshActiveProfile\}[\s\S]*?data-home-profile-refresh[\s\S]*?<svg[\s\S]*?viewBox="0 0 24 24"[\s\S]*?#D7E6FF[\s\S]*?#B7D0FF[\s\S]*?#8FB4FF[\s\S]*?#0A66FF/,
-    'fusion subscription-update SVG icon must sit right beside activeProfile.name and only render for unmanaged remote subscriptions',
+    'fusion subscription-update SVG icon must sit right beside activeProfile.name and only render for remote subscriptions',
   );
   assert.match(homeSrc, /canRefreshProfileSubscription\(activeProfile\)/);
-  assert.match(homeSrc, /isManagedProfileSource\(activeProfile\)/);
+  assert.doesNotMatch(homeSrc, /isManagedProfileSource|插件托管/);
   assert.match(homeSrc, /formatProfileTimestamp\(activeProfile\)/);
   assert.match(profileCardSection, /<ChevronRight\b/);
   assert.doesNotMatch(
@@ -6994,10 +6905,10 @@ test('HomeView profile info card, inline refresh beside name, conditional traffi
     'HomeView must not render dropdown chevrons, three-dot menus, RefreshCw, or RotateCw',
   );
 
-  // 4. Separate click targets: card jump opens profiles/nodes; refresh button stops propagation and guards against managed/local configs
+  // 4. Separate click targets: card jump opens profiles/nodes; refresh button stops propagation and guards against local configs
   assert.match(profileCardSection, /data-home-profile-jump[\s\S]*?onclick=\{\(\) => mobileNav\.openProfiles\(\)\}/);
   assert.match(profileCardSection, /e\.stopPropagation\(\);\s*void handleUpdateActiveProfile\(activeProfile\);/);
-  assert.match(homeSrc, /if \(!canRefreshProfileSubscription\(profile\) \|\| updatingProfileId === profile\.id\) return;/);
+  assert.match(homeSrc, /if \(!canRefreshProfileSubscription\(profile\) \|\| mobileApp\.isUpdatingProfile\(profile\.id\)\) return;/);
   assert.match(homeSrc, /await mobileApp\.updateProfileSubscription\(profile\.id\);/);
 
   // 5. Traffic usage / expiry / progress bar strictly conditional on activeProfileTraffic (hidden when no traffic info)
@@ -7165,9 +7076,13 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   // Navigation, history sync, and MobileAppShell wiring
   assert.match(navSrc, /'connection-animation-settings'/);
   assert.match(historySyncSrc, /'connection-animation-settings'/);
-  assert.match(shellSrc, /import ConnectionAnimationSettingsView from '\.\/settings\/ConnectionAnimationSettingsView\.svelte'/);
+  assert.match(shellSrc, /(?:import ConnectionAnimationSettingsView from '\.\/settings\/ConnectionAnimationSettingsView\.svelte'|const loadConnectionAnimationSettingsView = \(\) =>\s*import\('\.\/settings\/ConnectionAnimationSettingsView\.svelte'\))/);
   assert.match(shellSrc, /activeRoute\.page === 'connection-animation-settings'/);
   assert.match(shellSrc, /<ConnectionAnimationSettingsView \/>/);
+  assert.match(
+    shellSrc,
+    /activeRoute\.page === 'connection-animation-settings'\}\s*<ConnectionAnimationSettingsView\b|function getConnectionAnimationSettingsView\(\)\s*\{\s*return \(animSettingsPromise \?\?= loadConnectionAnimationSettingsView\(\)\);\s*\}[\s\S]*?activeRoute\.page === 'connection-animation-settings'\}\s*\{#await getConnectionAnimationSettingsView\(\) then mod\}\s*\{@const ConnectionAnimationSettingsView = mod\.default\}\s*<ConnectionAnimationSettingsView\b/,
+  );
 
   // Standalone ConnectionAnimationSettingsView contract
   assert.match(animViewSrc, /<MobileSubHeader title="连接动画" \/>/);
@@ -8772,9 +8687,8 @@ test('Pre-push audit fixes #1-#4: Android TUN receipt confirmation, managed subs
   assert.match(stateSrc, /resolveAndroidTunToggleOutcome\(/);
   assert.match(guiStateSrc, /acceptTunStatusReceipt\(status:\s*GuiTunStatus\)/);
 
-  // Audit #2: Managed subscriptions mapped from backend and blocked from generic subscription_sync
-  assert.match(stateSrc, /managedSource:\s*linkedSub\?\.managedSource \?\? p\.managedSource \?\? null/);
-  assert.match(stateSrc, /if \(isManagedProfileSource\(profile\)\)[\s\S]*?return;/);
+  // Audit #2: Synced subscriptions carry no plugin-managed ownership branch
+  assert.doesNotMatch(stateSrc, /managedSource|isManagedProfileSource|插件托管/);
 
   // Audit #3: Subscription sync time mapped from linkedSub.lastSyncAtUnixMs separately from config updatedAtUnixMs
   assert.match(stateSrc, /lastSyncAtMs:\s*linkedSub\?\.lastSyncAtUnixMs \?\? null/);
@@ -8950,7 +8864,6 @@ test('Re-push audit fixes #1-#3 & #5: Android TUN follow-up override, partial tr
     expireAtUnixMs: Date.UTC(2026, 11, 31),
     updatedAtMs: 1_700_000_000_000,
     lastSyncAtMs: 1_700_000_010_000,
-    managedSource: null,
     active: true,
     subscriptionId: 'sub-1',
   };
@@ -9801,11 +9714,11 @@ test('Remote subscription auto-activation, inactive profile self-healing, Kubai 
   );
   assert.match(homeSrc, /data-home-profile-refresh=""/);
   assert.match(homeSrc, /isUpdatingActiveProfile[\s\S]*opacity-55/);
-  assert.match(homeSrc, /disabled:text-m-blue/);
+  assert.match(homeSrc, /disabled:bg-m-disabled-bg disabled:text-m-disabled-fg/);
   assert.match(nodesSrc, /m-progress-spin/);
-  assert.match(nodesSrc, /disabled:text-m-blue/);
+  assert.match(nodesSrc, /disabled:bg-m-disabled-bg disabled:text-m-disabled-fg/);
   assert.match(detailSrc, /m-progress-spin/);
-  assert.match(detailSrc, /disabled:text-m-blue/);
+  assert.match(detailSrc, /disabled:bg-m-disabled-bg disabled:text-m-disabled-fg/);
 
   // 4. Progress toast zero-flicker: same-stage ticks keep messageSeq stable, monotonic %, reduced-motion text-swap disabled, stable pill width
   let seqId = 0;
@@ -10130,6 +10043,9 @@ test('B-05 unexpected disconnect notice and B-03 disabled button WCAG AA contras
   assert.doesNotMatch(stateSrc, /unexpectedDisconnectNotice/);
   assert.match(stateSrc, /this\.inlineStatusHint = transition\.message/);
   assert.match(stateSrc, /this\.showToast\(transition\.message,\s*\{\s*tone:\s*'error'/);
+  // Disconnect paths clear lastConfirmedConnected immediately and stale refreshAll epochs never reconcile
+  assert.match(stateSrc, /if \(hasTauriBackend\(\) && epoch === this\.liveSessionEpoch\) \{\s*this\.reconcileConnectionState\(/);
+  assert.match(stateSrc, /if \(opAction === 'disconnect'\) \{\s*this\.lastConfirmedConnected = false;/);
 
   // B-03: Every mobile-v2 theme disabled button foreground must meet WCAG AA >= 4.5:1
   // against --m-disabled-bg, --m-bg, and --m-card
@@ -10280,7 +10196,7 @@ test('Anti-flash ProfileAddSheet + DeepSeek stale-error audit P0-1 through P2-10
 
   // Anti-flash: ProfileAddSheet fixed height, 150ms Kubai progress grace timer, and sheet-before-pause handoff
   assert.match(addSheet, /h-\[88dvh\] max-h-none flex-col overflow-hidden/);
-  assert.match(addSheet, /aria-label="使用代理拉取订阅"[\s\S]{0,200}submitError = null/);
+  assert.doesNotMatch(addSheet, /aria-label="使用代理拉取订阅"/);
   assert.match(stateSrc, /progressToastTimer = setTimeout\([\s\S]*?persistentKey !== progressKey[\s\S]*?\}, 150\)/);
   assert.match(stateSrc, /clearProgressToastTimer\(\)/);
   assert.match(
@@ -10478,4 +10394,1350 @@ test('Subscription auto-hide timed-out nodes: default off, per-profile pref, dis
   assert.match(demoSrc, /id: 'tw-01'[^\n]*delayMs: -1, alive: false, probeErrorKind: 'failed'/);
   assert.match(stateSrc, /Simulated probe: timed-out nodes recover/);
   assert.match(stateSrc, /if \(node\.probeErrorKind === 'unreachable' \|\| node\.probeErrorKind === 'failed'\) \{/);
+});
+
+test('P0-4: cold-restart probe history backfill restores node latencies and nested group lastProbeAtMs', async () => {
+  const { extractLatestProbeObservations, computeGroupLastProbeAtMs } = await import(
+    '../src/lib/features/mobile-v2/helpers.ts'
+  );
+
+  const jobs = [
+    {
+      id: 1,
+      scope: { profileId: 'prof-1', configRevision: '1', coreInstanceId: 1 },
+      kind: 'outbound',
+      state: 'completed',
+      targetTags: ['QA-GREEN-01', 'QA-AMBER-06'],
+      results: [
+        {
+          targetTag: 'QA-GREEN-01',
+          reachable: true,
+          latencyMs: 220,
+          source: 'manual_outbound',
+          observedAtUnixMs: 1_700_000_001_000,
+        },
+        {
+          targetTag: 'QA-AMBER-06',
+          reachable: false,
+          message: 'probe timed out',
+          source: 'manual_outbound',
+          observedAtUnixMs: 1_700_000_001_500,
+        },
+      ],
+      completed: 2,
+      succeeded: 1,
+      failed: 1,
+      startedAtUnixMs: 1_700_000_000_000,
+      updatedAtUnixMs: 1_700_000_002_000,
+      deadlineAtUnixMs: 1_700_000_030_000,
+    },
+    {
+      id: 9,
+      scope: { profileId: 'prof-1', configRevision: '1', coreInstanceId: 2 },
+      kind: 'outbound',
+      state: 'partially_failed',
+      targetTags: ['QA-GREEN-01', 'QA-AMBER-06', 'QA-RED-01', 'QA-DEAD-01'],
+      results: [
+        {
+          targetTag: 'QA-GREEN-01',
+          reachable: true,
+          latencyMs: 96.6,
+          source: 'manual_outbound',
+          observedAtUnixMs: 1_700_000_100_100,
+        },
+        {
+          targetTag: 'QA-AMBER-06',
+          reachable: true,
+          latencyMs: 689,
+          source: 'manual_outbound',
+          observedAtUnixMs: 1_700_000_100_200,
+        },
+        {
+          targetTag: 'QA-RED-01',
+          reachable: true,
+          latencyMs: 1230,
+          source: 'manual_outbound',
+          observedAtUnixMs: 1_700_000_100_300,
+        },
+        {
+          targetTag: 'QA-DEAD-01',
+          reachable: false,
+          message: 'dial timed out',
+          source: 'manual_outbound',
+          observedAtUnixMs: 1_700_000_100_400,
+        },
+      ],
+      completed: 4,
+      succeeded: 3,
+      failed: 1,
+      startedAtUnixMs: 1_700_000_100_000,
+      updatedAtUnixMs: 1_700_000_101_000,
+      deadlineAtUnixMs: 1_700_000_130_000,
+    },
+    {
+      id: 10,
+      scope: { profileId: 'prof-other', configRevision: '9', coreInstanceId: 3 },
+      kind: 'outbound',
+      state: 'completed',
+      targetTags: ['QA-GREEN-01'],
+      results: [
+        {
+          targetTag: 'QA-GREEN-01',
+          reachable: true,
+          latencyMs: 12,
+          source: 'manual_outbound',
+          observedAtUnixMs: 1_700_000_999_999,
+        },
+      ],
+      completed: 1,
+      succeeded: 1,
+      failed: 0,
+      startedAtUnixMs: 1_700_000_999_000,
+      updatedAtUnixMs: 1_700_000_999_999,
+      deadlineAtUnixMs: 1_700_001_030_000,
+    },
+  ];
+
+  const scope = { profileId: 'prof-1', configRevision: '1', coreInstanceId: 12 };
+  const observations = jobs.flatMap(job => job.results.map(result => ({ ...result, scope: job.scope, jobKind: job.kind })));
+  observations.push({ ...observations[0], scope: { ...scope, configRevision: '2' }, observedAtUnixMs: 1_900_000_000_000 });
+  const obs = extractLatestProbeObservations(observations, scope);
+  assert.equal(obs.size, 4, 'other profile results must not leak into active profile');
+  assert.deepEqual(obs.get('QA-GREEN-01'), {
+    delayMs: 97,
+    alive: true,
+    probeErrorKind: null,
+    observedAtMs: 1_700_000_100_100,
+  });
+  assert.deepEqual(obs.get('QA-AMBER-06'), {
+    delayMs: 689,
+    alive: true,
+    probeErrorKind: null,
+    observedAtMs: 1_700_000_100_200,
+  });
+  assert.deepEqual(obs.get('QA-RED-01'), {
+    delayMs: 1230,
+    alive: true,
+    probeErrorKind: null,
+    observedAtMs: 1_700_000_100_300,
+  });
+  assert.deepEqual(obs.get('QA-DEAD-01'), {
+    delayMs: -1,
+    alive: false,
+    probeErrorKind: 'timeout',
+    observedAtMs: 1_700_000_100_400,
+  });
+
+  // Nested policy groups (with a cycle guard) restore latest descendant probe timestamp.
+  const nestedGroups = [
+    { name: 'QA-SELECT-L1', members: ['QA-AUTO-L2', 'QA-GREEN-01'] },
+    { name: 'QA-AUTO-L2', members: ['QA-NEST-L3', 'QA-AMBER-06'] },
+    { name: 'QA-NEST-L3', members: ['QA-RED-01', 'QA-SELECT-L1'] },
+    { name: 'UNPROBED-GROUP', members: ['NEVER-PROBED'] },
+  ];
+  assert.equal(computeGroupLastProbeAtMs('QA-SELECT-L1', nestedGroups, obs), 1_700_000_100_300);
+  assert.equal(computeGroupLastProbeAtMs('QA-AUTO-L2', nestedGroups, obs), 1_700_000_100_300);
+  assert.equal(computeGroupLastProbeAtMs('QA-NEST-L3', nestedGroups, obs), 1_700_000_100_300);
+  assert.equal(computeGroupLastProbeAtMs('UNPROBED-GROUP', nestedGroups, obs), 0);
+
+  // The job journal is not a hydration authority. Keep a lossless revision boundary.
+  assert.match(stateSrc, /await this\.ensureProbeHistoryHydrated\(this\.activeProfile\?\.id \?\? null\);\s*\/\/ Sync nodes & groups from guiState\s*this\.syncNodesFromGuiState\(\);/);
+  assert.match(stateSrc, /const history = await getProbeHistory\(\);/);
+  assert.match(stateSrc, /extractLatestProbeObservations\(history\.observations,\s*history\.scope\)/);
+  assert.equal(extractLatestProbeObservations(observations, { ...scope, configRevision: '3' }).size, 0);
+  assert.match(stateSrc, /computeGroupLastProbeAtMs\(/);
+});
+
+test('mobile manual probes announce progress after admission and use a completion cursor', () => {
+  assert.match(stateSrc, /void startProbeJob\([^\n]+\)\s*\.then\(\(job\) => \{[\s\S]{0,250}begin\(\)/);
+  assert.match(stateSrc, /since \+= snapshot\.results\.length/);
+  assert.match(stateSrc, /getProbeJob\(job\.id, since\)/);
+});
+
+test('P1-1: ProfileAddSheet clears stale submitError immediately when remote or local inputs change', () => {
+  const addSheet = readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8');
+
+  // Reactive input-change effects clear BOTH submitError and clipboardError (never only clipboardError).
+  assert.match(
+    addSheet,
+    /let lastTrackedRemoteInputKey: string \| null = null;\s*\$effect\(\(\) => \{[\s\S]*?clipboardError = null;\s*submitError = null;[\s\S]*?lastTrackedRemoteInputKey = nextKey;/,
+  );
+  assert.match(
+    addSheet,
+    /let lastTrackedLocalInputKey: string \| null = null;\s*\$effect\(\(\) => \{[\s\S]*?clipboardError = null;\s*submitError = null;[\s\S]*?lastTrackedLocalInputKey = nextKey;/,
+  );
+  // setRemoteSource, remote textarea onchange/oninput, and advanced text inputs clear stale errors too.
+  assert.match(addSheet, /function setRemoteSource\(text: string\) \{\s*clearFeedback\(\);/);
+  assert.match(addSheet, /id="profile-add-remote-source"[\s\S]{0,320}oninput=\{\(\) => \{\s*clearFeedback\(\);[\s\S]{0,160}onchange=\{\(\) => \{\s*clearFeedback\(\);/);
+  assert.match(addSheet, /id="profile-add-node-filter"[\s\S]{0,180}oninput=\{\(\) => \{\s*submitError = null;/);
+  assert.match(addSheet, /id="profile-add-decrypt-password"[\s\S]{0,180}oninput=\{\(\) => \{\s*submitError = null;/);
+});
+
+test('R3-T2-1: visibility-paused timers stop when hidden and recompute uptime accurately on resume', () => {
+  const { createVisibilityPausedInterval, resolveMobileUptimeSeconds } = loadPureHelpersFromState(
+    loadPureDnsConfigHelpers(),
+    loadPureCoreErrorHelpers(),
+  );
+
+  // 1. Timer pauses completely (clearInterval) when visibilityState !== 'visible' and resumes when visible.
+  let visible = true;
+  let nextId = 1;
+  const activeTimers = new Map();
+  let ticks = 0;
+  const ctrl = createVisibilityPausedInterval(() => { ticks += 1; }, 1000, {
+    isVisible: () => visible,
+    setInterval: (fn, ms) => {
+      const id = nextId++;
+      activeTimers.set(id, { fn, ms });
+      return id;
+    },
+    clearInterval: (id) => {
+      activeTimers.delete(id);
+    },
+  });
+
+  assert.equal(ctrl.isRunning(), true);
+  assert.equal(activeTimers.size, 1);
+  for (const { fn } of activeTimers.values()) fn();
+  assert.equal(ticks, 1);
+
+  // Hide page -> interval is cleared immediately; zero timer wakes while hidden.
+  visible = false;
+  ctrl.sync();
+  assert.equal(ctrl.isRunning(), false);
+  assert.equal(activeTimers.size, 0);
+
+  // Re-sync while still hidden -> stays stopped.
+  ctrl.sync();
+  assert.equal(activeTimers.size, 0);
+
+  // Return visible -> interval restarts once; calling sync() again does not duplicate.
+  visible = true;
+  ctrl.sync();
+  ctrl.sync();
+  assert.equal(ctrl.isRunning(), true);
+  assert.equal(activeTimers.size, 1);
+
+  // Permanent stop -> even if visible, sync() never restarts.
+  ctrl.stop();
+  assert.equal(ctrl.isRunning(), false);
+  assert.equal(activeTimers.size, 0);
+  ctrl.sync();
+  assert.equal(activeTimers.size, 0);
+
+  // 2. Starting while already hidden never allocates an interval.
+  visible = false;
+  const hiddenCtrl = createVisibilityPausedInterval(() => {}, 500, {
+    isVisible: () => visible,
+    setInterval: (fn, ms) => {
+      const id = nextId++;
+      activeTimers.set(id, { fn, ms });
+      return id;
+    },
+    clearInterval: (id) => {
+      activeTimers.delete(id);
+    },
+  });
+  assert.equal(hiddenCtrl.isRunning(), false);
+  assert.equal(activeTimers.size, 0);
+  hiddenCtrl.stop();
+
+  // 3. Recomputing uptime on resume from startedAtUnixMs (or fallbackConnectedAtMs) is exact within <= 1s
+  //    even after a 30-minute (1800s) background pause with zero interval ticks.
+  const startedAt = 1_700_000_000_000;
+  const after30Min = startedAt + 1800 * 1000 + 400;
+  assert.equal(
+    resolveMobileUptimeSeconds({
+      demoMode: false,
+      demoUptimeSec: 0,
+      isConnected: true,
+      startedAtUnixMs: startedAt,
+      uptimeMs: 5_000,
+      fallbackConnectedAtMs: null,
+      fallbackTickSec: 5,
+      nowMs: after30Min,
+    }),
+    1800,
+  );
+  // Fallback anchor when kernel startedAtUnixMs is absent still recovers exact elapsed duration.
+  assert.equal(
+    resolveMobileUptimeSeconds({
+      demoMode: false,
+      demoUptimeSec: 0,
+      isConnected: true,
+      startedAtUnixMs: null,
+      uptimeMs: null,
+      fallbackConnectedAtMs: startedAt,
+      fallbackTickSec: 5,
+      nowMs: after30Min,
+    }),
+    1800,
+  );
+  // Disconnected always reports 0.
+  assert.equal(
+    resolveMobileUptimeSeconds({
+      demoMode: false,
+      demoUptimeSec: 0,
+      isConnected: false,
+      startedAtUnixMs: startedAt,
+      uptimeMs: 100_000,
+      fallbackConnectedAtMs: startedAt,
+      fallbackTickSec: 100,
+      nowMs: after30Min,
+    }),
+    0,
+  );
+
+  // 4. Verify state.svelte.ts wires uptimeTimer & probeTimer through createVisibilityPausedInterval
+  //    and TrafficSession clears its interval when invisible.
+  assert.match(stateSrc, /this\.uptimeTimer = createVisibilityPausedInterval\(/);
+  assert.match(stateSrc, /this\.probeTimer = createVisibilityPausedInterval\(pollOnce, 500\)/);
+  assert.match(stateSrc, /this\.syncUptimeFromClock\(\)/);
+  const trafficSessionSrc = readFileSync('src/lib/features/traffic/session.ts', 'utf8');
+  assert.match(trafficSessionSrc, /private syncTimer\(\)/);
+  assert.match(trafficSessionSrc, /clearInterval\(this\.timer\)/);
+});
+
+test('Mobile v2 in-flight async action disable & gray-out guards (probe, refresh, switch, toggles, node select) + zero residual manual useProxy UI', () => {
+  // 1. Reactive busy states and re-entry guards in state.svelte.ts
+  assert.match(stateSrc, /private probeAdmissionPending = \$state\(false\);/);
+  assert.match(stateSrc, /get isProbeBusy\(\): boolean \{\s*return this\.probe\.running \|\| this\.probeAdmissionPending;\s*\}/);
+  assert.match(stateSrc, /startNodeProbe\(groupName\?: string, targetTags\?: string\[\]\) \{\s*if \(this\.isProbeBusy\) return;/);
+  assert.match(stateSrc, /isUpdatingProfile\(profileId\?: string \| null\): boolean/);
+  assert.match(stateSrc, /get isSwitchingProfile\(\): boolean/);
+  assert.match(stateSrc, /get isSwitchingProxyMode\(\): boolean/);
+  assert.match(stateSrc, /get isSwitchingSystemProxy\(\): boolean/);
+  assert.match(stateSrc, /get isSwitchingTun\(\): boolean/);
+  assert.match(stateSrc, /get isSelectingNode\(\): boolean/);
+  assert.match(stateSrc, /async updateProfileSubscription\(profileId: string\) \{\s*if \(this\.updatingProfileIds\[profileId\]\) return;/);
+  assert.match(stateSrc, /async selectProfile\(profileId: string\) \{\s*if \(this\.switchingProfileId !== null\) return;/);
+  assert.match(stateSrc, /async setProxyMode\(mode: ProxyMode\): Promise<boolean> \{\s*if \(this\.switchingProxyMode\) return false;/);
+  assert.match(stateSrc, /async selectNodeInGroup\(groupName: string, nodeTag: string\): Promise<boolean> \{\s*if \(this\.selectingNodeKey !== null\) return false;/);
+
+  // 2. NodesView & GroupDetailView & OnboardingView disable and gray out probe controls while busy
+  const nodesSrc = readFileSync('src/lib/components/mobile-v2/nodes/NodesView.svelte', 'utf8');
+  const groupDetailSrc = readFileSync('src/lib/components/mobile-v2/nodes/GroupDetailView.svelte', 'utf8');
+  const nodeSearchSrc = readFileSync('src/lib/components/mobile-v2/nodes/NodeSearchView.svelte', 'utf8');
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+  const onboardingSrc = readFileSync('src/lib/components/mobile-v2/onboarding/OnboardingView.svelte', 'utf8');
+  assert.match(nodesSrc, /disabled=\{mobileApp\.isProbeBusy\}/);
+  assert.match(nodesSrc, /aria-busy=\{mobileApp\.isProbeBusy\}/);
+  assert.match(nodesSrc, /disabled:text-m-disabled-fg/);
+  assert.doesNotMatch(nodesSrc, /stopNodeProbe\(/);
+  assert.match(nodesSrc, /disabled=\{mobileApp\.isSwitchingProfile\}/);
+  assert.match(nodesSrc, /disabled=\{mobileApp\.isSelectingNode\}/);
+  assert.match(nodesSrc, /mobileApp\.isUpdatingProfile\(activeProfile\.id\)/);
+  assert.match(nodesSrc, /disabled:bg-m-disabled-bg disabled:text-m-disabled-fg/);
+
+  assert.match(groupDetailSrc, /const isProbeDisabled = mobileApp\.isProbeBusy/);
+  assert.match(groupDetailSrc, /disabled=\{isProbeDisabled\}/);
+  assert.match(groupDetailSrc, /aria-busy=\{isProbeDisabled\}/);
+  assert.match(groupDetailSrc, /disabled:text-m-disabled-fg/);
+  assert.doesNotMatch(groupDetailSrc, /stopNodeProbe\(/);
+  assert.match(groupDetailSrc, /disabled=\{mobileApp\.isSelectingNode\}/);
+
+  assert.match(nodeSearchSrc, /disabled=\{mobileApp\.isSelectingNode\}/);
+  assert.match(shellSrc, /if \(mobileApp\.profiles\.length === 0 \|\| mobileApp\.isProbeBusy\) return;/);
+  assert.match(shellSrc, /probeRunning=\{mobileApp\.isProbeBusy\}/);
+  assert.match(onboardingSrc, /data-tour-hotspot="probe"[\s\S]{0,120}disabled=\{probeRunning\}/);
+
+  // 3. HomeView, ProfileDetailView, ProfileSwitchSheet, TunDetailView, ClientUpdateView in-flight disable & gray-out
+  const homeSrc = readFileSync('src/lib/components/mobile-v2/home/HomeView.svelte', 'utf8');
+  const detailSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDetailView.svelte', 'utf8');
+  const switchSheetSrc = readFileSync('src/lib/components/mobile-v2/home/ProfileSwitchSheet.svelte', 'utf8');
+  const tunDetailSrc = readFileSync('src/lib/components/mobile-v2/home/TunDetailView.svelte', 'utf8');
+  const updateSrc = readFileSync('src/lib/components/mobile-v2/settings/ClientUpdateView.svelte', 'utf8');
+
+  assert.match(homeSrc, /mobileApp\.isUpdatingProfile\(activeProfile\.id\)/);
+  assert.match(homeSrc, /disabled:bg-m-disabled-bg disabled:text-m-disabled-fg/);
+  assert.match(homeSrc, /disabled=\{mobileApp\.isSwitchingProxyMode\}/);
+  assert.match(homeSrc, /disabled=\{systemProxyUnsupported \|\| mobileApp\.isSwitchingSystemProxy\}/);
+  assert.match(homeSrc, /disabled=\{vpnUnsupported \|\| mobileApp\.isSwitchingTun\}/);
+
+  assert.match(detailSrc, /mobileApp\.isSwitchingProfile/);
+  assert.match(detailSrc, /mobileApp\.isUpdatingProfile\(profile\.id\)/);
+  assert.match(detailSrc, /disabled:bg-m-disabled-bg disabled:text-m-disabled-fg/);
+  assert.doesNotMatch(detailSrc, /disabled:bg-m-blue-soft\/70 disabled:text-m-blue/);
+
+  assert.match(switchSheetSrc, /disabled=\{mobileApp\.isSwitchingProfile\}/);
+  assert.match(tunDetailSrc, /disabled=\{!mobileApp\.systemProxySupported \|\| mobileApp\.isSwitchingSystemProxy\}/);
+  assert.match(tunDetailSrc, /disabled=\{mobileApp\.isSwitchingTun\}/);
+  assert.match(tunDetailSrc, /disabled=\{mobileApp\.isSavingTunBypassLan\}/);
+  assert.match(tunDetailSrc, /disabled=\{mobileApp\.isSavingIpv6\}/);
+  assert.match(updateSrc, /let startingDownload = \$state\(false\);/);
+  assert.match(updateSrc, /disabled=\{!androidReady \|\| startingDownload\}/);
+
+  // 4. Zero residual manual "使用代理拉取订阅" toggle across mobile-v2 components
+  assert.doesNotMatch(detailSrc, /使用代理拉取订阅/);
+  assert.doesNotMatch(readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8'), /使用代理拉取订阅/);
+  assert.doesNotMatch(readFileSync('src/lib/components/mobile-v2/profiles/ImportLinkView.svelte', 'utf8'), /使用代理拉取订阅/);
+});
+
+test('Mobile v2 RulesView dual-view refactor: pure rules-projection.ts, 2-col policy group cards, real active-profile route rules, and honest RuleDetailView', async () => {
+  const rulesProj = await import('../src/lib/features/mobile-v2/rules-projection.ts');
+
+  const builtinRuleSets = [
+    {
+      id: 'builtin-private-ip',
+      name: '私有网络地址',
+      enabled: true,
+      builtIn: true,
+      commonBinding: { enabled: true, action: 'direct', order: 10 },
+      editableRuleCount: 0,
+      sourceState: {},
+      artifact: {
+        path: '/tmp/builtin-private-ip.zrs',
+        majorVersion: 1,
+        minorVersion: 0,
+        checksum: 1,
+        fileSize: 100,
+        entryCount: 18,
+        builtAtUnixMs: 1,
+      },
+      updatedAtUnixMs: 1,
+    },
+    {
+      id: 'builtin-cn-domain',
+      name: '中国大陆域名',
+      enabled: true,
+      builtIn: true,
+      commonBinding: { enabled: true, action: 'direct', order: 20 },
+      editableRuleCount: 0,
+      sourceState: {},
+      artifact: {
+        path: '/tmp/builtin-cn-domain.zrs',
+        majorVersion: 1,
+        minorVersion: 0,
+        checksum: 2,
+        fileSize: 200,
+        entryCount: 111868,
+        builtAtUnixMs: 1,
+      },
+      updatedAtUnixMs: 1,
+    },
+    {
+      id: 'builtin-gfw-domain',
+      name: 'GFW 域名',
+      enabled: true,
+      builtIn: true,
+      commonBinding: { enabled: true, action: 'proxy', order: 40 },
+      editableRuleCount: 0,
+      sourceState: {},
+      artifact: {
+        path: '/tmp/builtin-gfw-domain.zrs',
+        majorVersion: 1,
+        minorVersion: 0,
+        checksum: 3,
+        fileSize: 300,
+        entryCount: 4329,
+        builtAtUnixMs: 1,
+      },
+      updatedAtUnixMs: 1,
+    },
+  ];
+
+  // 1. Parse real Zero JSON route.rules across all condition & action variants + route.final
+  const fullConfig = {
+    id: 'cfg-sub-1',
+    name: '主订阅配置',
+    kernel: 'zero',
+    format: 'json',
+    active: true,
+    preserveRules: true,
+    createdAtUnixMs: 1,
+    updatedAtUnixMs: 2,
+    capabilities: {
+      hasProxyNodes: true,
+      hasProxyGroups: true,
+      hasRouteRules: true,
+      hasRuleSets: true,
+      hasSelector: true,
+      hasUrlTest: true,
+      featureKeys: [],
+    },
+    content: {
+      route: {
+        rule_sets: [
+          { tag: 'znet-builtin-cn-domain', path: '/tmp/builtin-cn-domain.zrs' },
+          { tag: 'AI-Suite', path: '/tmp/ai-suite.zrs' },
+        ],
+        rules: [
+          {
+            condition: { type: 'domain', values: ['openai.com', 'chatgpt.com'] },
+            action: { type: 'route', outbound: 'OpenAI' },
+          },
+          {
+            condition: {
+              type: 'domain_regex',
+              values: ['(?i)^(?:api\\.github\\.com|raw\\.githubusercontent\\.com)$', '(?i)^gist\\.github\\.com$'],
+            },
+            action: { type: 'route', outbound: 'GitHub' },
+          },
+          {
+            condition: { type: 'domain_regex', values: ['^api.example.org$'] },
+            action: { type: 'route', outbound: 'YouTube' },
+          },
+          {
+            condition: { type: 'domain_keyword', values: ['anthropic'] },
+            action: { type: 'route', outbound: 'Claude & OpenAI' },
+          },
+          {
+            condition: { type: 'ip', values: ['192.168.0.0/16', '10.0.0.0/8'] },
+            action: { type: 'direct' },
+          },
+          {
+            condition: { type: 'port', values: [443, { start: 8000, end: 8080 }] },
+            action: { type: 'reject' },
+          },
+          {
+            condition: { type: 'rule_set', values: ['znet-builtin-cn-domain', 'AI-Suite'] },
+            action: { type: 'route', outbound: 'direct' },
+          },
+          {
+            condition: { type: 'rule_set', tag: 'AI-Suite' },
+            action: { type: 'route', outbound: 'AI 干净美区' },
+          },
+          {
+            condition: { type: 'geoip', values: ['cn'] },
+            action: { type: 'direct' },
+          },
+          {
+            condition: {
+              type: 'and',
+              items: [
+                { type: 'network', values: ['udp'] },
+                {
+                  type: 'or',
+                  items: [
+                    { type: 'domain', values: ['first.nested.test', 'second.nested.test'] },
+                    {
+                      type: 'not',
+                      item: { type: 'port', values: [53] },
+                    },
+                  ],
+                },
+              ],
+            },
+            action: { type: 'reject' },
+          },
+          {
+            condition: { type: 'domain', values: ['dns.google'] },
+            action: { type: 'dns' },
+          },
+          {
+            condition: { type: 'domain', values: ['sniff.example'] },
+            action: { type: 'sniff' },
+          },
+          {
+            condition: null,
+            action: { type: 'route', outbound: 'Proxy' },
+          },
+          {
+            condition: { type: 'any' },
+            action: { type: 'route', outbound: 'Proxy' },
+          },
+          {
+            enabled: false,
+            condition: { type: 'domain', values: ['disabled.example'] },
+            action: { type: 'direct' },
+          },
+        ],
+        final: { type: 'route', outbound: 'Proxy' },
+      },
+    },
+  };
+
+  const projected = rulesProj.projectActiveProfileRules({
+    configs: [fullConfig],
+    activeProfile: { id: 'cfg-sub-1', name: '主订阅配置', preserveRules: true, active: true },
+    ruleSets: builtinRuleSets,
+  });
+
+  assert.equal(projected.sourceKind, 'profile-rules');
+  assert.equal(projected.profileName, '主订阅配置');
+  assert.equal(projected.preserveRules, true);
+  assert.equal(projected.explicitRuleCount, 14, 'disabled rule skipped, 14 active explicit rules projected');
+  assert.equal(projected.explicitRules.length, 14);
+  assert.ok(projected.finalRule, 'route.final projected separately');
+  assert.equal(projected.rules.length, 15, '14 explicit rules + 1 final MATCH rule');
+  assert.equal(projected.finalOutbound, 'Proxy');
+  assert.equal(projected.finalRawOutbound, 'Proxy');
+
+  assert.equal(projected.explicitRules[0].type, 'DOMAIN-SUFFIX');
+  assert.equal(projected.explicitRules[0].primaryMatch, 'openai.com');
+  assert.equal(projected.explicitRules[0].extraValueCount, 1);
+  assert.deepEqual(projected.explicitRules[0].values, ['openai.com', 'chatgpt.com']);
+  assert.equal(projected.explicitRules[0].outbound, 'OpenAI');
+  assert.equal(projected.explicitRules[0].policy, 'auto');
+
+  // Converter (?i) exact-domain regex chunks decoded & rawExpressions preserved
+  assert.equal(projected.explicitRules[1].type, 'DOMAIN', '(?i) exact-domain regex chunks decoded back to DOMAIN');
+  assert.deepEqual(projected.explicitRules[1].values, [
+    'api.github.com',
+    'raw.githubusercontent.com',
+    'gist.github.com',
+  ]);
+  assert.equal(projected.explicitRules[1].rawExpressions?.length, 2);
+
+  // Bare unescaped dot regex MUST NOT be misclassified as exact domain
+  assert.equal(projected.explicitRules[2].type, 'DOMAIN-REGEX', 'bare dot ^api.example.org$ remains DOMAIN-REGEX');
+  assert.deepEqual(projected.explicitRules[2].values, ['^api.example.org$']);
+
+  assert.equal(projected.explicitRules[3].type, 'DOMAIN-KEYWORD');
+
+  assert.equal(projected.explicitRules[4].type, 'IP-CIDR');
+  assert.equal(projected.explicitRules[4].outbound, '直连');
+  assert.equal(projected.explicitRules[4].policy, 'direct');
+
+  assert.equal(projected.explicitRules[5].type, 'DST-PORT');
+  assert.deepEqual(projected.explicitRules[5].values, ['443', '8000-8080']);
+  assert.equal(projected.explicitRules[5].outbound, '拒绝');
+  assert.equal(projected.explicitRules[5].policy, 'reject');
+
+  // Multi-tag rule_set keeps per-tag metadata & all tags searchable
+  assert.equal(projected.explicitRules[6].type, 'RULE-SET');
+  assert.equal(projected.explicitRules[6].primaryMatch, '中国大陆域名');
+  assert.equal(projected.explicitRules[6].extraValueCount, 1);
+  assert.equal(projected.explicitRules[6].ruleSetRefs?.length, 2);
+  assert.equal(projected.explicitRules[6].ruleSetRefs?.[0].entryCount, 111868);
+  assert.equal(projected.explicitRules[6].ruleSetRefs?.[1].tag, 'AI-Suite');
+  assert.equal(projected.explicitRules[6].ruleSetRefs?.[1].entryCount, undefined, 'unknown rule_set entryCount is undefined, never 0');
+  assert.equal(projected.explicitRules[6].policy, 'direct');
+
+  assert.equal(projected.explicitRules[7].type, 'RULE-SET');
+  assert.equal(projected.explicitRules[7].primaryMatch, 'AI-Suite');
+  assert.equal(projected.explicitRules[7].outbound, 'AI 干净美区');
+
+  assert.equal(projected.explicitRules[8].type, 'GEOIP');
+  assert.deepEqual(projected.explicitRules[8].values, ['CN']);
+
+  // Deep AND/OR/NOT preserves complete leaf values for both detail tree and search
+  assert.equal(projected.explicitRules[9].type, 'AND');
+  assert.ok(projected.explicitRules[9].conditionTree.children?.length === 2);
+  assert.ok(projected.explicitRules[9].searchableValues.includes('second.nested.test'), 'non-first nested leaf searchable');
+  assert.ok(projected.explicitRules[9].searchableValues.includes('53'), 'deep NOT leaf searchable');
+
+  // DNS and unknown actions never masquerade as direct or proxy
+  assert.equal(projected.explicitRules[10].policy, 'dns', 'dns action stays policy=dns');
+  assert.equal(projected.explicitRules[11].policy, 'other', 'unknown action stays policy=other');
+
+  // Missing condition never masquerades as MATCH / final
+  assert.equal(projected.explicitRules[12].type, 'UNKNOWN');
+  assert.equal(projected.explicitRules[12].isFinal, false);
+  assert.ok(projected.explicitRules[12].diagnostic);
+
+  // Explicit `any` is catch-all but NOT route.final
+  assert.equal(projected.explicitRules[13].type, 'MATCH');
+  assert.equal(projected.explicitRules[13].isCatchAll, true);
+  assert.equal(projected.explicitRules[13].isFinal, false);
+
+  const finalRule = projected.finalRule;
+  assert.equal(finalRule.type, 'MATCH');
+  assert.equal(finalRule.isFinal, true);
+  assert.equal(finalRule.order, 15);
+  assert.equal(finalRule.outbound, 'Proxy');
+
+  // 1b. Inactive profile MUST NEVER fall back to configs[0]
+  const inactiveOnly = rulesProj.projectActiveProfileRules({
+    configs: [{ ...fullConfig, active: false }],
+    activeProfile: { id: 'cfg-sub-1', name: '主订阅配置', preserveRules: true, active: false },
+    ruleSets: builtinRuleSets,
+  });
+  assert.equal(inactiveOnly.sourceKind, 'no-active-profile', 'inactive config must never masquerade as active');
+  assert.equal(inactiveOnly.hasAnyProfile, true);
+  assert.equal(inactiveOnly.rules.length, 0);
+
+  // 1c. Active profile with missing/invalid content reports profile-unreadable, not 0 rules
+  const unreadable = rulesProj.projectActiveProfileRules({
+    configs: [{ ...fullConfig, content: null }],
+    ruleSets: builtinRuleSets,
+  });
+  assert.equal(unreadable.sourceKind, 'profile-unreadable');
+
+  // 1d. Pure final and all-disabled + final behave identically
+  const pureFinal = rulesProj.projectActiveProfileRules({
+    configs: [{ ...fullConfig, content: { route: { rules: [], final: { type: 'route', outbound: 'Proxy' } } } }],
+    ruleSets: builtinRuleSets,
+  });
+  const allDisabledFinal = rulesProj.projectActiveProfileRules({
+    configs: [
+      {
+        ...fullConfig,
+        content: {
+          route: {
+            rules: [{ enabled: false, condition: { type: 'domain', values: ['a.com'] }, action: { type: 'direct' } }],
+            final: { type: 'route', outbound: 'Proxy' },
+          },
+        },
+      },
+    ],
+    ruleSets: builtinRuleSets,
+  });
+  assert.equal(pureFinal.sourceKind, 'profile-empty-rules');
+  assert.equal(allDisabledFinal.sourceKind, 'profile-empty-rules');
+  assert.equal(pureFinal.explicitRules.length, 0);
+  assert.equal(allDisabledFinal.explicitRules.length, 0);
+  assert.equal(pureFinal.finalRule?.outbound, 'Proxy');
+  assert.equal(allDisabledFinal.finalRule?.outbound, 'Proxy');
+
+  // 1e. Stable detail binding rejects stale snapshot or switched profile (never silently swaps to new #1)
+  const firstRule = projected.explicitRules[0];
+  assert.equal(
+    rulesProj.resolveRuleDetailBinding(projected, {
+      ruleKey: firstRule.ruleKey,
+      profileId: projected.profileId,
+      snapshotRevision: projected.snapshotRevision,
+    }).status,
+    'matched',
+  );
+  const reorderedProjection = rulesProj.projectActiveProfileRules({
+    configs: [
+      {
+        ...fullConfig,
+        content: {
+          route: {
+            ...fullConfig.content.route,
+            rules: [
+              { condition: { type: 'domain', values: ['inserted-first.example'] }, action: { type: 'direct' } },
+              ...fullConfig.content.route.rules,
+            ],
+          },
+        },
+      },
+    ],
+    ruleSets: builtinRuleSets,
+  });
+  assert.equal(
+    rulesProj.resolveRuleDetailBinding(reorderedProjection, {
+      ruleKey: firstRule.ruleKey,
+      profileId: projected.profileId,
+      snapshotRevision: projected.snapshotRevision,
+    }).status,
+    'stale',
+    'rule detail must report stale when snapshot revision changes instead of showing another rule',
+  );
+
+  // Target policy group matches strictly by rawOutbound (never localized label)
+  assert.equal(
+    rulesProj.resolveTargetPolicyGroup(projected.explicitRules[4], [{ name: '直连', kind: 'SELECTOR', selected: 'DIRECT', lastProbeAtMs: 0, members: ['DIRECT'] }]),
+    null,
+    'direct rule must never falsely bind to a group named 直连 by display label',
+  );
+
+  // 2. preserveRules === false must NEVER masquerade builtin rule sets as active subscription rules
+  const strippedConfig = {
+    ...fullConfig,
+    id: 'cfg-no-rules',
+    preserveRules: false,
+    content: { route: { final: { type: 'route', outbound: '自动选择' } } },
+  };
+  const noPreserve = rulesProj.projectActiveProfileRules({
+    configs: [strippedConfig],
+    activeProfile: { id: 'cfg-no-rules', name: '无规则配置', preserveRules: false, active: true },
+    ruleSets: builtinRuleSets,
+  });
+  assert.equal(noPreserve.sourceKind, 'preserve-rules-disabled');
+  assert.equal(noPreserve.preserveRules, false);
+  assert.equal(noPreserve.rules.length, 0, 'preserveRules=false must yield 0 subscription route rules');
+  assert.equal(noPreserve.finalOutbound, '自动选择');
+  assert.equal(noPreserve.clientDefaultRuleSets.length, 3);
+  assert.equal(noPreserve.clientDefaultRuleSets[1].entryCount, 111868, 'clientDefaultRuleSets uses real artifact.entryCount');
+
+  // 3. Large rule sets (>250 rules) must NEVER be silently truncated at 60
+  const largeRules = Array.from({ length: 260 }, (_, idx) => ({
+    condition: { type: 'domain', values: [`service-${idx}.example.com`] },
+    action: { type: 'route', outbound: idx % 3 === 0 ? 'direct' : 'Proxy' },
+  }));
+  const largeProjected = rulesProj.projectActiveProfileRules({
+    configs: [
+      {
+        ...fullConfig,
+        id: 'cfg-large',
+        content: {
+          route: {
+            rules: largeRules,
+            final: { type: 'route', outbound: 'Proxy' },
+          },
+        },
+      },
+    ],
+    activeProfile: { id: 'cfg-large', name: '大型订阅', preserveRules: true, active: true },
+    ruleSets: builtinRuleSets,
+  });
+  assert.equal(largeProjected.explicitRuleCount, 260);
+  assert.equal(largeProjected.rules.length, 261, 'all 260 rules + final MATCH preserved without 60-item silent truncation');
+  assert.equal(largeProjected.explicitRules[259].order, 260);
+  assert.equal(largeProjected.finalRule?.type, 'MATCH');
+
+  // 4. Filter projected rules by policy & search query (including nested leaves & second rule_set tag)
+  assert.equal(rulesProj.filterProjectedRules(projected.explicitRules, 'direct', '').length, 3);
+  assert.equal(rulesProj.filterProjectedRules(projected.explicitRules, 'reject', '').length, 2);
+  assert.equal(rulesProj.filterProjectedRules(projected.explicitRules, 'dns', '').length, 1);
+  assert.equal(rulesProj.filterProjectedRules(projected.explicitRules, 'other', '').length, 1);
+  assert.equal(rulesProj.filterProjectedRules(projected.explicitRules, 'all', 'chatgpt.com').length, 1);
+  assert.equal(rulesProj.filterProjectedRules(projected.explicitRules, 'all', 'second.nested.test').length, 1);
+  assert.equal(rulesProj.filterProjectedRules(projected.explicitRules, 'all', 'AI-Suite').length, 2);
+  assert.equal(rulesProj.filterProjectedRules(projected.explicitRules, 'all', 'DOMAIN-SUFFIX').length >= 1, true);
+  assert.equal(rulesProj.filterProjectedRules(projected.explicitRules, 'all', '规则集').length, 2);
+  assert.equal(rulesProj.formatRuleTypeLabel('DOMAIN'), '精确域名');
+  assert.equal(rulesProj.formatRuleTypeLabel('DOMAIN-SUFFIX'), '域名后缀');
+  assert.equal(rulesProj.formatRuleTypeLabel('RULE-SET'), '规则集');
+
+  // 4b. Effective policy resolution follows real policy group selections (fixing 直连 0 / 代理 52 distortion)
+  const realSubConfig = {
+    ...fullConfig,
+    id: 'cfg-real-sub',
+    content: {
+      route: {
+        rule_sets: [
+          { tag: 'geosite_tencent', path: '/tmp/tencent.zrs' },
+          { tag: 'awavenue_ads', path: '/tmp/ads.zrs' },
+          { tag: 'geosite_google_gemini', path: '/tmp/gemini.zrs' },
+        ],
+        rules: [
+          { condition: { type: 'rule_set', tag: 'geosite_tencent' }, action: { type: 'route', outbound: '🎯 全球直连' } },
+          { condition: { type: 'domain', values: ['10086.cn', '10010.com'] }, action: { type: 'route', outbound: '🎯 全球直连' } },
+          { condition: { type: 'rule_set', tag: 'awavenue_ads' }, action: { type: 'route', outbound: '🛡️ 广告拦截' } },
+          { condition: { type: 'domain_exact', values: ['ton.local.twitter.com'] }, action: { type: 'reject' } },
+          { condition: { type: 'domain', values: ['apple.com'] }, action: { type: 'route', outbound: '🍎 Apple 服务' } },
+          { condition: { type: 'rule_set', tag: 'geosite_google_gemini' }, action: { type: 'route', outbound: '🧠 Antigravity / Google AI' } },
+        ],
+        final: { type: 'route', outbound: '🐟 漏网之鱼' },
+      },
+    },
+  };
+  const realSubProjected = rulesProj.projectActiveProfileRules({
+    configs: [realSubConfig],
+    activeProfile: { id: 'cfg-real-sub', name: '真实订阅', preserveRules: true, active: true },
+  });
+  const realSubGroups = [
+    { name: '🎯 全球直连', kind: 'SELECTOR', selected: 'DIRECT', lastProbeAtMs: 0, members: ['DIRECT', '🚀 节点选择'] },
+    { name: '🛡️ 广告拦截', kind: 'SELECTOR', selected: 'REJECT', lastProbeAtMs: 0, members: ['REJECT', 'DIRECT'] },
+    { name: '🍎 Apple 服务', kind: 'SELECTOR', selected: 'DIRECT', lastProbeAtMs: 0, members: ['DIRECT', '🚀 节点选择'] },
+    { name: '🧠 Antigravity / Google AI', kind: 'SELECTOR', selected: '🤖 AI 干净美区', lastProbeAtMs: 0, members: ['🤖 AI 干净美区'] },
+    { name: '🤖 AI 干净美区', kind: 'SELECTOR', selected: '🇺🇸 硅谷洁净 02', lastProbeAtMs: 0, members: ['🇺🇸 硅谷洁净 02'] },
+    { name: '🐟 漏网之鱼', kind: 'SELECTOR', selected: '🚀 节点选择', lastProbeAtMs: 0, members: ['🚀 节点选择'] },
+  ];
+  const realSubCounts = rulesProj.countProjectedRulesByPolicy(realSubProjected.explicitRules, realSubGroups);
+  assert.deepEqual(realSubCounts, { total: 6, auto: 1, direct: 3, reject: 2, dns: 0, other: 0 });
+
+  const tencentResolved = rulesProj.resolveRuleEffectivePolicy(realSubProjected.explicitRules[0], realSubGroups);
+  assert.equal(tencentResolved.effectivePolicy, 'direct');
+  assert.equal(tencentResolved.outboundDisplayName, '全球直连');
+  assert.equal(tencentResolved.listOutboundLabel, '全球直连');
+  assert.equal(tencentResolved.selectedOutboundLabel, '直连');
+
+  const adsResolved = rulesProj.resolveRuleEffectivePolicy(realSubProjected.explicitRules[2], realSubGroups);
+  assert.equal(adsResolved.effectivePolicy, 'reject');
+  assert.equal(adsResolved.outboundDisplayName, '广告拦截');
+  assert.equal(adsResolved.listOutboundLabel, '广告拦截');
+  assert.equal(adsResolved.selectedOutboundLabel, '拒绝');
+
+  const appleResolved = rulesProj.resolveRuleEffectivePolicy(realSubProjected.explicitRules[4], realSubGroups);
+  assert.equal(appleResolved.effectivePolicy, 'direct');
+  assert.equal(appleResolved.outboundDisplayName, 'Apple 服务');
+  assert.equal(appleResolved.listOutboundLabel, 'Apple 服务 · 直连');
+
+  const geminiResolved = rulesProj.resolveRuleEffectivePolicy(realSubProjected.explicitRules[5], realSubGroups);
+  assert.equal(geminiResolved.effectivePolicy, 'auto');
+  assert.equal(geminiResolved.outboundDisplayName, 'Antigravity / Google AI');
+  assert.equal(geminiResolved.selectedOutboundLabel, 'AI 干净美区');
+  assert.equal(geminiResolved.leafOutboundLabel, '硅谷洁净 02');
+
+  // Reverse override: if user switches 🎯 全球直连 to a proxy node, it must honestly classify as proxy ('auto')
+  const overriddenGroups = realSubGroups.map((g) =>
+    g.name === '🎯 全球直连' ? { ...g, selected: '🇭🇰 香港 01' } : g,
+  );
+  const overriddenTencent = rulesProj.resolveRuleEffectivePolicy(realSubProjected.explicitRules[0], overriddenGroups);
+  assert.equal(overriddenTencent.effectivePolicy, 'auto');
+  assert.equal(overriddenTencent.selectedOutboundLabel, '香港 01');
+  assert.equal(rulesProj.filterProjectedRules(realSubProjected.explicitRules, 'direct', '', realSubGroups).length, 3);
+  assert.equal(rulesProj.filterProjectedRules(realSubProjected.explicitRules, 'reject', '', realSubGroups).length, 2);
+  assert.equal(rulesProj.filterProjectedRules(realSubProjected.explicitRules, 'all', 'RULE-SET', realSubGroups).length, 3);
+  assert.equal(rulesProj.filterProjectedRules(realSubProjected.explicitRules, 'all', '直连', realSubGroups).length, 3);
+
+  // 5. Policy Group 2-column card projection + computeGroupImpactScope + primary exit pinning
+  const sampleNodes = [
+    { id: 'n1', tag: '🇭🇰 香港 01', protocol: 'VLESS', transport: 'TCP', security: 'Reality', delayMs: 72, alive: true, groups: ['Proxy'], sessionUploadBytes: 0, sessionDownloadBytes: 0, todayUploadBytes: 0, todayDownloadBytes: 0, latencyHistory: [] },
+    { id: 'n2', tag: '🇯🇵 日本 01', protocol: 'Trojan', transport: 'TCP', security: 'TLS', delayMs: 680, alive: true, groups: ['Proxy'], sessionUploadBytes: 0, sessionDownloadBytes: 0, todayUploadBytes: 0, todayDownloadBytes: 0, latencyHistory: [] },
+    { id: 'n3', tag: '🇺🇸 美国 01', protocol: 'SS', transport: 'TCP', security: '', delayMs: -1, alive: false, probeErrorKind: 'timeout', groups: ['Proxy'], sessionUploadBytes: 0, sessionDownloadBytes: 0, todayUploadBytes: 0, todayDownloadBytes: 0, latencyHistory: [] },
+    { id: 'n4', tag: '🇸🇬 新加坡 01', protocol: 'VLESS', transport: 'WS', security: 'TLS', delayMs: null, alive: true, groups: ['Unprobed'], sessionUploadBytes: 0, sessionDownloadBytes: 0, todayUploadBytes: 0, todayDownloadBytes: 0, latencyHistory: [] },
+  ];
+  const sampleGroups = [
+    { name: 'OpenAI', kind: 'SELECTOR', selected: 'Proxy', lastProbeAtMs: 1000, members: ['Proxy', '🇯🇵 日本 01', '🇺🇸 美国 01'] },
+    { name: 'Apple', kind: 'SELECTOR', selected: 'DIRECT', lastProbeAtMs: 0, members: ['DIRECT', '🇸🇬 新加坡 01'] },
+    { name: 'YouTube', kind: 'FALLBACK', selected: 'Proxy', lastProbeAtMs: 1000, members: ['Proxy', '🇯🇵 日本 01'] },
+    { name: 'GitHub', kind: 'SELECTOR', selected: '🇺🇸 美国 01', lastProbeAtMs: 1000, members: ['🇺🇸 美国 01'] },
+    { name: 'Unprobed', kind: 'SELECTOR', selected: '🇸🇬 新加坡 01', lastProbeAtMs: 0, members: ['🇸🇬 新加坡 01'] },
+    { name: 'Proxy', kind: 'URLTEST', selected: '🇭🇰 香港 01', lastProbeAtMs: 1000, members: ['🇭🇰 香港 01', '🇯🇵 日本 01', '🇺🇸 美国 01'] },
+  ];
+  const groupCards = rulesProj.projectPolicyGroupCards({
+    groups: sampleGroups,
+    nodes: sampleNodes,
+    rulesProjection: projected,
+    isGroupProbing: (name) => name === 'YouTube',
+  });
+  // route.final group Proxy is pinned to index 0 with isPrimaryExit=true and impact summary
+  assert.equal(groupCards[0].name, 'Proxy', 'route.final primary exit group pinned to top');
+  assert.equal(groupCards[0].isPrimaryExit, true);
+  assert.equal(groupCards[0].kindLabel, '自动测速');
+  assert.equal(groupCards[0].memberSummary, '2/3');
+  assert.equal(groupCards[0].latencyText, '72ms');
+  assert.equal(groupCards[0].latencyTone, 'ok');
+  assert.deepEqual(groupCards[0].impact.dependentGroups, ['OpenAI', 'YouTube']);
+  assert.match(groupCards[0].impact.summaryText, /主出口：同步影响兜底流量.*2 个联动分组（OpenAI、YouTube）/);
+
+  assert.equal(groupCards[1].name, 'OpenAI');
+  assert.equal(groupCards[1].isPrimaryExit, false);
+  assert.equal(groupCards[1].kindLabel, '手动选择');
+  assert.equal(groupCards[1].memberSummary, '2/3', 'nested Proxy subgroup counts as available');
+  assert.equal(groupCards[1].selectedLabel, 'Proxy');
+  assert.equal(groupCards[1].latencyText, '72ms', 'resolves nested subgroup selected leaf latency');
+  assert.deepEqual(groupCards[1].icon, { kind: 'app', appId: 'openai' });
+  assert.match(groupCards[1].impact.summaryText, /仅影响命中 OpenAI 的 1 条规则（openai\.com、chatgpt\.com）/);
+
+  assert.equal(groupCards[2].name, 'Apple');
+  assert.equal(groupCards[2].memberSummary, '2 个节点', 'unprobed group shows N 个节点 honestly');
+  assert.equal(groupCards[2].selectedLabel, '直连');
+  assert.equal(groupCards[2].selectedKind, 'direct');
+  assert.equal(groupCards[2].latencyText, '', 'built-in DIRECT hides meaningless dash');
+  assert.equal(groupCards[2].latencyTone, 'none');
+  assert.deepEqual(groupCards[2].icon, { kind: 'app', appId: 'apple' });
+
+  assert.equal(groupCards[3].probing, true);
+  assert.equal(groupCards[3].icon.kind, 'app');
+
+  assert.equal(groupCards[4].latencyText, '超时');
+  assert.equal(groupCards[4].latencyTone, 'bad');
+
+  assert.equal(groupCards[5].name, 'Unprobed');
+  assert.equal(groupCards[5].latencyText, '', 'unprobed group must omit meaningless dash pill');
+  assert.equal(rulesProj.cleanPolicyGroupDisplayName('🍎 Apple 服务'), 'Apple 服务');
+  assert.equal(rulesProj.cleanPolicyGroupDisplayName('🧠 Antigravity / Google AI'), 'Antigravity / Google AI');
+  assert.equal(rulesProj.cleanPolicyGroupDisplayName('🐟 漏网之鱼'), '漏网之鱼');
+
+  // Filter policy groups (including 主出口 keyword)
+  assert.equal(rulesProj.filterPolicyGroupCards(groupCards, 'openai').length, 1);
+  assert.equal(rulesProj.filterPolicyGroupCards(groupCards, '直连').length, 1);
+  assert.equal(rulesProj.filterPolicyGroupCards(groupCards, '故障转移').length, 1);
+  assert.equal(rulesProj.filterPolicyGroupCards(groupCards, '主出口').length, 1);
+
+  // Semantic icon resolver coverage:
+  // - Exact APP/brand hits reuse connections/AppServiceIcon
+  // - Unmatched names deterministically pick scene-appropriate fallback icons (stable across calls, varied across names)
+  assert.deepEqual(rulesProj.resolvePolicyGroupIcon('Claude & Anthropic'), { kind: 'app', appId: 'anthropic' });
+  assert.deepEqual(rulesProj.resolvePolicyGroupIcon('OpenAI'), { kind: 'app', appId: 'openai' });
+  assert.deepEqual(rulesProj.resolvePolicyGroupIcon('Google'), { kind: 'app', appId: 'google' });
+  assert.deepEqual(rulesProj.resolvePolicyGroupIcon('Microsoft'), { kind: 'app', appId: 'microsoft' });
+  assert.deepEqual(rulesProj.resolvePolicyGroupIcon('Telegram'), { kind: 'app', appId: 'telegram' });
+  assert.deepEqual(rulesProj.resolvePolicyGroupIcon('香港专线').kind, 'region');
+
+  const aiIcon = rulesProj.resolvePolicyGroupIcon('AI 干净美区');
+  assert.equal(aiIcon.kind, 'scene');
+  assert.equal(aiIcon.scene, 'ai');
+  assert.deepEqual(aiIcon, rulesProj.resolvePolicyGroupIcon('AI 干净美区'), 'scene icon must be deterministic');
+
+  const socialIcon = rulesProj.resolvePolicyGroupIcon('社交软件');
+  assert.equal(socialIcon.kind, 'scene');
+  assert.equal(socialIcon.scene, 'social');
+
+  const devIcon = rulesProj.resolvePolicyGroupIcon('开发工具');
+  assert.equal(devIcon.kind, 'scene');
+  assert.equal(devIcon.scene, 'dev');
+
+  const genericGlyphs = new Set(
+    ['备用池 A', '实验线路 B', '工作专属 C', '神秘入口 D', '日常分流 E', '自定义通道 F'].map((label) => {
+      const resolved = rulesProj.resolvePolicyGroupIcon(label);
+      assert.equal(resolved.kind, 'scene');
+      assert.equal(resolved.scene, 'generic');
+      return `${resolved.glyph}:${resolved.toneIndex}`;
+    }),
+  );
+  assert.ok(genericGlyphs.size >= 3, 'unmatched custom groups should receive varied deterministic scene icons');
+
+  // Shared AppServiceIcon matcher coverage on Connections as well
+  const stageModForIcons = await import('../src/lib/features/mobile-v2/connections-stage.ts');
+  assert.equal(stageModForIcons.resolveConnectionAppIdentity({ host: 'chatgpt.com' }).cardIconId, 'openai');
+  assert.equal(stageModForIcons.resolveConnectionAppIdentity({ host: 'claude.ai' }).cardIconId, 'anthropic');
+  assert.equal(stageModForIcons.resolveConnectionAppIdentity({ host: 'x.com' }).cardIconId, 'x');
+  assert.equal(
+    stageModForIcons.resolveConnectionAppIdentity({ host: 'youtube.com', processName: 'com.google.android.youtube' }).stageIconId,
+    'youtube',
+  );
+
+  // 6. Component & state source contracts (Groups 1, 2, 3)
+  const rulesViewSrc = readFileSync('src/lib/components/mobile-v2/rules/RulesView.svelte', 'utf8');
+  const ruleDetailSrc = readFileSync('src/lib/components/mobile-v2/rules/RuleDetailView.svelte', 'utf8');
+  const groupIconSrc = readFileSync('src/lib/components/mobile-v2/rules/PolicyGroupIcon.svelte', 'utf8');
+  const groupDetailSrc = readFileSync('src/lib/components/mobile-v2/nodes/GroupDetailView.svelte', 'utf8');
+  const bottomNavSrc = readFileSync('src/lib/components/mobile-v2/shared/FloatingBottomNav.svelte', 'utf8');
+
+  // Bottom nav keeps 4 tabs untouched
+  assert.match(bottomNavSrc, /id:\s*'home'/);
+  assert.match(bottomNavSrc, /id:\s*'nodes'/);
+  assert.match(bottomNavSrc, /id:\s*'connections'/);
+  assert.match(bottomNavSrc, /id:\s*'settings'/);
+
+  // RulesView contracts: persisted view state, segmented tokens, WCAG AA counts, no double ring, no hardcoded latency hex
+  assert.match(rulesViewSrc, /mobileApp\.getRulesViewState\(routeKey\)/);
+  assert.match(rulesViewSrc, /mobileApp\.saveRulesViewState\(routeKey/);
+  assert.match(rulesViewSrc, /shadow-\(--m-chip-shadow\)/);
+  assert.match(rulesViewSrc, /w-full min-w-0 flex-col items-stretch justify-between gap-2\.5 overflow-hidden/);
+  assert.match(rulesViewSrc, /flex w-full min-w-0 items-start justify-between gap-2/);
+  assert.match(rulesViewSrc, /flex w-full min-w-0 items-center justify-between gap-1\.5/);
+  assert.match(rulesViewSrc, /\{card\.displayName\}/);
+  assert.doesNotMatch(rulesViewSrc, /opacity-85/, 'active tab count must pass WCAG AA without opacity-85');
+  assert.doesNotMatch(rulesViewSrc, /m-dark:ring-1/, 'policy cards must not double-ring dark card shadow');
+  assert.doesNotMatch(rulesViewSrc, /bg-\[#E7F8EE\]|bg-\[#FFF3E0\]/, 'latency badges must use semantic tokens, not hardcoded hex');
+  assert.match(rulesViewSrc, /主出口/);
+  assert.match(rulesViewSrc, /bg-m-bg transition-shadow/);
+  assert.match(rulesViewSrc, /resolveRuleEffectivePolicy\(/);
+  assert.match(rulesViewSrc, /formatRuleTypeLabel\(/);
+  assert.match(rulesViewSrc, /data-rule-policy=\{resolved\.effectivePolicy\}/);
+  assert.match(rulesViewSrc, /px-8/);
+  assert.match(rulesViewSrc, /ruleKey:\s*rule\.ruleKey/);
+  assert.match(rulesViewSrc, /snapshotRevision:\s*projection\.snapshotRevision/);
+  assert.match(rulesViewSrc, /尚无启用配置/);
+  assert.match(rulesViewSrc, /默认兜底/);
+  assert.doesNotMatch(rulesViewSrc, /真实生效|规则随当前配置下发|投影自/);
+
+  // PolicyGroupIcon & shared AppServiceIcon contracts:
+  // All APP/brand icons live in connections/AppServiceIcon.svelte; PolicyGroupIcon delegates with zero duplicate <svg>
+  const appServiceIconSrc = readFileSync('src/lib/components/mobile-v2/connections/AppServiceIcon.svelte', 'utf8');
+  assert.match(groupIconSrc, /<AppServiceIcon id=\{resolved\.appId\} \{size\} tile \/>/);
+  assert.match(groupIconSrc, /<RegionBadge \{name\}/, 'PolicyGroupIcon must reuse shared RegionBadge for region tiles');
+  assert.doesNotMatch(groupIconSrc, /<svg\b/, 'PolicyGroupIcon must reuse AppServiceIcon instead of duplicating inline APP SVGs');
+  assert.doesNotMatch(appServiceIconSrc, /#F4F4F5/, 'OpenAI dark icon must not render a harsh white tile');
+  assert.doesNotMatch(appServiceIconSrc, /#2D5BE3/, 'Apple icon must not clash with primary interactive blue');
+  assert.doesNotMatch(appServiceIconSrc, /(?:^|[\s"'`])dark:/m, 'AppServiceIcon must never use Tailwind dark:');
+  assert.doesNotMatch(appServiceIconSrc, /<style\b/, 'AppServiceIcon must never contain <style>');
+
+  // RuleDetailView contracts: stale guard, prominent target card, tap-to-copy, live effective outbound, no raw emoji duplication
+  assert.match(ruleDetailSrc, /resolveRuleDetailBinding\(/);
+  assert.match(ruleDetailSrc, /resolveRuleEffectivePolicy\(/);
+  assert.match(ruleDetailSrc, /formatRuleTypeLabel\(/);
+  assert.match(ruleDetailSrc, /当前出站：/);
+  assert.match(ruleDetailSrc, /规则已变更，请返回列表查看/);
+  assert.match(ruleDetailSrc, /data-rule-target-card=""/);
+  assert.match(ruleDetailSrc, /copyConditionValue\(/);
+  assert.match(ruleDetailSrc, /min-w-\[20px\]/);
+  assert.doesNotMatch(ruleDetailSrc, /\{rule\.outbound\}/, 'RuleDetailView must display emoji-stripped resolvedPolicy.outboundDisplayName');
+  assert.doesNotMatch(ruleDetailSrc, /保留订阅规则|\(route\)|投影自|hitCount|recentFlow|规则来自当前生效配置/);
+
+  // GroupDetailView contracts: impact scope row inside top overview card
+  assert.match(groupDetailSrc, /computeGroupImpactScope\(/);
+  assert.match(groupDetailSrc, /data-group-impact-scope=""/);
+  assert.match(groupDetailSrc, /影响范围/);
+
+  // state.svelte.ts uses explicitActiveProfile + single-flight sequence guard for rules projection
+  assert.match(stateSrc, /explicitActiveProfile/);
+  assert.match(stateSrc, /rulesRefreshSeq/);
+  assert.match(stateSrc, /projectActiveProfileRules\(/);
+  assert.doesNotMatch(stateSrc, /ruleRes\.value\.slice\(0,\s*60\)/);
+  assert.doesNotMatch(stateSrc, /type:\s*'RULE-SET'/);
+
+  // Zero dark:, zero <style>, zero external URLs, zero competitor brand names across rules files
+  for (const [name, src] of [
+    ['RulesView.svelte', rulesViewSrc],
+    ['RuleDetailView.svelte', ruleDetailSrc],
+    ['PolicyGroupIcon.svelte', groupIconSrc],
+    ['GroupDetailView.svelte', groupDetailSrc],
+    ['rules-projection.ts', readFileSync('src/lib/features/mobile-v2/rules-projection.ts', 'utf8')],
+  ]) {
+    assert.doesNotMatch(src, /(?:^|[\s"'`])dark:/m, `${name} must never use Tailwind dark:`);
+    assert.doesNotMatch(src, /<style\b/, `${name} must never contain <style>`);
+    assert.doesNotMatch(src, /https?:\/\//i, `${name} must never embed external URLs`);
+    assert.doesNotMatch(src, /\b(clash|karing|zashboard)\b/i, `${name} must not mention competitor brands`);
+  }
+});
+
+test('Three-tier dynamic brand icons (A1 400-600 catalog, Android installedApps Tier 1, unified Tier 3 fallback alignment)', async () => {
+  const brandMod = await import('../src/lib/features/mobile-v2/brand-icons.ts');
+  const dataMod = await import('../src/lib/features/mobile-v2/brand-icons-data.ts');
+  const stageMod = await import('../src/lib/features/mobile-v2/connections-stage.ts');
+  const trafficMod = await import('../src/lib/features/mobile-v2/traffic-stats.ts');
+  const rulesProj = await import('../src/lib/features/mobile-v2/rules-projection.ts');
+
+  // 1. Offline A1 catalog size, trademark patches, and strict zero-URL hygiene
+  const simpleIconCount = Object.keys(dataMod.BRAND_ICONS).length;
+  assert.ok(
+    simpleIconCount >= 400 && simpleIconCount <= 600,
+    `A1 simple-icons index must hold 400-600 brands, got ${simpleIconCount}`,
+  );
+  assert.ok(
+    brandMod.TOTAL_OFFLINE_BRAND_COUNT > simpleIconCount,
+    'total offline brand count must include built-in trademark gap patches',
+  );
+  for (const patched of ['openai', 'microsoft', 'amazon', 'disney', 'linkedin', 'adobe', 'slack', 'crypto']) {
+    const entry = brandMod.getBrandIconEntry(patched);
+    assert.ok(entry && entry.path.length > 10, `trademark patch "${patched}" must resolve`);
+  }
+
+  // 2. Dynamic Tier-2 host & policy-group resolution across newly added global & domestic brands
+  for (const [host, expected] of [
+    ['api.bilibili.com', 'bilibili'],
+    ['b23.tv', 'bilibili'],
+    ['www.tiktok.com', 'tiktok'],
+    ['v16.tiktokcdn.com', 'tiktok'],
+    ['store.steampowered.com', 'steam'],
+    ['chat.deepseek.com', 'deepseek'],
+    ['www.reddit.com', 'reddit'],
+    ['hub.docker.com', 'docker'],
+    ['www.paypal.com', 'paypal'],
+    ['open.spotify.com', 'spotify'],
+    ['www.netflix.com', 'netflix'],
+    ['gateway.discord.gg', 'discord'],
+    ['mp.weixin.qq.com', 'wechat'],
+    ['www.disneyplus.com', 'disney'],
+    ['www.linkedin.com', 'linkedin'],
+    ['creativecloud.adobe.com', 'adobe'],
+    ['app.slack.com', 'slack'],
+    ['www.binance.com', 'binance'],
+    ['www.okx.com', 'okx'],
+    ['www.coinbase.com', 'coinbase'],
+  ]) {
+    assert.equal(brandMod.resolveBrandIconFromHost(host), expected, `host ${host} -> ${expected}`);
+  }
+  assert.equal(brandMod.resolveBrandIconFromHost('cdn.example.net'), null);
+  assert.equal(brandMod.resolveBrandIconFromHost('192.168.1.1'), null);
+
+  for (const [groupName, expected] of [
+    ['📺 Bilibili 港澳台', 'bilibili'],
+    ['🎵 TikTok 国际', 'tiktok'],
+    ['🎮 Steam 商店', 'steam'],
+    ['DeepSeek API', 'deepseek'],
+    ['Reddit 社区', 'reddit'],
+    ['Docker 镜像', 'docker'],
+    ['PayPal 支付', 'paypal'],
+    ['Spotify 音乐', 'spotify'],
+    ['Netflix 奈飞', 'netflix'],
+    ['Discord 语音', 'discord'],
+    ['WeChat 微信', 'wechat'],
+    ['Disney+ 港澳', 'disney'],
+    ['Binance 币安', 'binance'],
+  ]) {
+    assert.deepEqual(
+      rulesProj.resolvePolicyGroupIcon(groupName),
+      { kind: 'app', appId: expected },
+      `policy group "${groupName}" -> ${expected}`,
+    );
+  }
+
+  // 3. Auto WCAG luminance & contrast calculator (achromatic -> neutral; chromatic -> distinct light/dark tones)
+  const neutralTone = brandMod.computeBrandToneStyle('000000');
+  assert.equal(neutralTone.isNeutral, true, 'pure black brand must use neutral theme-adaptive surface');
+  const darkBlueTone = brandMod.computeBrandToneStyle('00457C');
+  assert.equal(darkBlueTone.isNeutral, false);
+  assert.notEqual(darkBlueTone.lightFg, darkBlueTone.darkFg, 'deep blue brand must lighten for dark mode');
+  assert.match(darkBlueTone.lightBg, /^color-mix\(/);
+  assert.match(darkBlueTone.darkBg, /^color-mix\(/);
+
+  // 4. Tier 1 Android native installedAppsByPackage takes precedence without hardcoding any package list
+  const fakeNativeIcon = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+  const installedMap = new Map([
+    [
+      'com.cmbchina.ccd.pluto.cmbActivity'.toLowerCase(),
+      {
+        packageName: 'com.cmbchina.ccd.pluto.cmbActivity',
+        label: '掌上生活',
+        isSystem: false,
+        iconDataUrl: fakeNativeIcon,
+      },
+    ],
+  ]);
+  const bankConn = {
+    flowId: 'f-native-1',
+    host: 'api.cmbchina.com',
+    port: 443,
+    protocol: 'TCP',
+    processName: 'com.cmbchina.ccd.pluto.cmbActivity',
+    matchedRule: 'DIRECT',
+    outboundGroup: 'DIRECT',
+    outboundNode: 'DIRECT',
+    isDirect: true,
+    downloadBytes: 24_000,
+    uploadBytes: 6_000,
+    durationSec: 12,
+  };
+  const bankIdentity = stageMod.resolveConnectionAppIdentity(bankConn, installedMap);
+  assert.equal(bankIdentity.processLabel, '掌上生活');
+  assert.equal(bankIdentity.stageLabel, '掌上生活');
+  assert.equal(bankIdentity.nativeIconUrl, fakeNativeIcon);
+  const bankSummaries = stageMod.buildAppConnectionSummaries([bankConn], 'latest', 'desc', installedMap);
+  assert.equal(bankSummaries[0].label, '掌上生活');
+  assert.equal(bankSummaries[0].nativeIconUrl, fakeNativeIcon);
+  const bankTraffic = trafficMod.buildAppTrafficDistribution([bankConn], 'today', installedMap);
+  assert.equal(bankTraffic[0].label, '掌上生活');
+  assert.equal(bankTraffic[0].nativeIconUrl, fakeNativeIcon);
+
+  // 5. Tier 3 deterministic fallback visuals (IP -> server, unknown host -> deterministic initial, never fabricating processLabel)
+  const ipFallback = brandMod.resolveConnectionFallbackVisual('1.1.1.1', 'host:1.1.1.1');
+  assert.equal(ipFallback.kind, 'ip');
+  const domainFallback = brandMod.resolveConnectionFallbackVisual('cdn.example.net', 'host:example.net');
+  assert.equal(domainFallback.kind, 'initial');
+  assert.equal(domainFallback.glyph, 'C');
+  assert.deepEqual(
+    domainFallback,
+    brandMod.resolveConnectionFallbackVisual('cdn.example.net', 'host:example.net'),
+    'fallback visual must be deterministic',
+  );
+
+  // 6. Store, view & data hygiene contracts
+  assert.match(stateSrc, /installedAppsByPackage\s*=\s*\$derived\.by\(/);
+  assert.match(stateSrc, /ensureInstalledAppsLoaded\(\)/);
+  const connectionsViewSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
+  const requestCardSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionRequestCard.svelte', 'utf8');
+  const appIconSrc = readFileSync('src/lib/components/mobile-v2/connections/AppServiceIcon.svelte', 'utf8');
+  const brandIconsSrc = readFileSync('src/lib/features/mobile-v2/brand-icons.ts', 'utf8');
+  const brandDataSrc = readFileSync('src/lib/features/mobile-v2/brand-icons-data.ts', 'utf8');
+
+  assert.match(connectionsViewSrc, /mobileApp\.ensureInstalledAppsLoaded\(\)/);
+  assert.match(connectionsViewSrc, /nativeIconUrl=\{group\.nativeIconUrl\}/);
+  assert.match(requestCardSrc, /nativeIconUrl=\{identity\.nativeIconUrl\}/);
+  assert.match(appIconSrc, /data-icon-tier="native"/);
+  assert.match(appIconSrc, /data-icon-tier="brand"/);
+  assert.match(appIconSrc, /data-icon-tier="fallback"/);
+
+  for (const [name, src] of [
+    ['brand-icons.ts', brandIconsSrc],
+    ['brand-icons-data.ts', brandDataSrc],
+    ['AppServiceIcon.svelte', appIconSrc],
+  ]) {
+    assert.doesNotMatch(src, /(?:^|[\s"'`])dark:/m, `${name} must never use Tailwind dark:`);
+    assert.doesNotMatch(src, /<style\b/, `${name} must never contain <style>`);
+    assert.doesNotMatch(src, /https?:\/\//i, `${name} must remain 100% offline with zero external URLs`);
+    assert.doesNotMatch(src, /\b(clash|karing|zashboard)\b/i, `${name} must not mention competitor brands`);
+  }
+
+  // 7. Performance optimization contracts: W3C arc-safe path compaction, batch rule resolver parity, and inactive-tab gating
+  const { compactSvgPath } = await import('./build-brand-icons.mjs');
+  assert.equal(
+    compactSvgPath('M0 0a1.500 1.500 0 011.500 1.500L3.456 -2.345z'),
+    'M0 0a1.5 1.5 0 0 1 1.5 1.5L3.46-2.35z',
+    'compactSvgPath must preserve compact arc binary flags (01 -> 0 1) while rounding coordinates safely',
+  );
+  const sampleGroups = [
+    { name: '🚀 节点选择', kind: 'selector', selected: '🇭🇰 香港 01', members: ['🇭🇰 香港 01', 'DIRECT'] },
+    { name: '🎯 全球直连', kind: 'selector', selected: 'DIRECT', members: ['DIRECT'] },
+  ];
+  const sampleRule = {
+    ruleKey: 'perf-r1',
+    index: 0,
+    type: 'DOMAIN-SUFFIX',
+    match: 'example.com',
+    primaryMatch: 'example.com',
+    extraCount: 0,
+    values: ['example.com'],
+    searchableValues: ['example.com'],
+    outbound: '🎯 全球直连',
+    rawOutbound: '🎯 全球直连',
+    policy: 'auto',
+    actionType: 'route',
+    isFinal: false,
+  };
+  const batchResolver = rulesProj.createRulePolicyResolver(sampleGroups);
+  assert.deepEqual(
+    batchResolver(sampleRule),
+    rulesProj.resolveRuleEffectivePolicy(sampleRule, sampleGroups),
+    'createRulePolicyResolver must produce identical output to resolveRuleEffectivePolicy',
+  );
+  assert.match(connectionsViewSrc, /filterMode === 'app'\s*\?/);
+  assert.match(connectionsViewSrc, /filterMode === 'rule'\s*\?/);
+  assert.match(connectionsViewSrc, /filterMode === 'request'\s*\?/);
+  const trafficStatsSrc = readFileSync('src/lib/components/mobile-v2/home/TrafficStatsView.svelte', 'utf8');
+  assert.match(trafficStatsSrc, /dimension === 'node'\s*\?/);
+  assert.match(trafficStatsSrc, /dimension === 'app'\s*\?/);
+  assert.match(trafficStatsSrc, /dimension === 'rule'\s*\?/);
+  const rulesViewPerfSrc = readFileSync('src/lib/components/mobile-v2/rules/RulesView.svelte', 'utf8');
+  assert.match(rulesViewPerfSrc, /createRulePolicyResolver\(mobileApp\.groups\)/);
+  const nodesViewPerfSrc = readFileSync('src/lib/components/mobile-v2/nodes/NodesView.svelte', 'utf8');
+  assert.match(nodesViewPerfSrc, /ZH_CN_COLLATOR\.compare\(/);
+});
+
+test('Round 5: mobile list retains active rules and counts; inactive material is fetched by ID only on demand', async () => {
+  const { projectActiveProfileRules } = await import('../src/lib/features/mobile-v2/rules-projection.ts');
+  const { ProfileActivation } = await import('../src/lib/features/configuration/profile-activation.ts');
+  const { default: ts } = await import('typescript');
+  const calls = [];
+  const full = ['active', 'archived'].map((id, index) => ({
+    id, name: id, active: index === 0, kernel: 'zero', format: 'json',
+    preserveRules: true, createdAtUnixMs: index + 1, updatedAtUnixMs: index + 10, capabilities: {},
+    content: { route: { rules: [{
+      condition: { type: 'domain', values: [`${id}.example.invalid`] },
+      action: { type: 'direct' },
+    }] } },
+  }));
+  const counts = { active: 2, archived: 1024 };
+  const invoke = async (command, args) => {
+    calls.push([command, args]);
+    if (command === 'proxy_config_list') {
+      return args?.activeContentOnly ? full.map(({ content, ...profile }) => ({
+        ...profile, nodeCount: counts[profile.id], groupCount: 1,
+        ...(profile.active ? { content } : {}),
+      })) : structuredClone(full);
+    }
+    const target = full.find(({ id }) => id === args?.id);
+    if (!target) throw new Error('profile not found');
+    if (command === 'proxy_config_set_active') {
+      for (const profile of full) profile.active = profile === target;
+    } else {
+      assert.equal(command, 'proxy_config_get');
+    }
+    return structuredClone(target);
+  };
+  const ports = {
+    '@tauri-apps/api/core': { invoke },
+    '$lib/features/configuration/profile-activation': { ProfileActivation },
+    './core-events.svelte': { coreEvents: { start() {}, stop() {} } },
+    './proxy-config-signal.svelte': { proxyConfigSignal: { revision: 0, markChanged() {} } },
+    './rule-set-signal.svelte': { ruleSetSignal: { markChanged() {} } },
+    './tun': { reconcileGuiTunRuntime: async () => {} },
+  };
+  const { outputText } = ts.transpileModule(readFileSync('src/lib/services/config.ts', 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const api = {};
+  new Function('require', 'exports', outputText)((specifier) => {
+    assert.ok(Object.hasOwn(ports, specifier), `unexpected dependency ${specifier}`);
+    return ports[specifier];
+  }, api);
+
+  const configs = await api.listProxyConfigsWithActiveContent();
+  assert.deepEqual(calls, [['proxy_config_list', { activeContentOnly: true }]]);
+  assert.equal(Object.hasOwn(configs[1], 'content'), false);
+  const summary = helpers.mergeProxyConfigsWithSubscriptions({
+    configs, subscriptions: [], previousProfiles: [], activeNodeCount: 99,
+  });
+  assert.deepEqual(summary.map(({ id, nodeCount, active }) => [id, nodeCount, active]),
+    [['active', 2, true], ['archived', 1024, false]]);
+  const fallback = helpers.mergeProxyConfigsWithSubscriptions({
+    configs, subscriptions: null, previousProfiles: [{ ...summary[1], kind: 'subscription', nodeCount: 7 }],
+    activeNodeCount: 99,
+  });
+  assert.equal(fallback[1].kind, 'subscription');
+  assert.equal(fallback[1].nodeCount, 1024);
+  const rules = projectActiveProfileRules({ configs });
+  assert.equal(rules.profileId, 'active');
+  assert.equal(rules.explicitRules[0].match, 'active.example.invalid');
+  assert.equal(projectActiveProfileRules({ configs: [configs[1]] }).sourceKind, 'no-active-profile');
+
+  assert.deepEqual(await api.listProxyConfigs(), full);
+  assert.deepEqual(calls.at(-1), ['proxy_config_list', undefined]);
+  assert.deepEqual(await api.getProxyConfig('archived'), full[1]);
+  assert.deepEqual(calls.at(-1), ['proxy_config_get', { id: 'archived' }]);
+  await assert.rejects(api.getProxyConfig('missing'), /profile not found/);
+  assert.deepEqual(calls.at(-1), ['proxy_config_get', { id: 'missing' }]);
+  await api.setActiveProxyConfig('archived');
+  assert.deepEqual(calls.slice(-2), [
+    ['proxy_config_get', { id: 'archived' }], ['proxy_config_set_active', { id: 'archived' }],
+  ]);
+  const switched = await api.listProxyConfigsWithActiveContent();
+  assert.equal(Object.hasOwn(switched[0], 'content'), false);
+  assert.equal(projectActiveProfileRules({ configs: switched }).explicitRules[0].match, 'archived.example.invalid');
+
+  assert.equal((stateSrc.match(/listProxyConfigsWithActiveContent\(\)/g) ?? []).length, 2);
+  assert.doesNotMatch(stateSrc, /listProxyConfigs\(\)/);
+  assert.match(stateSrc, /getProxyConfig\(profile\.id\)/);
+  const exportSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileMoreSheet.svelte', 'utf8');
+  assert.match(exportSrc, /const full = await getProxyConfig\(profileId\)/);
 });

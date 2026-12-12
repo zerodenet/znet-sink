@@ -184,9 +184,7 @@ fn identity_valid(value: &ConfirmedIdentity) -> bool {
         && value.capture_validated
 }
 fn ordinary(profile: &ProxyConfigProfile, source: &SubscriptionProfile) -> bool {
-    profile.managed_source.is_none()
-        && source.managed_source.is_none()
-        && profile.kernel == "zero"
+    profile.kernel == "zero"
         && source.kernel == "zero"
         && source.target_proxy_config_id.as_deref() == Some(&profile.id)
         && profile
@@ -608,11 +606,6 @@ fn prepare_with_limits(
         || input.expected_source.name != input.next_subscription.name
         || input.expected_source.update_interval_secs
             != input.next_subscription.update_interval_secs
-        || input.expected_source.managed_source.is_some()
-        || input
-            .expected_profile
-            .as_ref()
-            .is_some_and(|profile| profile.managed_source.is_some())
         || input.expected_source.id != input.next_subscription.id
         || !ordinary(&input.next_profile, &input.next_subscription)
         || input
@@ -625,6 +618,7 @@ fn prepare_with_limits(
         return Err(conflict());
     }
     let mut connection = db_open(dir)?;
+    #[cfg(not(target_os = "android"))]
     import_legacy_json_once(&mut connection, dir).map_err(|_| failure())?;
     let tx = immediate_transaction(&mut connection).map_err(|_| failure())?;
     let mut graph = load_graph(&tx)?;
@@ -782,7 +776,7 @@ pub(crate) fn publish_local(dir: &Path, id: &str, expected: i64) -> AppResult<Re
         .iter_mut()
         .find(|source| source.id == record.subscription_id)
         .ok_or_else(conflict)?;
-    if source.managed_source.is_some() || fingerprint(source)? != record.expected_source_fingerprint
+    if fingerprint(source)? != record.expected_source_fingerprint
     {
         return Err(conflict());
     }
@@ -791,7 +785,6 @@ pub(crate) fn publish_local(dir: &Path, id: &str, expected: i64) -> AppResult<Re
         .iter()
         .find(|profile| profile.id == record.target_profile_id);
     if profile.map(fingerprint).transpose()? != record.expected_profile_fingerprint
-        || profile.is_some_and(|profile| profile.managed_source.is_some())
     {
         return Err(conflict());
     }
@@ -888,7 +881,6 @@ pub(crate) fn complete(dir: &Path, id: &str, expected: i64) -> AppResult<Record>
         .find(|source| source.id == record.subscription_id)
         .ok_or_else(conflict)?;
     if Some(fingerprint(source)?) != record.published_source_fingerprint
-        || source.managed_source.is_some()
     {
         return Err(conflict());
     }

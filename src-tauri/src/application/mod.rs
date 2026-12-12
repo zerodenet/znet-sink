@@ -310,13 +310,13 @@ pub fn run() {
     crate::mobile_host::application::run();
 }
 
-pub(crate) fn restore_persisted_runtime_state(app_state: &AppState) {
-    match crate::services::probe_history::load() {
-        Ok(observations) => app_state.restore_client_probe_observations(observations),
-        Err(_) => {
-            crate::services::file_logger::line("probe observations: failed to restore history")
-        }
+pub(crate) fn restore_persisted_probe_observations_only(app_state: &AppState) {
+    if let Ok(observations) = crate::services::probe_history::load() {
+        app_state.restore_client_probe_observations(observations);
     }
+}
+
+pub(crate) fn restore_deferred_runtime_jobs(app_state: &AppState) {
     #[cfg(feature = "tool-node-probe")]
     match crate::services::probe_job_store::load(app_state.capabilities()) {
         Ok((jobs, revision)) => {
@@ -355,4 +355,14 @@ pub(crate) fn restore_persisted_runtime_state(app_state: &AppState) {
             error.message
         )),
     }
+}
+
+pub(crate) fn restore_persisted_runtime_state(app_state: &AppState) {
+    match crate::services::probe_history::load() {
+        Ok(observations) => app_state.restore_client_probe_observations(observations),
+        Err(_) => {
+            crate::services::file_logger::line("probe observations: failed to restore history")
+        }
+    }
+    restore_deferred_runtime_jobs(app_state);
 }

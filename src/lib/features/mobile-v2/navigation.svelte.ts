@@ -235,6 +235,13 @@ class MobileV2NavigationStore {
 			this.sheet = null;
 			this.markSheetClosed();
 		}
+		const currentTop = this.stacks[this.activeTab].at(-1);
+		if (currentTop && currentTop.page === page && paramsEqual(currentTop.params, params)) {
+			if (this.currentDepth !== prevDepth) {
+				this.syncHistory(prevDepth);
+			}
+			return;
+		}
 		this.stacks[this.activeTab] = [
 			...this.stacks[this.activeTab],
 			{ key: ++this.seq, page, params },

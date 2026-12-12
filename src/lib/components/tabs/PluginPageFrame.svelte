@@ -392,19 +392,6 @@
       list: componentId => sdkCall(componentId, 'tasks.schedule', 'self', 'schedule_list'),
       delete: (componentId, taskId) => sdkCall(componentId, 'tasks.schedule', 'self', 'schedule_delete', { taskId })
     }),
-    subscriptions: Object.freeze({
-      completeSync: (componentId, providerId, remoteSubscriptionId, revision) => sdkCall(
-        componentId, 'subscriptions.manage', 'self', 'subscription_sync_complete',
-        { providerId, remoteSubscriptionId, revision }
-      ),
-      updateMetadata: (componentId, providerId, remoteSubscriptionId, usage) => sdkCall(
-        componentId,
-        'subscriptions.manage',
-        'self',
-        'subscription_metadata_update',
-        { providerId, remoteSubscriptionId, usage }
-      )
-    }),
     browser: Object.freeze({
       open: (componentId, origin, url) => sdkCall(componentId, 'browser.open', origin, 'browser_open', { url }),
       createCallback: componentId => sdkCall(componentId, 'browser.callback', 'self', 'callback_create'),

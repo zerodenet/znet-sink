@@ -90,6 +90,9 @@ importers:
       shadcn-svelte:
         specifier: ^1.5.0
         version: 1.5.0(svelte@5.56.10)
+      simple-icons:
+        specifier: ^16.40.0
+        version: 16.40.0
       svelte:
         specifier: ^5.56.10
         version: 5.56.10
@@ -1457,6 +1460,10 @@ packages:
 
   signal-exit@3.0.7:
     resolution: {integrity: sha512-wnD2ZE+l+SPC/uoS0vXeE9L1+0wuaMqKlfz9AMUo38JsyLSBWSFcHR1Rri62LZc12vLr1gb3jl7iwQhgwpAbGQ==}
+
+  simple-icons@16.40.0:
+    resolution: {integrity: sha512-mR75mzXiX1woDbERaCYfDOn9/AuneWb0c4N+fLjqi5foLEz7HT4nYJfXZD1p8qwbFRVYvMAGHkc7ME4TnDCQyA==}
+    engines: {node: '>=0.12.18'}
 
   sirv@3.0.2:
     resolution: {integrity: sha512-2wcC/oGxHis/BoHkkPwldgiPSYcpZK3JU28WoMVv55yHJgcZ8rlXvuG9iZggz+sU1d4bRgIGASwyWqjxu3FM0g==}
@@ -2860,6 +2867,8 @@ snapshots:
       tailwind-merge: 3.6.0
 
   signal-exit@3.0.7: {}
+
+  simple-icons@16.40.0: {}
 
   sirv@3.0.2:
     dependencies:

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { ChevronRight, Globe } from '@lucide/svelte';
+	import { ChevronRight } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { Progress } from '$lib/components/ui/progress';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
@@ -70,7 +70,13 @@
 			: [],
 	);
 	const appDist = $derived(
-		detailKind === 'app' ? buildAppTrafficDistribution(visibleConnections, period) : [],
+		detailKind === 'app'
+			? buildAppTrafficDistribution(
+					visibleConnections,
+					period,
+					mobileApp.installedAppsByPackage,
+				)
+			: [],
 	);
 	const ruleDist = $derived(
 		detailKind === 'rule' ? buildRuleTrafficDistribution(visibleConnections, period) : [],
@@ -159,7 +165,11 @@
 
 	const nodeAppBreakdown = $derived(
 		detailKind === 'node' && normalizedNodeKey
-			? buildNodeAppBreakdown(visibleConnections, normalizedNodeKey)
+			? buildNodeAppBreakdown(
+					visibleConnections,
+					normalizedNodeKey,
+					mobileApp.installedAppsByPackage,
+				)
 			: [],
 	);
 
@@ -170,6 +180,7 @@
 					itemKey,
 					mobileApp.nodeIconStyle,
 					staticExitContext,
+					mobileApp.installedAppsByPackage,
 				)
 			: detailKind === 'rule'
 				? buildRuleNodeBreakdown(
@@ -228,18 +239,16 @@
 			{#if detailKind === 'node'}
 				<RegionBadge name={nodeBadgeTag} size="sm" />
 			{:else if detailKind === 'app'}
-				{#if appItem?.iconId}
-					<span class="grid size-[34px] flex-none place-items-center">
-						<AppServiceIcon id={appItem.iconId} size={28} />
-					</span>
-				{:else}
-					<span
-						class="grid size-[34px] flex-none place-items-center rounded-[10px] bg-m-fill text-m-muted"
-						aria-hidden="true"
-					>
-						<Globe size={20} strokeWidth={1.75} />
-					</span>
-				{/if}
+				<span class="grid size-[34px] flex-none place-items-center">
+					<AppServiceIcon
+						id={appItem?.iconId ?? null}
+						nativeIconUrl={appItem?.nativeIconUrl ?? null}
+						fallbackLabel={headerTitle}
+						fallbackKey={itemKey || headerTitle}
+						size={34}
+						tile
+					/>
+				</span>
 			{/if}
 
 			<div class="min-w-0 flex-1">
@@ -327,18 +336,16 @@
 								onclick={() => openNodeAppRequests(app)}
 								class="m-divider-row flex w-full items-center gap-2.5 px-4 py-2.5 text-left transition-colors active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 							>
-								{#if app.iconId}
-									<span class="grid size-[34px] flex-none place-items-center">
-										<AppServiceIcon id={app.iconId} size={28} />
-									</span>
-								{:else}
-									<span
-										class="grid size-[34px] flex-none place-items-center rounded-[10px] bg-m-fill text-m-muted"
-										aria-hidden="true"
-									>
-										<Globe size={20} strokeWidth={1.75} />
-									</span>
-								{/if}
+								<span class="grid size-[34px] flex-none place-items-center">
+									<AppServiceIcon
+										id={app.iconId}
+										nativeIconUrl={app.nativeIconUrl}
+										fallbackLabel={app.label}
+										fallbackKey={app.appKey}
+										size={34}
+										tile
+									/>
+								</span>
 								<div class="min-w-0 flex-1">
 									<div class="flex items-center justify-between gap-2">
 										<span class="min-w-0 flex-1 truncate text-[15px] leading-[20px] font-medium text-m-text">

@@ -1,6 +1,4 @@
 //! Component owner. Verified material only; guest IO stays in capability executors.
-#[cfg(any(target_os = "android", test))]
-pub(crate) mod background;
 mod callback;
 mod configuration;
 mod discovery;
@@ -15,7 +13,7 @@ pub(crate) mod notification;
 mod operations;
 pub(crate) mod page_channel;
 mod platform;
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(target_os = "ios")]
 pub(crate) use platform::{recheck_native, resume_native, shutdown_native, suspend_native};
 mod scheduler;
 pub(crate) mod sdk;

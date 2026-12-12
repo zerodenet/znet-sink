@@ -1,7 +1,7 @@
 //! Android JNI exports for `org.zerodenet.znetsink.nativeio.NativeVpnRuntime`.
 //!
 //! Security & resource-safety invariants:
-//! 1. All 7 `extern "system"` JNI entry points are wrapped in
+//! 1. `extern "system"` JNI entry points are wrapped in
 //!    `std::panic::catch_unwind` so a Rust panic can NEVER unwind across FFI;
 //!    caught panics clear any pending Java exception and return structured JSON/0.
 //! 2. `nativeStart` receives `android.os.ParcelFileDescriptor`, detaches the raw
@@ -22,15 +22,18 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
+use jni::objects::{GlobalRef, JClass, JMethodID, JObject, JString};
+use jni::signature::{Primitive, ReturnType};
+use jni::sys::jvalue;
 use jni::sys::{jint, jlong, jstring};
 use jni::{JNIEnv, JavaVM};
 use zero_api::{AuthContext, CommandRequest, Permission, QueryRequest};
 
 use crate::android_bridge::{
     owner_shutdown_to_stop_outcome, prepare_android_config_with_dns_hijack,
-    prepare_android_probe_config, runtime_error_code, sanitize_json_error, sanitize_last_error,
-    validate_tun_params, BeginStartOutcome, ControlEnvelope, RuntimeSlot, RuntimeSlotState,
+    prepare_android_probe_runtime_config, runtime_error_code, sanitize_json_error,
+    sanitize_last_error, validate_tun_params, AndroidFetchSessions, BeginStartOutcome,
+    ControlEnvelope, FetchStartReceipt, FetchStopReceipt, RuntimeSlot, RuntimeSlotState,
     SnapshotReceipt, StartReceipt, StartWithTimeoutError, StopOutcome, StopReceipt,
     DEFAULT_TUN_TAG, PREVIOUS_RUNTIME_STOP_UNCONFIRMED, START_TIMEOUT_IN_PROGRESS,
     STOP_TIMEOUT_IN_PROGRESS,
@@ -59,6 +62,7 @@ struct ActiveProbeRuntime {
 
 static ACTIVE: OnceLock<RuntimeSlot<ActiveAndroidRuntime>> = OnceLock::new();
 static PROBE_ACTIVE: OnceLock<RuntimeSlot<ActiveProbeRuntime>> = OnceLock::new();
+static FETCH: OnceLock<AndroidFetchSessions> = OnceLock::new();
 static BRIDGE_RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
 fn active_slot() -> &'static RuntimeSlot<ActiveAndroidRuntime> {
@@ -67,6 +71,10 @@ fn active_slot() -> &'static RuntimeSlot<ActiveAndroidRuntime> {
 
 fn probe_slot() -> &'static RuntimeSlot<ActiveProbeRuntime> {
     PROBE_ACTIVE.get_or_init(RuntimeSlot::new)
+}
+
+fn fetch_sessions() -> &'static AndroidFetchSessions {
+    FETCH.get_or_init(AndroidFetchSessions::default)
 }
 
 fn bridge_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
@@ -89,34 +97,63 @@ fn bridge_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
 struct JniSocketProtector {
     vm: JavaVM,
     endpoint: GlobalRef,
+    // JNI method IDs are valid only while their defining class is live.
+    _class: GlobalRef,
+    protect: JMethodID,
     label: &'static str,
+    default_network: bool,
+    skip_loopback_tcp: bool,
 }
 
 impl JniSocketProtector {
-    fn new(
+    fn new_default(env: &mut JNIEnv<'_>, endpoint: &JObject<'_>) -> Result<Self, String> {
+        Self::lookup(env, endpoint, "Android default network", true)
+    }
+
+    fn new_vpn(env: &mut JNIEnv<'_>, endpoint: &JObject<'_>) -> Result<Self, String> {
+        Self::lookup(env, endpoint, "VpnService.protect(fd)", false)
+    }
+
+    fn lookup(
         env: &mut JNIEnv<'_>,
         endpoint: &JObject<'_>,
         label: &'static str,
+        default_network: bool,
     ) -> Result<Self, String> {
         if endpoint.is_null() {
             return Err(format!("{label} socket protector unavailable"));
         }
-        let vm = env
-            .get_java_vm()
-            .map_err(|_| format!("{label} JavaVM unavailable"))?;
-        let endpoint = env
-            .new_global_ref(endpoint)
-            .map_err(|_| format!("{label} socket protector reference unavailable"))?;
-        Ok(Self {
-            vm,
-            endpoint,
-            label,
-        })
+        let result = env.with_local_frame(4, |env| -> jni::errors::Result<Self> {
+            let class = env.get_object_class(endpoint)?;
+            let (method, signature) = if default_network { ("protectStatus", "(I)I") } else { ("protect", "(I)Z") };
+            let protect = env.get_method_id(&class, method, signature)?;
+            Ok(Self {
+                vm: env.get_java_vm()?,
+                endpoint: env.new_global_ref(endpoint)?,
+                _class: env.new_global_ref(class)?,
+                protect,
+                label,
+                default_network,
+                skip_loopback_tcp: false,
+            })
+        });
+        if env.exception_check().unwrap_or(true) {
+            let _ = env.exception_clear();
+            return Err(format!("{label} socket protector lookup failed"));
+        }
+        result.map_err(|_| format!("{label} socket protector unavailable"))
     }
-}
 
-impl SocketProtector for JniSocketProtector {
-    fn protect_fd(&self, fd: RawSocketDescriptor) -> io::Result<()> {
+    fn for_isolated_session(env: &mut JNIEnv<'_>, endpoint: &JObject<'_>) -> Result<Self, String> {
+        let mut protector = Self::new_default(env, endpoint)?;
+        // The concrete loopback socket never traverses a physical network.
+        // All other sockets still invoke this Java receiver; it selects the
+        // current Network at call time. Rust caches no Network or bind result.
+        protector.skip_loopback_tcp = true;
+        Ok(protector)
+    }
+
+    fn attempt(&self, fd: RawSocketDescriptor) -> io::Result<jint> {
         if fd < 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -129,7 +166,18 @@ impl SocketProtector for JniSocketProtector {
                 format!("JNI attach failed in protect_fd: {error}"),
             )
         })?;
-        let call_result = env.call_method(&self.endpoint, "protect", "(I)Z", &[JValue::Int(fd)]);
+        // SAFETY: the method was resolved on this exact receiver's class as
+        // an instance method with the return type selected below; both globals
+        // outlive the call. This frame returns before any retry can await.
+        let primitive = if self.default_network { Primitive::Int } else { Primitive::Boolean };
+        let call_result = unsafe {
+            env.call_method_unchecked(
+                &self.endpoint,
+                self.protect,
+                ReturnType::Primitive(primitive),
+                &[jvalue { i: fd }],
+            )
+        };
         if env.exception_check().unwrap_or(true) {
             let _ = env.exception_clear();
             return Err(io::Error::new(
@@ -137,12 +185,10 @@ impl SocketProtector for JniSocketProtector {
                 format!("{} socket protection threw a Java exception", self.label),
             ));
         }
-        match call_result.and_then(|value| value.z()) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("{} socket protection rejected the socket", self.label),
-            )),
+        match call_result.and_then(|value| {
+            if self.default_network { value.i() } else { value.z().map(|allowed| if allowed { 0 } else { -1 }) }
+        }) {
+            Ok(status) => Ok(status),
             Err(error) => {
                 if env.exception_check().unwrap_or(false) {
                     let _ = env.exception_clear();
@@ -153,6 +199,33 @@ impl SocketProtector for JniSocketProtector {
                 ))
             }
         }
+    }
+}
+
+impl SocketProtector for JniSocketProtector {
+    fn requires_loopback_tcp_protection(&self) -> bool {
+        !self.skip_loopback_tcp
+    }
+
+    fn protect_fd(&self, fd: RawSocketDescriptor) -> io::Result<()> {
+        let start = std::time::Instant::now();
+        let status = self.attempt(fd);
+        if start.elapsed() >= crate::protect_retry::BUDGET {
+            return Err(crate::protect_retry::expired());
+        }
+        match status? {
+            0 => Ok(()),
+            status => Err(crate::protect_retry::rejected(status)),
+        }
+    }
+
+    fn protect_fd_async<'a>(
+        &'a self,
+        fd: std::os::fd::BorrowedFd<'a>,
+        deadline: Option<tokio::time::Instant>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = io::Result<()>> + Send + 'a>> {
+        use std::os::fd::AsRawFd;
+        Box::pin(crate::protect_retry::protect(deadline, move || self.attempt(fd.as_raw_fd())))
     }
 }
 
@@ -389,16 +462,17 @@ fn start_inner<'local>(
         Ok(prepared) => prepared,
         Err(error) => return StartReceipt::err(error),
     };
+    drop(config_json);
 
     let default_protector: Arc<dyn SocketProtector> =
-        match JniSocketProtector::new(env, &default_network, "Android default network") {
+        match JniSocketProtector::new_default(env, &default_network) {
             Ok(protector) => Arc::new(protector),
             Err(error) => return StartReceipt::err(error),
         };
     let protector = if proxy_only {
         default_protector.clone()
     } else {
-        match JniSocketProtector::new(env, &vpn_service, "VpnService.protect(fd)") {
+        match JniSocketProtector::new_vpn(env, &vpn_service) {
             Ok(protector) => Arc::new(protector),
             Err(error) => return StartReceipt::err(error),
         }
@@ -587,7 +661,7 @@ fn attach_tun_inner<'local>(
         Ok(validated) => validated,
         Err(error) => return StartReceipt::err(error),
     };
-    let protector = match JniSocketProtector::new(env, &vpn_service, "VpnService.protect(fd)") {
+    let protector = match JniSocketProtector::new_vpn(env, &vpn_service) {
         Ok(protector) => Arc::new(protector),
         Err(error) => return StartReceipt::err(error),
     };
@@ -802,7 +876,7 @@ pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nat
 pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeNotifyNetworkChanged<
     'local,
 >(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) -> jlong {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -980,6 +1054,22 @@ fn execute_query(request_json: &str) -> ControlEnvelope {
     let Some(identity) = control.status().identity else {
         return ControlEnvelope::err("not_running", "mobile runtime has no active identity");
     };
+    if let Some(snapshot) = crate::android_bridge::net_telemetry_query(&request) {
+        return match snapshot {
+            Ok(mut value) => {
+                value["network_generation"] = control.evidence().network_generation.into();
+                value["network_switch"] = serde_json::json!(
+                    crate::android_bridge::switch_sample(&identity.core_instance_id)
+                );
+                ControlEnvelope::ok(
+                    serde_json::json!({"diagnostics.net_telemetry": value}),
+                    identity.core_instance_id,
+                    identity.config_revision,
+                )
+            }
+            Err(error) => ControlEnvelope::err("invalid_argument", error),
+        };
+    }
     let auth = AuthContext {
         subject: Some("android-vpn-host".to_owned()),
         permissions: vec![Permission::Read],
@@ -1008,6 +1098,42 @@ fn execute_command(request_json: &str) -> ControlEnvelope {
     let request: CommandRequest = match serde_json::from_str(request_json) {
         Ok(request) => request,
         Err(error) => {
+            if let Some(command) = crate::android_bridge::net_telemetry_command(request_json) {
+                use crate::android_bridge::NetTelemetryCommand;
+                let command = match command {
+                    Ok(command) => command,
+                    Err(error) => return ControlEnvelope::err("invalid_argument", error),
+                };
+                let control = match active_control_handle() {
+                    Ok(control) => control,
+                    Err(envelope) => return envelope,
+                };
+                let Some(identity) = control.status().identity else {
+                    return ControlEnvelope::err("not_running", "mobile runtime has no active identity");
+                };
+                let telemetry = zero_proxy::net_telemetry::global();
+                let response = match command {
+                    NetTelemetryCommand::SetEnabled(enabled) => {
+                        telemetry.set_enabled(enabled);
+                        serde_json::json!({"accepted": true, "enabled": enabled})
+                    }
+                    NetTelemetryCommand::RecordSwitch(sample) => {
+                        if sample.network_generation != control.evidence().network_generation {
+                            return ControlEnvelope::err("stale_identity", "network generation changed after the ACK");
+                        }
+                        let enabled = telemetry.is_enabled();
+                        if enabled {
+                            crate::android_bridge::record_switch_sample(&identity.core_instance_id, sample);
+                        }
+                        serde_json::json!({"accepted": true, "recorded": enabled, "enabled": enabled})
+                    }
+                };
+                return ControlEnvelope::ok(
+                    response,
+                    identity.core_instance_id,
+                    identity.config_revision,
+                );
+            }
             return ControlEnvelope::err("invalid_argument", sanitize_json_error("command", &error))
         }
     };
@@ -1047,6 +1173,80 @@ fn execute_command(request_json: &str) -> ControlEnvelope {
         Ok(Err(error)) => ControlEnvelope::from_runtime_error(error),
         Err(_) => ControlEnvelope::err("timeout", "mobile runtime command timed out"),
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeFetchStart<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    profile_id: JString<'local>,
+    config_json: JString<'local>,
+    default_network: JObject<'local>,
+    ttl_seconds: jint,
+) -> jstring {
+    const FALLBACK: &str = r#"{"ok":false,"error":"fetch_start_unconfirmed"}"#;
+    jni_string_guard(
+        &mut env,
+        || FALLBACK.to_owned(),
+        |env| {
+            let start = || -> Result<FetchStartReceipt, String> {
+                let profile_id = read_jstring(env, profile_id)?;
+                let config = read_jstring(env, config_json)?;
+                let protector = Arc::new(JniSocketProtector::for_isolated_session(
+                    env,
+                    &default_network,
+                )?);
+                let rt = bridge_runtime()?;
+                rt.block_on(async {
+                    tokio::time::timeout(
+                        BRIDGE_CALL_TIMEOUT,
+                        fetch_sessions().start(profile_id, config, protector, ttl_seconds),
+                    )
+                    .await
+                    .map_err(|_| "fetch_start_timeout_in_progress".to_owned())
+                })
+            };
+            let receipt = start().unwrap_or_else(FetchStartReceipt::err);
+            serde_json::to_string(&receipt).unwrap_or_else(|_| FALLBACK.to_owned())
+        },
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeFetchStop<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    instance: JString<'local>,
+) -> jstring {
+    const FALLBACK: &str =
+        r#"{"ok":false,"stopped":false,"wasRunning":true,"error":"fetch_stop_unconfirmed"}"#;
+    jni_string_guard(
+        &mut env,
+        || FALLBACK.to_owned(),
+        |env| {
+            let receipt = match read_jstring(env, instance)
+                .and_then(|id| bridge_runtime().map(|rt| (id, rt)))
+            {
+                Ok((id, rt)) => rt.block_on(async {
+                    tokio::time::timeout(SHUTDOWN_TIMEOUT, fetch_sessions().stop(id.clone()))
+                        .await
+                        .unwrap_or_else(|_| {
+                            FetchStopReceipt::err(
+                                (!id.is_empty()).then_some(id),
+                                true,
+                                "fetch_stop_timeout_in_progress",
+                            )
+                        })
+                }),
+                Err(error) => FetchStopReceipt::err(None, false, error),
+            };
+            serde_json::to_string(&receipt).unwrap_or_else(|_| FALLBACK.to_owned())
+        },
+    )
 }
 
 #[no_mangle]
@@ -1091,21 +1291,17 @@ fn probe_start_inner<'local>(
         Ok(value) => value,
         Err(error) => return StartReceipt::err(error),
     };
-    let probe_json = match prepare_android_probe_config(&config_json) {
-        Ok(json) => json,
+    let runtime_config = match prepare_android_probe_runtime_config(&config_json) {
+        Ok(cfg) => cfg,
         Err(error) => return StartReceipt::err(error),
     };
-    let runtime_config = match RuntimeConfig::parse(&probe_json) {
-        Ok(cfg) => cfg,
-        Err(_) => return StartReceipt::err("runtime_config_invalid"),
-    };
+    drop(config_json);
     let rt = match bridge_runtime() {
         Ok(rt) => rt,
         Err(error) => return StartReceipt::err(error),
     };
 
-    let protector = match JniSocketProtector::new(env, &default_network, "Android default network")
-    {
+    let protector = match JniSocketProtector::for_isolated_session(env, &default_network) {
         Ok(protector) => Arc::new(protector),
         Err(error) => return StartReceipt::err(error),
     };

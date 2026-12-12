@@ -37,6 +37,13 @@ profiles are excluded from Android backup. The generic file-opening provider
 is confined to native document staging; the document plugin's own provider
 adds byte budgets, read-only grants, expiry checks and native cleanup.
 
+Debug and Release sideload APKs compress JNI libraries by default. Android
+extracts these libraries at install time, trading disk space for smaller APKs.
+For Play AAB builds, pass `-PznetUncompressedJni=true` to Gradle or set
+`ORG_GRADLE_PROJECT_znetUncompressedJni=true` for the Tauri CLI. Both channels
+still require 16 KiB-aligned ELF LOAD segments in both Rust libraries; use the
+linker flags in `scripts/build-android-debug.sh` or `android-unsigned-host.yml`.
+
 `android-unsigned-host.yml` rebuilds this actual host and verifies package
 contents, minimum SDK and absence of v1/v2/v3 signing entries. It neither
 installs the APK nor creates signing credentials, runs a device/emulator, or

@@ -391,7 +391,7 @@
 		if (card.width > 120) return false;
 		if (card.label.includes('.') || card.label.length > 10) return true;
 		if (
-			card.iconId &&
+			(card.iconId || card.nativeIconUrl || card.column === 'app') &&
 			(card.label.length >= 9 || (card.label.length >= 8 && /[WMQ]/.test(card.label)) || card.count >= 10)
 		) {
 			return true;
@@ -1444,11 +1444,15 @@
 				? 'border-[var(--m-stage-active-border)] shadow-[var(--m-stage-active-shadow)]'
 				: 'border-[var(--m-stage-card-border)] shadow-[var(--m-stage-app-shadow)]'}"
 		>
-			{#if card.iconId}
-				<span class="flex size-[16px] flex-none items-center justify-center">
-					<AppServiceIcon id={card.iconId} size={16} />
-				</span>
-			{/if}
+			<span class="flex size-[16px] flex-none items-center justify-center">
+				<AppServiceIcon
+					id={card.iconId}
+					nativeIconUrl={card.nativeIconUrl}
+					fallbackLabel={card.label}
+					fallbackKey={card.canonicalId ?? card.id}
+					size={16}
+				/>
+			</span>
 			{#if twoLine}
 				<span class="min-w-0 flex-1 overflow-hidden">
 					<span class="block truncate text-[10.5px] leading-[13px] font-medium text-m-text">

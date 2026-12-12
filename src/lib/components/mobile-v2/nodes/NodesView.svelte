@@ -22,6 +22,8 @@
 		MobileProfileItem,
 	} from '$lib/features/mobile-v2/demo-data';
 	import {
+		EN_BASE_COLLATOR,
+		ZH_CN_COLLATOR,
 		cleanNodeDisplayName,
 		formatGroupKindLabel,
 		formatLatencyText,
@@ -42,7 +44,6 @@
 	let activeTreeCollapsed = $state(false);
 	let expandedGroups = $state<Record<string, boolean>>({});
 	let showAllFlatNodes = $state(false);
-	let updatingProfileId = $state<string | null>(null);
 	let scrolled = $state(false);
 
 	const nodesByTag = $derived(new Map(mobileApp.visibleNodes.map((node) => [node.tag, node])));
@@ -84,32 +85,34 @@
 	}
 
 	function sortNodes(list: MobileNodeItem[], sortBy: NodeSortBy): MobileNodeItem[] {
-		const copy = [...list];
+		if (list.length <= 1) return [...list];
+		const keyed = list.map((node) => ({
+			node,
+			cleanName: cleanNodeDisplayName(node.tag),
+			reachable: isReachable(node),
+		}));
 		if (sortBy === 'name') {
-			return copy.sort((a, b) =>
-				cleanNodeDisplayName(a.tag).localeCompare(cleanNodeDisplayName(b.tag), 'zh-CN'),
-			);
-		}
-		if (sortBy === 'protocol') {
-			return copy.sort(
+			keyed.sort((a, b) => ZH_CN_COLLATOR.compare(a.cleanName, b.cleanName));
+		} else if (sortBy === 'protocol') {
+			keyed.sort(
 				(a, b) =>
-					a.protocol.localeCompare(b.protocol, 'en', { sensitivity: 'base' }) ||
-					cleanNodeDisplayName(a.tag).localeCompare(cleanNodeDisplayName(b.tag), 'zh-CN'),
+					EN_BASE_COLLATOR.compare(a.node.protocol, b.node.protocol) ||
+					ZH_CN_COLLATOR.compare(a.cleanName, b.cleanName),
 			);
+		} else {
+			keyed.sort((a, b) => {
+				if (a.reachable && b.reachable) {
+					return (
+						(a.node.delayMs as number) - (b.node.delayMs as number) ||
+						ZH_CN_COLLATOR.compare(a.cleanName, b.cleanName)
+					);
+				}
+				if (a.reachable) return -1;
+				if (b.reachable) return 1;
+				return ZH_CN_COLLATOR.compare(a.cleanName, b.cleanName);
+			});
 		}
-		return copy.sort((a, b) => {
-			const ra = isReachable(a);
-			const rb = isReachable(b);
-			if (ra && rb) {
-				return (
-					(a.delayMs as number) - (b.delayMs as number) ||
-					cleanNodeDisplayName(a.tag).localeCompare(cleanNodeDisplayName(b.tag), 'zh-CN')
-				);
-			}
-			if (ra) return -1;
-			if (rb) return 1;
-			return cleanNodeDisplayName(a.tag).localeCompare(cleanNodeDisplayName(b.tag), 'zh-CN');
-		});
+		return keyed.map((entry) => entry.node);
 	}
 
 	function resolveGroupSelectedNode(
@@ -200,19 +203,15 @@
 	}
 
 	async function handleSelectProfile(profileId: string) {
+		if (mobileApp.isSwitchingProfile) return;
 		activeTreeCollapsed = false;
 		showAllFlatNodes = false;
 		await mobileApp.selectProfile(profileId);
 	}
 
 	async function handleUpdateProfile(profile: MobileProfileItem) {
-		if (profile.kind !== 'subscription' || updatingProfileId === profile.id) return;
-		updatingProfileId = profile.id;
-		try {
-			await mobileApp.updateProfileSubscription(profile.id);
-		} finally {
-			updatingProfileId = null;
-		}
+		if (profile.kind !== 'subscription' || mobileApp.isUpdatingProfile(profile.id)) return;
+		await mobileApp.updateProfileSubscription(profile.id);
 	}
 
 	const fallbackNodes = $derived(sortNodes(mobileApp.visibleNodes, mobileApp.nodeSort));
@@ -246,27 +245,24 @@
 						data-mobile-compact=""
 						data-tour-target="node-probe"
 						type="button"
-						aria-label={mobileApp.probe.running ? '停止测速' : '全部测速'}
-						aria-pressed={mobileApp.probe.running}
-						class="relative grid h-8 w-8 place-items-center rounded-full text-m-blue after:absolute after:-inset-y-1.5 after:-inset-x-0.5 after:content-[''] active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						disabled={mobileApp.isProbeBusy}
+						aria-busy={mobileApp.isProbeBusy}
+						aria-label={mobileApp.isProbeBusy ? '测速中' : '全部测速'}
+						class="relative grid h-8 w-8 place-items-center rounded-full text-m-blue after:absolute after:-inset-y-1.5 after:-inset-x-0.5 after:content-[''] active:bg-m-fill disabled:cursor-not-allowed disabled:text-m-disabled-fg disabled:opacity-50 disabled:active:bg-transparent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() => {
-							if (mobileApp.probe.running) {
-								mobileApp.stopNodeProbe(true, true);
-							} else {
-								mobileApp.startNodeProbe();
-							}
+							if (mobileApp.isProbeBusy) return;
+							mobileApp.startNodeProbe();
 						}}
 					>
 						<span
-							class="grid size-[26px] place-items-center rounded-full {mobileApp.probe.running
-								? 'bg-m-blue-soft text-m-blue'
+							class="grid size-[26px] place-items-center rounded-full {mobileApp.isProbeBusy
+								? 'bg-m-disabled-bg text-m-disabled-fg'
 								: ''}"
 							aria-hidden="true"
 						>
 							<Zap
 								size={20}
 								strokeWidth={1.75}
-								class={mobileApp.probe.running ? 'animate-pulse' : ''}
 							/>
 						</span>
 					</button>
@@ -354,7 +350,7 @@
 				<!-- Level 1: Active Profile Unified Tree Card -->
 				{#if activeProfile}
 					{@const isSubscription = activeProfile.kind === 'subscription'}
-					{@const isUpdating = updatingProfileId === activeProfile.id}
+					{@const isUpdating = mobileApp.isUpdatingProfile(activeProfile.id)}
 					{@const totalNodes = resolveNodeTotal(activeProfile)}
 					{@const traffic = formatSubscriptionTraffic(activeProfile)}
 					<section
@@ -410,7 +406,7 @@
 											disabled={isUpdating}
 											aria-busy={isUpdating}
 											aria-label={`刷新订阅 ${activeProfile.name}`}
-											class="grid size-11 place-items-center rounded-full text-m-blue transition-colors duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-blue-soft/70 disabled:text-m-blue disabled:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+											class="grid size-11 place-items-center rounded-full text-m-blue transition-colors duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg disabled:opacity-75 disabled:active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 											onclick={() => void handleUpdateProfile(activeProfile)}
 										>
 											<RefreshArrowIcon
@@ -546,8 +542,9 @@
 																<button
 																	data-slot="surface-button"
 																	type="button"
+																	disabled={mobileApp.isSelectingNode}
 																	aria-pressed={isSelected}
-																	class="flex min-h-[54px] w-full items-center gap-2.5 rounded-[var(--m-r-row)] pl-4 pr-3 py-2 text-left transition-colors active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue {isSelected
+																	class="flex min-h-[54px] w-full items-center gap-2.5 rounded-[var(--m-r-row)] pl-4 pr-3 py-2 text-left transition-colors active:opacity-75 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue {isSelected
 																		? 'bg-m-fill'
 																		: ''}"
 																	onclick={() => void mobileApp.selectNodeInGroup(group.name, member.tag)}
@@ -655,8 +652,9 @@
 											<button
 												data-slot="surface-button"
 												type="button"
+												disabled={mobileApp.isSelectingNode}
 												aria-pressed={isSelected}
-												class="flex min-h-[54px] w-full items-center gap-2.5 rounded-[var(--m-r-row)] px-3 py-2 text-left transition-colors active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue {isSelected
+												class="flex min-h-[54px] w-full items-center gap-2.5 rounded-[var(--m-r-row)] px-3 py-2 text-left transition-colors active:opacity-75 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue {isSelected
 													? 'bg-m-fill'
 													: ''}"
 												onclick={() =>
@@ -728,7 +726,7 @@
 				<!-- Other Inactive Profiles: Compact Flat White Cards (Tap to Activate & Expand) -->
 				{#each inactiveProfiles as profile (profile.id)}
 					{@const isSubscription = profile.kind === 'subscription'}
-					{@const isUpdating = updatingProfileId === profile.id}
+					{@const isUpdating = mobileApp.isUpdatingProfile(profile.id)}
 					{@const totalNodes = resolveNodeTotal(profile)}
 					{@const traffic = formatSubscriptionTraffic(profile)}
 					<div class="overflow-hidden rounded-[var(--m-r-card)] bg-m-card shadow-(--m-card-shadow)">
@@ -736,8 +734,10 @@
 							<button
 								data-slot="surface-button"
 								type="button"
+								disabled={mobileApp.isSwitchingProfile}
+								aria-busy={mobileApp.isSwitchingProfile}
 								aria-label={`切换并展开配置：${profile.name}`}
-								class="flex min-h-[48px] min-w-0 flex-1 items-center gap-2.5 rounded-xl text-left transition-opacity duration-150 active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+								class="flex min-h-[48px] min-w-0 flex-1 items-center gap-2.5 rounded-xl text-left transition-opacity duration-150 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 								onclick={() => void handleSelectProfile(profile.id)}
 							>
 								<ProfileAvatar
@@ -764,7 +764,7 @@
 										disabled={isUpdating}
 										aria-busy={isUpdating}
 										aria-label={`刷新订阅 ${profile.name}`}
-										class="grid size-11 place-items-center rounded-full text-m-blue transition-colors duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-blue-soft/70 disabled:text-m-blue disabled:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+										class="grid size-11 place-items-center rounded-full text-m-blue transition-colors duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg disabled:opacity-75 disabled:active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 										onclick={() => void handleUpdateProfile(profile)}
 									>
 										<RefreshArrowIcon

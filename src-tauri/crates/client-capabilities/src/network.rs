@@ -13,6 +13,47 @@ pub const MAX_RESOURCE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_STREAM_BYTES: u64 = 512 * 1024 * 1024;
 const DEFAULT_CROSS_ORIGIN_USER_AGENT: &str = "ZNet-Sink/1";
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(15);
+const MULTI_ADDR_FIRST_CONNECT_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// RFC 8305 style dual-stack address interleaving: alternates IPv6 and IPv4
+/// candidates while preserving relative order within each address family and
+/// deduplicating identical socket addresses.
+pub fn interleave_dual_stack_addrs(
+    addrs: &[std::net::SocketAddr],
+) -> Vec<std::net::SocketAddr> {
+    let mut v6 = Vec::new();
+    let mut v4 = Vec::new();
+    for &addr in addrs {
+        let bucket = if addr.is_ipv6() { &mut v6 } else { &mut v4 };
+        if !bucket.contains(&addr) {
+            bucket.push(addr);
+        }
+    }
+    let mut interleaved = Vec::with_capacity(v6.len() + v4.len());
+    let mut i6 = v6.into_iter();
+    let mut i4 = v4.into_iter();
+    loop {
+        let next6 = i6.next();
+        let next4 = i4.next();
+        if let Some(a) = next6 {
+            interleaved.push(a);
+        }
+        if let Some(a) = next4 {
+            interleaved.push(a);
+        }
+        if next6.is_none() && next4.is_none() {
+            break;
+        }
+    }
+    interleaved
+}
+
+fn has_any_proxy_env() -> bool {
+    ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+        .iter()
+        .any(|key| std::env::var(key).ok().is_some_and(|v| !v.trim().is_empty()))
+}
 
 #[cfg(feature = "acceptance-test-utils")]
 static ACCEPTANCE_ROOT_CERTIFICATE: OnceLock<Vec<u8>> = OnceLock::new();
@@ -92,12 +133,22 @@ pub enum TargetAddressPolicy {
     PublicDomainsAllowProxied,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub enum Route {
     #[default]
     System,
     Direct,
     Proxy(String),
+}
+
+impl std::fmt::Debug for Route {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::System => f.write_str("Route::System"),
+            Self::Direct => f.write_str("Route::Direct"),
+            Self::Proxy(_) => f.write_str("Route::Proxy(\"<redacted>\")"),
+        }
+    }
 }
 
 pub struct StreamRequest {
@@ -515,7 +566,29 @@ fn verify_and_pin_direct_public_target(
     if !all_allowed {
         return Err(Error::PermissionDenied);
     }
-    Ok(Some((host, addrs)))
+    Ok(Some((host, interleave_dual_stack_addrs(&addrs))))
+}
+
+fn resolve_interleaved_direct_addrs_any(
+    url: &Url,
+    hop_route: &Route,
+) -> Option<(String, Vec<std::net::SocketAddr>)> {
+    match hop_route {
+        Route::Direct => {}
+        Route::System if !has_any_proxy_env() => {}
+        _ => return None,
+    }
+    let host = normalized_url_host(url).ok()?;
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    let port = url.port_or_known_default()?;
+    let addrs = resolve_host_addrs(&host, port).ok()?;
+    if addrs.len() <= 1 {
+        return None;
+    }
+    let interleaved = interleave_dual_stack_addrs(&addrs);
+    (interleaved.len() > 1).then_some((host, interleaved))
 }
 
 /// Validate a hop target for proxy-routed requests under `TargetAddressPolicy::PublicOnly`.
@@ -1356,11 +1429,13 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
         let build_client = |hop_route: &Route,
                             ua: &str,
                             pinned_addrs: Option<(&str, &[std::net::SocketAddr])>,
-                            connect_timeout: Duration| {
+                            connect_timeout: Duration,
+                            read_timeout: Duration| {
             let mut builder = add_acceptance_root(Client::builder())?
                 .redirect(Policy::none())
                 .user_agent(ua)
-                .connect_timeout(connect_timeout.max(Duration::from_millis(1)));
+                .connect_timeout(connect_timeout.max(Duration::from_millis(1)))
+                .timeout(read_timeout.max(Duration::from_millis(1)));
             if let Some((host, addrs)) = pinned_addrs {
                 builder = builder.resolve_to_addrs(host, addrs);
             }
@@ -1382,22 +1457,29 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
         let resolve_client = |hop_route: &Route,
                               ua: &str,
                               pinned_addrs: Option<(&str, &[std::net::SocketAddr])>,
-                              request_timeout: Option<Duration>|
+                              request_timeout: Option<Duration>,
+                              connect_cap: Option<Duration>|
          -> Result<Client, Error> {
             let effective = effective_route(hop_route);
-            let connect_timeout = match (pinned_addrs, request_timeout) {
+            let mut connect_timeout = match (pinned_addrs, request_timeout) {
                 (Some(_), Some(limit)) => DEFAULT_CONNECT_TIMEOUT.min(limit),
                 (_, _) => timeout.map_or(DEFAULT_CONNECT_TIMEOUT, |limit| {
                     DEFAULT_CONNECT_TIMEOUT.min(limit)
                 }),
             };
-            if pinned_addrs.is_none() {
+            if let Some(cap) = connect_cap {
+                connect_timeout = connect_timeout.min(cap);
+            }
+            let read_timeout = request_timeout
+                .or(timeout)
+                .map_or(DEFAULT_READ_TIMEOUT, |limit| DEFAULT_READ_TIMEOUT.min(limit));
+            if pinned_addrs.is_none() && connect_cap.is_none() {
                 if let Some(cached) = batch.and_then(|batch| batch.get_cached(ua, &effective)) {
                     return Ok(cached);
                 }
             }
-            let client = build_client(&effective, ua, pinned_addrs, connect_timeout)?;
-            if pinned_addrs.is_none() {
+            let client = build_client(&effective, ua, pinned_addrs, connect_timeout, read_timeout)?;
+            if pinned_addrs.is_none() && connect_cap.is_none() {
                 if let Some(batch) = batch {
                     batch.insert_cached(ua, &effective, &client);
                 }
@@ -1407,7 +1489,7 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
         let mut current_user_agent = user_agent;
         let mut static_client =
             if hop_resolver.is_none() && target_policy == TargetAddressPolicy::Any {
-                Some(resolve_client(&route, current_user_agent, None, None)?)
+                Some(resolve_client(&route, current_user_agent, None, None, None)?)
             } else {
                 None
             };
@@ -1428,11 +1510,14 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
                     .unwrap_or_else(|| url.origin().ascii_serialization()),
             );
             lease.check(Some(&current_permission))?;
+            let mut fallback_wave: Option<(Route, String, Vec<std::net::SocketAddr>)> = None;
             let (client, mut hop_bridge) = if let Some(resolver) = hop_resolver.as_mut() {
                 match resolver(url.as_str()) {
                     Ok(HopRoute::Static(hop_route)) => {
                         let pinned = match target_policy {
-                            TargetAddressPolicy::Any => None,
+                            TargetAddressPolicy::Any => {
+                                resolve_interleaved_direct_addrs_any(&url, &hop_route)
+                            }
                             TargetAddressPolicy::PublicOnly => match hop_route {
                                 Route::Direct | Route::System => {
                                     verify_and_pin_direct_public_target(
@@ -1458,18 +1543,45 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
                                 }
                             },
                         };
-                        let pinned_ref = pinned
-                            .as_ref()
-                            .map(|(host, addrs)| (host.as_str(), addrs.as_slice()));
-                        (
-                            resolve_client(
+                        let (wave1_client, wave2) = if let Some((host, addrs)) = pinned {
+                            if addrs.len() > 1 {
+                                let wave1_len = if addrs[0].is_ipv6() != addrs[1].is_ipv6() {
+                                    2
+                                } else {
+                                    1
+                                };
+                                let client = resolve_client(
+                                    &hop_route,
+                                    current_user_agent,
+                                    Some((host.as_str(), &addrs[..wave1_len])),
+                                    Some(request_timeout),
+                                    Some(MULTI_ADDR_FIRST_CONNECT_TIMEOUT),
+                                )?;
+                                let rest = addrs[wave1_len..].to_vec();
+                                let wave2 = (!rest.is_empty()).then_some((hop_route, host, rest));
+                                (client, wave2)
+                            } else {
+                                let client = resolve_client(
+                                    &hop_route,
+                                    current_user_agent,
+                                    Some((host.as_str(), addrs.as_slice())),
+                                    Some(request_timeout),
+                                    None,
+                                )?;
+                                (client, None)
+                            }
+                        } else {
+                            let client = resolve_client(
                                 &hop_route,
                                 current_user_agent,
-                                pinned_ref,
+                                None,
                                 Some(request_timeout),
-                            )?,
-                            None,
-                        )
+                                None,
+                            )?;
+                            (client, None)
+                        };
+                        fallback_wave = wave2;
+                        (wave1_client, None)
                     }
                     Ok(HopRoute::GuardedProxy {
                         host,
@@ -1497,6 +1609,11 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
                             .user_agent(current_user_agent)
                             .connect_timeout(
                                 DEFAULT_CONNECT_TIMEOUT
+                                    .min(request_timeout)
+                                    .max(Duration::from_millis(1)),
+                            )
+                            .timeout(
+                                DEFAULT_READ_TIMEOUT
                                     .min(request_timeout)
                                     .max(Duration::from_millis(1)),
                             )
@@ -1537,18 +1654,63 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
                         }
                     },
                 };
-                let pinned_ref = pinned
-                    .as_ref()
-                    .map(|(host, addrs)| (host.as_str(), addrs.as_slice()));
-                (
-                    resolve_client(
-                        &route,
-                        current_user_agent,
-                        pinned_ref,
-                        Some(request_timeout),
-                    )?,
-                    None,
-                )
+                if let Some((host, addrs)) = pinned {
+                    if addrs.len() > 1 {
+                        let wave1_len = if addrs[0].is_ipv6() != addrs[1].is_ipv6() {
+                            2
+                        } else {
+                            1
+                        };
+                        let client = resolve_client(
+                            &route,
+                            current_user_agent,
+                            Some((host.as_str(), &addrs[..wave1_len])),
+                            Some(request_timeout),
+                            Some(MULTI_ADDR_FIRST_CONNECT_TIMEOUT),
+                        )?;
+                        let rest = addrs[wave1_len..].to_vec();
+                        if !rest.is_empty() {
+                            fallback_wave = Some((route.clone(), host, rest));
+                        }
+                        (client, None)
+                    } else {
+                        (
+                            resolve_client(
+                                &route,
+                                current_user_agent,
+                                Some((host.as_str(), addrs.as_slice())),
+                                Some(request_timeout),
+                                None,
+                            )?,
+                            None,
+                        )
+                    }
+                } else {
+                    (
+                        resolve_client(&route, current_user_agent, None, Some(request_timeout), None)?,
+                        None,
+                    )
+                }
+            } else if let Some((host, addrs)) =
+                resolve_interleaved_direct_addrs_any(&url, &route)
+            {
+                let wave1_len = if addrs[0].is_ipv6() != addrs[1].is_ipv6() {
+                    2
+                } else {
+                    1
+                };
+                let client = resolve_client(
+                    &route,
+                    current_user_agent,
+                    Some((host.as_str(), &addrs[..wave1_len])),
+                    Some(request_timeout),
+                    Some(MULTI_ADDR_FIRST_CONNECT_TIMEOUT),
+                )?;
+                let rest = addrs[wave1_len..].to_vec();
+                if !rest.is_empty() {
+                    fallback_wave = Some((route.clone(), host, rest));
+                }
+                (client, None)
             } else {
                 (
                     static_client
@@ -1562,13 +1724,53 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
                 || request_headers.contains_key("if-modified-since");
             let method = reqwest::Method::from_bytes(input.method.as_bytes())
                 .map_err(|_| Error::InvalidRequest)?;
-            let mut response = match client
-                .request(method, url.clone())
+            let send_outcome = client
+                .request(method.clone(), url.clone())
                 .headers(request_headers.clone())
                 .body(input.body.clone())
                 .timeout(request_timeout)
-                .send()
-            {
+                .send();
+            let send_outcome = match send_outcome {
+                Ok(response) => Ok(response),
+                Err(first_error) => {
+                    if let Some((fb_route, fb_host, fb_addrs)) = fallback_wave.take() {
+                        if matches!(input.method.as_str(), "GET" | "HEAD")
+                            && (first_error.is_connect() || first_error.is_timeout())
+                        {
+                            let mut remaining_timeout = lease.remaining().unwrap_or(Duration::ZERO);
+                            if let Some(deadline) = request_deadline {
+                                remaining_timeout = remaining_timeout
+                                    .min(deadline.saturating_duration_since(std::time::Instant::now()));
+                            }
+                            if remaining_timeout > Duration::from_millis(50) {
+                                if let Ok(fb_client) = resolve_client(
+                                    &fb_route,
+                                    current_user_agent,
+                                    Some((fb_host.as_str(), fb_addrs.as_slice())),
+                                    Some(remaining_timeout),
+                                    None,
+                                ) {
+                                    fb_client
+                                        .request(method, url.clone())
+                                        .headers(request_headers.clone())
+                                        .body(input.body.clone())
+                                        .timeout(remaining_timeout)
+                                        .send()
+                                } else {
+                                    Err(first_error)
+                                }
+                            } else {
+                                Err(first_error)
+                            }
+                        } else {
+                            Err(first_error)
+                        }
+                    } else {
+                        Err(first_error)
+                    }
+                }
+            };
+            let mut response = match send_outcome {
                 Ok(response) => response,
                 Err(error) => {
                     if let Some(ref mut bridge) = hop_bridge {
@@ -1608,8 +1810,13 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
                     if current_user_agent != DEFAULT_CROSS_ORIGIN_USER_AGENT {
                         current_user_agent = DEFAULT_CROSS_ORIGIN_USER_AGENT;
                         if hop_resolver.is_none() && target_policy == TargetAddressPolicy::Any {
-                            static_client =
-                                Some(resolve_client(&route, current_user_agent, None, None)?);
+                            static_client = Some(resolve_client(
+                                &route,
+                                current_user_agent,
+                                None,
+                                None,
+                                None,
+                            )?);
                         }
                     }
                 }
@@ -2653,5 +2860,73 @@ mod subscription_extra_header_tests {
         .unwrap();
         assert_eq!(resp.status, 200);
         assert_eq!(resp.body, b"system-ok");
+    }
+
+    #[test]
+    fn interleave_dual_stack_addrs_alternates_families_and_preserves_order() {
+        let v6a: std::net::SocketAddr = "[2001:db8::1]:443".parse().unwrap();
+        let v6b: std::net::SocketAddr = "[2001:db8::2]:443".parse().unwrap();
+        let v4a: std::net::SocketAddr = "198.51.100.1:443".parse().unwrap();
+        let v4b: std::net::SocketAddr = "198.51.100.2:443".parse().unwrap();
+        let v4c: std::net::SocketAddr = "198.51.100.3:443".parse().unwrap();
+
+        assert_eq!(
+            interleave_dual_stack_addrs(&[v6a, v6b, v4a, v4b, v4c]),
+            vec![v6a, v4a, v6b, v4b, v4c]
+        );
+        assert_eq!(
+            interleave_dual_stack_addrs(&[v4a, v4b, v6a]),
+            vec![v6a, v4a, v4b]
+        );
+        // Single-family list stays unchanged.
+        assert_eq!(interleave_dual_stack_addrs(&[v4a, v4b]), vec![v4a, v4b]);
+    }
+
+    #[test]
+    fn dual_stack_ipv6_blackhole_falls_back_to_ipv4_within_two_seconds() {
+        use std::io::{Read, Write};
+        use std::net::{SocketAddr, TcpListener};
+
+        // Healthy IPv4 loopback server.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let v4_addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let body = b"dual-stack-ipv4-ok";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+            stream.write_all(body).unwrap();
+        });
+
+        // RFC 3849 IPv6 documentation blackhole followed by healthy IPv4 address.
+        let blackhole_v6: SocketAddr = format!("[2001:db8::1]:{}", v4_addr.port()).parse().unwrap();
+        let interleaved = interleave_dual_stack_addrs(&[blackhole_v6, v4_addr]);
+        assert_eq!(interleaved, vec![blackhole_v6, v4_addr]);
+
+        let started = std::time::Instant::now();
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .connect_timeout(MULTI_ADDR_FIRST_CONNECT_TIMEOUT)
+            .timeout(Duration::from_secs(5))
+            .resolve_to_addrs("dualstack.example.test", &interleaved)
+            .build()
+            .unwrap();
+        let url = format!("http://dualstack.example.test:{}/sub", v4_addr.port());
+        let response = client.get(&url).send().unwrap();
+        let elapsed = started.elapsed();
+
+        assert_eq!(response.status().as_u16(), 200);
+        assert_eq!(response.text().unwrap(), "dual-stack-ipv4-ok");
+        assert!(
+            elapsed <= Duration::from_secs(2),
+            "dual-stack IPv6 blackhole + IPv4 healthy must complete <= 2s, took {elapsed:?}"
+        );
+        server.join().unwrap();
     }
 }

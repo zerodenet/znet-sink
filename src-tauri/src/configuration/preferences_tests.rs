@@ -162,19 +162,18 @@ fn manual_probe_uses_profile_public_url_and_native_proxy_does_not_add_client_exc
         format: "zero-json".into(),
         path: None,
         active: true,
-        managed_source: None,
         updated_at_unix_ms: 0,
         created_at_unix_ms: 0,
         capabilities: Default::default(),
         content: Some(
-            json!({"runtime":{"latency_test_url":"https://source.test/204"},"route":{"bypass":[]},
+            json!({"runtime":{"latency_test_url":"http://source.test/204"},"route":{"bypass":[]},
             "inbounds":[{"listen":{"address":"127.0.0.1","port":7891},"protocol":{"type":"mixed"}}]}),
         ),
     };
     let state = AppState::with_domain_data(app, vec![profile], vec![], vec![], vec![]);
     assert_eq!(
         crate::services::url_test::configured_url(&state).unwrap(),
-        "https://source.test/204"
+        "http://source.test/204"
     );
     let (host, port, exceptions) = proxy_settings(&state).unwrap();
     assert_eq!((host, port), ("127.0.0.1".into(), 7891));

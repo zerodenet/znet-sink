@@ -1,16 +1,11 @@
 import type { SubscriptionProfile } from '$lib/types/domain';
 
 export type SchedulePlatform = 'mobile-unadapted' | 'mobile-foreground' | 'desktop' | 'unknown';
-type ScheduleInput = Pick<SubscriptionProfile, 'enabled' | 'updateIntervalSecs' | 'managedSource'>;
+type ScheduleInput = Pick<SubscriptionProfile, 'enabled' | 'updateIntervalSecs'>;
 
 /** Saved policy is independent of an actual scheduled/finished system task. */
 export function subscriptionScheduling(profile: ScheduleInput, platform: SchedulePlatform): string | null {
   if (platform === 'desktop') return null;
-  if (profile.managedSource) {
-    return platform === 'unknown'
-      ? '来源插件的调度状态未确认。'
-      : '调度由来源插件管理；移动插件执行与后台调度尚未适配。';
-  }
   const interval = profile.updateIntervalSecs;
   if (interval !== undefined && (!Number.isSafeInteger(interval) || interval < 60)) {
     return '自动同步周期数据无法确认，请重新检查来源设置。';

@@ -160,17 +160,7 @@ fn native_active_unknown_and_external_ownership_are_blocked_but_inactive_local_i
     }));
 }
 #[test]
-fn protected_ownership_and_invalid_actions_cannot_remove_material() {
-    let mut before = fixture();
-    before.profiles[0].managed_source =
-        Some(crate::models::subscription::ManagedSubscriptionSource {
-            plugin_id: "p".into(),
-            provider_id: "s".into(),
-            remote_subscription_id: "r".into(),
-            revision: None,
-            source_name: None,
-        });
-    assert!(candidate(&before, &input(RemovalAction::Stop {})).is_err());
+fn invalid_actions_cannot_remove_material() {
     assert!(candidate(
         &fixture(),
         &input(RemovalAction::Replace {

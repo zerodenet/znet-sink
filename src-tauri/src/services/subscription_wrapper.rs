@@ -7,11 +7,7 @@ pub(crate) use original::{
     parse_uri_list_if_applicable, scheduled, RouteResolver,
 };
 #[cfg(test)]
-pub(crate) use original::{
-    apply_managed_to_acceptance_store, build_subscription_route_resolver_with_probes,
-    complete_managed_sync_in_acceptance_store, remove_managed_from_acceptance_store,
-    should_publish_sync_error, update_managed_metadata_in_acceptance_store,
-};
+pub(crate) use original::{build_subscription_route_resolver_with_probes, should_publish_sync_error};
 pub use original::{
     reset_conditional_cache, ConditionalCacheReset, ParsedSubscriptionConfig, SyncAllOutcome,
 };
@@ -22,7 +18,6 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::errors::{AppError, AppResult};
 use crate::models::subscription::{
-    ManagedSubscriptionApply, ManagedSubscriptionMetadataUpdate, ManagedSubscriptionSyncComplete,
     SubscriptionProfile, SubscriptionRemovalOutcome, SubscriptionRemovalPreview,
     SubscriptionUpsert,
 };
@@ -250,115 +245,6 @@ pub async fn sync_all(app_handle: AppHandle) -> AppResult<SyncAllOutcome> {
     original::sync_all(app_handle).await
 }
 
-pub async fn apply_managed(
-    app_handle: AppHandle,
-    mut input: ManagedSubscriptionApply,
-) -> AppResult<SubscriptionProfile> {
-    input.format = storage_format(Some(&input.format));
-    original::apply_managed(app_handle, input)
-        .await
-        .map(present_profile)
-}
-
-pub async fn apply_managed_authorized<F>(
-    app_handle: AppHandle,
-    mut input: ManagedSubscriptionApply,
-    authorize: F,
-) -> AppResult<SubscriptionProfile>
-where
-    F: Fn() -> AppResult<()> + Send + Sync,
-{
-    input.format = storage_format(Some(&input.format));
-    original::apply_managed_authorized(app_handle, input, authorize)
-        .await
-        .map(present_profile)
-}
-
-pub(crate) async fn apply_managed_authorized_state<F>(
-    state: &AppState,
-    app: Option<AppHandle>,
-    mut input: ManagedSubscriptionApply,
-    authorize: F,
-) -> AppResult<SubscriptionProfile>
-where
-    F: Fn() -> AppResult<()> + Send + Sync,
-{
-    input.format = storage_format(Some(&input.format));
-    original::apply_managed_authorized_state(state, app, input, authorize)
-        .await
-        .map(present_profile)
-}
-
-pub(crate) fn update_managed_metadata_authorized_state<F>(
-    state: &AppState,
-    app: Option<&AppHandle>,
-    input: ManagedSubscriptionMetadataUpdate,
-    authorize: F,
-) -> AppResult<SubscriptionProfile>
-where
-    F: Fn() -> AppResult<()>,
-{
-    original::update_managed_metadata_authorized_state(state, app, input, authorize)
-        .map(present_profile)
-}
-
-pub(crate) fn complete_managed_sync_authorized_state<F>(
-    state: &AppState,
-    app: Option<&AppHandle>,
-    input: ManagedSubscriptionSyncComplete,
-    authorize: F,
-) -> AppResult<SubscriptionProfile>
-where
-    F: Fn() -> AppResult<()>,
-{
-    original::complete_managed_sync_authorized_state(state, app, input, authorize)
-        .map(present_profile)
-}
-
-pub(crate) async fn remove_managed_authorized_state<F>(
-    state: &AppState,
-    app: Option<AppHandle>,
-    id: String,
-    remove_associated_config: bool,
-    plugin_id: String,
-    authorize: F,
-) -> AppResult<SubscriptionRemovalOutcome>
-where
-    F: Fn() -> AppResult<()> + Send + Sync,
-{
-    original::remove_managed_authorized_state(
-        state,
-        app,
-        id,
-        remove_associated_config,
-        plugin_id,
-        authorize,
-    )
-    .await
-}
-
-pub fn update_managed_metadata_authorized<F>(
-    app_handle: AppHandle,
-    input: ManagedSubscriptionMetadataUpdate,
-    authorize: F,
-) -> AppResult<SubscriptionProfile>
-where
-    F: Fn() -> AppResult<()>,
-{
-    original::update_managed_metadata_authorized(app_handle, input, authorize).map(present_profile)
-}
-
-pub fn complete_managed_sync_authorized<F>(
-    app_handle: AppHandle,
-    input: ManagedSubscriptionSyncComplete,
-    authorize: F,
-) -> AppResult<SubscriptionProfile>
-where
-    F: Fn() -> AppResult<()>,
-{
-    original::complete_managed_sync_authorized(app_handle, input, authorize).map(present_profile)
-}
-
 pub fn removal_preview(
     state: State<'_, AppState>,
     id: String,
@@ -372,26 +258,6 @@ pub async fn remove(
     remove_associated_config: bool,
 ) -> AppResult<SubscriptionRemovalOutcome> {
     original::remove(app_handle, id, remove_associated_config).await
-}
-
-pub async fn remove_managed_authorized<F>(
-    app_handle: AppHandle,
-    id: String,
-    remove_associated_config: bool,
-    plugin_id: String,
-    authorize: F,
-) -> AppResult<SubscriptionRemovalOutcome>
-where
-    F: Fn() -> AppResult<()> + Send + Sync,
-{
-    original::remove_managed_authorized(
-        app_handle,
-        id,
-        remove_associated_config,
-        plugin_id,
-        authorize,
-    )
-    .await
 }
 
 pub fn spawn_auto_sync_scheduler(app: AppHandle) {
@@ -723,3 +589,4 @@ proxy-groups:
         assert!(err.message.contains("明文 Zero JSON"));
     }
 }
+pub(crate) use original::log_import_stage;

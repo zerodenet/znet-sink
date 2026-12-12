@@ -1244,7 +1244,11 @@ fn validate_cleaned_config(candidate: &Value, pending_rule_set_tags: &[String]) 
         with_placeholders
     };
     crate::services::route_integrity::validate(&check)?;
-    zero_config::RuntimeConfig::parse(&check.to_string()).map_err(|err| {
+    let text = check.to_string();
+    let started = std::time::Instant::now();
+    let parsed = zero_config::RuntimeConfig::parse(&text);
+    super::log_import_stage("runtime_parse_converted", started);
+    parsed.map_err(|err| {
         AppError::invalid_argument(format!(
             "移除节点后配置引用或策略组校验未通过，未应用新配置: {err}"
         ))

@@ -44,7 +44,6 @@ export function permissionLabel(capability: string): string {
     'crypto.device.use': '使用本机设备密钥执行密码学操作',
     'secrets.persistent.read': '读取本机加密凭据',
     'secrets.persistent.write': '保存或删除本机加密凭据',
-    'subscriptions.manage': '管理插件提供的托管订阅',
     'runtime.protected.load': '向当前内核运行实例提交受保护配置',
   } as Record<string, string>)[capability] ?? capability;
 }

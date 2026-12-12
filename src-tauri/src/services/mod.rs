@@ -28,6 +28,7 @@ pub mod ipc_observability;
 pub(crate) mod kernel_command;
 pub mod kernel_manager;
 pub mod kernel_settings;
+pub mod launch_trace;
 pub mod local_proxy;
 pub mod log_export;
 pub mod log_store;
@@ -143,6 +144,7 @@ pub(crate) fn data_dir() -> AppResult<PathBuf> {
 
 pub mod bypass;
 
+#[cfg(not(target_os = "android"))]
 pub mod plugins;
 
 pub(crate) mod schedule_store;
@@ -187,6 +189,7 @@ pub(crate) mod mobile_subscription_scheduler;
 pub mod native_documents;
 pub mod packet_routes;
 pub mod profile_removal;
+#[cfg(not(target_os = "android"))]
 pub(crate) mod rule_migration_artifact;
 pub(crate) mod runtime_bridge;
 pub mod settings_transfer;

@@ -293,7 +293,7 @@ export async function recoverGuiTun(): Promise<GuiManagedTunStatus> {
 }
 
 export async function disableGuiTun(): Promise<GuiManagedTunStatus> {
-  const policy = await resolveTunPolicy();
+  await resolveTunPolicy();
 
   // Cancelling a saved ON intent must work even while the runtime is
   // unreachable. Failure to confirm the stop remains an error, not an OFF

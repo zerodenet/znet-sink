@@ -1,5 +1,3 @@
-import type { ManagedSubscriptionSource } from '$lib/types/domain';
-
 export interface MobileNodeItem {
   id: string;
   tag: string;
@@ -47,14 +45,12 @@ export interface MobileProfileItem {
   siteIconDataUrl?: string | null;
   uploadBytes?: number;
   downloadBytes?: number;
-  usedBytes?: number;
   totalBytes?: number;
   expireAtUnixMs?: number;
   /** Creation/import time of the configuration; 0 means unknown (fall back to updatedAtMs). */
   createdAtMs?: number;
   updatedAtMs: number;
   lastSyncAtMs?: number | null;
-  managedSource?: ManagedSubscriptionSource | null;
   active: boolean;
   subscriptionId?: string;
 }
@@ -119,7 +115,6 @@ export const DEMO_PROFILES: MobileProfileItem[] = [
     autoUpdateHours: 6,
     uploadBytes: 8_400_000_000,
     downloadBytes: 54_200_000_000,
-    usedBytes: 62_600_000_000,
     totalBytes: 200_000_000_000,
     expireAtUnixMs: Date.now() + 28 * 24 * 60 * 60 * 1000,
     createdAtMs: Date.now() - 12 * 24 * 60 * 60 * 1000,

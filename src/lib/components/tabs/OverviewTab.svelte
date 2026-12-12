@@ -250,8 +250,7 @@
       return `${formatSubscriptionFormat(activeSubscription.format)} · ${nodeCount} · ${formatRelativeTime(activeSubscription.lastSyncAtUnixMs)}`;
     }
     if (activeProxyConfig) {
-      const origin = activeProxyConfig.managedSource?.sourceName
-        ?? (activeProxyConfig.managedSource ? '插件订阅' : activeProxyConfig.path ? '配置文件' : '本地配置');
+      const origin = activeProxyConfig.path ? '配置文件' : '本地配置';
       return `${formatSubscriptionFormat(activeProxyConfig.format)} · ${origin}`;
     }
     if (configurations.length > 0) return `${configurations.length} 份配置 · 请选择当前使用配置`;

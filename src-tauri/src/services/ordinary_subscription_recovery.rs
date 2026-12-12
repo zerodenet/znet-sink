@@ -191,10 +191,9 @@ impl Locked<'_> {
             .iter()
             .find(|s| s.id == record.subscription_id)
             .ok_or_else(changed)?;
-        if source.managed_source.is_some()
-            || (source.updated_at_unix_ms != expected
+        if source.updated_at_unix_ms != expected
                 && !(record.stage == Stage::Complete
-                    && expected == record.barrier_source_updated_at_unix_ms))
+                    && expected == record.barrier_source_updated_at_unix_ms)
         {
             return Err(changed());
         }

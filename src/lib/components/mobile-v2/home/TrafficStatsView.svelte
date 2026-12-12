@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import {
 		Activity,
 		ArrowDown,
@@ -6,7 +7,6 @@
 		Check,
 		ChevronDown,
 		ChevronRight,
-		Globe,
 		LayoutGrid,
 	} from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
@@ -41,6 +41,10 @@
 
 	let periodMenuOpen = $state(false);
 	let endDateInputEl = $state<HTMLInputElement | null>(null);
+
+	onMount(() => {
+		mobileApp.ensureInstalledAppsLoaded();
+	});
 
 	const period = $derived(mobileApp.trafficStatsPeriod);
 	const dimension = $derived(mobileApp.trafficStatsDimension);
@@ -88,15 +92,27 @@
 	const visibleConnections = $derived(mobileApp.isConnected ? mobileApp.connections : []);
 
 	const nodeRankings = $derived(
-		buildNodeTrafficDistribution(
-			mobileApp.nodes,
-			period,
-			mobileApp.nodeIconStyle,
-			staticExitContext,
-		),
+		dimension === 'node'
+			? buildNodeTrafficDistribution(
+					mobileApp.nodes,
+					period,
+					mobileApp.nodeIconStyle,
+					staticExitContext,
+				)
+			: [],
 	);
-	const appRankings = $derived(buildAppTrafficDistribution(visibleConnections, period));
-	const ruleRankings = $derived(buildRuleTrafficDistribution(visibleConnections, period));
+	const appRankings = $derived(
+		dimension === 'app'
+			? buildAppTrafficDistribution(
+					visibleConnections,
+					period,
+					mobileApp.installedAppsByPackage,
+				)
+			: [],
+	);
+	const ruleRankings = $derived(
+		dimension === 'rule' ? buildRuleTrafficDistribution(visibleConnections, period) : [],
+	);
 
 	const topNodeBytes = $derived(Math.max(1, nodeRankings[0]?.totalBytes ?? 1));
 	const topAppBytes = $derived(Math.max(1, appRankings[0]?.totalBytes ?? 1));
@@ -456,18 +472,16 @@
 							onclick={() => openAppDetail(item)}
 							class="m-divider-row flex w-full items-center gap-2.5 px-4 py-2 text-left transition-colors active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 						>
-							{#if item.iconId}
-								<span class="grid size-[34px] flex-none place-items-center">
-									<AppServiceIcon id={item.iconId} size={28} />
-								</span>
-							{:else}
-								<span
-									class="grid size-[34px] flex-none place-items-center rounded-[10px] bg-m-fill text-m-muted"
-									aria-hidden="true"
-								>
-									<Globe size={20} strokeWidth={1.75} />
-								</span>
-							{/if}
+							<span class="grid size-[34px] flex-none place-items-center">
+								<AppServiceIcon
+									id={item.iconId}
+									nativeIconUrl={item.nativeIconUrl}
+									fallbackLabel={item.label}
+									fallbackKey={item.appKey}
+									size={34}
+									tile
+								/>
+							</span>
 							<div class="min-w-0 flex-1">
 								<div class="flex items-center justify-between gap-2">
 									<span class="min-w-0 flex-1 truncate text-[15px] leading-[20px] font-medium text-m-text">

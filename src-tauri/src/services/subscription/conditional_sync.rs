@@ -63,8 +63,16 @@ fn source(subscription: &SubscriptionProfile, user_agent: &str) -> String {
         .expect("string tuple serialization"),
     )
 }
+fn material_digest_only(profile: &ProxyConfigProfile) -> AppResult<String> {
+    if profile.kernel != "zero" {
+        return Err(failure());
+    }
+    let content = profile.content.as_ref().ok_or_else(failure)?;
+    let bytes = serde_json::to_vec(content).map_err(|_| failure())?;
+    Ok(digest(&bytes))
+}
 fn material(profile: &ProxyConfigProfile) -> AppResult<String> {
-    if profile.managed_source.is_some() || profile.kernel != "zero" {
+    if profile.kernel != "zero" {
         return Err(failure());
     }
     let content = profile.content.as_ref().ok_or_else(failure)?;
@@ -82,14 +90,41 @@ pub(super) fn valid_validator(value: &Option<String>) -> bool {
     })
 }
 impl Cache {
+    /// Construct a confirmed validator cache for a profile whose native Zero schema
+    /// was ALREADY validated during the immediately preceding publish step (avoiding
+    /// redundant `RuntimeConfig::parse` passes on large subscriptions).
+    pub(super) fn confirmed_prevalidated(
+        subscription: &SubscriptionProfile,
+        user_agent: &str,
+        profile: &ProxyConfigProfile,
+        validators: &Validators,
+    ) -> AppResult<Self> {
+        if subscription.last_error.is_some()
+            || subscription.target_proxy_config_id.as_deref() != Some(&profile.id)
+            || !valid_validator(&validators.etag)
+            || !valid_validator(&validators.last_modified)
+        {
+            return Err(failure());
+        }
+        Ok(Self {
+            schema: 1,
+            source: source(subscription, user_agent),
+            material: material_digest_only(profile)?,
+            target: key(&profile.id),
+            target_revision: profile.updated_at_unix_ms,
+            source_revision: subscription.updated_at_unix_ms,
+            last_sync: subscription.last_sync_at_unix_ms.ok_or_else(failure)?,
+            etag: validators.etag.clone(),
+            last_modified: validators.last_modified.clone(),
+        })
+    }
     pub(super) fn confirmed(
         subscription: &SubscriptionProfile,
         user_agent: &str,
         profile: &ProxyConfigProfile,
         validators: &Validators,
     ) -> AppResult<Self> {
-        if subscription.managed_source.is_some()
-            || subscription.last_error.is_some()
+        if subscription.last_error.is_some()
             || subscription.target_proxy_config_id.as_deref() != Some(&profile.id)
             || !valid_validator(&validators.etag)
             || !valid_validator(&validators.last_modified)
@@ -120,7 +155,6 @@ impl Cache {
         profile: &ProxyConfigProfile,
     ) -> bool {
         self.schema == 1
-            && subscription.managed_source.is_none()
             && subscription.last_error.is_none()
             && subscription.target_proxy_config_id.as_deref() == Some(&profile.id)
             && self.source == source(subscription, user_agent)
@@ -360,11 +394,6 @@ fn reset_at(
         .iter()
         .find(|source| source.id == id)
         .ok_or_else(|| AppError::not_found("subscription", id))?;
-    if source.managed_source.is_some() {
-        return Err(AppError::invalid_argument(
-            "插件托管订阅不使用普通订阅条件记录，请通过来源管理",
-        ));
-    }
     if source.updated_at_unix_ms != expected_updated_at_unix_ms {
         return Err(AppError::conflict(
             "subscription",

@@ -30,14 +30,28 @@
 		spinArcStart: string;
 		spinArcMid: string;
 		spinArcEnd: string;
-		bloomRing: string;
 	}
 
+	// The narrow moving crest uses the same vertical color ramp as the fixed well.
+	const LIQUID_TONE = {
+		rule: {
+			full: 'linear-gradient(180deg, #72E88F 0%, #36CA5C 52%, #26B34B 100%)',
+			connecting: 'linear-gradient(180deg, #98F1AE 0%, #56D877 54%, #36CA5C 100%)',
+		},
+		global: {
+			full: 'linear-gradient(180deg, #FFC4D6 0%, #FA8EB2 52%, #EF6F9A 100%)',
+			connecting: 'linear-gradient(180deg, #FFD9E5 0%, #FBA7C3 54%, #F483A8 100%)',
+		},
+		direct: {
+			full: 'linear-gradient(180deg, #70BDFF 0%, #2290FF 52%, #0D7EF5 100%)',
+			connecting: 'linear-gradient(180deg, #98D1FF 0%, #4EA8FF 54%, #2290FF 100%)',
+		},
+	} satisfies Record<ProxyMode, { full: string; connecting: string }>;
 	const CONNECTED_PALETTES: Record<ProxyMode, OrbModePalette> = {
 		rule: {
-			grad: 'radial-gradient(circle at 38% 26%, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 48%), linear-gradient(180deg, #72E88F 0%, #36CA5C 52%, #26B34B 100%)',
+			grad: `radial-gradient(circle at 38% 26%, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 48%), ${LIQUID_TONE.rule.full}`,
 			connectingGrad:
-				'radial-gradient(circle at 38% 26%, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0) 50%), linear-gradient(180deg, #98F1AE 0%, #56D877 54%, #36CA5C 100%)',
+				`radial-gradient(circle at 38% 26%, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0) 50%), ${LIQUID_TONE.rule.connecting}`,
 			highlight:
 				'radial-gradient(ellipse 68% 42% at 50% 16%, rgba(255, 255, 255, 0.48) 0%, rgba(255, 255, 255, 0.12) 55%, rgba(255, 255, 255, 0) 100%)',
 			backlight:
@@ -52,21 +66,20 @@
 			mist: 'radial-gradient(circle, rgba(52, 199, 89, 0.20) 0%, rgba(52, 199, 89, 0.075) 50%, rgba(52, 199, 89, 0) 74%)',
 			connectingMist: 'radial-gradient(circle, rgba(52, 199, 89, 0.13) 0%, rgba(52, 199, 89, 0.045) 50%, rgba(52, 199, 89, 0) 74%)',
 			pulseWaveStroke: 'rgba(42, 189, 80, 0.54)',
-			pulseWaveGlow: '0 0 10px rgba(52, 199, 89, 0.18), inset 0 0 8px rgba(52, 199, 89, 0.10)',
+			pulseWaveGlow: 'rgba(52, 199, 89, 0.18)',
 			pulseCollar: 'rgba(52, 199, 89, 0.42)',
-			pulseCollarGlow: '0 0 12px rgba(52, 199, 89, 0.24)',
+			pulseCollarGlow: 'rgba(52, 199, 89, 0.24)',
 			dot: '#34C759',
 			dotHalo: '0 0 0 4px rgba(52, 199, 89, 0.18)',
 			spinTrack: 'rgba(52, 199, 89, 0.16)',
 			spinArcStart: '#B5FBC6',
 			spinArcMid: '#36CA5C',
 			spinArcEnd: 'rgba(52, 199, 89, 0)',
-			bloomRing: 'rgba(52, 199, 89, 0.52)',
 		},
 		global: {
-			grad: 'radial-gradient(circle at 38% 26%, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0) 48%), linear-gradient(180deg, #FFC4D6 0%, #FA8EB2 52%, #EF6F9A 100%)',
+			grad: `radial-gradient(circle at 38% 26%, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0) 48%), ${LIQUID_TONE.global.full}`,
 			connectingGrad:
-				'radial-gradient(circle at 38% 26%, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0) 50%), linear-gradient(180deg, #FFD9E5 0%, #FBA7C3 54%, #F483A8 100%)',
+				`radial-gradient(circle at 38% 26%, rgba(255, 255, 255, 0.36) 0%, rgba(255, 255, 255, 0) 50%), ${LIQUID_TONE.global.connecting}`,
 			highlight:
 				'radial-gradient(ellipse 68% 42% at 50% 16%, rgba(255, 255, 255, 0.50) 0%, rgba(255, 255, 255, 0.13) 55%, rgba(255, 255, 255, 0) 100%)',
 			backlight:
@@ -81,21 +94,20 @@
 			mist: 'radial-gradient(circle, rgba(244, 122, 160, 0.21) 0%, rgba(244, 122, 160, 0.08) 50%, rgba(244, 122, 160, 0) 74%)',
 			connectingMist: 'radial-gradient(circle, rgba(244, 122, 160, 0.14) 0%, rgba(244, 122, 160, 0.045) 50%, rgba(244, 122, 160, 0) 74%)',
 			pulseWaveStroke: 'rgba(239, 107, 150, 0.54)',
-			pulseWaveGlow: '0 0 10px rgba(244, 122, 160, 0.18), inset 0 0 8px rgba(244, 122, 160, 0.10)',
+			pulseWaveGlow: 'rgba(244, 122, 160, 0.18)',
 			pulseCollar: 'rgba(244, 122, 160, 0.44)',
-			pulseCollarGlow: '0 0 12px rgba(244, 122, 160, 0.25)',
+			pulseCollarGlow: 'rgba(244, 122, 160, 0.25)',
 			dot: '#F47AA0',
 			dotHalo: '0 0 0 4px rgba(244, 122, 160, 0.20)',
 			spinTrack: 'rgba(244, 122, 160, 0.18)',
 			spinArcStart: '#FFE6EE',
 			spinArcMid: '#FA8EB2',
 			spinArcEnd: 'rgba(244, 122, 160, 0)',
-			bloomRing: 'rgba(244, 122, 160, 0.54)',
 		},
 		direct: {
-			grad: 'radial-gradient(circle at 38% 26%, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 48%), linear-gradient(180deg, #70BDFF 0%, #2290FF 52%, #0D7EF5 100%)',
+			grad: `radial-gradient(circle at 38% 26%, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 48%), ${LIQUID_TONE.direct.full}`,
 			connectingGrad:
-				'radial-gradient(circle at 38% 26%, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0) 50%), linear-gradient(180deg, #98D1FF 0%, #4EA8FF 54%, #2290FF 100%)',
+				`radial-gradient(circle at 38% 26%, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0) 50%), ${LIQUID_TONE.direct.connecting}`,
 			highlight:
 				'radial-gradient(ellipse 68% 42% at 50% 16%, rgba(255, 255, 255, 0.48) 0%, rgba(255, 255, 255, 0.12) 55%, rgba(255, 255, 255, 0) 100%)',
 			backlight:
@@ -110,16 +122,15 @@
 			mist: 'radial-gradient(circle, rgba(16, 132, 255, 0.19) 0%, rgba(16, 132, 255, 0.075) 50%, rgba(16, 132, 255, 0) 74%)',
 			connectingMist: 'radial-gradient(circle, rgba(16, 132, 255, 0.13) 0%, rgba(16, 132, 255, 0.045) 50%, rgba(16, 132, 255, 0) 74%)',
 			pulseWaveStroke: 'rgba(0, 122, 255, 0.50)',
-			pulseWaveGlow: '0 0 10px rgba(0, 122, 255, 0.17), inset 0 0 8px rgba(0, 122, 255, 0.10)',
+			pulseWaveGlow: 'rgba(0, 122, 255, 0.17)',
 			pulseCollar: 'rgba(10, 132, 255, 0.42)',
-			pulseCollarGlow: '0 0 12px rgba(10, 132, 255, 0.24)',
+			pulseCollarGlow: 'rgba(10, 132, 255, 0.24)',
 			dot: '#0A84FF',
 			dotHalo: '0 0 0 4px rgba(10, 132, 255, 0.18)',
 			spinTrack: 'rgba(0, 122, 255, 0.16)',
 			spinArcStart: '#C0E4FF',
 			spinArcMid: '#2290FF',
 			spinArcEnd: 'rgba(0, 122, 255, 0)',
-			bloomRing: 'rgba(0, 122, 255, 0.50)',
 		},
 	};
 
@@ -143,16 +154,15 @@
 		mist: 'transparent',
 		connectingMist: 'transparent',
 		pulseWaveStroke: 'transparent',
-		pulseWaveGlow: 'none',
+		pulseWaveGlow: 'transparent',
 		pulseCollar: 'transparent',
-		pulseCollarGlow: 'none',
+		pulseCollarGlow: 'transparent',
 		dot: '#C7C7CC',
 		dotHalo: '0 0 0 4px rgba(142, 142, 147, 0.14)',
 		spinTrack: 'rgba(142, 142, 147, 0.16)',
 		spinArcStart: '#FFFFFF',
 		spinArcMid: '#8E8E93',
 		spinArcEnd: 'rgba(142, 142, 147, 0)',
-		bloomRing: 'rgba(142, 142, 147, 0.25)',
 	};
 
 	const DARK_CONNECTED: Record<ProxyMode, OrbModePalette> = {
@@ -170,13 +180,12 @@
 			mist: 'radial-gradient(circle, rgba(50, 211, 94, 0.27) 0%, rgba(50, 211, 94, 0.10) 50%, rgba(50, 211, 94, 0) 74%)',
 			connectingMist: 'radial-gradient(circle, rgba(50, 211, 94, 0.20) 0%, rgba(50, 211, 94, 0.065) 50%, rgba(50, 211, 94, 0) 74%)',
 			pulseWaveStroke: 'rgba(74, 232, 118, 0.62)',
-			pulseWaveGlow: '0 0 12px rgba(50, 211, 94, 0.26), inset 0 0 8px rgba(50, 211, 94, 0.14)',
+			pulseWaveGlow: 'rgba(50, 211, 94, 0.26)',
 			pulseCollar: 'rgba(74, 232, 118, 0.50)',
-			pulseCollarGlow: '0 0 14px rgba(50, 211, 94, 0.32)',
+			pulseCollarGlow: 'rgba(50, 211, 94, 0.32)',
 			dot: '#32D35E',
 			dotHalo: '0 0 0 4px rgba(50, 211, 94, 0.24)',
 			spinTrack: 'rgba(50, 211, 94, 0.22)',
-			bloomRing: 'rgba(74, 232, 118, 0.58)',
 		},
 		global: {
 			...CONNECTED_PALETTES.global,
@@ -192,12 +201,11 @@
 			mist: 'radial-gradient(circle, rgba(244, 122, 160, 0.27) 0%, rgba(244, 122, 160, 0.10) 50%, rgba(244, 122, 160, 0) 74%)',
 			connectingMist: 'radial-gradient(circle, rgba(244, 122, 160, 0.20) 0%, rgba(244, 122, 160, 0.065) 50%, rgba(244, 122, 160, 0) 74%)',
 			pulseWaveStroke: 'rgba(255, 148, 182, 0.62)',
-			pulseWaveGlow: '0 0 12px rgba(244, 122, 160, 0.26), inset 0 0 8px rgba(244, 122, 160, 0.14)',
+			pulseWaveGlow: 'rgba(244, 122, 160, 0.26)',
 			pulseCollar: 'rgba(255, 148, 182, 0.50)',
-			pulseCollarGlow: '0 0 14px rgba(244, 122, 160, 0.32)',
+			pulseCollarGlow: 'rgba(244, 122, 160, 0.32)',
 			dotHalo: '0 0 0 4px rgba(244, 122, 160, 0.24)',
 			spinTrack: 'rgba(244, 122, 160, 0.24)',
-			bloomRing: 'rgba(255, 148, 182, 0.58)',
 		},
 		direct: {
 			...CONNECTED_PALETTES.direct,
@@ -213,13 +221,12 @@
 			mist: 'radial-gradient(circle, rgba(61, 155, 255, 0.29) 0%, rgba(61, 155, 255, 0.11) 50%, rgba(61, 155, 255, 0) 74%)',
 			connectingMist: 'radial-gradient(circle, rgba(61, 155, 255, 0.22) 0%, rgba(61, 155, 255, 0.07) 50%, rgba(61, 155, 255, 0) 74%)',
 			pulseWaveStroke: 'rgba(92, 174, 255, 0.62)',
-			pulseWaveGlow: '0 0 12px rgba(61, 155, 255, 0.28), inset 0 0 8px rgba(61, 155, 255, 0.14)',
+			pulseWaveGlow: 'rgba(61, 155, 255, 0.28)',
 			pulseCollar: 'rgba(92, 174, 255, 0.52)',
-			pulseCollarGlow: '0 0 14px rgba(61, 155, 255, 0.34)',
+			pulseCollarGlow: 'rgba(61, 155, 255, 0.34)',
 			dot: '#3D9BFF',
 			dotHalo: '0 0 0 4px rgba(61, 155, 255, 0.24)',
 			spinTrack: 'rgba(61, 155, 255, 0.22)',
-			bloomRing: 'rgba(92, 174, 255, 0.58)',
 		},
 	};
 
@@ -243,16 +250,15 @@
 		mist: 'transparent',
 		connectingMist: 'transparent',
 		pulseWaveStroke: 'transparent',
-		pulseWaveGlow: 'none',
+		pulseWaveGlow: 'transparent',
 		pulseCollar: 'transparent',
-		pulseCollarGlow: 'none',
+		pulseCollarGlow: 'transparent',
 		dot: '#5A5A61',
 		dotHalo: '0 0 0 4px rgba(140, 140, 148, 0.16)',
 		spinTrack: 'rgba(255, 255, 255, 0.12)',
 		spinArcStart: '#F4F4F6',
 		spinArcMid: '#8C8C94',
 		spinArcEnd: 'rgba(140, 140, 148, 0)',
-		bloomRing: 'rgba(255, 255, 255, 0.22)',
 	};
 
 	const ORANGE_OFF: OrbModePalette = {
@@ -275,16 +281,15 @@
 		mist: 'transparent',
 		connectingMist: 'transparent',
 		pulseWaveStroke: 'transparent',
-		pulseWaveGlow: 'none',
+		pulseWaveGlow: 'transparent',
 		pulseCollar: 'transparent',
-		pulseCollarGlow: 'none',
+		pulseCollarGlow: 'transparent',
 		dot: '#C9BFB4',
 		dotHalo: '0 0 0 4px rgba(110, 101, 92, 0.14)',
 		spinTrack: 'rgba(110, 101, 92, 0.16)',
 		spinArcStart: '#FFFFFF',
 		spinArcMid: '#6E655C',
 		spinArcEnd: 'rgba(110, 101, 92, 0)',
-		bloomRing: 'rgba(191, 63, 10, 0.25)',
 	};
 
 	const PINK_OFF: OrbModePalette = {
@@ -306,7 +311,6 @@
 		spinTrack: 'rgba(138, 102, 114, 0.16)',
 		spinArcMid: '#8A6672',
 		spinArcEnd: 'rgba(138, 102, 114, 0)',
-		bloomRing: 'rgba(138, 102, 114, 0.25)',
 	};
 
 	const LAVENDER_OFF: OrbModePalette = {
@@ -328,7 +332,6 @@
 		spinTrack: 'rgba(122, 113, 150, 0.16)',
 		spinArcMid: '#7A7196',
 		spinArcEnd: 'rgba(122, 113, 150, 0)',
-		bloomRing: 'rgba(82, 66, 184, 0.25)',
 	};
 
 	const MINT_OFF: OrbModePalette = {
@@ -350,7 +353,6 @@
 		spinTrack: 'rgba(75, 105, 95, 0.16)',
 		spinArcMid: '#4B695F',
 		spinArcEnd: 'rgba(75, 105, 95, 0)',
-		bloomRing: 'rgba(21, 130, 99, 0.28)',
 	};
 
 	const PEACH_OFF: OrbModePalette = {
@@ -372,12 +374,10 @@
 		spinTrack: 'rgba(106, 94, 135, 0.16)',
 		spinArcMid: '#6A5E87',
 		spinArcEnd: 'rgba(106, 94, 135, 0)',
-		bloomRing: 'rgba(14, 167, 247, 0.28)',
 	};
 
 	const MIN_SPIN_MS = 560;
 	const BLOOM_SWELL_MS = 340;
-	const BLOOM_LAUNCH_MS = 540;
 </script>
 
 <script lang="ts">
@@ -407,12 +407,12 @@
 	let bloomSwell = $state(false);
 	let bloomLaunch = $state(false);
 	let pressFlash = $state(false);
+	let liquidRisingOrDraining = $state(false);
 
 	let prevConnState: ConnectionVisualState | null = null;
 	let spinStartedAt = 0;
 	let spinTimer: number | null = null;
 	let swellTimer: number | null = null;
-	let launchTimer: number | null = null;
 	let flashTimer: number | null = null;
 
 	function clearTransitionTimers() {
@@ -424,25 +424,16 @@
 			window.clearTimeout(swellTimer);
 			swellTimer = null;
 		}
-		if (launchTimer != null) {
-			window.clearTimeout(launchTimer);
-			launchTimer = null;
-		}
 	}
 
 	function triggerGlassBloom() {
 		bloomSwell = true;
 		bloomLaunch = true;
 		if (swellTimer != null) window.clearTimeout(swellTimer);
-		if (launchTimer != null) window.clearTimeout(launchTimer);
 		swellTimer = window.setTimeout(() => {
 			bloomSwell = false;
 			swellTimer = null;
 		}, BLOOM_SWELL_MS);
-		launchTimer = window.setTimeout(() => {
-			bloomLaunch = false;
-			launchTimer = null;
-		}, BLOOM_LAUNCH_MS);
 	}
 
 	$effect(() => {
@@ -546,8 +537,15 @@
 	// The well always keeps the empty (off) glass base; the mode color is painted by the liquid layer.
 	const orbBaseBackground = $derived(offPalette.grad);
 	const liquidGradient = $derived(isSpinning ? modePalette.connectingGrad : modePalette.grad);
+	const liquidTone = $derived((LIQUID_TONE[mode ?? 'rule'] ?? LIQUID_TONE.rule)[isSpinning ? 'connecting' : 'full']);
 	// 0 = empty well, 0.45 = connecting tide, 1 = full. Drives --m-orb-level (CSS transition does the timing).
 	const orbLevel = $derived(isConnected ? 1 : isSpinning ? 0.45 : 0);
+	const showLiquidCrest = $derived(isSpinning || liquidRisingOrDraining);
+	function trackLiquidTransition(event: TransitionEvent) {
+		if (event.target === event.currentTarget && event.propertyName === 'height') {
+			liquidRisingOrDraining = event.type === 'transitionrun';
+		}
+	}
 	// Water surface only turns the glyph white once the well is (nearly) full.
 	const glyphColor = $derived(isConnected ? modePalette.fg : offPalette.fg);
 	const orbShadow = $derived(isSpinning ? palette.connectingShadow : palette.shadow);
@@ -577,10 +575,10 @@
 <section
 	class="relative flex flex-none flex-col items-center pt-2.5 pb-2.5"
 	data-power-phase={visualPhase}
-	data-power-pulse={isConnected ? 'active' : 'idle'}
+	data-power-pulse={isConnected && bloomLaunch ? 'active' : 'idle'}
 >
 	<div class="relative z-10 grid h-[164px] w-[196px] place-items-center">
-		<!-- 190px 3-stop diffuse mist (baseline connecting positioning & pulse; lively breathing while connected) -->
+		<!-- Theme-colored mist and track rings stay lit without motion once connected. -->
 		<div
 			aria-hidden="true"
 			class="m-power-mist pointer-events-none absolute top-1/2 left-1/2 z-0 size-[190px] -translate-x-1/2 -translate-y-1/2 rounded-full transition-all duration-300 ease-[cubic-bezier(.2,.8,.2,1)] {isSpinning
@@ -590,7 +588,6 @@
 			style="background: {orbMist};"
 		></div>
 
-		<!-- 3 concentric orbital track rings: 122 / 146 / 172px (baseline connecting positioning/scale/opacity; outward relay hop while connected; static when disconnected) -->
 		<div
 			aria-hidden="true"
 			class="m-power-ring m-power-ring-outer pointer-events-none absolute top-1/2 left-1/2 z-[1] size-[172px] -translate-x-1/2 -translate-y-1/2 rounded-full border transition-all duration-300 ease-[cubic-bezier(.2,.8,.2,1)] {isSpinning
@@ -616,42 +613,23 @@
 			style="border-color: {orbRings[0]};"
 		></div>
 
-		<!-- Connected lively outward network signal waves (double-hop + relay echo; never rendered when disconnected) -->
-		{#if isConnected}
-			<div
-				aria-hidden="true"
-				data-power-wave="primary"
-				class="m-power-layer m-power-wave m-power-wave-1 pointer-events-none z-[2] size-[104px] rounded-full"
-				style="border: 1.75px solid {modePalette.pulseWaveStroke}; box-shadow: {modePalette.pulseWaveGlow};"
-			></div>
-			<div
-				aria-hidden="true"
-				data-power-wave="secondary"
-				class="m-power-layer m-power-wave m-power-wave-2 pointer-events-none z-[2] size-[104px] rounded-full"
-				style="border: 1.5px solid {modePalette.pulseWaveStroke}; box-shadow: {modePalette.pulseWaveGlow};"
-			></div>
-			<div
-				aria-hidden="true"
-				data-power-wave="echo"
-				class="m-power-layer m-power-wave m-power-wave-3 pointer-events-none z-[2] size-[104px] rounded-full"
-				style="border: 1.25px solid {modePalette.pulseWaveStroke}; box-shadow: {modePalette.pulseWaveGlow};"
-			></div>
-
-			<!-- Tight outer rim energy collar synced to outward hops -->
-			<div
-				aria-hidden="true"
-				data-power-collar="active"
-				class="m-power-layer m-power-collar pointer-events-none z-[3] size-[108px] rounded-full"
-				style="border: 1.5px solid {modePalette.pulseCollar}; box-shadow: {modePalette.pulseCollarGlow};"
-			></div>
-		{/if}
-
-		<!-- One-shot energetic launch ripple on transition into connected -->
+		<!-- Two quiet ripples on connection. The steady glow is independent of this layer. -->
 		{#if bloomLaunch && isConnected}
 			<div
 				aria-hidden="true"
-				class="m-power-layer m-power-launch-wave pointer-events-none z-[2] size-[104px] rounded-full border-2"
-				style="border-color: {modePalette.bloomRing};"
+				data-power-wave="celebration"
+				class="m-power-layer m-power-wave pointer-events-none z-[2] size-[104px] rounded-full"
+				style="border: 1.25px solid {modePalette.pulseWaveStroke}; --m-power-pulse-glow: {modePalette.pulseWaveGlow};"
+				onanimationend={() => (bloomLaunch = false)}
+			></div>
+		{/if}
+
+		{#if isConnected}
+			<div
+				aria-hidden="true"
+				data-power-collar="static"
+				class="m-power-layer m-power-collar pointer-events-none z-[3] size-[108px] rounded-full"
+				style="border: 1.5px solid {modePalette.pulseCollar}; --m-power-pulse-glow: {modePalette.pulseCollarGlow};"
 			></div>
 		{/if}
 
@@ -708,7 +686,7 @@
 			aria-busy={isSpinning}
 			onclick={handleClick}
 		>
-			<!-- Layer 0: Water fill. Rises from the round bottom (--m-orb-level), clipped by the glass well. -->
+			<!-- Layer 0: The water body stays fixed horizontally; only the 10px crests drift. -->
 			<span
 				aria-hidden="true"
 				data-power-liquid=""
@@ -716,13 +694,22 @@
 				class="pointer-events-none absolute inset-0 z-[1] overflow-hidden"
 			>
 				<span
-					class="m-power-liquid-rise m-power-liquid-back"
-					style="background-image: {liquidGradient};"
-				></span>
-				<span
-					class="m-power-liquid-rise m-power-liquid-front"
-					style="background-image: {liquidGradient};"
-				></span>
+					class="m-power-liquid-rise"
+					style:--m-power-liquid-gradient={liquidGradient}
+					style:--m-power-liquid-tone={liquidTone}
+					ontransitionrun={trackLiquidTransition}
+					ontransitionend={trackLiquidTransition}
+					ontransitioncancel={trackLiquidTransition}
+				>
+					<span class="m-power-liquid-sheet m-power-liquid-back">
+						<span class="m-power-liquid-body"></span>
+						{#if showLiquidCrest}<span class="m-power-liquid-edge"></span>{/if}
+					</span>
+					<span class="m-power-liquid-sheet m-power-liquid-front">
+						<span class="m-power-liquid-body"></span>
+						{#if showLiquidCrest}<span class="m-power-liquid-edge"></span>{/if}
+					</span>
+				</span>
 				<span class="m-power-liquid-rim"></span>
 			</span>
 
@@ -766,12 +753,6 @@
 			: 'font-medium text-m-muted'}"
 	>
 		<span aria-hidden="true" class="relative inline-flex size-2 items-center justify-center">
-			{#if isConnected}
-				<span
-					class="m-power-dot-beacon pointer-events-none absolute inset-0 rounded-full"
-					style="background: {palette.dot};"
-				></span>
-			{/if}
 			<span
 				class="relative size-2 rounded-full transition-all duration-300 {isSpinning
 					? 'animate-pulse motion-reduce:animate-none'

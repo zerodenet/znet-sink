@@ -12,68 +12,85 @@
 	import { mobileOnboarding } from '$lib/features/mobile-v2/onboarding.svelte';
 	import { mobileTheme } from '$lib/features/mobile-v2/theme.svelte';
 	import { mobilePlatform } from '$lib/features/mobile/platform.svelte';
+	import { markWebLaunchStage } from '$lib/features/mobile-v2/launch-trace';
 	import FloatingBottomNav from './shared/FloatingBottomNav.svelte';
-	import OnboardingView, {
-		type OnboardingImportTab,
-		type OnboardingTabId,
+	import LazyMobileView from './shared/LazyMobileView.svelte';
+	import type {
+		OnboardingImportTab,
+		OnboardingTabId,
 	} from './onboarding/OnboardingView.svelte';
 	import type { ProxyMode } from '$lib/types/gui-api';
 
-	// Module 1: Home & Traffic
+	// First-screen static imports ONLY (layout + Home + Nodes).
 	import HomeView from './home/HomeView.svelte';
-	import TunDetailView from './home/TunDetailView.svelte';
-	import TrafficStatsView from './home/TrafficStatsView.svelte';
-	import TrafficDetailView from './home/TrafficDetailView.svelte';
-	import TrafficRequestsView from './home/TrafficRequestsView.svelte';
-	import ProfileSwitchSheet from './home/ProfileSwitchSheet.svelte';
-	import ErrorSheet from './home/ErrorSheet.svelte';
-
-	// Module 2: Nodes & Probe
 	import NodesView from './nodes/NodesView.svelte';
-	import GroupDetailView from './nodes/GroupDetailView.svelte';
-	import NodeSearchView from './nodes/NodeSearchView.svelte';
-	import NodeSortSheet from './nodes/NodeSortSheet.svelte';
+
+	// Dynamic loaders for non-first-screen tabs, subpages, sheets, and onboarding (S2).
+	const loadOnboardingView = () => import('./onboarding/OnboardingView.svelte');
+	let onboardingPromise: Promise<typeof import('./onboarding/OnboardingView.svelte')> | null = null;
+	function getOnboardingView() {
+		return (onboardingPromise ??= loadOnboardingView());
+	}
+	let animSettingsPromise: Promise<typeof import('./settings/ConnectionAnimationSettingsView.svelte')> | null = null;
+	function getConnectionAnimationSettingsView() {
+		return (animSettingsPromise ??= loadConnectionAnimationSettingsView());
+	}
+
+	// Module 1: Home subpages & sheets
+	const loadTunDetailView = () => import('./home/TunDetailView.svelte');
+	const loadTrafficStatsView = () => import('./home/TrafficStatsView.svelte');
+	const loadTrafficDetailView = () => import('./home/TrafficDetailView.svelte');
+	const loadTrafficRequestsView = () => import('./home/TrafficRequestsView.svelte');
+	const loadProfileSwitchSheet = () => import('./home/ProfileSwitchSheet.svelte');
+	const loadErrorSheet = () => import('./home/ErrorSheet.svelte');
+
+	// Module 2: Nodes subpages & sheets
+	const loadGroupDetailView = () => import('./nodes/GroupDetailView.svelte');
+	const loadNodeSearchView = () => import('./nodes/NodeSearchView.svelte');
+	const loadNodeSortSheet = () => import('./nodes/NodeSortSheet.svelte');
 
 	// Module 3: Rules & Connections
-	import RulesView from './rules/RulesView.svelte';
-	import RuleDetailView from './rules/RuleDetailView.svelte';
-	import ConnectionsView from './connections/ConnectionsView.svelte';
-	import ConnectionAppRequestsView from './connections/ConnectionAppRequestsView.svelte';
-	import ConnectionRuleRequestsView from './connections/ConnectionRuleRequestsView.svelte';
-	import ConnectionDetailView from './connections/ConnectionDetailView.svelte';
-	import ConnectionFilterSheet from './connections/ConnectionFilterSheet.svelte';
+	const loadRulesView = () => import('./rules/RulesView.svelte');
+	const loadRuleDetailView = () => import('./rules/RuleDetailView.svelte');
+	const loadConnectionsView = () => import('./connections/ConnectionsView.svelte');
+	const loadConnectionAppRequestsView = () => import('./connections/ConnectionAppRequestsView.svelte');
+	const loadConnectionRuleRequestsView = () => import('./connections/ConnectionRuleRequestsView.svelte');
+	const loadConnectionDetailView = () => import('./connections/ConnectionDetailView.svelte');
+	const loadConnectionFilterSheet = () => import('./connections/ConnectionFilterSheet.svelte');
 
 	// Module 4: Profiles & Import
-	import ProfileDetailView from './profiles/ProfileDetailView.svelte';
-	import ImportHubView from './profiles/ImportHubView.svelte';
-	import ImportLinkView from './profiles/ImportLinkView.svelte';
-	import ImportQrView from './profiles/ImportQrView.svelte';
-	import ImportFileView from './profiles/ImportFileView.svelte';
-	import ImportClipboardView from './profiles/ImportClipboardView.svelte';
-	import ProfileAddSheet from './profiles/ProfileAddSheet.svelte';
-	import ProfileMoreSheet from './profiles/ProfileMoreSheet.svelte';
-	import ProfileDeleteSheet from './profiles/ProfileDeleteSheet.svelte';
+	const loadProfileDetailView = () => import('./profiles/ProfileDetailView.svelte');
+	const loadImportHubView = () => import('./profiles/ImportHubView.svelte');
+	const loadImportLinkView = () => import('./profiles/ImportLinkView.svelte');
+	const loadImportQrView = () => import('./profiles/ImportQrView.svelte');
+	const loadImportFileView = () => import('./profiles/ImportFileView.svelte');
+	const loadImportClipboardView = () => import('./profiles/ImportClipboardView.svelte');
+	const loadProfileAddSheet = () => import('./profiles/ProfileAddSheet.svelte');
+	const loadProfileMoreSheet = () => import('./profiles/ProfileMoreSheet.svelte');
+	const loadProfileDeleteSheet = () => import('./profiles/ProfileDeleteSheet.svelte');
 
 	// Module 5: Settings & System
-	import SettingsView from './settings/SettingsView.svelte';
-	import MixedPortView from './settings/MixedPortView.svelte';
-	import UrlTestView from './settings/UrlTestView.svelte';
-	import DnsView from './settings/DnsView.svelte';
-	import AppBypassView from './settings/AppBypassView.svelte';
-	import AdvancedSettingsView from './settings/AdvancedSettingsView.svelte';
-	import LeakCheckView from './settings/LeakCheckView.svelte';
-	import StaticExitProxyView from './settings/StaticExitProxyView.svelte';
-	import BatteryView from './settings/BatteryView.svelte';
-	import ThemeSettingsView from './settings/ThemeSettingsView.svelte';
-	import ConnectionAnimationSettingsView from './settings/ConnectionAnimationSettingsView.svelte';
-	import ClientUpdateView from './settings/ClientUpdateView.svelte';
-	import AboutView from './settings/AboutView.svelte';
-	import LogsView from './settings/LogsView.svelte';
+	const loadSettingsView = () => import('./settings/SettingsView.svelte');
+	const loadMixedPortView = () => import('./settings/MixedPortView.svelte');
+	const loadUrlTestView = () => import('./settings/UrlTestView.svelte');
+	const loadDnsView = () => import('./settings/DnsView.svelte');
+	const loadAppBypassView = () => import('./settings/AppBypassView.svelte');
+	const loadAdvancedSettingsView = () => import('./settings/AdvancedSettingsView.svelte');
+	const loadLeakCheckView = () => import('./settings/LeakCheckView.svelte');
+	const loadStaticExitProxyView = () => import('./settings/StaticExitProxyView.svelte');
+	const loadBatteryView = () => import('./settings/BatteryView.svelte');
+	const loadThemeSettingsView = () => import('./settings/ThemeSettingsView.svelte');
+	const loadConnectionAnimationSettingsView = () =>
+		import('./settings/ConnectionAnimationSettingsView.svelte');
+	const loadClientUpdateView = () => import('./settings/ClientUpdateView.svelte');
+	const loadAboutView = () => import('./settings/AboutView.svelte');
+	const loadLogsView = () => import('./settings/LogsView.svelte');
 
 	let shellEl = $state<HTMLDivElement | null>(null);
 	let pageVisible = $state(typeof document === 'undefined' ? true : document.visibilityState !== 'hidden');
 
 	onMount(() => {
+		markWebLaunchStage('shell_mount');
 		const stopTheme = mobileTheme.init();
 		const stopApp = mobileApp.start();
 		mobileOnboarding.init();
@@ -302,14 +319,37 @@
 		});
 	});
 
-	// P0-2: Refresh logs when opening the logs view in real mode.
+	// P0-2 & S2: Lazily hydrate non-first-screen domains when entering their pages/sheets.
 	$effect(() => {
 		if (!mobileApp.isLiveBackend) return;
-		if (activeRoute?.page === 'logs') {
-			untrack(() => {
+		const page = activeRoute?.page ?? null;
+		const tab = mobileNav.activeTab;
+		const sheetKind = mobileNav.sheet?.kind ?? null;
+		untrack(() => {
+			if (page === 'logs') {
 				void mobileApp.syncLogsFromGuiState();
-			});
-		}
+			} else if (page === 'rules' || page === 'rule-detail') {
+				void mobileApp.ensureRulesLoaded();
+			} else if (page === 'dns') {
+				void mobileApp.ensureDnsLoaded();
+				void mobileApp.ensureSettingsLoaded();
+			} else if (
+				tab === 'settings' ||
+				page === 'tun-detail' ||
+				page === 'mixed-port' ||
+				page === 'url-test' ||
+				page === 'app-bypass' ||
+				page === 'settings-advanced' ||
+				page === 'battery' ||
+				page === 'client-update' ||
+				page === 'about'
+			) {
+				void mobileApp.ensureSettingsLoaded();
+			}
+			if (sheetKind === 'profile-switch' || page === 'profile-detail') {
+				void mobileApp.ensureSubscriptionsLoaded();
+			}
+		});
 	});
 
 	const MOBILE_TOAST_TILE_CLASSES: Record<MobileToastTone, string> = {
@@ -364,12 +404,8 @@
 	}
 
 	function handleOnboardingTriggerProbe() {
-		if (mobileApp.profiles.length === 0) return;
-		if (mobileApp.probe.running) {
-			mobileApp.stopNodeProbe(true, true);
-		} else {
-			mobileApp.startNodeProbe();
-		}
+		if (mobileApp.profiles.length === 0 || mobileApp.isProbeBusy) return;
+		mobileApp.startNodeProbe();
 	}
 
 	function handleOnboardingToggleSystemProxy() {
@@ -586,85 +622,120 @@
 		{#if activeRoute}
 			<div class="flex min-h-0 w-full flex-1 flex-col overflow-hidden">
 				{#if activeRoute.page === 'tun-detail'}
-					<TunDetailView />
+					<LazyMobileView loader={loadTunDetailView} />
 				{:else if activeRoute.page === 'traffic-stats'}
-					<TrafficStatsView />
+					<LazyMobileView loader={loadTrafficStatsView} />
 				{:else if activeRoute.page === 'traffic-detail'}
-					<TrafficDetailView
-						kind={activeRoute.params?.kind}
-						itemKey={activeRoute.params?.key}
-						rawTag={activeRoute.params?.rawTag}
-						itemLabel={activeRoute.params?.label}
-						period={activeRoute.params?.period}
+					<LazyMobileView
+						loader={loadTrafficDetailView}
+						props={{
+							kind: activeRoute.params?.kind,
+							itemKey: activeRoute.params?.key,
+							rawTag: activeRoute.params?.rawTag,
+							itemLabel: activeRoute.params?.label,
+							period: activeRoute.params?.period,
+						}}
 					/>
 				{:else if activeRoute.page === 'traffic-requests'}
-					<TrafficRequestsView
-						mode={activeRoute.params?.mode}
-						nodeKey={activeRoute.params?.nodeKey}
-						nodeLabel={activeRoute.params?.nodeLabel}
-						appKey={activeRoute.params?.appKey}
-						appLabel={activeRoute.params?.appLabel}
-						ruleKey={activeRoute.params?.ruleKey}
-						ruleLabel={activeRoute.params?.ruleLabel}
+					<LazyMobileView
+						loader={loadTrafficRequestsView}
+						props={{
+							mode: activeRoute.params?.mode,
+							nodeKey: activeRoute.params?.nodeKey,
+							nodeLabel: activeRoute.params?.nodeLabel,
+							appKey: activeRoute.params?.appKey,
+							appLabel: activeRoute.params?.appLabel,
+							ruleKey: activeRoute.params?.ruleKey,
+							ruleLabel: activeRoute.params?.ruleLabel,
+						}}
 					/>
 				{:else if activeRoute.page === 'group-detail'}
-					<GroupDetailView groupName={activeRoute.params?.group} />
+					<LazyMobileView
+						loader={loadGroupDetailView}
+						props={{ groupName: activeRoute.params?.group }}
+					/>
 				{:else if activeRoute.page === 'node-search'}
-					<NodeSearchView />
+					<LazyMobileView loader={loadNodeSearchView} />
 				{:else if activeRoute.page === 'rules'}
-					<RulesView />
+					<LazyMobileView loader={loadRulesView} props={{ routeKey: activeRoute.key }} />
 				{:else if activeRoute.page === 'rule-detail'}
-					<RuleDetailView ruleId={activeRoute.params?.ruleId} />
+					<LazyMobileView
+						loader={loadRuleDetailView}
+						props={{
+							ruleKey: activeRoute.params?.ruleKey,
+							ruleId: activeRoute.params?.ruleId,
+							profileId: activeRoute.params?.profileId,
+							snapshotRevision: activeRoute.params?.snapshotRevision,
+						}}
+					/>
 				{:else if activeRoute.page === 'connection-app-requests'}
-					<ConnectionAppRequestsView
-						appKey={activeRoute.params?.appKey}
-						appLabel={activeRoute.params?.appLabel}
+					<LazyMobileView
+						loader={loadConnectionAppRequestsView}
+						props={{
+							appKey: activeRoute.params?.appKey,
+							appLabel: activeRoute.params?.appLabel,
+						}}
 					/>
 				{:else if activeRoute.page === 'connection-rule-requests'}
-					<ConnectionRuleRequestsView
-						ruleKey={activeRoute.params?.ruleKey}
-						ruleLabel={activeRoute.params?.ruleLabel}
+					<LazyMobileView
+						loader={loadConnectionRuleRequestsView}
+						props={{
+							ruleKey: activeRoute.params?.ruleKey,
+							ruleLabel: activeRoute.params?.ruleLabel,
+						}}
 					/>
 				{:else if activeRoute.page === 'connection-detail'}
-					<ConnectionDetailView flowId={activeRoute.params?.flowId} />
+					<LazyMobileView
+						loader={loadConnectionDetailView}
+						props={{ flowId: activeRoute.params?.flowId }}
+					/>
 				{:else if activeRoute.page === 'profile-detail'}
-					<ProfileDetailView profileId={activeRoute.params?.profileId} />
+					<LazyMobileView
+						loader={loadProfileDetailView}
+						props={{ profileId: activeRoute.params?.profileId }}
+					/>
 				{:else if activeRoute.page === 'import'}
-					<ImportHubView />
+					<LazyMobileView loader={loadImportHubView} />
 				{:else if activeRoute.page === 'import-link'}
-					<ImportLinkView />
+					<LazyMobileView loader={loadImportLinkView} />
 				{:else if activeRoute.page === 'import-qr'}
-					<ImportQrView />
+					<LazyMobileView loader={loadImportQrView} />
 				{:else if activeRoute.page === 'import-file'}
-					<ImportFileView />
+					<LazyMobileView loader={loadImportFileView} />
 				{:else if activeRoute.page === 'import-clipboard'}
-					<ImportClipboardView />
+					<LazyMobileView loader={loadImportClipboardView} />
 				{:else if activeRoute.page === 'mixed-port'}
-					<MixedPortView />
+					<LazyMobileView loader={loadMixedPortView} />
 				{:else if activeRoute.page === 'url-test'}
-					<UrlTestView />
+					<LazyMobileView loader={loadUrlTestView} />
 				{:else if activeRoute.page === 'dns'}
-					<DnsView />
+					<LazyMobileView loader={loadDnsView} />
 				{:else if activeRoute.page === 'app-bypass'}
-					<AppBypassView />
+					<LazyMobileView loader={loadAppBypassView} />
 				{:else if activeRoute.page === 'settings-advanced'}
-					<AdvancedSettingsView />
+					<LazyMobileView loader={loadAdvancedSettingsView} />
 				{:else if activeRoute.page === 'leak-check'}
-					<LeakCheckView initialTab={activeRoute.params?.tab} />
+					<LazyMobileView
+						loader={loadLeakCheckView}
+						props={{ initialTab: activeRoute.params?.tab }}
+					/>
 				{:else if activeRoute.page === 'static-exit-proxy'}
-					<StaticExitProxyView />
+					<LazyMobileView loader={loadStaticExitProxyView} />
 				{:else if activeRoute.page === 'battery'}
-					<BatteryView />
+					<LazyMobileView loader={loadBatteryView} />
 				{:else if activeRoute.page === 'theme-settings'}
-					<ThemeSettingsView />
+					<LazyMobileView loader={loadThemeSettingsView} />
 				{:else if activeRoute.page === 'connection-animation-settings'}
-					<ConnectionAnimationSettingsView />
+					{#await getConnectionAnimationSettingsView() then mod}
+						{@const ConnectionAnimationSettingsView = mod.default}
+						<ConnectionAnimationSettingsView />
+					{/await}
 				{:else if activeRoute.page === 'client-update'}
-					<ClientUpdateView />
+					<LazyMobileView loader={loadClientUpdateView} />
 				{:else if activeRoute.page === 'about'}
-					<AboutView />
+					<LazyMobileView loader={loadAboutView} />
 				{:else if activeRoute.page === 'logs'}
-					<LogsView />
+					<LazyMobileView loader={loadLogsView} />
 				{/if}
 			</div>
 		{:else}
@@ -674,9 +745,9 @@
 				{:else if mobileNav.activeTab === 'nodes'}
 					<NodesView />
 				{:else if mobileNav.activeTab === 'connections'}
-					<ConnectionsView />
+					<LazyMobileView loader={loadConnectionsView} />
 				{:else}
-					<SettingsView />
+					<LazyMobileView loader={loadSettingsView} />
 				{/if}
 			</div>
 		{/if}
@@ -689,13 +760,16 @@
 	<!-- Bottom sheet overlays (shadcn Sheet / bits-ui Dialog) -->
 	{#if mobileNav.sheet}
 		{#if mobileNav.sheet.kind === 'profile-switch'}
-			<ProfileSwitchSheet />
+			<LazyMobileView loader={loadProfileSwitchSheet} />
 		{:else if mobileNav.sheet.kind === 'profile-add'}
-			<ProfileAddSheet
-				open={true}
-				initialTab={mobileNav.sheet.initialTab ?? 'remote'}
-				onOpenChange={(v) => {
-					if (!v) mobileNav.closeSheet();
+			<LazyMobileView
+				loader={loadProfileAddSheet}
+				props={{
+					open: true,
+					initialTab: mobileNav.sheet.initialTab ?? 'remote',
+					onOpenChange: (v: boolean) => {
+						if (!v) mobileNav.closeSheet();
+					},
 				}}
 			/>
 		{:else if mobileNav.sheet.kind === 'profile-more'}
@@ -703,64 +777,76 @@
 				mobileApp.profiles.find(
 					(p) => mobileNav.sheet?.kind === 'profile-more' && p.id === mobileNav.sheet.profileId,
 				) ?? null}
-			<ProfileMoreSheet
-				open={true}
-				profile={moreProfile}
-				onOpenChange={(v) => {
-					if (!v) mobileNav.closeSheet();
-				}}
-				onRequestDelete={(target) => {
-					mobileNav.openSheet({
-						kind: 'profile-delete',
-						profileId: target.id,
-						profileName: target.name,
-					});
+			<LazyMobileView
+				loader={loadProfileMoreSheet}
+				props={{
+					open: true,
+					profile: moreProfile,
+					onOpenChange: (v: boolean) => {
+						if (!v) mobileNav.closeSheet();
+					},
+					onRequestDelete: (target: { id: string; name: string }) => {
+						mobileNav.openSheet({
+							kind: 'profile-delete',
+							profileId: target.id,
+							profileName: target.name,
+						});
+					},
 				}}
 			/>
 		{:else if mobileNav.sheet.kind === 'error'}
-			<ErrorSheet
-				title={mobileNav.sheet.title}
-				message={mobileNav.sheet.message}
-				detail={mobileNav.sheet.detail}
-				retryLabel={mobileNav.sheet.retryLabel}
-				onRetry={mobileNav.sheet.onRetry ?? (() => mobileApp.retryLastErrorAction())}
+			<LazyMobileView
+				loader={loadErrorSheet}
+				props={{
+					title: mobileNav.sheet.title,
+					message: mobileNav.sheet.message,
+					detail: mobileNav.sheet.detail,
+					retryLabel: mobileNav.sheet.retryLabel,
+					onRetry: mobileNav.sheet.onRetry ?? (() => mobileApp.retryLastErrorAction()),
+				}}
 			/>
 		{:else if mobileNav.sheet.kind === 'node-sort'}
-			<NodeSortSheet />
+			<LazyMobileView loader={loadNodeSortSheet} />
 		{:else if mobileNav.sheet.kind === 'connection-filter'}
-			<ConnectionFilterSheet />
+			<LazyMobileView loader={loadConnectionFilterSheet} />
 		{:else if mobileNav.sheet.kind === 'profile-delete'}
-			<ProfileDeleteSheet
-				profileId={mobileNav.sheet.profileId}
-				profileName={mobileNav.sheet.profileName}
+			<LazyMobileView
+				loader={loadProfileDeleteSheet}
+				props={{
+					profileId: mobileNav.sheet.profileId,
+					profileName: mobileNav.sheet.profileName,
+				}}
 			/>
 		{/if}
 	{/if}
 
 	{#if mobileOnboarding.visible}
 		<div class="pointer-events-none absolute inset-0 z-50 overflow-hidden">
-			<OnboardingView
-				hasProfiles={mobileApp.profiles.length > 0}
-				isConnected={mobileApp.connectionState === 'connected'}
-				vpnSupported={mobileApp.vpnSupported}
-				systemProxyEnabled={mobileApp.systemProxyEnabled}
-				probeRunning={mobileApp.probe.running}
-				inlineStatusHint={mobileApp.inlineStatusHint}
-				stepIndex={mobileOnboarding.stepIndex}
-				onStepIndexChange={(idx) => {
-					mobileOnboarding.stepIndex = idx;
-				}}
-				onStepTabChange={handleOnboardingStepTabChange}
-				onActiveTargetChange={(target) => {
-					mobileOnboarding.activeTarget = target;
-				}}
-				onSelectMode={handleOnboardingSelectMode}
-				onTriggerProbe={handleOnboardingTriggerProbe}
-				onToggleSystemProxy={handleOnboardingToggleSystemProxy}
-				onTogglePower={handleOnboardingTogglePower}
-				onComplete={handleOnboardingComplete}
-				onStartImport={handleOnboardingStartImport}
-			/>
+			{#await getOnboardingView() then mod}
+				{@const OnboardingView = mod.default}
+				<OnboardingView
+					hasProfiles={mobileApp.profiles.length > 0}
+					isConnected={mobileApp.connectionState === 'connected'}
+					vpnSupported={mobileApp.vpnSupported}
+					systemProxyEnabled={mobileApp.systemProxyEnabled}
+					probeRunning={mobileApp.isProbeBusy}
+					inlineStatusHint={mobileApp.inlineStatusHint}
+					stepIndex={mobileOnboarding.stepIndex}
+					onStepIndexChange={(idx) => {
+						mobileOnboarding.stepIndex = idx;
+					}}
+					onStepTabChange={handleOnboardingStepTabChange}
+					onActiveTargetChange={(target) => {
+						mobileOnboarding.activeTarget = target;
+					}}
+					onSelectMode={handleOnboardingSelectMode}
+					onTriggerProbe={handleOnboardingTriggerProbe}
+					onToggleSystemProxy={handleOnboardingToggleSystemProxy}
+					onTogglePower={handleOnboardingTogglePower}
+					onComplete={handleOnboardingComplete}
+					onStartImport={handleOnboardingStartImport}
+				/>
+			{/await}
 		</div>
 	{/if}
 </div>

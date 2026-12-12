@@ -2,7 +2,6 @@ use super::*;
 use crate::{
     models::{
         app_config::AppConfig, proxy_config::ProxyConfigCapabilities,
-        subscription::ManagedSubscriptionSource,
     },
     services::{app_config_store, app_database, domain_store},
 };
@@ -23,27 +22,13 @@ fn profile(active: bool) -> ProxyConfigProfile {
         path: None,
         content: Some(source()),
         active,
-        managed_source: None,
         updated_at_unix_ms: 1,
         created_at_unix_ms: 1,
         capabilities: ProxyConfigCapabilities::default(),
     }
 }
-fn subscription(managed: bool) -> SubscriptionProfile {
-    let mut s: SubscriptionProfile = serde_json::from_value(json!({"id":"sub","name":"sub","url":"https://example.invalid/?token=secret-canary","enabled":true,"kernel":"zero","format":"zero","targetProxyConfigId":"manual","updatedAtUnixMs":1,"lastSyncAtUnixMs":null,"lastError":null})).unwrap();
-    if managed {
-        s.managed_source = Some(owner());
-    }
-    s
-}
-fn owner() -> ManagedSubscriptionSource {
-    ManagedSubscriptionSource {
-        plugin_id: "publisher.plugin".into(),
-        provider_id: "source".into(),
-        remote_subscription_id: "remote".into(),
-        revision: None,
-        source_name: None,
-    }
+fn subscription() -> SubscriptionProfile {
+    serde_json::from_value(json!({"id":"sub","name":"sub","url":"https://example.invalid/?token=secret-canary","enabled":true,"kernel":"zero","format":"zero","targetProxyConfigId":"manual","updatedAtUnixMs":1,"lastSyncAtUnixMs":null,"lastError":null})).unwrap()
 }
 struct Fixture {
     state: AppState,
@@ -201,21 +186,19 @@ fn local_save_does_not_connect_to_an_actual_available_control_endpoint() {
     assert!(f.state.configuration().transaction().is_none());
 }
 #[test]
-fn protected_managed_path_only_and_managed_relation_are_denied_before_body_or_file_access() {
-    for case in 0..4 {
+fn unavailable_and_path_only_sources_are_denied_before_body_or_file_access() {
+    for case in 1..3 {
         let mut p = profile(false);
         p.content = Some(json!({"secret-canary":"must-not-appear"}));
-        let mut subs = vec![];
         match case {
-            0 => p.managed_source = Some(owner()),
             1 => p.content = None,
             2 => {
                 p.content = None;
                 p.path = Some("/never-read-secret-canary".into())
             }
-            _ => subs.push(subscription(true)),
+            _ => unreachable!(),
         }
-        let f = fixture(vec![p], subs);
+        let f = fixture(vec![p], vec![]);
         let view = snapshot(&f.state, Some("manual")).unwrap();
         assert!(view.source_json.is_none());
         assert!(view.binding.is_none());
@@ -252,10 +235,10 @@ fn ordinary_subscription_save_preserves_identity_selection_and_schedule() {
         (true, None, false),
         (false, Some(60), false),
     ] {
-        let mut sub = subscription(false);
+        let mut sub = subscription();
         sub.enabled = enabled;
         sub.update_interval_secs = interval;
-        let mut manual = subscription(false);
+        let mut manual = subscription();
         manual.id = "second".into();
         let subs = vec![manual, sub];
         let mut target = profile(true);
@@ -296,7 +279,7 @@ fn ordinary_subscription_save_preserves_identity_selection_and_schedule() {
 fn readonly_transition_after_snapshot_blocks_original_validate_and_save() {
     let f = fixture(vec![profile(false)], vec![]);
     let before = snapshot(&f.state, Some("manual")).unwrap();
-    f.state.proxy_configs().lock().unwrap()[0].managed_source = Some(owner());
+    f.state.proxy_configs().lock().unwrap()[0].content = None;
     assert_eq!(
         validate(&f.state, draft(&before, &source().to_string()))
             .unwrap_err()
@@ -486,7 +469,7 @@ pub(crate) fn save_with_real_core(socket: &str, mark_running: impl FnOnce(&AppSt
     let mut target = profile(true);
     target.content =
         Some(json!({"inbounds":[],"outbounds":[],"route":{"rules":[],"final":{"type":"direct"}}}));
-    let f = fixture(vec![target], vec![subscription(false)]);
+    let f = fixture(vec![target], vec![subscription()]);
     {
         let mut app = f.state.app_config().lock().unwrap();
         app.core.socket = Some(socket.to_owned());

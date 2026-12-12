@@ -6,6 +6,8 @@
 	import RegionBadge from '$lib/components/mobile-v2/shared/RegionBadge.svelte';
 	import type { MobileNodeItem, MobilePolicyGroup } from '$lib/features/mobile-v2/demo-data';
 	import {
+		EN_BASE_COLLATOR,
+		ZH_CN_COLLATOR,
 		cleanNodeDisplayName,
 		formatGroupKindLabel,
 		formatLatencyText,
@@ -14,6 +16,7 @@
 		latencyTone,
 	} from '$lib/features/mobile-v2/helpers';
 	import { mobileApp, type NodeSortBy } from '$lib/features/mobile-v2/state.svelte';
+	import { computeGroupImpactScope } from '$lib/features/mobile-v2/rules-projection';
 
 	let {
 		groupName,
@@ -62,32 +65,34 @@
 	}
 
 	function sortNodes(list: MobileNodeItem[], sortBy: NodeSortBy): MobileNodeItem[] {
-		const copy = [...list];
+		if (list.length <= 1) return [...list];
+		const keyed = list.map((node) => ({
+			node,
+			cleanName: cleanNodeDisplayName(node.tag),
+			reachable: isReachable(node),
+		}));
 		if (sortBy === 'name') {
-			return copy.sort((a, b) =>
-				cleanNodeDisplayName(a.tag).localeCompare(cleanNodeDisplayName(b.tag), 'zh-CN'),
-			);
-		}
-		if (sortBy === 'protocol') {
-			return copy.sort(
+			keyed.sort((a, b) => ZH_CN_COLLATOR.compare(a.cleanName, b.cleanName));
+		} else if (sortBy === 'protocol') {
+			keyed.sort(
 				(a, b) =>
-					a.protocol.localeCompare(b.protocol, 'en', { sensitivity: 'base' }) ||
-					cleanNodeDisplayName(a.tag).localeCompare(cleanNodeDisplayName(b.tag), 'zh-CN'),
+					EN_BASE_COLLATOR.compare(a.node.protocol, b.node.protocol) ||
+					ZH_CN_COLLATOR.compare(a.cleanName, b.cleanName),
 			);
+		} else {
+			keyed.sort((a, b) => {
+				if (a.reachable && b.reachable) {
+					return (
+						(a.node.delayMs as number) - (b.node.delayMs as number) ||
+						ZH_CN_COLLATOR.compare(a.cleanName, b.cleanName)
+					);
+				}
+				if (a.reachable) return -1;
+				if (b.reachable) return 1;
+				return ZH_CN_COLLATOR.compare(a.cleanName, b.cleanName);
+			});
 		}
-		return copy.sort((a, b) => {
-			const ra = isReachable(a);
-			const rb = isReachable(b);
-			if (ra && rb) {
-				return (
-					(a.delayMs as number) - (b.delayMs as number) ||
-					cleanNodeDisplayName(a.tag).localeCompare(cleanNodeDisplayName(b.tag), 'zh-CN')
-				);
-			}
-			if (ra) return -1;
-			if (rb) return 1;
-			return cleanNodeDisplayName(a.tag).localeCompare(cleanNodeDisplayName(b.tag), 'zh-CN');
-		});
+		return keyed.map((entry) => entry.node);
 	}
 
 	function latencyColorClass(delayMs: number | null | undefined, alive?: boolean): string {
@@ -175,10 +180,19 @@
 	const selectedName = $derived(
 		group?.selected ? cleanNodeDisplayName(group.selected) : '未选择',
 	);
+	const isBuiltInStaticSelected = $derived.by(() => {
+		const raw = (group?.selected ?? '').trim().toLowerCase();
+		return raw === 'direct' || raw === 'reject' || raw === 'block' || raw === '直连' || raw === '拒绝';
+	});
 	const latencyText = $derived(
 		selectedNode
 			? formatLatencyText(selectedNode.delayMs, selectedNode.alive, selectedNode.probeErrorKind)
 			: '—',
+	);
+	const groupImpact = $derived(
+		group
+			? computeGroupImpactScope(group.name, mobileApp.groups, mobileApp.rulesProjection)
+			: null,
 	);
 </script>
 
@@ -238,21 +252,21 @@
 
 {#snippet probeBtn()}
 	{#if group}
+		{@const isProbeDisabled = mobileApp.isProbeBusy}
 		<button
 			data-slot="surface-button"
 			data-group-probe-state={isProbingGroup ? 'probing' : hasProbeRecord ? 'reprobe' : 'idle'}
 			type="button"
-			aria-label={isProbingGroup ? '停止测速' : hasProbeRecord ? `重新测速 ${group.name}` : `测速分组 ${group.name}`}
-			class="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-full px-2.5 text-[16px] leading-[22px] font-normal tracking-normal text-m-blue-text active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+			disabled={isProbeDisabled}
+			aria-busy={isProbeDisabled}
+			aria-label={isProbeDisabled ? '测速中' : hasProbeRecord ? `重新测速 ${group.name}` : `测速分组 ${group.name}`}
+			class="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-full px-2.5 text-[16px] leading-[22px] font-normal tracking-normal text-m-blue-text active:opacity-70 disabled:cursor-not-allowed disabled:text-m-disabled-fg disabled:opacity-65 disabled:active:opacity-65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 			onclick={() => {
-				if (isProbingGroup) {
-					mobileApp.stopNodeProbe(true, true);
-				} else {
-					mobileApp.startNodeProbe(group.name);
-				}
+				if (isProbeDisabled) return;
+				mobileApp.startNodeProbe(group.name);
 			}}
 		>
-			{#if isProbingGroup}
+			{#if isProbingGroup || isProbeDisabled}
 				<LoaderCircle size={14} strokeWidth={2.2} class="animate-spin" aria-hidden="true" />
 				<span>测速中</span>
 			{:else if hasProbeRecord}
@@ -278,14 +292,32 @@
 				<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-3 px-4 py-3">
 					<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">当前节点</span>
 					<span class="min-w-0 truncate text-right text-[15px] leading-[20px] font-normal tracking-normal text-m-sub">
-						{selectedName} ·
-						{#if isSelectedNodeProbing}
-							<span class="font-medium text-m-blue-text">测速中</span>
-						{:else}
-							<span class="font-num tnum font-normal {latencyColorClass(selectedNode?.delayMs, selectedNode?.alive)}">{latencyText}</span>
+						{selectedName}{#if !isBuiltInStaticSelected}{' · '}{#if isSelectedNodeProbing}
+								<span class="font-medium text-m-blue-text">测速中</span>
+							{:else}
+								<span class="font-num tnum font-normal {latencyColorClass(selectedNode?.delayMs, selectedNode?.alive)}">{latencyText}</span>
+							{/if}
 						{/if}
 					</span>
 				</div>
+				{#if groupImpact}
+					<div
+						data-group-impact-scope=""
+						class="m-divider-row flex flex-col gap-1 px-4 py-3"
+					>
+						<div class="flex items-center justify-between gap-2">
+							<span class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">影响范围</span>
+							{#if groupImpact.isPrimaryExit}
+								<span class="inline-flex flex-none items-center rounded-[5px] bg-m-blue-soft px-1.5 py-0.5 text-[11px] leading-[14px] font-semibold text-m-blue-text">
+									主出口
+								</span>
+							{/if}
+						</div>
+						<p class="text-[13px] leading-[19px] font-normal tracking-normal text-m-sub">
+							{groupImpact.summaryText}
+						</p>
+					</div>
+				{/if}
 				<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-3 px-4 py-3">
 					<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">上次测速</span>
 					<span class="font-num tnum text-right text-[15px] leading-[20px] font-normal tracking-normal text-m-sub">
@@ -331,8 +363,9 @@
 								<button
 									data-slot="surface-button"
 									type="button"
+									disabled={mobileApp.isSelectingNode}
 									aria-pressed={isSelected}
-									class="flex min-h-[54px] w-full items-center gap-2.5 rounded-[var(--m-r-row)] px-2 py-2 text-left transition-colors active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue {isSelected
+									class="flex min-h-[54px] w-full items-center gap-2.5 rounded-[var(--m-r-row)] px-2 py-2 text-left transition-colors active:opacity-75 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue {isSelected
 										? 'bg-m-fill'
 										: ''}"
 									onclick={() => void mobileApp.selectNodeInGroup(group.name, member.tag)}

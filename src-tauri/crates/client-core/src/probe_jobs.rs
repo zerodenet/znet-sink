@@ -7,6 +7,11 @@ const DEFAULT_PROBE_TIMEOUT_MS: u64 = 30_000;
 const MIN_PROBE_TIMEOUT_MS: u64 = 1_000;
 const MAX_PROBE_TIMEOUT_MS: u64 = 600_000;
 const MAX_RETAINED_PROBE_JOBS: usize = 256;
+/// Keep full `results` and `target_tags` vectors for the newest terminal jobs
+/// (for immediate UI readback and diagnostics); trim older terminal jobs to
+/// summary counters only so repeated 1,024-node probes do not retain large Vecs.
+/// Running jobs are NEVER trimmed because incremental `since` polling reads them.
+const MAX_TERMINAL_JOBS_WITH_FULL_RESULTS: usize = 2;
 /// Tool-owned job state machine. The host supplies scope facts and consumes observations.
 #[derive(Debug, Default)]
 pub struct ProbeJobs {
@@ -38,6 +43,37 @@ impl ProbeJobs {
     }
     pub fn get_probe_job(&self, id: ProbeJobId) -> Option<ProbeJobSnapshot> {
         self.probe_jobs.get(&id).cloned()
+    }
+
+    /// Results append once in completion order. A cursor counts delivered
+    /// results, not target order or wall-clock time.
+    pub fn get_probe_job_since(&self, id: ProbeJobId, since: usize) -> Option<ProbeJobSnapshot> {
+        let job = self.probe_jobs.get(&id)?;
+        Some(ProbeJobSnapshot {
+            id: job.id,
+            scope: job.scope.clone(),
+            kind: job.kind,
+            state: job.state,
+            target_tags: Vec::new(),
+            results: job.results[since.min(job.results.len())..].to_vec(),
+            completed: job.completed,
+            succeeded: job.succeeded,
+            failed: job.failed,
+            started_at_unix_ms: job.started_at_unix_ms,
+            updated_at_unix_ms: job.updated_at_unix_ms,
+            deadline_at_unix_ms: job.deadline_at_unix_ms,
+        })
+    }
+
+    pub fn probe_job_state(&self, id: ProbeJobId) -> Option<ProbeJobState> {
+        self.probe_jobs.get(&id).map(|job| job.state)
+    }
+
+    pub fn has_active_probe(&self, scope: &ClientScope, kind: ProbeJobKind, tags: &[&str]) -> bool {
+        self.probe_jobs.values().any(|job| {
+            !job.state.is_terminal() && &job.scope == scope && job.kind == kind
+                && job.target_tags.iter().map(String::as_str).eq(tags.iter().copied())
+        })
     }
 
     pub fn list_probe_jobs(&self, profile_id: Option<&ProfileId>) -> Vec<ProbeJobSnapshot> {
@@ -113,6 +149,16 @@ impl ProbeJobs {
         expected_scope: &ClientScope,
         result: ProbeTargetResult,
     ) -> Option<ProbeJobSnapshot> {
+        self.record_probe_result_state(id, expected_scope, result)?;
+        self.get_probe_job(id)
+    }
+
+    pub fn record_probe_result_state(
+        &mut self,
+        id: ProbeJobId,
+        expected_scope: &ClientScope,
+        result: ProbeTargetResult,
+    ) -> Option<ProbeJobState> {
         let (updated, observation) = {
             let job = self.probe_jobs.get_mut(&id)?;
             if job.state.is_terminal() || &job.scope != expected_scope {
@@ -158,9 +204,12 @@ impl ProbeJobs {
                     _ => ProbeJobState::PartiallyFailed,
                 };
             }
-            (job.clone(), observation)
+            (job.state, observation)
         };
         self.observations.push(observation);
+        if updated.is_terminal() {
+            self.prune_probe_jobs();
+        }
 
         Some(updated)
     }
@@ -227,6 +276,7 @@ impl ProbeJobs {
             job.updated_at_unix_ms = now_unix_ms;
             job.clone()
         };
+        self.prune_probe_jobs();
 
         Some(updated)
     }
@@ -240,21 +290,48 @@ impl ProbeJobs {
                 changed = true;
             }
         }
+        if changed {
+            self.prune_probe_jobs();
+        }
         changed
     }
 
     fn prune_probe_jobs(&mut self) {
-        if self.probe_jobs.len() <= MAX_RETAINED_PROBE_JOBS {
-            return;
+        if self.probe_jobs.len() > MAX_RETAINED_PROBE_JOBS {
+            let removable: Vec<_> = self
+                .probe_jobs
+                .iter()
+                .filter_map(|(id, job)| job.state.is_terminal().then_some(*id))
+                .take(self.probe_jobs.len() - MAX_RETAINED_PROBE_JOBS)
+                .collect();
+            for id in removable {
+                self.probe_jobs.remove(&id);
+            }
         }
-        let removable: Vec<_> = self
+        let mut terminal_ids: Vec<_> = self
             .probe_jobs
             .iter()
-            .filter_map(|(id, job)| job.state.is_terminal().then_some(*id))
-            .take(self.probe_jobs.len() - MAX_RETAINED_PROBE_JOBS)
+            .filter_map(|(id, job)| {
+                job.state
+                    .is_terminal()
+                    .then_some((job.updated_at_unix_ms, *id))
+            })
             .collect();
-        for id in removable {
-            self.probe_jobs.remove(&id);
+        terminal_ids.sort_unstable();
+        if terminal_ids.len() > MAX_TERMINAL_JOBS_WITH_FULL_RESULTS {
+            let trim_count = terminal_ids.len() - MAX_TERMINAL_JOBS_WITH_FULL_RESULTS;
+            for &(_, id) in &terminal_ids[..trim_count] {
+                if let Some(job) = self.probe_jobs.get_mut(&id) {
+                    if !job.results.is_empty() {
+                        job.results.clear();
+                        job.results.shrink_to_fit();
+                    }
+                    if !job.target_tags.is_empty() {
+                        job.target_tags.clear();
+                        job.target_tags.shrink_to_fit();
+                    }
+                }
+            }
         }
     }
 }

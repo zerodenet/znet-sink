@@ -35,7 +35,7 @@
       {#if view.error}<p class="notice" role="alert">{getAppErrorMessage(view.error, '删除预检或提交失败')}。原操作需要核对时，请勿重复提交。</p>{/if}
       {#if view.result}<p class="notice" role="status">{view.result.message}</p>{/if}
       {#if view.preview}
-        <dl><dt>配置</dt><dd>{view.preview.targetName}</dd><dt>对象 ID</dt><dd>{view.preview.targetId}</dd><dt>来源</dt><dd>{view.preview.sourceType === 'managed' ? '插件托管' : view.preview.sourceType === 'subscription' ? '订阅关联配置' : '普通本地配置'}</dd><dt>版本</dt><dd>{view.preview.targetVersion}</dd><dt>使用中</dt><dd>{view.preview.active ? '是' : '否'}</dd><dt>运行态</dt><dd>{view.preview.runtime.state === 'running' ? '内核运行已确认' : view.preview.runtime.state === 'offline' ? '本地内核离线' : '平台或运行状态未确认'}</dd><dt>本地覆盖</dt><dd>{view.preview.overrideCount} 项，随配置清理</dd></dl>
+        <dl><dt>配置</dt><dd>{view.preview.targetName}</dd><dt>对象 ID</dt><dd>{view.preview.targetId}</dd><dt>来源</dt><dd>{view.preview.sourceType === 'subscription' ? '订阅关联配置' : '普通本地配置'}</dd><dt>版本</dt><dd>{view.preview.targetVersion}</dd><dt>使用中</dt><dd>{view.preview.active ? '是' : '否'}</dd><dt>运行态</dt><dd>{view.preview.runtime.state === 'running' ? '内核运行已确认' : view.preview.runtime.state === 'offline' ? '本地内核离线' : '平台或运行状态未确认'}</dd><dt>本地覆盖</dt><dd>{view.preview.overrideCount} 项，随配置清理</dd></dl>
         {#if view.preview.subscriptions.length}<p>以下订阅将保留，解除它们与此配置的关联；来源地址、同步材料及权限不会被删除：</p><ul>{#each view.preview.subscriptions as relation (relation.id)}<li>{relation.name} · {relation.id}</li>{/each}</ul>{:else}<p>没有关联订阅。</p>{/if}
         {#if view.preview.blockedReason}<p class="notice" role="status">{view.preview.blockedReason}</p>{/if}
         {#if view.preview.active && !view.preview.blockedReason}

@@ -4,19 +4,25 @@ use crate::commands::app_config as app_config_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::commands::app_update as app_update_commands;
 use crate::commands::capability as capability_commands;
+#[cfg(not(target_os = "android"))]
 use crate::commands::config_workspace as config_workspace_commands;
+#[cfg(not(target_os = "android"))]
 use crate::commands::core as core_commands;
 use crate::commands::core_config as core_config_commands;
+#[cfg(not(target_os = "android"))]
 use crate::commands::core_process as core_process_commands;
 use crate::commands::debug as debug_commands;
 use crate::commands::gui_connection as gui_connection_commands;
 use crate::commands::gui_core as gui_core_commands;
+#[cfg(not(target_os = "android"))]
 use crate::commands::gui_events as gui_events_commands;
 use crate::commands::gui_self_test as gui_self_test_commands;
 use crate::commands::kernel_version as kernel_version_commands;
 use crate::commands::logs as logs_commands;
+#[cfg(not(target_os = "android"))]
 use crate::commands::network_endpoint as endpoint_commands;
 use crate::commands::platform as platform_commands;
+#[cfg(not(target_os = "android"))]
 use crate::commands::plugins as plugin_commands;
 use crate::commands::proxy_config as proxy_config_commands;
 use crate::commands::proxy_mode as proxy_mode_commands;
@@ -38,26 +44,46 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         crate::commands::flow_close::gui_flow_close_submit,
         crate::commands::flow_close::gui_flow_close_status,
         crate::commands::flow_close::gui_flow_close_discard,
+        #[cfg(not(target_os = "android"))]
         crate::commands::route_editor::gui_route_editor_snapshot,
+        #[cfg(not(target_os = "android"))]
         crate::commands::route_editor::gui_route_editor_preview,
+        #[cfg(not(target_os = "android"))]
         crate::commands::route_editor::gui_route_editor_save,
+        #[cfg(not(target_os = "android"))]
         crate::commands::route_editor::gui_route_editor_status,
+        #[cfg(not(target_os = "android"))]
         crate::commands::route_editor::gui_route_editor_discard,
+        #[cfg(not(target_os = "android"))]
         crate::commands::dns_migration::gui_dns_migration_snapshot,
+        #[cfg(not(target_os = "android"))]
         crate::commands::dns_migration::gui_dns_migration_preview,
+        #[cfg(not(target_os = "android"))]
         crate::commands::dns_migration::gui_dns_migration_save,
+        #[cfg(not(target_os = "android"))]
         crate::commands::dns_migration::gui_dns_migration_status,
+        #[cfg(not(target_os = "android"))]
         crate::commands::dns_migration::gui_dns_migration_discard,
+        #[cfg(not(target_os = "android"))]
         crate::commands::rule_migration::gui_rule_migration_snapshot,
+        #[cfg(not(target_os = "android"))]
         crate::commands::rule_migration::gui_rule_migration_preview,
+        #[cfg(not(target_os = "android"))]
         crate::commands::rule_migration::gui_rule_migration_save,
+        #[cfg(not(target_os = "android"))]
         crate::commands::rule_migration::gui_rule_migration_status,
+        #[cfg(not(target_os = "android"))]
         crate::commands::rule_migration::gui_rule_migration_discard,
         crate::commands::mobile_location::gui_mobile_location_snapshot,
+        #[cfg(not(target_os = "android"))]
         crate::commands::runtime_network::gui_runtime_network_snapshot,
+        #[cfg(not(target_os = "android"))]
         crate::commands::runtime_network::gui_runtime_network_preview,
+        #[cfg(not(target_os = "android"))]
         crate::commands::runtime_network::gui_runtime_network_save,
+        #[cfg(not(target_os = "android"))]
         crate::commands::runtime_network::gui_runtime_network_status,
+        #[cfg(not(target_os = "android"))]
         crate::commands::runtime_network::gui_runtime_network_discard,
         crate::commands::profile_editor::proxy_config_editor_snapshot,
         crate::commands::profile_editor::proxy_config_editor_validate,
@@ -66,9 +92,13 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         crate::commands::profile_removal::profile_removal_preview,
         crate::commands::profile_removal::profile_removal_commit,
         crate::commands::profile_removal::profile_removal_reconcile,
+        #[cfg(not(target_os = "android"))]
         crate::commands::endpoint_restoration::gui_endpoint_restoration_preview,
+        #[cfg(not(target_os = "android"))]
         crate::commands::endpoint_restoration::gui_endpoint_restoration_apply,
+        #[cfg(not(target_os = "android"))]
         crate::commands::endpoint_restoration::gui_endpoint_restoration_reconcile,
+        #[cfg(not(target_os = "android"))]
         crate::commands::endpoint_restoration::gui_endpoint_restoration_receipts,
         crate::commands::native_documents::native_document_capabilities,
         crate::commands::native_documents::native_document_pick,
@@ -80,7 +110,6 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         crate::commands::log_export::log_export_deliver,
         crate::commands::log_export::log_export_discard,
         crate::commands::native_documents::native_diagnostic_capture,
-        crate::commands::android_plugin_jobs::mobile_plugin_jobs_status,
         crate::commands::android_app_update::mobile_app_update_status,
         crate::commands::android_app_update::mobile_app_update_download,
         crate::commands::android_app_update::mobile_app_update_action,
@@ -115,97 +144,180 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         crate::commands::settings_transfer::settings_transfer_preview,
         crate::commands::settings_transfer::settings_transfer_commit,
         crate::commands::settings_transfer::settings_transfer_status,
+        #[cfg(not(target_os = "android"))]
         crate::commands::packet_routes::gui_packet_routes_snapshot,
+        #[cfg(not(target_os = "android"))]
         crate::commands::packet_routes::gui_packet_ledger_inspect,
+        #[cfg(not(target_os = "android"))]
         crate::commands::recovery_storage::gui_workspace_storage_inspect,
+        #[cfg(not(target_os = "android"))]
         crate::commands::packet_routes::gui_packet_route_detail,
+        #[cfg(not(target_os = "android"))]
         crate::commands::packet_routes::gui_close_packet_route,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_supported,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_snapshot,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_host_recheck,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_native_package_inspect,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_native_vm_smoke,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_page,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_page_document,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_page_close,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_page_check,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_page_configure,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_page_invoke,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_page_sdk_call,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_page_protected_load,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_page_file_preflight,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_refresh,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_authorize,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_configure,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_stop,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_revoke_permissions,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_storage_get,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_storage_put,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_storage_delete,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_run,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_invoke,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_sdk_call,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_protected_load,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_preview_install,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_native_package_pick,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_native_package_confirm,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_native_package_cancel,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_install,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_uninstall,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_uninstall_preview,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_uninstall_execute,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_uninstall_status,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_uninstall_discard,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_uninstall_recent,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_catalog,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_releases,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_preview_release,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_install_release,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_ipc_default_endpoint,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_status,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_ipc_ping,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_ipc_query,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_ipc_command,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_ipc_request,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_get_capabilities,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_get_health,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_get_config,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_get_runtime,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_get_stats,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_get_policies,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_select_policy,
-        #[cfg(feature = "tool-node-probe")]
+        #[cfg(all(feature = "tool-node-probe", not(target_os = "android")))]
         core_commands::core_probe_policy,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_close_flow,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_validate_config,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_events_start,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_events_stop,
         core_config_commands::core_config_get,
+        #[cfg(not(target_os = "android"))]
         core_process_commands::core_process_status,
+        #[cfg(not(target_os = "android"))]
         core_process_commands::core_process_start,
+        #[cfg(not(target_os = "android"))]
         core_process_commands::core_process_stop,
+        #[cfg(not(target_os = "android"))]
         core_process_commands::core_process_restart,
         core_config_commands::core_config_export_active,
+        #[cfg(not(target_os = "android"))]
         config_workspace_commands::gui_config_workspace_snapshot,
+        #[cfg(not(target_os = "android"))]
         config_workspace_commands::gui_config_workspace_plan,
+        #[cfg(not(target_os = "android"))]
         config_workspace_commands::gui_config_workspace_apply,
+        #[cfg(not(target_os = "android"))]
         config_workspace_commands::gui_config_workspace_save_local,
+        #[cfg(not(target_os = "android"))]
         config_workspace_commands::gui_config_workspace_format,
+        #[cfg(not(target_os = "android"))]
         config_workspace_commands::gui_config_workspace_validate,
+        #[cfg(not(target_os = "android"))]
         config_workspace_commands::gui_config_workspace_operation,
+        #[cfg(not(target_os = "android"))]
         config_workspace_commands::gui_config_workspace_recovery_review,
+        #[cfg(not(target_os = "android"))]
         config_workspace_commands::gui_config_workspace_complete_local,
+        #[cfg(not(target_os = "android"))]
         config_workspace_commands::gui_config_workspace_discard,
+        #[cfg(not(target_os = "android"))]
         core_config_commands::core_download_latest,
         gui_core_commands::gui_core_overview,
         gui_core_commands::gui_client_core_snapshot,
+        gui_core_commands::gui_probe_history,
         gui_core_commands::gui_node_screen_snapshot,
+        gui_core_commands::mobile_bootstrap_snapshot,
         traffic_commands::gui_traffic_discover,
         traffic_commands::gui_traffic_page,
         traffic_commands::gui_traffic_get,
         traffic_commands::gui_traffic_reset,
+        #[cfg(not(target_os = "android"))]
         endpoint_commands::gui_endpoint_catalog,
+        #[cfg(not(target_os = "android"))]
         endpoint_commands::gui_endpoint_details,
+        #[cfg(not(target_os = "android"))]
         endpoint_commands::gui_endpoint_control,
         #[cfg(any(feature = "tool-dns", feature = "tool-route"))]
         tool_job_commands::gui_tool_job_start,
@@ -238,11 +350,13 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         gui_core_commands::gui_observation_snapshot,
         gui_core_commands::gui_connections,
         gui_core_commands::gui_connection_detail,
+        #[cfg(not(target_os = "android"))]
         gui_core_commands::gui_close_connection,
         gui_core_commands::gui_dns_status,
         gui_core_commands::gui_tun_status,
         gui_core_commands::gui_tun_enable,
         gui_core_commands::gui_tun_disable,
+        #[cfg(not(target_os = "android"))]
         gui_core_commands::gui_tun_recover,
         gui_core_commands::gui_stack_status,
         gui_core_commands::gui_rule_status,
@@ -268,7 +382,9 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         gui_connection_commands::gui_connection_status,
         gui_connection_commands::gui_connect,
         gui_connection_commands::gui_disconnect,
+        #[cfg(not(target_os = "android"))]
         gui_events_commands::gui_events_start,
+        #[cfg(not(target_os = "android"))]
         gui_events_commands::gui_events_stop,
         debug_commands::gui_debug_frames,
         debug_commands::gui_local_data_summary,
@@ -328,15 +444,19 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         capability_commands::gui_capabilities_snapshot,
         capability_commands::gui_interaction_surface_snapshot,
         platform_commands::platform_open_url,
+        #[cfg(not(target_os = "android"))]
         platform_commands::platform_open_path,
+        #[cfg(not(target_os = "android"))]
         platform_commands::platform_reveal_path,
         platform_commands::platform_clipboard_read,
         platform_commands::platform_clipboard_write,
         system_proxy_commands::system_proxy_enable,
         system_proxy_commands::system_proxy_disable,
+        #[cfg(not(target_os = "android"))]
         system_proxy_commands::system_proxy_reset,
         system_proxy_commands::system_proxy_status,
         kernel_version_commands::kernel_list_versions,
+        #[cfg(not(target_os = "android"))]
         kernel_version_commands::kernel_install_version,
         kernel_version_commands::kernel_detect_version,
         gui_core_commands::gui_network_probe,

@@ -43,7 +43,7 @@
   let formOriginal = $state('');
   let discardForm = $state(false);
   let cacheResetTarget=$state.raw<SubscriptionProfile|null>(null),cacheResetBusy=$state(false),cacheResetSubmitted=$state(false),cacheResetMessage=$state<string|null>(null);
-  const cacheResetAvailable=(sub:SubscriptionProfile)=>!sub.managedSource&&/条件请求记录|本地存储/.test(sub.lastError??'');
+  const cacheResetAvailable=(sub:SubscriptionProfile)=>/条件请求记录|本地存储/.test(sub.lastError??'');
   function previewCacheReset(sub:SubscriptionProfile){cacheResetTarget=structuredClone($state.snapshot(sub));cacheResetSubmitted=false;cacheResetMessage=null;}
   let reconciliationTarget=$state.raw<SubscriptionProfile|null>(null);
   async function resetConditionalCache(){
@@ -140,19 +140,6 @@
     }
   }
 
-  function managedPluginLabel(pluginId: string): string {
-    const segments = pluginId.split('.').filter(Boolean);
-    const hostSuffix = segments.at(-1)?.toLowerCase();
-    const candidate = hostSuffix === 'znet-sink' && segments.length > 1
-      ? segments.at(-2)!
-      : segments.at(-1) ?? pluginId;
-    return candidate
-      .split(/[-_]/)
-      .filter(Boolean)
-      .map(part => part.charAt(0).toUpperCase() + part.slice(1))
-      .join(' ');
-  }
-
   function emptyForm(): FormState {
     return {
       name: '',
@@ -211,7 +198,7 @@
   async function handleSyncAll() {
     const list = subscriptions;
     if (list.length === 0 || busy) return;
-    const eligible = list.filter(s => s.enabled && !s.managedSource);
+    const eligible = list.filter(s => s.enabled);
     if (eligible.length === 0) {
       toast.warning('没有已启用的订阅可同步');
       return;
@@ -234,7 +221,7 @@
   }
 
   async function handleToggleEnabled(sub: SubscriptionProfile) {
-    if (busy || sub.managedSource) return;
+    if (busy) return;
     togglingId = sub.id;
     try {
       await upsertSubscription({
@@ -315,7 +302,7 @@
   }
 
   function openEdit(sub: SubscriptionProfile) {
-    if (busy || sub.managedSource) return;
+    if (busy) return;
     editingId = sub.id;
     form = {
       name: sub.name,
@@ -593,16 +580,12 @@
                 size="sm"
                 checked={sub.enabled}
                 onCheckedChange={() => handleToggleEnabled(sub)}
-                title={sub.managedSource ? '启用状态由来源插件管理' : sub.enabled ? '参与自动同步；手动同步独立可用' : '自动同步已暂停；缓存保留，仍可手动同步'}
+                title={sub.enabled ? '参与自动同步；手动同步独立可用' : '自动同步已暂停；缓存保留，仍可手动同步'}
                 disabled={busy}
-                aria-label={sub.managedSource ? '插件托管订阅' : sub.enabled ? '暂停自动同步' : '参与自动同步'}
+                aria-label={sub.enabled ? '暂停自动同步' : '参与自动同步'}
               />
 
               <span class="row-name">{sub.name}</span>
-
-              {#if sub.managedSource}
-                <span class="row-tag info-tag">由 {managedPluginLabel(sub.managedSource.pluginId)} 托管</span>
-              {/if}
 
               {#if sub.lastError}
                 <span class="row-tag error-tag">{failure?.unknown ? '结果待核对' : '同步失败'}</span>
@@ -611,7 +594,7 @@
               {:else}
                 <span class="row-tag muted-tag">未同步</span>
               {/if}
-              {#if !sub.enabled}<span class="row-tag muted-tag">{sub.managedSource ? '来源已停用' : '自动同步已暂停'}</span>{/if}
+              {#if !sub.enabled}<span class="row-tag muted-tag">自动同步已暂停</span>{/if}
 
               {#if sub.nodeCount !== undefined}
                 <span class="row-tag info-tag">{sub.nodeCount} 节点</span>
@@ -625,14 +608,6 @@
             <div class="row-meta">
               <span class="font-mono row-url" title={sub.url}>{sub.url}</span>
             </div>
-
-            {#if sub.managedSource}
-              <div class="row-meta-line">
-                <span>来源: {sub.managedSource.sourceName ?? sub.managedSource.providerId}</span>
-                <span class="row-sep">·</span>
-                <span class="font-mono">{sub.managedSource.remoteSubscriptionId}</span>
-              </div>
-            {/if}
 
             <div class="row-meta-line">
               <span>最近成功检查: {formatTime(sub.lastSyncAtUnixMs)}</span>
@@ -667,7 +642,7 @@
                 {/if}
                 <span class="traffic-label">
                   来源已用 {formatBytes(usage.used)} / 总量 {formatBytes(usage.total)}
-                  {#if !usage.aggregate}(↑{formatBytes(usage.upload)} ↓{formatBytes(usage.download)}){/if}
+                  (↑{formatBytes(usage.upload)} ↓{formatBytes(usage.download)})
                   {#if usage.percent!==null}<span class="traffic-percent">{usage.percent.toFixed(1)}%</span>{/if}
                   {#if usage.overQuota}<span class="expire-warn">已超过来源总量</span>{/if}
                 </span>
@@ -678,17 +653,17 @@
             {#if failure}
               <span class="row-error" role="status">{failure.message}</span>
             {/if}
-            {#if !sub.managedSource && subscriptionFailureSummary(sub.lastError)?.unknown}<Button variant="outline" onclick={()=>reconciliationTarget=structuredClone($state.snapshot(sub))}>核对未知结果</Button>{/if}
+            {#if subscriptionFailureSummary(sub.lastError)?.unknown}<Button variant="outline" onclick={()=>reconciliationTarget=structuredClone($state.snapshot(sub))}>核对未知结果</Button>{/if}
             {#if cacheResetAvailable(sub)}<Button variant="outline" disabled={busy||cacheResetBusy} onclick={()=>previewCacheReset(sub)}>重置条件请求记录</Button>{/if}
           </div>
 
           <div class="row-actions">
             <Button variant="ghost" size="icon-sm"
 
-              onclick={(e: MouseEvent) => { e.stopPropagation(); if(sub.managedSource)store.openTab('plugins');else handleSync(sub.id); }}
-              disabled={busy || (!!sourceId && (sub.managedSource ? !store.isNavOperable('plugins') : !store.isActionOperable('proxyConfig.upsert') || !!failure?.unknown))}
-              title={sub.managedSource ? '前往来源插件' : '同步订阅'}
-              aria-label={sub.managedSource ? '前往来源插件' : '同步订阅'}
+              onclick={(e: MouseEvent) => { e.stopPropagation(); handleSync(sub.id); }}
+              disabled={busy || (!!sourceId && (!store.isActionOperable('proxyConfig.upsert') || !!failure?.unknown))}
+              title="同步订阅"
+              aria-label="同步订阅"
             >
               <svg
                 width="14" height="14" viewBox="0 0 12 12" fill="none" stroke="currentColor"
@@ -698,7 +673,7 @@
                 <path d="M10 6A4 4 0 1 1 6 2M6 2L9 2L9 5"/>
               </svg>
             </Button>
-            {#if !sub.managedSource && !sourceId}
+            {#if !sourceId}
               <Button variant="ghost" size="icon-sm"
                 onclick={(e: MouseEvent) => { e.stopPropagation(); openEdit(sub); }}
                 disabled={busy}
@@ -710,18 +685,16 @@
                 </svg>
               </Button>
             {/if}
-            {#if !sub.managedSource}
-              <Button variant="destructive" size="icon-sm"
-                onclick={(e: MouseEvent) => { e.stopPropagation(); requestRemove(sub); }}
-                disabled={busy}
-                title="删除订阅"
-                aria-label="删除订阅"
-              >
-                <svg width="14" height="14" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
-                  <path d="M2 3h8M4.5 3V2h3v1M3 3l.5 7h5L9 3"/>
-                </svg>
-              </Button>
-            {/if}
+            <Button variant="destructive" size="icon-sm"
+              onclick={(e: MouseEvent) => { e.stopPropagation(); requestRemove(sub); }}
+              disabled={busy}
+              title="删除订阅"
+              aria-label="删除订阅"
+            >
+              <svg width="14" height="14" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                <path d="M2 3h8M4.5 3V2h3v1M3 3l.5 7h5L9 3"/>
+              </svg>
+            </Button>
           </div>
         </div>
       {/each}

@@ -85,7 +85,6 @@ mod tests {
                 path: None,
                 content: Some(json!({ "outbounds": [] })),
                 active: true,
-                managed_source: None,
                 updated_at_unix_ms: 1,
                 created_at_unix_ms: 1,
                 capabilities: ProxyConfigCapabilities::default(),

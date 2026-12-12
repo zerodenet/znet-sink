@@ -470,6 +470,8 @@ pub struct GuiTargetProbeResult {
     pub transport_setup_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub admission_wait_ms: Option<u64>,
+    #[serde(flatten)]
+    pub diagnostics: crate::client_core::ProbeDialDiagnostics,
 }
 
 #[derive(Clone, Debug, Serialize)]

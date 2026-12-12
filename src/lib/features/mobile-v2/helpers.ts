@@ -1,4 +1,5 @@
 import { parseNodeName } from '$lib/services/node-utils';
+import type { ClientScope, ProbeObservation } from '$lib/types/gui-api';
 
 export type RegionCode = 'HK' | 'JP' | 'US' | 'SG' | 'KR' | 'DE' | 'GB' | 'TW' | 'FR' | 'NL' | 'CA' | 'AU' | 'IN';
 
@@ -24,33 +25,65 @@ const REGION_MATCHERS: Array<{ code: RegionCode; flag: string; badgeClass: strin
   { code: 'AU', flag: 'au', badgeClass: 'm-cc-gb', pattern: /澳大利亚|悉尼|\bAU\b|australia/i },
 ];
 
+export const ZH_CN_COLLATOR = new Intl.Collator('zh-CN');
+export const EN_BASE_COLLATOR = new Intl.Collator('en', { sensitivity: 'base' });
+
+const nodeRegionCache = new Map<string, NodeRegionInfo>();
+const cleanNodeNameCache = new Map<string, string>();
+const HELPER_CACHE_LIMIT = 512;
+
+function cacheBounded<V>(map: Map<string, V>, key: string, value: V): V {
+  if (map.size >= HELPER_CACHE_LIMIT) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+  return value;
+}
+
 export function extractNodeRegion(name: string): NodeRegionInfo {
+  const cached = nodeRegionCache.get(name);
+  if (cached) return cached;
   const parsed = parseNodeName(name);
   if (parsed.flagCode) {
     const upper = parsed.flagCode.toUpperCase();
     const byFlag = REGION_MATCHERS.find((item) => item.code === upper);
     if (byFlag) {
-      return { code: byFlag.code, flagCode: byFlag.flag, badgeClass: byFlag.badgeClass };
+      return cacheBounded(nodeRegionCache, name, {
+        code: byFlag.code,
+        flagCode: byFlag.flag,
+        badgeClass: byFlag.badgeClass,
+      });
     }
   }
   for (const item of REGION_MATCHERS) {
     if (item.pattern.test(name)) {
-      return { code: item.code, flagCode: item.flag, badgeClass: item.badgeClass };
+      return cacheBounded(nodeRegionCache, name, {
+        code: item.code,
+        flagCode: item.flag,
+        badgeClass: item.badgeClass,
+      });
     }
   }
   if (parsed.flagCode) {
-    return {
+    return cacheBounded(nodeRegionCache, name, {
       code: parsed.flagCode.toUpperCase(),
       flagCode: parsed.flagCode.toLowerCase(),
       badgeClass: 'm-cc-default',
-    };
+    });
   }
-  return { code: null, flagCode: null, badgeClass: 'm-cc-default' };
+  return cacheBounded(nodeRegionCache, name, {
+    code: null,
+    flagCode: null,
+    badgeClass: 'm-cc-default',
+  });
 }
 
 export function cleanNodeDisplayName(name: string): string {
+  const cached = cleanNodeNameCache.get(name);
+  if (cached !== undefined) return cached;
   const parsed = parseNodeName(name);
-  return parsed.cleanName || name;
+  return cacheBounded(cleanNodeNameCache, name, parsed.cleanName || name);
 }
 
 /**
@@ -256,22 +289,10 @@ export function formatRelativeUpdated(timestampMs?: number | null): string {
   return `${days} 天前更新`;
 }
 
-export function isManagedProfileSource(
-  profile: { managedSource?: unknown | null } | null | undefined,
-): boolean {
-  return Boolean(profile?.managedSource);
-}
-
 export function canRefreshProfileSubscription(
-  profile:
-    | {
-        kind: 'subscription' | 'local';
-        managedSource?: unknown | null;
-      }
-    | null
-    | undefined,
+  profile: { kind: 'subscription' | 'local' } | null | undefined,
 ): boolean {
-  return Boolean(profile && profile.kind === 'subscription' && !isManagedProfileSource(profile));
+  return profile?.kind === 'subscription';
 }
 
 export function formatProfileTimestamp(profile: {
@@ -501,7 +522,6 @@ export interface SubscriptionTrafficSource {
   kind?: 'subscription' | 'local';
   uploadBytes?: number | null;
   downloadBytes?: number | null;
-  usedBytes?: number | null;
   totalBytes?: number | null;
   expireAtUnixMs?: number | null;
 }
@@ -545,9 +565,7 @@ export function formatSubscriptionTraffic(
       : null;
 
   let usedBytes: number | null = null;
-  if (isValidTrafficByteCount(profile.usedBytes)) {
-    usedBytes = profile.usedBytes;
-  } else if (uploadBytes !== null && downloadBytes !== null) {
+  if (uploadBytes !== null && downloadBytes !== null) {
     const sum = uploadBytes + downloadBytes;
     if (Number.isFinite(sum) && sum <= Number.MAX_SAFE_INTEGER) {
       usedBytes = sum;
@@ -794,4 +812,70 @@ export function buildSmoothChartPaths(
   const last = coords[coords.length - 1];
   const area = `${d} L${width.toFixed(1)},${height.toFixed(1)} L0,${height.toFixed(1)} Z`;
   return { line: d, area, lastX: last.x, lastY: last.y };
+}
+
+export interface RestoredProbeObservation {
+  delayMs: number;
+  alive: boolean;
+  probeErrorKind: NodeProbeErrorKind | null;
+  observedAtMs: number;
+}
+
+export function sameProbeConfiguration(a: ClientScope | null, b: ClientScope | null): boolean {
+  return a?.profileId === b?.profileId && String(a?.configRevision) === String(b?.configRevision);
+}
+
+/** The host filters its observation store; reject any mismatched row at the projection boundary too. */
+export function extractLatestProbeObservations(
+  observations: readonly ProbeObservation[],
+  scope: ClientScope,
+): Map<string, RestoredProbeObservation> {
+  const latest = new Map<string, RestoredProbeObservation>();
+  for (const res of observations) {
+    if (!scope.profileId || !sameProbeConfiguration(res.scope, scope) || !res.targetTag) continue;
+    const observedAtMs = res.observedAtUnixMs;
+    if (observedAtMs < (latest.get(res.targetTag)?.observedAtMs ?? 0)) continue;
+    const latency = res.latencyMs;
+    const success = res.reachable && typeof latency === 'number' && Number.isFinite(latency) && latency >= 0;
+    latest.set(res.targetTag, {
+      delayMs: success ? Math.round(latency) : -1,
+      alive: success,
+      probeErrorKind: success ? null : classifyProbeFailure(res.message),
+      observedAtMs,
+    });
+  }
+  return latest;
+}
+
+/**
+ * Compute the latest probe timestamp for a policy group across itself and all nested members
+ * (cycle-safe) from restored or live probe observations.
+ */
+export function computeGroupLastProbeAtMs(
+  groupName: string,
+  groups: ReadonlyArray<{ name: string; members: readonly string[] }>,
+  observations: ReadonlyMap<string, RestoredProbeObservation>,
+): number {
+  const groupByName = new Map(groups.map((g) => [g.name, g]));
+  const visitedGroups = new Set<string>();
+  let latestMs = observations.get(groupName)?.observedAtMs ?? 0;
+
+  const walk = (name: string) => {
+    if (visitedGroups.has(name)) return;
+    visitedGroups.add(name);
+    const group = groupByName.get(name);
+    if (!group) return;
+    for (const member of group.members) {
+      const obs = observations.get(member);
+      if (obs && obs.observedAtMs > latestMs) {
+        latestMs = obs.observedAtMs;
+      }
+      if (groupByName.has(member)) {
+        walk(member);
+      }
+    }
+  };
+
+  walk(groupName);
+  return latestMs;
 }

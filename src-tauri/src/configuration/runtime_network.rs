@@ -4,7 +4,6 @@ use crate::{
     errors::{AppError, AppResult},
     models::{
         app_config::AppConfig, proxy_config::ProxyConfigProfile, runtime_network::*,
-        subscription::SubscriptionProfile,
     },
     services::{
         app_config_store,
@@ -79,17 +78,8 @@ fn validate_id(id: &str) -> AppResult<()> {
     }
     Ok(())
 }
-fn admission<'a>(
-    profile: &ProxyConfigProfile,
-    subscriptions: &[SubscriptionProfile],
-) -> Option<&'a str> {
-    if profile.managed_source.is_some()
-        || subscriptions.iter().any(|s| {
-            s.target_proxy_config_id.as_deref() == Some(&profile.id) && s.managed_source.is_some()
-        })
-    {
-        Some("此配置由插件托管；普通运行网络编辑器不读取或修改正文，请到来源插件管理")
-    } else if profile.content.is_none() {
+fn admission(profile: &ProxyConfigProfile) -> Option<&'static str> {
+    if profile.content.is_none() {
         Some("此来源没有普通可读正文；受保护或路径材料不在此入口读取")
     } else if profile.kernel != "zero" {
         Some("此入口只支持 Zero 原生配置")
@@ -139,7 +129,7 @@ fn context(state: &AppState, id: &str) -> AppResult<Context> {
         .find(|p| p.id == id && p.active)
         .ok_or_else(conflict)?;
     // No source clone, projection or temporary DTO before source admission.
-    if admission(profile, &subs).is_some() {
+    if admission(profile).is_some() {
         return Err(readonly());
     }
     workspace::ensure_unblocked(state, id)?;
@@ -383,11 +373,10 @@ fn snapshot_from(current: Context) -> AppResult<Snapshot> {
 }
 pub(crate) fn snapshot(state: &AppState) -> AppResult<Snapshot> {
     let profiles = lock(state.proxy_configs(), "proxy_config")?;
-    let subs = lock(state.subscriptions(), "subscription")?;
     let profile = profiles.iter().find(|p| p.active);
     let reason = match profile {
         None => Some("请先选择一份普通配置；当前没有活动来源"),
-        Some(p) => admission(p, &subs),
+        Some(p) => admission(p),
     };
     let reason = if reason.is_none() && legacy_unreviewed(&*lock(state.app_config(), "app_config")?)
     {
@@ -410,7 +399,6 @@ pub(crate) fn snapshot(state: &AppState) -> AppResult<Snapshot> {
         });
     }
     let id = profile.ok_or_else(conflict)?.id.clone();
-    drop(subs);
     drop(profiles);
     snapshot_from(context(state, &id)?)
 }
@@ -681,7 +669,7 @@ fn publish(
         .iter()
         .find(|p| p.id == profile_id)
         .ok_or_else(conflict)?;
-    if admission(profile, &subs).is_some() {
+    if admission(profile).is_some() {
         return Err(readonly());
     }
     let active = profiles.iter().find(|p| p.active).cloned();

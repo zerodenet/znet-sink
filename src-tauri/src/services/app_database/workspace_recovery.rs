@@ -1,11 +1,20 @@
 //! Ordinary workspace material only. No network, runtime commands or raw AppConfig.
 use super::*;
 use crate::configuration::workspace::digest;
+#[cfg(not(target_os = "android"))]
 use crate::models::config_workspace::{
     ConfigApplyStrategy, ConfigRuntimeIdentityView, ConfigTransactionReceipt,
 };
+#[cfg(not(target_os = "android"))]
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_os = "android"))]
 const MAX_BYTES: usize = 64 * 1024 * 1024;
+#[cfg(target_os = "android")]
+pub(super) const RELATIONAL_EPOCH_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS relational_epoch(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL CHECK(revision>=0)) STRICT;
+INSERT OR IGNORE INTO relational_epoch VALUES(1,0);
+"#;
+#[cfg(not(target_os = "android"))]
 pub(super) const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS relational_epoch(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL CHECK(revision>=0)) STRICT;
 INSERT OR IGNORE INTO relational_epoch VALUES(1,0);
@@ -19,6 +28,7 @@ CREATE TABLE IF NOT EXISTS workspace_recovery (
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS workspace_one_pending ON workspace_recovery(profile_id) WHERE stage NOT IN ('complete','rejected');
 "#;
+#[cfg(not(target_os = "android"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Stage {
@@ -30,6 +40,7 @@ pub(crate) enum Stage {
     Complete,
     Rejected,
 }
+#[cfg(not(target_os = "android"))]
 impl Stage {
     pub fn wire(self) -> &'static str {
         match self {
@@ -53,6 +64,7 @@ impl Stage {
         }
     }
 }
+#[cfg(not(target_os = "android"))]
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Evidence {
@@ -63,6 +75,7 @@ pub(crate) struct Evidence {
     pub completed_at_unix_ms: u64,
     pub clock_regressed: bool,
 }
+#[cfg(not(target_os = "android"))]
 impl Evidence {
     pub fn view(&self, meta: &Metadata) -> ConfigTransactionReceipt {
         ConfigTransactionReceipt {
@@ -84,6 +97,7 @@ impl Evidence {
         }
     }
 }
+#[cfg(not(target_os = "android"))]
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Metadata {
@@ -113,6 +127,7 @@ pub(crate) struct Metadata {
     pub original_generation: u64,
     pub receipt: Option<Evidence>,
 }
+#[cfg(not(target_os = "android"))]
 #[derive(Clone)]
 pub(crate) struct Record {
     pub meta: Metadata,
@@ -183,15 +198,18 @@ pub(crate) fn with_graph_epoch<T>(
     result
 }
 
+#[cfg(not(target_os = "android"))]
 fn hex(value: &str, len: usize) -> bool {
     value.len() == len
         && value
             .bytes()
             .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
 }
+#[cfg(not(target_os = "android"))]
 fn bounded(value: &str, limit: usize) -> bool {
     !value.is_empty() && value.len() <= limit && !value.chars().any(char::is_control)
 }
+#[cfg(not(target_os = "android"))]
 pub(super) fn validate_meta(m: &Metadata) -> AppResult<()> {
     if !matches!(m.schema, 1 | 2)
         || !hex(&m.operation_id, 32)
@@ -251,6 +269,7 @@ pub(super) fn validate_meta(m: &Metadata) -> AppResult<()> {
     }
     Ok(())
 }
+#[cfg(not(target_os = "android"))]
 fn row_meta(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, String, String, i64, String)> {
     Ok((
         row.get(0)?,
@@ -260,6 +279,7 @@ fn row_meta(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, String, String
         row.get(4)?,
     ))
 }
+#[cfg(not(target_os = "android"))]
 pub(super) fn metadata(row: (String, String, String, i64, String)) -> AppResult<Metadata> {
     let (id, profile, stage, version, raw) = row;
     if raw.len() > 65536 {
@@ -276,6 +296,7 @@ pub(super) fn metadata(row: (String, String, String, i64, String)) -> AppResult<
     }
     Ok(m)
 }
+#[cfg(not(target_os = "android"))]
 fn read(c: &Connection, id: &str, body: bool) -> AppResult<Option<Record>> {
     // Decode/validate metadata and redundant columns before touching large bodies.
     let row=safe(c.query_row("SELECT operation_id,profile_id,stage,version,metadata_json FROM workspace_recovery WHERE operation_id=?1",[id],row_meta).optional())?;
@@ -303,7 +324,6 @@ fn read(c: &Connection, id: &str, body: bool) -> AppResult<Option<Record>> {
     }
     if let Some(p) = &candidate {
         if p.id != meta.profile_id
-            || p.managed_source.is_some()
             || p.content.is_none()
             || p.kernel != "zero"
             || digest(p)? != meta.candidate_digest
@@ -313,12 +333,15 @@ fn read(c: &Connection, id: &str, body: bool) -> AppResult<Option<Record>> {
     }
     Ok(Some(Record { meta, candidate }))
 }
+#[cfg(not(target_os = "android"))]
 pub(crate) fn load(dir: &Path, id: &str) -> AppResult<Option<Record>> {
     read(&open(dir).map_err(|_| fail())?, id, true)
 }
+#[cfg(not(target_os = "android"))]
 pub(crate) fn load_meta(dir: &Path, id: &str) -> AppResult<Option<Metadata>> {
     Ok(read(&open(dir).map_err(|_| fail())?, id, false)?.map(|r| r.meta))
 }
+#[cfg(not(target_os = "android"))]
 pub(crate) fn pending(dir: &Path, profile: &str) -> AppResult<Option<Metadata>> {
     let c = open(dir).map_err(|_| fail())?;
     // A damaged redundant stage/profile column must not hide a pending barrier.
@@ -338,6 +361,7 @@ pub(crate) fn pending(dir: &Path, profile: &str) -> AppResult<Option<Metadata>> 
     }
     Ok(pending)
 }
+#[cfg(not(target_os = "android"))]
 fn next_version(tx: &Transaction<'_>) -> AppResult<i64> {
     if safe(tx.execute("UPDATE workspace_recovery_clock SET revision=revision+1 WHERE id=1 AND revision<9223372036854775807",[]))?!=1{return Err(fail());}
     safe(tx.query_row(
@@ -346,6 +370,7 @@ fn next_version(tx: &Transaction<'_>) -> AppResult<i64> {
         |r| r.get(0),
     ))
 }
+#[cfg(not(target_os = "android"))]
 fn validate_all(c: &Connection) -> AppResult<()> {
     let mut q = safe(c.prepare(
         "SELECT operation_id,profile_id,stage,version,metadata_json FROM workspace_recovery",
@@ -355,6 +380,7 @@ fn validate_all(c: &Connection) -> AppResult<()> {
     }
     Ok(())
 }
+#[cfg(not(target_os = "android"))]
 fn write(tx: &Transaction<'_>, record: &Record, insert: bool) -> AppResult<()> {
     validate_all(tx)?;
     validate_meta(&record.meta)?;
@@ -384,6 +410,7 @@ fn graph(c: &Connection) -> AppResult<String> {
         load_subscriptions(c).map_err(|_| fail())?,
     ))
 }
+#[cfg(not(target_os = "android"))]
 pub(crate) fn prepare(dir: &Path, mut record: Record) -> AppResult<Record> {
     let mut c = open(dir).map_err(|_| fail())?;
     import_legacy_json_once(&mut c, dir).map_err(|_| fail())?;
@@ -395,8 +422,7 @@ pub(crate) fn prepare(dir: &Path, mut record: Record) -> AppResult<Record> {
         .into_iter()
         .find(|p| p.id == record.meta.profile_id)
         .ok_or_else(changed)?;
-    if target.managed_source.is_some()
-        || target.content.is_none()
+    if target.content.is_none()
         || target.kernel != "zero"
         || digest(&target)? != record.meta.source_digest
     {
@@ -424,6 +450,7 @@ pub(crate) fn prepare(dir: &Path, mut record: Record) -> AppResult<Record> {
     commit_and_restrict(tx, dir).map_err(|_| fail())?;
     Ok(record)
 }
+#[cfg(not(target_os = "android"))]
 fn transition(
     dir: &Path,
     id: &str,
@@ -446,12 +473,14 @@ fn transition(
     commit_and_restrict(tx, dir).map_err(|_| fail())?;
     Ok(r)
 }
+#[cfg(not(target_os = "android"))]
 pub(crate) fn submitted(dir: &Path, id: &str, version: i64) -> AppResult<Record> {
     transition(dir, id, version, &[Stage::Prepared], |_, r| {
         r.meta.stage = Stage::SubmittedUnknown;
         Ok(())
     })
 }
+#[cfg(not(target_os = "android"))]
 pub(crate) fn rejected(dir: &Path, id: &str, version: i64) -> AppResult<Record> {
     transition(
         dir,
@@ -470,6 +499,7 @@ pub(crate) fn rejected(dir: &Path, id: &str, version: i64) -> AppResult<Record> 
 }
 /// Persist authoritative historical evidence even if unrelated local writers
 /// advanced the domain epoch. Every local publication still rejects that drift.
+#[cfg(not(target_os = "android"))]
 pub(crate) fn confirm(dir: &Path, id: &str, version: i64, evidence: Evidence) -> AppResult<Record> {
     let mut c = open(dir).map_err(|_| fail())?;
     let tx = immediate_transaction(&mut c).map_err(|_| fail())?;
@@ -488,6 +518,7 @@ pub(crate) fn confirm(dir: &Path, id: &str, version: i64, evidence: Evidence) ->
     commit_and_restrict(tx, dir).map_err(|_| fail())?;
     Ok(r)
 }
+#[cfg(not(target_os = "android"))]
 pub(crate) fn publish(dir: &Path, id: &str, version: i64) -> AppResult<Record> {
     transition(
         dir,
@@ -507,7 +538,7 @@ pub(crate) fn publish(dir: &Path, id: &str, version: i64) -> AppResult<Record> {
                 .iter_mut()
                 .find(|p| p.id == r.meta.profile_id)
                 .ok_or_else(changed)?;
-            if digest(target)? != r.meta.source_digest || target.managed_source.is_some() {
+            if digest(target)? != r.meta.source_digest {
                 return Err(changed());
             }
             *target = r.candidate.clone().ok_or_else(fail)?;
@@ -521,6 +552,7 @@ pub(crate) fn publish(dir: &Path, id: &str, version: i64) -> AppResult<Record> {
         },
     )
 }
+#[cfg(not(target_os = "android"))]
 pub(crate) fn app_confirmed(dir: &Path, id: &str, version: i64) -> AppResult<Record> {
     transition(dir, id, version, &[Stage::LocalCommitted], |tx, r| {
         if graph(tx)? != r.meta.after_graph_digest {
@@ -530,6 +562,7 @@ pub(crate) fn app_confirmed(dir: &Path, id: &str, version: i64) -> AppResult<Rec
         Ok(())
     })
 }
+#[cfg(not(target_os = "android"))]
 pub(crate) fn complete(dir: &Path, id: &str, version: i64) -> AppResult<Record> {
     let r = transition(dir, id, version, &[Stage::AppConfirmed], |tx, r| {
         if graph(tx)? != r.meta.after_graph_digest {
@@ -544,6 +577,7 @@ pub(crate) fn complete(dir: &Path, id: &str, version: i64) -> AppResult<Record> 
 
 /// Hold SQLite's writer reservation through a pure synchronous memory projection.
 /// No domain graph write occurs and the persistent epoch remains unchanged.
+#[cfg(not(target_os = "android"))]
 pub(crate) fn reconcile_graph<T>(
     dir: &Path,
     meta: &Metadata,
@@ -586,8 +620,10 @@ pub(crate) fn save_domain_if_current(
     subscriptions: &[SubscriptionProfile],
 ) -> AppResult<i64> {
     let mut c = open(dir).map_err(|_| fail())?;
+    #[cfg(not(target_os = "android"))]
     import_legacy_json_once(&mut c, dir).map_err(|_| fail())?;
     let tx = immediate_transaction(&mut c).map_err(|_| fail())?;
+    #[cfg(not(target_os = "android"))]
     validate_all(&tx)?;
     if epoch(&tx)? != expected_epoch || graph(&tx)? != expected_graph {
         return Err(changed());
@@ -599,6 +635,7 @@ pub(crate) fn save_domain_if_current(
     Ok(next)
 }
 
+#[cfg(not(target_os = "android"))]
 pub(crate) fn latest(dir: &Path, profile: &str) -> AppResult<Option<Metadata>> {
     let c = open(dir).map_err(|_| fail())?;
     validate_all(&c)?;

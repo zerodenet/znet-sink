@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    models::subscription::ManagedSubscriptionSource,
-    services::{app_config_store, app_database, domain_store},
+    models::{app_config::AppConfig, proxy_config::ProxyConfigProfile, subscription::SubscriptionProfile},
+    services::{app_config_store, app_database},
 };
 use serde_json::json;
 const PLUGIN: &str = "org.example.plugin";
@@ -10,32 +10,17 @@ struct Fixture {
     dir: tempfile::TempDir,
     host: Host,
     state: AppState,
-    profile: String,
 }
 fn fixture(active: bool) -> Fixture {
     let (dir, host, _manager) = super::super::tests::setup(false);
-    let owner = ManagedSubscriptionSource {
-        plugin_id: PLUGIN.into(),
-        provider_id: "https://provider.example".into(),
-        remote_subscription_id: "one".into(),
-        revision: Some("r1".into()),
-        source_name: None,
-    };
-    let h = storage::hash(
-        format!(
-            "{}\0{}\0{}",
-            owner.plugin_id, owner.provider_id, owner.remote_subscription_id
-        )
-        .as_bytes(),
-    );
-    let sub = format!("managed-{}", &h[..32]);
-    let profile = format!("managed-config-{}", &h[..32]);
+    let profile = "local-config".to_owned();
+    let sub = "url-subscription";
     let p = ProxyConfigProfile {
         preserve_rules: None,
         prefer_profile_dns: None,
         policy_selections: Default::default(),
         id: profile.clone(),
-        name: "Owned config".into(),
+        name: "Local config".into(),
         kernel: "zero".into(),
         format: "json".into(),
         path: None,
@@ -43,18 +28,16 @@ fn fixture(active: bool) -> Fixture {
             json!({"route":{"rules":[],"final":{"type":"direct"}},"runtime":{"udp_upstream_idle_timeout_seconds":u64::MAX}}),
         ),
         active,
-        managed_source: Some(owner.clone()),
         updated_at_unix_ms: 1,
         created_at_unix_ms: 1,
         capabilities: Default::default(),
     };
-    let s:SubscriptionProfile=serde_json::from_value(json!({"id":sub,"name":"Owned subscription","url":"secret-canary-token","enabled":true,"kernel":"zero","format":"zero","targetProxyConfigId":profile,"managedSource":owner,"updatedAtUnixMs":1,"lastSyncAtUnixMs":null,"lastError":null})).unwrap();
+    let s:SubscriptionProfile=serde_json::from_value(json!({"id":sub,"name":"URL subscription","url":"https://example.test/secret-canary-token","enabled":true,"kernel":"zero","format":"zero","targetProxyConfigId":profile,"updatedAtUnixMs":1,"lastSyncAtUnixMs":null,"lastError":null})).unwrap();
     let mut app = AppConfig::default();
     crate::services::bypass::normalize(&mut app).unwrap();
     app.local_proxy.source_proxy_config_id = Some("existing-runtime-owner".into());
     app.profile_edits.insert(profile.clone(), BTreeMap::new());
     let state = AppState::with_domain_data(app.clone(), vec![p], vec![s], vec![], vec![]);
-    workspace::recovery::set_test_directory(&state, dir.path().into());
     app_database::save_domain_data(
         dir.path(),
         &state.proxy_configs().lock().unwrap(),
@@ -62,7 +45,6 @@ fn fixture(active: bool) -> Fixture {
     )
     .unwrap();
     app_config_store::save(&dir.path().join("app-config.json"), &app).unwrap();
-    domain_store::save_rule_sets_to_dir(dir.path(), &[]).unwrap();
     host.rescan(state.capabilities(), &host.store().unwrap())
         .unwrap();
     super::super::configuration::save(
@@ -86,16 +68,15 @@ fn fixture(active: bool) -> Fixture {
         dir,
         host,
         state,
-        profile,
     }
 }
 #[test]
-fn inactive_exact_fixed_resources_remove_without_runtime_and_survive_true_reopen() {
-    let f = fixture(false);
+fn uninstall_preserves_active_configuration_and_subscription_on_reopen() {
+    let f = fixture(true);
     let source = f.state.proxy_configs().lock().unwrap()[0].content.clone();
     let p = f.host.uninstall_preview(&f.state, PLUGIN).unwrap();
     assert!(p.can_execute, "{:?}", p.blocked_reasons);
-    assert!(p.resources.iter().any(|r| r.kind == "profile"));
+    assert!(!p.resources.iter().any(|r| matches!(r.kind.as_str(), "profile" | "subscription" | "rule_set")));
     let json = serde_json::to_string(&p).unwrap();
     assert!(!json.contains("secret-canary"));
     assert!(!json.contains("18446744073709551615"));
@@ -106,8 +87,8 @@ fn inactive_exact_fixed_resources_remove_without_runtime_and_survive_true_reopen
         .unwrap();
     assert_eq!(s.state, "completed");
     assert!(s.items.iter().all(|i| i.state == "completed"));
-    assert!(f.state.proxy_configs().lock().unwrap().is_empty());
-    assert!(f.state.subscriptions().lock().unwrap().is_empty());
+    assert!(f.state.proxy_configs().lock().unwrap()[0].active);
+    assert_eq!(f.state.subscriptions().lock().unwrap()[0].id, "url-subscription");
     assert_eq!(
         f.state
             .app_config()
@@ -119,12 +100,13 @@ fn inactive_exact_fixed_resources_remove_without_runtime_and_survive_true_reopen
         Some("existing-runtime-owner")
     );
     assert_eq!(
-        source.unwrap()["runtime"]["udp_upstream_idle_timeout_seconds"].as_u64(),
+        source.as_ref().unwrap()["runtime"]["udp_upstream_idle_timeout_seconds"].as_u64(),
         Some(u64::MAX)
     );
     let db = app_database::load_domain_data(f.dir.path()).unwrap();
-    assert!(db.proxy_configs.is_empty());
-    assert!(db.subscriptions.is_empty());
+    assert!(db.proxy_configs[0].active);
+    assert_eq!(db.proxy_configs[0].content.as_ref(), source.as_ref());
+    assert_eq!(db.subscriptions[0].target_proxy_config_id.as_deref(), Some("local-config"));
     assert_eq!(
         app_config_store::load_or_default(&f.dir.path().join("app-config.json"))
             .unwrap()
@@ -157,28 +139,6 @@ fn inactive_exact_fixed_resources_remove_without_runtime_and_survive_true_reopen
     };
     assert_eq!(reopened.uninstall_status(OP).unwrap(), s);
     assert_eq!(reopened.uninstall_recent().unwrap(), vec![s]);
-}
-#[test]
-fn active_is_metadata_blocked_no_implicit_replacement_stop_or_delete() {
-    let f = fixture(true);
-    let before = std::fs::read(f.dir.path().join("installed.json")).unwrap();
-    let p = f.host.uninstall_preview(&f.state, PLUGIN).unwrap();
-    assert!(!p.can_execute);
-    assert_eq!(p.active_profile.unwrap().id, f.profile);
-    assert!(p.requires_manual_switch);
-    assert!(!p.requires_stop);
-    assert_eq!(
-        f.host
-            .uninstall_execute(&f.state, &p.plan_id, OP, true)
-            .unwrap_err()
-            .code,
-        "plugin_uninstall_preflight_rejected"
-    );
-    assert_eq!(
-        before,
-        std::fs::read(f.dir.path().join("installed.json")).unwrap()
-    );
-    assert!(f.host.uninstall_recent().unwrap().is_empty());
 }
 #[test]
 fn readonly_observations_preserve_plan_but_same_value_writer_aba_rejects_it() {
@@ -218,44 +178,6 @@ fn readonly_observations_preserve_plan_but_same_value_writer_aba_rejects_it() {
         .list()
         .unwrap()
         .contains(&PLUGIN.into()));
-}
-#[test]
-fn app_rules_graph_and_host_aba_invalidate_original_preview() {
-    for variant in 0..4 {
-        let f = fixture(false);
-        let p = f.host.uninstall_preview(&f.state, PLUGIN).unwrap();
-        match variant {
-            0 => {
-                let app = f.state.app_config().lock().unwrap().clone();
-                app_config_store::save(&f.dir.path().join("app-config.json"), &app).unwrap();
-            }
-            1 => {
-                domain_store::save_rule_sets_to_dir(f.dir.path(), &[]).unwrap();
-            }
-            2 => {
-                app_database::save_domain_data(
-                    f.dir.path(),
-                    &f.state.proxy_configs().lock().unwrap(),
-                    &f.state.subscriptions().lock().unwrap(),
-                )
-                .unwrap();
-            }
-            _ => {
-                f.state.client_core_configuration_committed(None);
-            }
-        }
-        assert!(f
-            .host
-            .uninstall_execute(&f.state, &p.plan_id, OP, true)
-            .is_err());
-        assert!(f
-            .host
-            .store()
-            .unwrap()
-            .list()
-            .unwrap()
-            .contains(&PLUGIN.into()));
-    }
 }
 #[test]
 fn package_confirmed_then_later_failure_stays_discoverable_without_package_card() {
@@ -458,16 +380,6 @@ fn expiry_and_forged_confirmation_do_not_start_or_persist_an_operation() {
 #[test]
 fn utf8_names_are_bounded_before_durable_prepare_and_remain_readable() {
     let f = fixture(false);
-    let name = "配置资源".repeat(128);
-    let mut profiles = f.state.proxy_configs().lock().unwrap();
-    profiles[0].name = name.clone();
-    drop(profiles);
-    app_database::save_domain_data(
-        f.dir.path(),
-        &f.state.proxy_configs().lock().unwrap(),
-        &f.state.subscriptions().lock().unwrap(),
-    )
-    .unwrap();
     f.host
         .state
         .lock()
@@ -480,10 +392,6 @@ fn utf8_names_are_bounded_before_durable_prepare_and_remain_readable() {
     let p = f.host.uninstall_preview(&f.state, PLUGIN).unwrap();
     assert!(p.plugin_name.len() <= 128);
     assert!(p.resources.iter().all(|r| r.name.len() <= 128));
-    assert!(p
-        .resources
-        .iter()
-        .any(|r| r.kind == "subscription" && !r.dependencies.is_empty()));
     let s = f
         .host
         .uninstall_execute(&f.state, &p.plan_id, OP, true)
@@ -993,58 +901,6 @@ fn old_scheduler_completion_cannot_modify_same_id_task_after_same_material_reins
         std::fs::read(f.dir.path().join("schedules.json")).unwrap(),
         before
     );
-}
-#[test]
-fn orphan_overlay_key_cannot_echo_a_url_path_or_secret_into_public_preview() {
-    let f = fixture(false);
-    let secret = "https://user:secret-canary@private.example/path/token";
-    // A real selected owned rule makes unknown orphan overlays relevant to the
-    // deletion proof; an empty rule inventory has no such reference authority.
-    let subscription = f.state.subscriptions().lock().unwrap()[0].id.clone();
-    let rule = RuleSetProfile {
-        id: format!(
-            "subscription-rule-{subscription}-{}",
-            &storage::hash(b"owned-tag")[..24]
-        ),
-        name: "Owned rules".into(),
-        enabled: true,
-        built_in: false,
-        provenance: None,
-        managed_by_subscription_id: Some(subscription),
-        common_binding: None,
-        semantic_ir: json!({"version":1,"rules":[]}),
-        source: None,
-        source_state: Default::default(),
-        artifact: None,
-        updated_at_unix_ms: 1,
-        last_sync_at_unix_ms: None,
-        last_error: None,
-    };
-    {
-        let mut rules = f.state.rule_sets().lock().unwrap();
-        rules.push(rule);
-        domain_store::save_rule_sets_to_dir(f.dir.path(), &rules).unwrap();
-    }
-    {
-        let mut app = f.state.app_config().lock().unwrap();
-        app.profile_edits.insert(
-            secret.into(),
-            BTreeMap::from([(
-                "routeRules".into(),
-                json!({"version":1,"sourceDigest":"0".repeat(64),"rows":[]}),
-            )]),
-        );
-        app_config_store::save(&f.dir.path().join("app-config.json"), &app).unwrap();
-    }
-    let preview = f.host.uninstall_preview(&f.state, PLUGIN).unwrap();
-    assert!(!preview.can_execute);
-    let public = serde_json::to_string(&preview).unwrap();
-    assert!(!public.contains("secret-canary"));
-    assert!(!public.contains("private.example"));
-    assert!(preview
-        .blocked_reasons
-        .iter()
-        .any(|reason| reason.contains("未匹配的记录")));
 }
 #[test]
 fn signed_process_only_package_without_vm_authority_can_remove_real_registration() {

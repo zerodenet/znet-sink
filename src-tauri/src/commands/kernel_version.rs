@@ -1,11 +1,17 @@
 use tauri::State;
 
 use crate::errors::AppResult;
+#[cfg(not(target_os = "android"))]
 use crate::models::app_config::AppCoreConfig;
-use crate::models::kernel_version::{KernelInstallResult, KernelVersionDetect, KernelVersionList};
-use crate::services::{common, kernel_manager};
+#[cfg(not(target_os = "android"))]
+use crate::models::kernel_version::KernelInstallResult;
+use crate::models::kernel_version::{KernelVersionDetect, KernelVersionList};
+#[cfg(not(target_os = "android"))]
+use crate::services::common;
+use crate::services::kernel_manager;
 use crate::state::app_state::AppState;
 
+#[cfg(not(target_os = "android"))]
 mod upgrade;
 
 #[tauri::command]
@@ -19,6 +25,7 @@ pub async fn kernel_list_versions(state: State<'_, AppState>) -> AppResult<Kerne
     .map_err(|e| crate::errors::AppError::internal(format!("version list thread panicked: {e}")))?
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 pub async fn kernel_install_version(
     state: State<'_, AppState>,

@@ -4,6 +4,7 @@ pub(crate) mod apply;
 pub(crate) mod capture_apply;
 pub(crate) mod composition;
 pub(crate) mod dns;
+#[cfg(not(target_os = "android"))]
 pub(crate) mod dns_migration;
 pub(crate) mod dns_rule_sets;
 pub(crate) mod mobile_location;
@@ -11,12 +12,15 @@ pub(crate) mod native_validation;
 pub(crate) mod persistence;
 pub(crate) mod profile_editor;
 mod report;
+#[cfg(not(target_os = "android"))]
 pub(crate) mod route_editor;
 pub(crate) mod route_integrity;
 pub(crate) mod route_rules;
+#[cfg(not(target_os = "android"))]
 pub(crate) mod rule_migration;
 pub(crate) mod rule_references;
 pub(crate) mod rules;
+#[cfg(not(target_os = "android"))]
 pub(crate) mod runtime_network;
 
 pub use report::{CompositionReport, LayerReport};

@@ -5,10 +5,15 @@
 -keepclassmembers class * {
     @app.tauri.annotation.Command <methods>;
     @app.tauri.annotation.ActivityCallback <methods>;
+    @app.tauri.annotation.PermissionCallback <methods>;
 }
 
-# JNI OS job and VPN runtime entry points survive release shrinking.
--keep class org.zerodenet.znetsink.nativeio.NativePluginJobs { *; }
--keep class org.zerodenet.znetsink.nativeio.NativePluginJobService { *; }
--keep class org.zerodenet.znetsink.nativeio.NativeVpnRuntime { *; }
+# Name-bound external fun methods and every class in their JNI descriptors.
+# Generated Wry and app.tauri bridges have their own upstream keep rules.
+-keep,includedescriptorclasses class org.zerodenet.znetsink.nativeio.** {
+    native <methods>;
+}
+
+# VPN lifecycle entry points and name-bound protector methods.
+-keep class org.zerodenet.znetsink.nativeio.DefaultNetworkProtector { *; }
 -keep class org.zerodenet.znetsink.nativeio.ZNetVpnService { *; }

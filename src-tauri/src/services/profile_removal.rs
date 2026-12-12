@@ -125,17 +125,6 @@ fn target<'a>(local: &'a Local, id: &str) -> AppResult<&'a ProxyConfigProfile> {
         .find(|p| p.id == id)
         .ok_or_else(|| AppError::not_found("proxy_config", id))
 }
-fn owner_reason(local: &Local, removed: &ProxyConfigProfile) -> Option<String> {
-    if removed.managed_source.is_some()
-        || local.subscriptions.iter().any(|s| {
-            s.target_proxy_config_id.as_deref() == Some(&removed.id) && s.managed_source.is_some()
-        })
-    {
-        Some("插件托管配置或受保护来源关系只能通过所属插件管理；普通删除不会解绑其资源".into())
-    } else {
-        None
-    }
-}
 fn active_reason(removed: &ProxyConfigProfile, runtime: &RemovalRuntime) -> Option<String> {
     if !removed.active {
         return None;
@@ -151,9 +140,6 @@ fn active_reason(removed: &ProxyConfigProfile, runtime: &RemovalRuntime) -> Opti
     }
 }
 fn replacement_reason(p: &ProxyConfigProfile) -> Option<String> {
-    if p.managed_source.is_some() {
-        return Some("托管配置须由来源管理，不作为普通删除的替代材料".into());
-    }
     if !p.content.as_ref().is_some_and(Value::is_object) {
         return Some("替代配置没有有效的已解析正文，请先修复".into());
     }
@@ -172,17 +158,14 @@ pub async fn preview(state: &AppState, id: String) -> AppResult<RemovalPreview> 
     }
     let removed = target(&current, &id)?;
     let pending = journal::pending(&id)?;
-    let blocked_reason = owner_reason(&current, removed)
-        .or_else(|| active_reason(removed, &runtime))
+    let blocked_reason = active_reason(removed, &runtime)
         .or_else(|| pending.then(|| "此前删除协调结果未确认；请核对原操作，不能重复提交".into()));
     Ok(RemovalPreview {
         target_id: id.clone(),
         target_name: removed.name.clone(),
         target_version: removed.updated_at_unix_ms.to_string(),
         active: removed.active,
-        source_type: if removed.managed_source.is_some() {
-            "managed"
-        } else if current
+        source_type: if current
             .subscriptions
             .iter()
             .any(|s| s.target_proxy_config_id.as_deref() == Some(&id))
@@ -223,9 +206,6 @@ fn candidate(
     input: &RemovalInput,
 ) -> AppResult<(Vec<ProxyConfigProfile>, Vec<SubscriptionProfile>)> {
     let removed = target(local, &input.target_id)?;
-    if let Some(reason) = owner_reason(local, removed) {
-        return Err(AppError::invalid_argument(reason));
-    }
     let replacement = match (&input.action, removed.active) {
         (RemovalAction::Inactive {}, false) => None,
         (RemovalAction::Replace { replacement_id }, true) => {
@@ -337,9 +317,7 @@ pub async fn commit(app: AppHandle, input: RemovalInput) -> AppResult<RemovalRes
         ));
     }
     let removed = target(&before, &input.target_id)?;
-    if let Some(reason) =
-        owner_reason(&before, removed).or_else(|| active_reason(removed, &observed))
-    {
+    if let Some(reason) = active_reason(removed, &observed) {
         return Err(AppError::invalid_argument(reason));
     }
     let (next_profiles, next_subscriptions) = candidate(&before, &input)?;

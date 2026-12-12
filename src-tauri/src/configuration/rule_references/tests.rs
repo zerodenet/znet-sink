@@ -29,7 +29,6 @@ fn profile(id: &str, value: Value) -> ProxyConfigProfile {
         path: None,
         content: Some(value),
         active: true,
-        managed_source: None,
         updated_at_unix_ms: 1,
         created_at_unix_ms: 1,
         capabilities: ProxyConfigCapabilities::default(),
@@ -334,43 +333,6 @@ fn prepare_keeps_existing_mapping_history_and_refuses_source_drift() {
         .iter()
         .any(|b| b.reason_code == "metadata_source_changed"));
     assert_eq!(result.app, app);
-}
-#[test]
-fn managed_admission_precedes_body_and_subscription_owner_cannot_be_bypassed() {
-    let rules = vec![resource("old"), resource("new")];
-    let app = AppConfig::default();
-    let mut p = profile("p", Value::String(SECRET.into()));
-    p.managed_source = Some(
-        serde_json::from_value(json!({"pluginId":"p","providerId":"c","remoteSubscriptionId":"s"}))
-            .unwrap(),
-    );
-    let result = prepare(
-        &app,
-        std::slice::from_ref(&p),
-        &[],
-        &rules,
-        Some("p"),
-        "old",
-        Some("new"),
-    )
-    .unwrap();
-    assert_eq!(result.blockers[0].reason_code, "managed_source");
-    assert!(!serde_json::to_string(&result.blockers)
-        .unwrap()
-        .contains(SECRET));
-    p.managed_source = None;
-    let subscription=serde_json::from_value(json!({"id":"s","name":"s","url":"https://invalid.example/private","enabled":false,"kernel":"zero","format":"json","targetProxyConfigId":"p","updatedAtUnixMs":1,"lastSyncAtUnixMs":null,"lastError":null,"managedSource":{"pluginId":"p","providerId":"c","remoteSubscriptionId":"s"}})).unwrap();
-    let result = prepare(
-        &app,
-        &[p],
-        &[subscription],
-        &rules,
-        Some("p"),
-        "old",
-        Some("new"),
-    )
-    .unwrap();
-    assert_eq!(result.blockers[0].reason_code, "managed_source");
 }
 #[test]
 fn global_and_dormant_dns_scope_and_actual_common_availability_are_explicit() {

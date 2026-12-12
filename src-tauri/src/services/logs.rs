@@ -1,19 +1,24 @@
+use std::sync::OnceLock;
+
+#[cfg(any(not(target_os = "android"), test))]
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{Mutex, OnceLock},
+    sync::Mutex,
 };
 
 use crate::errors::AppResult;
 use crate::models::logs::{
-    HostDiagnosticEvent, HostOutcome, LogAppend, LogEntry, LogLevel, LogPage, LogQuery, LogSource,
-    PluginAction,
+    HostDiagnosticEvent, LogAppend, LogEntry, LogLevel, LogPage, LogQuery, LogSource,
 };
+#[cfg(any(not(target_os = "android"), test))]
+use crate::models::logs::{HostOutcome, PluginAction};
 use crate::services::common::{lock, normalize_required, now_unix_ms};
 use crate::services::log_store;
 use crate::state::app_state::AppState;
 
 /// Minimum log level for stderr output, controlled by `ZNET_LOG` env var.
 static MIN_STDERR_LEVEL: OnceLock<LogLevel> = OnceLock::new();
+#[cfg(any(not(target_os = "android"), test))]
 static PLUGIN_HOST_EVENT_TIMES: OnceLock<Mutex<BTreeMap<String, VecDeque<u64>>>> = OnceLock::new();
 
 fn stderr_level() -> LogLevel {
@@ -170,13 +175,10 @@ fn append_record(
 
 /// Classify an attempted SDK operation at its actual typed dispatcher. This is
 /// not a classifier for component invoke action strings, and grants no authority.
+#[cfg(not(target_os = "android"))]
 pub(crate) fn plugin_sdk_action(method: znet_plugin_sandbox::sdk::Method) -> PluginAction {
     use znet_plugin_sandbox::sdk::Method;
     match method {
-        Method::SubscriptionApply => PluginAction::ManagedSubscriptionApply,
-        Method::SubscriptionMetadataUpdate => PluginAction::ManagedSubscriptionMetadata,
-        Method::SubscriptionSyncComplete => PluginAction::ManagedSubscriptionSync,
-        Method::SubscriptionRemove => PluginAction::ManagedSubscriptionRemove,
         Method::ProtectedLoad => PluginAction::ProtectedMaterialLoad,
         _ => PluginAction::ComponentAction,
     }
@@ -184,6 +186,7 @@ pub(crate) fn plugin_sdk_action(method: znet_plugin_sandbox::sdk::Method) -> Plu
 
 /// Host-owned plugin execution telemetry. Never accepts a guest-provided source
 /// or identity, and never records invocation payloads or SDK arguments.
+#[cfg(any(not(target_os = "android"), test))]
 pub(crate) fn plugin_host_event(
     state: &AppState,
     plugin_id: &str,
@@ -313,22 +316,6 @@ mod diagnostic_tests {
             let state = AppState::default();
             let error = crate::errors::AppError::invalid_argument("secret-canary-sdk-error");
             for (method, expected) in [
-                (
-                    Method::SubscriptionApply,
-                    PluginAction::ManagedSubscriptionApply,
-                ),
-                (
-                    Method::SubscriptionMetadataUpdate,
-                    PluginAction::ManagedSubscriptionMetadata,
-                ),
-                (
-                    Method::SubscriptionSyncComplete,
-                    PluginAction::ManagedSubscriptionSync,
-                ),
-                (
-                    Method::SubscriptionRemove,
-                    PluginAction::ManagedSubscriptionRemove,
-                ),
                 (Method::ProtectedLoad, PluginAction::ProtectedMaterialLoad),
                 (Method::LogWrite, PluginAction::ComponentAction),
             ] {
@@ -357,7 +344,7 @@ mod diagnostic_tests {
             }
             assert_eq!(
                 log_store::load_recent_from_path(&path, 10).unwrap().len(),
-                6
+                2
             );
         });
     }

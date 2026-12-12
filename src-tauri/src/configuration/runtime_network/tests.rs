@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    models::{proxy_config::ProxyConfigCapabilities, subscription::ManagedSubscriptionSource},
+    models::{proxy_config::ProxyConfigCapabilities, subscription::SubscriptionProfile},
     services::app_database,
 };
 struct Fixture {
@@ -22,7 +22,6 @@ fn profile() -> ProxyConfigProfile {
         path: None,
         content: Some(source()),
         active: true,
-        managed_source: None,
         updated_at_unix_ms: 1,
         created_at_unix_ms: 1,
         capabilities: ProxyConfigCapabilities::default(),
@@ -213,31 +212,7 @@ fn reset_removes_only_confirmed_keys_and_restores_current_source_network_mtu() {
     assert!(snapshot(&f.state).unwrap().edited_fields.is_empty());
 }
 #[test]
-fn managed_and_protected_sources_are_denied_before_schema_or_body_projection() {
-    for linked in [false, true] {
-        let mut p = profile();
-        p.content = Some(json!({"secret":"secret-canary"}));
-        let mut subs = vec![];
-        let owner = ManagedSubscriptionSource {
-            plugin_id: "plugin".into(),
-            provider_id: "provider".into(),
-            remote_subscription_id: "remote".into(),
-            revision: None,
-            source_name: None,
-        };
-        if linked {
-            let mut s:SubscriptionProfile=serde_json::from_value(json!({"id":"sub","name":"sub","url":"https://invalid/secret-canary","enabled":true,"kernel":"zero","format":"zero","targetProxyConfigId":"manual","updatedAtUnixMs":1})).unwrap();
-            s.managed_source = Some(owner);
-            subs.push(s);
-        } else {
-            p.managed_source = Some(owner);
-        }
-        let f = fixture(p, subs);
-        let s = snapshot(&f.state).unwrap();
-        assert!(s.binding.is_none());
-        assert!(s.values.is_none());
-        assert!(!serde_json::to_string(&s).unwrap().contains("secret-canary"));
-    }
+fn unavailable_source_is_denied_before_schema_or_body_projection() {
     let mut p = profile();
     p.content = None;
     assert!(snapshot(&fixture(p, vec![]).state)

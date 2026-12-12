@@ -4,7 +4,6 @@ use crate::{
     errors::{AppError, AppResult},
     models::{
         app_config::AppConfig, dns_migration::*, proxy_config::ProxyConfigProfile,
-        subscription::SubscriptionProfile,
     },
     services::{
         app_config_store,
@@ -77,17 +76,8 @@ fn validate_id(id: &str) -> AppResult<()> {
     }
     Ok(())
 }
-fn admission(
-    profile: &ProxyConfigProfile,
-    subscriptions: &[SubscriptionProfile],
-) -> Option<&'static str> {
-    if profile.managed_source.is_some()
-        || subscriptions.iter().any(|s| {
-            s.target_proxy_config_id.as_deref() == Some(&profile.id) && s.managed_source.is_some()
-        })
-    {
-        Some("此配置由插件托管；普通 DNS 迁移入口不读取或修改正文，请到来源插件管理")
-    } else if profile.content.is_none() {
+fn admission(profile: &ProxyConfigProfile) -> Option<&'static str> {
+    if profile.content.is_none() {
         Some("此来源没有普通可读正文；受保护或路径材料不在此入口读取")
     } else if profile.kernel != "zero" {
         Some("此入口只支持 Zero 原生配置")
@@ -115,7 +105,7 @@ fn context(state: &AppState, id: &str) -> AppResult<Context> {
     let subs = lock(state.subscriptions(), "subscription")?;
     let profile = profiles.iter().find(|p| p.id == id).ok_or_else(conflict)?;
     // No source clone, projection or temporary DTO before source admission.
-    if admission(profile, &subs).is_some() {
+    if admission(profile).is_some() {
         return Err(readonly());
     }
     workspace::ensure_unblocked(state, id)?;
@@ -232,7 +222,6 @@ pub(crate) fn require_legacy_server_preserved(
     }
     ensure_unblocked(state.dns_migration(), "")?;
     let profiles = lock(state.proxy_configs(), "proxy_config")?;
-    let subs = lock(state.subscriptions(), "subscription")?;
     let active = profiles.iter().find(|p| p.active);
     let id = active.map(|p| p.id.as_str());
     let mut old_projected = old.clone();
@@ -240,7 +229,7 @@ pub(crate) fn require_legacy_server_preserved(
     super::local_edits::migrate_legacy(&mut old_projected, id);
     super::local_edits::migrate_legacy(&mut next_projected, id);
     let needs_source = edit(&old_projected).is_none() || edit(&next_projected).is_none();
-    if needs_source && active.is_some_and(|p| admission(p, &subs).is_some()) {
+    if needs_source && active.is_some_and(|p| admission(p).is_some()) {
         return Err(readonly());
     }
     let source = needs_source
@@ -288,12 +277,11 @@ pub(crate) fn snapshot(state: &AppState, profile_id: &str) -> AppResult<Snapshot
     validate_id(profile_id)?;
     {
         let profiles = lock(state.proxy_configs(), "proxy_config")?;
-        let subs = lock(state.subscriptions(), "subscription")?;
         let profile = profiles
             .iter()
             .find(|p| p.id == profile_id)
             .ok_or_else(conflict)?;
-        let reason = admission(profile, &subs).or_else(|| {
+        let reason = admission(profile).or_else(|| {
             source_guard(profile.content.as_ref()?)
                 .err()
                 .map(|_| "来源 schema 不适合本入口；不会读取规则或 GeoIP 依赖")
@@ -572,7 +560,7 @@ fn publish(
         .iter()
         .find(|p| p.id == profile_id)
         .ok_or_else(conflict)?;
-    if admission(profile, &subs).is_some() {
+    if admission(profile).is_some() {
         return Err(readonly());
     }
     let active = profiles.iter().find(|p| p.active).cloned();

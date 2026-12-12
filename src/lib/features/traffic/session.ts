@@ -49,6 +49,14 @@ export class TrafficSession {
     this.view = { ...this.view, ...patch };
     this.publish(this.view);
   }
+  private syncTimer() {
+    if (this.alive && this.started && this.visible) {
+      if (!this.timer) this.timer = setInterval(() => this.tick(), 1000);
+    } else if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
+  }
   async start() {
     this.started = true;
     await this.refresh(true);
@@ -56,12 +64,13 @@ export class TrafficSession {
     try { this.stop = await this.gateway.subscribe(e => this.event(e), s => this.status(s)); }
     catch { this.status('offline'); }
     if (!this.alive) { this.stop?.(); return; }
-    this.timer = setInterval(() => this.tick(), 1000);
+    this.syncTimer();
   }
   /** UI suspension never closes the application-owned event channel. */
   setVisible(visible: boolean) {
     if (!this.alive || visible === this.visible) return;
     this.visible = visible;
+    this.syncTimer();
     this.invalidate();
     this.events.clear();
     this.pendingRecovery = true;
@@ -292,7 +301,7 @@ export class TrafficSession {
   }
   dispose() {
     this.alive = false; this.revision++;
-    this.stop?.(); if (this.timer) clearInterval(this.timer);
+    this.stop?.(); this.syncTimer();
     this.events.clear(); this.retiredEpochs.clear(); this.watched.clear();
   }
 }

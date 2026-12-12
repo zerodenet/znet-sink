@@ -18,7 +18,6 @@
  const reasonLabels:Record<string,string>={
   cross_profile_reference:'其他配置仍引用此资源，不能在此迁移',
   source_uninspectable:'此来源不能安全检查，不能据未知状态删除',
-  managed_source:'插件或订阅托管来源不能由普通迁移修改',
   unsupported_source:'此来源格式尚不支持引用迁移',
   source_schema_invalid:'来源结构未通过检查',
   metadata_invalid:'客户端覆盖结构无法核对',

@@ -4,7 +4,7 @@ import type { CoreProcessStatus, CoreCallResult, CoreEndpoint, CoreEventSubscrip
 import type { AppConfig, AppConfigPatch, KernelSettingsExportResult } from '$lib/types/app-config';
 import type { LogEntry, LogAppend, LogPage, LogQuery } from '$lib/types/logs';
 import type { GuiCapabilitySnapshot, InteractionSurfaceSnapshot } from '$lib/types/capability';
-import type { ClientCoreSnapshot, ClientScope, NodeScreenSnapshot, ConfigProxyNode, SelfTestSnapshot, ConnectionStatus, ProxyModeStatus, CoreOverview, TrafficStats, PolicyGroup, PolicyOutbound, ProxyMode, GuiCoreHealth, GuiZeroCapabilities, GuiFeatureStatus, GuiPolicySelectionResult, GuiConnectionList, GuiConnectionItem, GuiConnectionCloseResult, ConfigWorkspaceApplyInput, ConfigWorkspaceDraftInput, ConfigWorkspaceOperation, ConfigWorkspaceSaveResult, ConfigWorkspacePlan, ConfigWorkspaceSnapshot, ConfigTransactionReceipt } from '$lib/types/gui-api';
+import type { ClientCoreSnapshot, ClientScope, NodeScreenSnapshot, ConfigProxyNode, SelfTestSnapshot, ConnectionStatus, ProxyModeStatus, CoreOverview, TrafficStats, PolicyGroup, PolicyOutbound, ProxyMode, GuiCoreHealth, GuiZeroCapabilities, GuiFeatureStatus, GuiPolicySelectionResult, GuiConnectionList, GuiConnectionItem, GuiConnectionCloseResult, ConfigWorkspaceApplyInput, ConfigWorkspaceDraftInput, ConfigWorkspaceOperation, ConfigWorkspaceSaveResult, ConfigWorkspacePlan, ConfigWorkspaceSnapshot } from '$lib/types/gui-api';
 import type { DnsSettingsInput } from '$lib/types/dns';
 
 export type { CoreProcessStatus, CoreCallResult, CoreEndpoint, CoreEventSubscription, CoreConfigSnapshot, CoreConfigExportResult, CoreIpcOptions, AppError, CoreKernelInfo, GuiCapabilitySnapshot, InteractionSurfaceSnapshot };
@@ -74,6 +74,32 @@ export async function getClientCoreSnapshot(): Promise<ClientCoreSnapshot> {
 
 export async function getNodeScreenSnapshot(reason?: string): Promise<NodeScreenSnapshot> {
   return invoke('gui_node_screen_snapshot', { reason });
+}
+
+export interface MobileBootstrapSnapshot {
+  revision: number;
+  scope: ClientScope;
+  generation: number;
+  platform: import('$lib/features/mobile/runtime').MobilePlatformSnapshot;
+  activeProfileId: string | null;
+  profiles: import('$lib/services/config').ProxyConfigListItem[];
+  appConfig: AppConfig;
+  configNodes: ConfigProxyNode[];
+  configPolicyGroups: PolicyGroup[];
+  runtimePolicyGroups: PolicyGroup[];
+  runtimeAvailable: boolean;
+  probeHistory: {
+    scope: ClientScope;
+    observations: import('$lib/types/gui-api').ProbeObservation[];
+  };
+  proxyMode: ProxyModeStatus | null;
+  connectionStatus: ConnectionStatus | null;
+  tunStatus: import('$lib/types/tun').GuiManagedTunStatus | null;
+  launchTrace?: import('$lib/features/mobile-v2/launch-trace').HostLaunchTraceSnapshot | null;
+}
+
+export async function getMobileBootstrapSnapshot(reason?: string): Promise<MobileBootstrapSnapshot> {
+  return invoke('mobile_bootstrap_snapshot', { reason });
 }
 
 export async function getCoreProcessStatus(): Promise<CoreProcessStatus> {

@@ -42,11 +42,19 @@ async fn restart_core_and_restore_tun(
     tauri::async_runtime::spawn_blocking(move || core_process::restart(app_handle).map(|_| ()))
         .await
         .map_err(|error| AppError::internal(format!("core transition task failed: {error}")))??;
-    crate::commands::core_process::restore_app_tun_after_core_transition_with_desired(
-        state,
-        tun_desired_override,
-    )
-    .await
+    #[cfg(not(target_os = "android"))]
+    {
+        crate::commands::core_process::restore_app_tun_after_core_transition_with_desired(
+            state,
+            tun_desired_override,
+        )
+        .await
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = (state, tun_desired_override);
+        Ok(())
+    }
 }
 
 #[tauri::command]
@@ -64,6 +72,7 @@ pub async fn app_config_import_kernel_settings(
     if new_config == old_config {
         return Ok(new_config);
     }
+    #[cfg(not(target_os = "android"))]
     crate::configuration::dns_migration::require_legacy_server_preserved(
         state.inner(),
         &old_config,
@@ -76,6 +85,7 @@ pub async fn app_config_import_kernel_settings(
     if kernel_running && old_config.bypass != new_config.bypass {
         crate::services::bypass::require_core_support(&new_config).await?;
     }
+    #[cfg(not(target_os = "android"))]
     let legacy_tun_runtime_enabled = if kernel_running
         && active_id.is_some()
         && (old_config.tun.enabled.is_none() || new_config.tun.enabled.is_none())
@@ -84,6 +94,8 @@ pub async fn app_config_import_kernel_settings(
     } else {
         None
     };
+    #[cfg(target_os = "android")]
+    let legacy_tun_runtime_enabled: Option<bool> = None;
     let managed_proxy_enabled = if cfg!(any(target_os = "android", target_os = "ios")) {
         false // The native mobile host owns no desktop capture effects.
     } else {
@@ -177,6 +189,7 @@ pub(crate) async fn apply_candidate(
     old_config: AppConfig,
     new_config: AppConfig,
 ) -> AppResult<AppConfig> {
+    #[cfg(not(target_os = "android"))]
     crate::configuration::dns_migration::require_legacy_server_preserved(
         state.inner(),
         &old_config,
@@ -193,11 +206,14 @@ pub(crate) async fn apply_candidate(
     }
     let effects = effects::between(&old_config, &new_config);
     let (needs_restart, needs_recompose) = effects.runtime_action(has_active_profile);
+    #[cfg(not(target_os = "android"))]
     let legacy_tun = if was_running && needs_restart && old_config.tun.enabled.is_none() {
         Some(crate::commands::core_process::app_tun_runtime_enabled(state.inner()).await?)
     } else {
         None
     };
+    #[cfg(target_os = "android")]
+    let legacy_tun: Option<bool> = None;
     if was_running && old_config.dns != new_config.dns {
         return Err(AppError::invalid_argument(
             "运行中 DNS 配置必须通过 DNS 应用事务修改，请使用 DNS 设置页的应用操作",

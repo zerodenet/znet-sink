@@ -146,6 +146,11 @@ pub fn is_desktop_only_command(command: &str) -> bool {
         || command.starts_with("core_process_")
         || command.starts_with("core_get_")
         || command.starts_with("core_events_")
+        || command.starts_with("gui_config_workspace_")
+        || command.starts_with("gui_route_editor_")
+        || command.starts_with("gui_dns_migration_")
+        || command.starts_with("gui_rule_migration_")
+        || command.starts_with("gui_runtime_network_")
         || command.starts_with("gui_endpoint_")
         || command.starts_with("gui_packet_route")
         || command.starts_with("gui_events_")
@@ -163,13 +168,14 @@ pub fn is_desktop_only_command(command: &str) -> bool {
                 | "gui_close_connection"
                 | "core_validate_config"
                 | "gui_close_packet_route"
-                | "gui_config_workspace_plan"
-                | "gui_config_workspace_apply"
+                | "gui_packet_ledger_inspect"
+                | "gui_workspace_storage_inspect"
                 | "gui_tun_recover"
                 | "core_download_latest"
                 | "kernel_install_version"
                 | "platform_open_path"
                 | "platform_reveal_path"
+                | "plugins_supported"
                 // Mobile guests use reviewed document channels, not raw
                 // component IDs, desktop paths or unscoped storage commands.
                 | "plugins_invoke"

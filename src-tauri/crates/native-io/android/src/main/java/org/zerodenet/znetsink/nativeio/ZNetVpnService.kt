@@ -17,11 +17,14 @@ import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.Keep
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -41,26 +44,11 @@ import java.util.concurrent.atomic.AtomicReference
 @Keep
 class ZNetVpnService : VpnService() {
     private val networkCallback = AtomicReference<ConnectivityManager.NetworkCallback?>(null)
-    private val lastPhysicalNetworkHandle = AtomicLong(-1L)
+    private val networkCoalescer = AtomicReference<NativeVpnPolicy.NetworkChangeCoalescer?>(null)
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         activeService.set(this)
         return when (intent?.action) {
-            ACTION_STOP -> {
-                val stopEpoch = lifecycleGate.invalidateForStop()
-                cancelPendingStart("cancelled-by-stop", "VPN 启动已被停止请求取消")
-                cancelPendingSystemProxyStart("cancelled-by-stop", "系统代理启动已被停止请求取消")
-                val pending = pendingStop.getAndSet(null)
-                vpnExecutor.execute {
-                    val stopJson = stopTunnelAndCore(revoked = false)
-                    if (lifecycleGate.isEpochCurrent(stopEpoch)) {
-                        stopForegroundCompat()
-                        stopSelf()
-                    }
-                    pending?.complete(stopJson)
-                }
-                START_NOT_STICKY
-            }
             ACTION_START -> {
                 val request = pendingStart.getAndSet(null)
                 if (request == null) {
@@ -171,7 +159,7 @@ class ZNetVpnService : VpnService() {
         // Immediate revocation signal: atomically advance epoch, set revoked = true,
         // clear established = false and identity under the same gate lock as tryCommitStart.
         val revokeEpoch = lifecycleGate.recordRevoke {
-            authorized.set(false)
+            recordOwnVpnRevoke()
             starting.set(false)
             activeIdentity.set(null)
             clearSystemProxyBookkeeping()
@@ -193,6 +181,7 @@ class ZNetVpnService : VpnService() {
         // Only detach the VPN TUN interface owned by this service; an independently
         // started local proxy runtime remains alive until explicit disconnect.
         val destroyEpoch = lifecycleGate.invalidateForDestroy {
+            if (activeService.get() === this) recordOwnVpnRevoke()
             starting.set(false)
             activeIdentity.set(null)
             clearSystemProxyBookkeeping()
@@ -259,11 +248,32 @@ class ZNetVpnService : VpnService() {
      * - Deliberately does NOT add `0.0.0.0/0` / `::/0` routes or attach a TUN fd to Zero Core,
      *   so non-HTTP traffic passes straight through the physical interface with zero blackhole.
      */
+    private data class EstablishedVpn(val fd: ParcelFileDescriptor, val before: Set<Long>?)
+
+    private fun establishTracked(builder: Builder): EstablishedVpn? {
+        val before = if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+            ProtectNetworkObserver.get(this)?.vpnHandlesForAttribution(afterEstablish = false)
+        } else null
+        return builder.establish()?.let { EstablishedVpn(it, before) }
+    }
+
+    private fun sampleEstablishedVpn(vpn: EstablishedVpn): Set<Long>? = if (vpn.before != null) {
+        ProtectNetworkObserver.get(this)?.vpnHandlesForAttribution(afterEstablish = true)
+    } else null
+
+    private fun recordCommittedVpn(vpn: EstablishedVpn, after: Set<Long>?) {
+        if (Build.VERSION.SDK_INT != Build.VERSION_CODES.Q) return
+        legacyVpnOwnership.established(vpn.before)
+        // The sample was collected outside the lifecycle lock, after establish.
+        // The callback handles publication delayed beyond that sample.
+        if (after != null) legacyVpnOwnership.observe(legacyVpnOwnership.generation(), after)
+    }
+
     private fun establishHttpProxyOnlyInterface(
         plan: NativeVpnPolicy.VpnBuilderPlan,
         proxyPort: Int,
         bypassMode: String,
-    ): ParcelFileDescriptor? {
+    ): EstablishedVpn? {
         val builder = Builder()
             .setSession(plan.sessionName)
             .setMtu(plan.mtu)
@@ -275,7 +285,7 @@ class ZNetVpnService : VpnService() {
         if (!applyBypassPackages(builder, plan, bypassMode, "SystemProxy")) {
             throw IllegalStateException("empty-whitelist-packages")
         }
-        return builder.establish()
+        return establishTracked(builder)
     }
 
     private fun handleEnableSystemProxyRequest(request: PendingStart) {
@@ -410,7 +420,7 @@ class ZNetVpnService : VpnService() {
                     return
                 }
 
-            val pfd = try {
+            val vpn = try {
                 establishHttpProxyOnlyInterface(effectivePlan, resolvedPort, effectiveSpec.bypassMode)
             } catch (error: IllegalStateException) {
                 if (error.message == "empty-whitelist-packages") {
@@ -426,7 +436,6 @@ class ZNetVpnService : VpnService() {
                 )
                 return
             } catch (_: SecurityException) {
-                authorized.set(false)
                 reject(
                     "vpn-not-authorized",
                     "未授予 VPN 权限，无法开启系统代理",
@@ -440,15 +449,14 @@ class ZNetVpnService : VpnService() {
                 return
             }
 
-            if (pfd == null) {
-                authorized.set(false)
+            if (vpn == null) {
                 reject(
                     "vpn-not-authorized",
                     "VPN 权限未授予或已被系统回收",
                 )
                 return
             }
-            uncommittedInterface = pfd
+            uncommittedInterface = vpn.fd
             if (!startForegroundCompat("系统代理已开启")) {
                 reject("foreground-service-start-not-allowed", "系统拒绝维护代理前台服务，请回到应用前台重试")
                 return
@@ -464,15 +472,16 @@ class ZNetVpnService : VpnService() {
                 currentSnap?.optString("configRevision")?.takeIf { it.isNotEmpty() }?.let { put("configRevision", it) }
             }.toString()
 
+            val vpnHandles = sampleEstablishedVpn(vpn)
             val accepted = lifecycleGate.tryCommitSystemProxy(expectedEpoch) {
                 closeHttpProxyOnlyPfd()
-                httpProxyOnlyPfd.set(pfd)
+                httpProxyOnlyPfd.set(vpn.fd)
                 uncommittedInterface = null
-                authorized.set(true)
                 systemProxyAttached.set(true)
                 activeHttpProxyPort.set(resolvedPort)
                 lastActiveSpec.set(effectiveSpec)
                 starting.set(false)
+                recordCommittedVpn(vpn, vpnHandles)
                 request.result.complete(StartOutcome(true, null, null, receiptJson))
             }
             if (!accepted) {
@@ -624,10 +633,9 @@ class ZNetVpnService : VpnService() {
                 return
             }
 
-            val parcelFd = try {
-                builder.establish()
+            val vpn = try {
+                establishTracked(builder)
             } catch (_: SecurityException) {
-                authorized.set(false)
                 failStart(request, expectedEpoch, "vpn-not-authorized", "系统拒绝建立 VPN 隧道，请重新授权")
                 return
             } catch (_: Exception) {
@@ -635,8 +643,7 @@ class ZNetVpnService : VpnService() {
                 return
             }
 
-            if (parcelFd == null) {
-                authorized.set(false)
+            if (vpn == null) {
                 failStart(request, expectedEpoch, "vpn-not-authorized", "VPN 权限未授予或已被系统回收")
                 return
             }
@@ -644,7 +651,7 @@ class ZNetVpnService : VpnService() {
             // Hold `ParcelFileDescriptor` across JNI handoff so Kotlin `.use` closes it
             // automatically if symbol resolution or JNI throws before Rust calls `detachFd()`.
             val rawReceipt = try {
-                parcelFd.use { pfd ->
+                vpn.fd.use { pfd ->
                     if (!lifecycleGate.isStartCurrent(expectedEpoch)) {
                         abortStaleStart(request, expectedEpoch)
                         return
@@ -715,19 +722,18 @@ class ZNetVpnService : VpnService() {
             // foreground notification update, `established = true`, and `StartOutcome(ok = true)`
             // under the exact same gate lock used by `onRevoke()`.
             // `ok = true` is NEVER emitted until EVERY rollback-capable step succeeds.
-            physicalNetworkAvailable.set(hasPhysicalInternetNetwork(this))
             val connectedNotificationText = if (plan.httpProxyPort != null) {
                 "已连接 · TUN 与系统代理运行中"
             } else {
                 "已连接 · 正在保护网络流量"
             }
+            val vpnHandles = sampleEstablishedVpn(vpn)
             lifecycleGate.finalizeStart(
                 expectedEpoch = expectedEpoch,
                 registerCallback = { registerPhysicalNetworkCallback() },
                 unregisterCallback = { unregisterPhysicalNetworkCallback() },
                 updateConnectedNotification = { startForegroundCompat(connectedNotificationText) },
                 onCommit = {
-                    authorized.set(true)
                     starting.set(false)
                     lastActiveSpec.set(effectiveSpec)
                     if (plan.httpProxyPort != null) {
@@ -744,6 +750,7 @@ class ZNetVpnService : VpnService() {
                             configRevision = parsed.configRevision ?: "0",
                         ),
                     )
+                    recordCommittedVpn(vpn, vpnHandles)
                     request.result.complete(
                         StartOutcome(
                             ok = true,
@@ -832,11 +839,9 @@ class ZNetVpnService : VpnService() {
     }
 
     private fun stopTunnelAndCore(revoked: Boolean): String {
+        if (isOwnVpnActive()) recordOwnVpnRevoke()
         unregisterPhysicalNetworkCallback()
         clearSystemProxyBookkeeping()
-        if (revoked) {
-            authorized.set(false)
-        }
         lifecycleGate.clearEstablished()
         starting.set(false)
         activeIdentity.set(null)
@@ -844,9 +849,9 @@ class ZNetVpnService : VpnService() {
     }
 
     private fun detachTunnelOnly(revoked: Boolean): String {
+        if (lifecycleGate.isEstablished()) recordOwnVpnRevoke()
         unregisterPhysicalNetworkCallback()
         if (revoked) {
-            authorized.set(false)
             clearSystemProxyBookkeeping()
         }
         lifecycleGate.clearEstablished()
@@ -855,39 +860,150 @@ class ZNetVpnService : VpnService() {
         return NativeVpnRuntime.safeDetachTun()
     }
 
+    private fun transportRankOf(caps: NetworkCapabilities): Int =
+        Companion.transportRankOf(caps)
+
+    private fun extractLinkFingerprintParts(
+        linkProperties: LinkProperties,
+    ): Triple<Set<String>, Set<String>, Set<String>> {
+        val defaultRoutes = linkedSetOf<String>()
+        for (route in linkProperties.routes) {
+            if (route.isDefaultRoute) {
+                val dest = route.destination.toString()
+                val gw = route.gateway?.hostAddress ?: ""
+                defaultRoutes.add("$dest->$gw")
+            }
+        }
+        val families = linkedSetOf<String>()
+        for (la in linkProperties.linkAddresses) {
+            val addr = la.address
+            when (addr) {
+                is Inet4Address -> {
+                    if (!addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                        families.add("v4:${addr.hostAddress}/${la.prefixLength}")
+                    }
+                }
+                is Inet6Address -> {
+                    if (!addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                        families.add("v6:${addr.hostAddress}/${la.prefixLength}")
+                    }
+                }
+            }
+        }
+        val dnsServers = linkProperties.dnsServers
+            .mapNotNull { it.hostAddress }
+            .toSet()
+        return Triple(defaultRoutes, families, dnsServers)
+    }
+
+    private fun buildPhysicalSnapshot(
+        cm: ConnectivityManager,
+        network: Network,
+        capsOverride: NetworkCapabilities? = null,
+        linkOverride: LinkProperties? = null,
+    ): NativeVpnPolicy.PhysicalNetworkSnapshot? {
+        val caps = capsOverride ?: runCatching { cm.getNetworkCapabilities(network) }.getOrNull() ?: return null
+        val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val notVpn = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        if (!hasInternet || !notVpn) return null
+        val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        val link = linkOverride ?: runCatching { cm.getLinkProperties(network) }.getOrNull()
+        val (routes, families, dns) = if (link != null) {
+            extractLinkFingerprintParts(link)
+        } else {
+            Triple(emptySet(), emptySet(), emptySet())
+        }
+        return NativeVpnPolicy.PhysicalNetworkSnapshot(
+            handle = network.networkHandle,
+            hasInternet = true,
+            notVpn = true,
+            validated = validated,
+            transportRank = transportRankOf(caps),
+            interfaceName = link?.interfaceName,
+            defaultRoutes = routes,
+            addressFamilies = families,
+            dnsServers = dns,
+        )
+    }
+
     private fun registerPhysicalNetworkCallback(): Boolean {
         unregisterPhysicalNetworkCallback()
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val coalescer = NativeVpnPolicy.NetworkChangeCoalescer(
+            debounceMs = NativeVpnPolicy.NETWORK_CHANGE_DEBOUNCE_MS,
+            maxDelayMs = NativeVpnPolicy.NETWORK_CHANGE_MAX_DELAY_MS,
+            scheduler = NativeVpnPolicy.ExecutorDebounceScheduler(networkDebounceExecutor),
+            nowNs = { SystemClock.elapsedRealtimeNanos() },
+            onNetworkChangedWithDetail = { dispatch -> notifyNativeNetworkChanged(dispatch) },
+        )
+        @Suppress("DEPRECATION")
+        val initial = runCatching {
+            cm.allNetworks.mapNotNull { net -> buildPhysicalSnapshot(cm, net) }
+        }.getOrDefault(emptyList())
+        coalescer.seedBaseline(initial)
+        networkCoalescer.set(coalescer)
+
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                physicalNetworkAvailable.set(true)
-                val handle = network.networkHandle
-                val previous = lastPhysicalNetworkHandle.getAndSet(handle)
-                if (previous != -1L && previous != handle) {
-                    notifyNativeNetworkChanged()
-                }
+                val eventElapsedNs = SystemClock.elapsedRealtimeNanos()
+                val snapshot = buildPhysicalSnapshot(cm, network) ?: return
+                coalescer.onLinkPropertiesUpdated(
+                    handle = snapshot.handle,
+                    interfaceName = snapshot.interfaceName,
+                    defaultRoutes = snapshot.defaultRoutes,
+                    addressFamilies = snapshot.addressFamilies,
+                    dnsServers = snapshot.dnsServers,
+                    hasInternet = snapshot.hasInternet,
+                    notVpn = snapshot.notVpn,
+                    validated = snapshot.validated,
+                    transportRank = snapshot.transportRank,
+                    eventElapsedNs = eventElapsedNs,
+                )
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                val eventElapsedNs = SystemClock.elapsedRealtimeNanos()
+                val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val notVpn = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                val validated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                coalescer.onCapabilitiesUpdated(
+                    handle = network.networkHandle,
+                    hasInternet = hasInternet,
+                    notVpn = notVpn,
+                    validated = validated,
+                    transportRank = transportRankOf(networkCapabilities),
+                    eventElapsedNs = eventElapsedNs,
+                )
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                physicalNetworkAvailable.set(true)
-                val handle = network.networkHandle
-                val previous = lastPhysicalNetworkHandle.getAndSet(handle)
-                if (previous != -1L && previous != handle) {
-                    notifyNativeNetworkChanged()
-                }
+                val eventElapsedNs = SystemClock.elapsedRealtimeNanos()
+                val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull() ?: return
+                val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val notVpn = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                val (routes, families, dns) = extractLinkFingerprintParts(linkProperties)
+                coalescer.onLinkPropertiesUpdated(
+                    handle = network.networkHandle,
+                    interfaceName = linkProperties.interfaceName,
+                    defaultRoutes = routes,
+                    addressFamilies = families,
+                    dnsServers = dns,
+                    hasInternet = hasInternet,
+                    notVpn = notVpn,
+                    validated = validated,
+                    transportRank = transportRankOf(caps),
+                    eventElapsedNs = eventElapsedNs,
+                )
             }
 
             override fun onLost(network: Network) {
-                val stillOnline = hasPhysicalInternetNetwork(this@ZNetVpnService)
-                physicalNetworkAvailable.set(stillOnline)
-                if (lastPhysicalNetworkHandle.get() == network.networkHandle) {
-                    lastPhysicalNetworkHandle.set(-1L)
-                }
-                notifyNativeNetworkChanged()
+                val eventElapsedNs = SystemClock.elapsedRealtimeNanos()
+                coalescer.onNetworkLost(network.networkHandle, eventElapsedNs = eventElapsedNs)
             }
         }
         return try {
@@ -896,13 +1012,15 @@ class ZNetVpnService : VpnService() {
             true
         } catch (_: Exception) {
             networkCallback.set(null)
+            networkCoalescer.getAndSet(null)?.reset()
             false
         }
     }
 
     private fun unregisterPhysicalNetworkCallback() {
+        networkCoalescer.getAndSet(null)?.reset()
+        pendingNetworkDispatch.set(null)
         val callback = networkCallback.getAndSet(null) ?: return
-        lastPhysicalNetworkHandle.set(-1L)
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         try {
             cm.unregisterNetworkCallback(callback)
@@ -952,13 +1070,38 @@ class ZNetVpnService : VpnService() {
             .build()
     }
 
-    private fun notifyNativeNetworkChanged() {
-        vpnExecutor.execute {
-            val generation = NativeVpnRuntime.safeNotifyNetworkChanged()
-            if (generation < 0L) {
-                // Native notification panicked or timed out; do not treat as idle (0)
-                // or advance optimistic state. Next snapshot will reconcile runtime state.
-                return@execute
+    private fun notifyNativeNetworkChanged(dispatch: NativeVpnPolicy.NetworkChangeDispatch) {
+        // Coalesce onto a dedicated control executor so network generation updates
+        // never wait behind unrelated VPN lifecycle tasks while still preserving
+        // single-owner ordering and submitting the latest generation once.
+        val hadPending = pendingNetworkDispatch.getAndSet(dispatch) != null
+        if (hadPending) return
+        networkNotifyExecutor.execute {
+            while (true) {
+                val current = pendingNetworkDispatch.getAndSet(null) ?: break
+                val notifyStartNs = SystemClock.elapsedRealtimeNanos()
+                val generation = NativeVpnRuntime.safeNotifyNetworkChanged()
+                val ackElapsedNs = SystemClock.elapsedRealtimeNanos()
+                if (generation < 0L) {
+                    // Native notification panicked or timed out; do not treat as idle (0)
+                    // or advance optimistic state. Next snapshot will reconcile runtime state.
+                    continue
+                }
+                val sample = NativeVpnPolicy.NetworkSwitchTraceSample(
+                    eventElapsedNs = current.eventElapsedNs,
+                    notifyElapsedNs = notifyStartNs,
+                    ackElapsedNs = ackElapsedNs,
+                    networkGeneration = generation,
+                    trigger = current.trigger,
+                    primaryHandle = current.primaryHandle,
+                )
+                networkSwitchTrace.record(sample)
+                if (generation > 0L) {
+                    // Best-effort backward-compatible nativeCommand JSON with `event_elapsed_ns`
+                    // so N0 telemetry can correlate Kotlin callback -> notify -> ACK timings
+                    // without modifying any of the 14 frozen runtime JNI exports.
+                    NativeVpnRuntime.safeCommand(sample.toNativeCommandJson())
+                }
             }
         }
     }
@@ -1038,7 +1181,6 @@ class ZNetVpnService : VpnService() {
     companion object {
         const val ACTION_START = "org.zerodenet.znetsink.nativeio.VPN_START"
         const val ACTION_START_SYSTEM_PROXY = "org.zerodenet.znetsink.nativeio.VPN_START_SYSTEM_PROXY"
-        const val ACTION_STOP = "org.zerodenet.znetsink.nativeio.VPN_STOP"
         const val NOTIFICATION_CHANNEL_ID = "znet_vpn_channel"
         private const val NOTIFICATION_ID = 0x5a4e5310
         private const val START_TIMEOUT_SECONDS = 35L
@@ -1047,6 +1189,14 @@ class ZNetVpnService : VpnService() {
         private val vpnExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "znet-vpn-service").apply { isDaemon = true }
         }
+        private val networkDebounceExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "znet-vpn-net-debounce").apply { isDaemon = true }
+        }
+        private val networkNotifyExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "znet-vpn-net-notify").apply { isDaemon = true }
+        }
+        private val pendingNetworkDispatch = AtomicReference<NativeVpnPolicy.NetworkChangeDispatch?>(null)
+        internal val networkSwitchTrace = NativeVpnPolicy.NetworkSwitchTraceBuffer()
         private val lifecycleGate = NativeVpnPolicy.VpnLifecycleGate()
         private val proxyOpEpoch = AtomicLong(0L)
         private val activeService = AtomicReference<ZNetVpnService?>(null)
@@ -1054,26 +1204,53 @@ class ZNetVpnService : VpnService() {
         private val pendingSystemProxyStart = AtomicReference<PendingStart?>(null)
         private val pendingStop = AtomicReference<CompletableFuture<String>?>(null)
 
-        private val authorized = AtomicBoolean(false)
         private val starting = AtomicBoolean(false)
-        private val physicalNetworkAvailable = AtomicBoolean(true)
         private val activeIdentity = AtomicReference<PlatformIdentity?>(null)
         private val systemProxyAttached = AtomicBoolean(false)
         private val activeHttpProxyPort = AtomicInteger(0)
         private val httpProxyOnlyPfd = AtomicReference<ParcelFileDescriptor?>(null)
         private val lastActiveSpec = AtomicReference<NativeVpnPolicy.VpnStartSpec?>(null)
+        private val lastOwnVpnRevokeMs = AtomicLong(-1L)
+        internal val legacyVpnOwnership = NativeVpnPolicy.LegacyVpnOwnership()
 
-        // The HTTP-proxy-only service registers a VPN Network even without TUN routes.
-        internal fun protectHttpProxySocket(fd: Int): Boolean? =
-            if (systemProxyAttached.get() && httpProxyOnlyPfd.get() != null) {
+        private fun recordOwnVpnRevoke() {
+            val now = SystemClock.elapsedRealtime()
+            lastOwnVpnRevokeMs.set(now)
+            legacyVpnOwnership.revoked(now)
+        }
+
+        internal fun millisSinceOwnVpnRevoke(): Long? = lastOwnVpnRevokeMs.get()
+            .takeIf { it >= 0 }?.let { SystemClock.elapsedRealtime() - it }
+
+        // Protect sockets against ZNet's own active VpnService (either HTTP-proxy-only or TUN VPN).
+        // Returns null when ZNet does not own an active VpnService so DefaultNetworkProtector
+        // resolves a fresh live non-VPN upstream from ConnectivityManager.
+        internal fun protectActiveVpnSocket(fd: Int): Boolean? =
+            if ((systemProxyAttached.get() && httpProxyOnlyPfd.get() != null) ||
+                lifecycleGate.isEstablished()
+            ) {
                 activeService.get()?.protect(fd) ?: false
-            } else null
+            } else {
+                null
+            }
+
+        internal fun isOwnVpnActive(): Boolean =
+            (systemProxyAttached.get() && httpProxyOnlyPfd.get() != null) ||
+                lifecycleGate.isEstablished()
+
+        internal fun transportRankOf(caps: NetworkCapabilities): Int = when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 3
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 2
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
+            else -> 0
+        }
 
         private fun isServiceActive(): Boolean =
             starting.get() || lifecycleGate.isEstablished() || systemProxyAttached.get()
 
         private fun closeHttpProxyOnlyPfd() {
             val pfd = httpProxyOnlyPfd.getAndSet(null) ?: return
+            recordOwnVpnRevoke()
             try {
                 pfd.close()
             } catch (_: Exception) {
@@ -1490,7 +1667,7 @@ class ZNetVpnService : VpnService() {
          * instead of stopping it.
          */
         fun requestDetachTun(context: Context): String {
-            val stopEpoch = lifecycleGate.invalidateForStop()
+            val stopEpoch = lifecycleGate.invalidateForStop { recordOwnVpnRevoke() }
             cancelPendingStart("cancelled-by-stop", "VPN TUN 启动已被关闭请求取消")
             val future = CompletableFuture<String>()
             pendingStop.getAndSet(future)?.complete(
@@ -1517,20 +1694,25 @@ class ZNetVpnService : VpnService() {
                             savedSpec.copy(httpProxyPort = proxyPort),
                             Build.VERSION.SDK_INT,
                         ).getOrNull()
-                        val pfd = if (plan != null) {
+                        val vpn = if (plan != null) {
                             runCatching {
                                 svc.establishHttpProxyOnlyInterface(plan, proxyPort, savedSpec.bypassMode)
                             }.getOrNull()
                         } else {
                             null
                         }
-                        if (pfd != null) {
-                            closeHttpProxyOnlyPfd()
-                            httpProxyOnlyPfd.set(pfd)
-                            systemProxyAttached.set(true)
-                            activeHttpProxyPort.set(proxyPort)
-                            svc.startForegroundCompat("系统代理已开启 · 127.0.0.1:$proxyPort")
-                            true
+                        if (vpn != null) {
+                            val vpnHandles = svc.sampleEstablishedVpn(vpn)
+                            val committed = lifecycleGate.runIfEpochCurrent(stopEpoch) {
+                                closeHttpProxyOnlyPfd()
+                                httpProxyOnlyPfd.set(vpn.fd)
+                                systemProxyAttached.set(true)
+                                activeHttpProxyPort.set(proxyPort)
+                                svc.recordCommittedVpn(vpn, vpnHandles)
+                                svc.startForegroundCompat("系统代理已开启 · 127.0.0.1:$proxyPort")
+                            }
+                            if (!committed) runCatching { vpn.fd.close() }
+                            committed
                         } else {
                             clearSystemProxyBookkeeping()
                             false
@@ -1539,7 +1721,7 @@ class ZNetVpnService : VpnService() {
                         clearSystemProxyBookkeeping()
                         false
                     }
-                    if (!transitioned) {
+                    if (!transitioned && lifecycleGate.isEpochCurrent(stopEpoch)) {
                         svc?.stopForegroundCompat()
                         svc?.stopSelf()
                     }
@@ -1559,7 +1741,7 @@ class ZNetVpnService : VpnService() {
             // Always advance epoch, cancel any pending start, and serialize stop onto
             // vpnExecutor (never bypass vpnExecutor even when tunnelEstablished is false).
             proxyOpEpoch.incrementAndGet()
-            val stopEpoch = lifecycleGate.invalidateForStop()
+            val stopEpoch = lifecycleGate.invalidateForStop { recordOwnVpnRevoke() }
             cancelPendingStart("cancelled-by-stop", "VPN 启动已被停止请求取消")
             cancelPendingSystemProxyStart("cancelled-by-stop", "系统代理启动已被停止请求取消")
             val future = CompletableFuture<String>()
@@ -1619,15 +1801,22 @@ class ZNetVpnService : VpnService() {
          */
         fun snapshotJson(context: Context): JSONObject {
             val app = context.applicationContext
-            val bundledAvailable = NativeVpnRuntime.isAvailable()
-            val runtimeRaw = NativeVpnRuntime.safeSnapshot()
+            val runtimeLoaded = NativeVpnRuntime.isLoaded()
+            val bundledAvailable = if (runtimeLoaded) {
+                true
+            } else if (NativeVpnRuntime.hasLoadAttempted()) {
+                false
+            } else {
+                NativeVpnRuntime.isLibraryPresent(app)
+            }
+            val runtimeRaw = if (runtimeLoaded) NativeVpnRuntime.safeSnapshot() else null
             val runtimeObj = try {
                 if (runtimeRaw != null) JSONObject(runtimeRaw) else null
             } catch (_: Exception) {
                 null
             }
             val coreVersion = runtimeObj?.optString("coreVersion")?.takeIf { it.isNotEmpty() }
-                ?: NativeVpnRuntime.safeCoreVersion()
+                ?: if (runtimeLoaded) NativeVpnRuntime.safeCoreVersion() else null
 
             val osAuthorized = try {
                 VpnService.prepare(app) == null
@@ -1636,13 +1825,7 @@ class ZNetVpnService : VpnService() {
             }
             val isRevoked = lifecycleGate.isRevoked()
             val effectiveAuthorized = osAuthorized && !isRevoked
-            if (!osAuthorized) {
-                authorized.set(false)
-            } else if (!isRevoked) {
-                authorized.set(true)
-            }
             val physicalOnline = hasPhysicalInternetNetwork(app)
-            physicalNetworkAvailable.set(physicalOnline)
 
             val runtimeProxyRunning = runtimeObj?.optBoolean("proxyRunning", false) ?: false
             val runtimeCoreInstanceId = runtimeObj?.optString("coreInstanceId")?.takeIf { it.isNotEmpty() }

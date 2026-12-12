@@ -21,7 +21,7 @@
   {#if navigation.activeTab === 'more' && navigation.current?.page === 'workspace'}
     <div class="fixture-actions">
       <Button variant="outline" onclick={() => workspaceFixture.changeSource()}>外部同毫秒更新</Button>
-      <Button variant="outline" onclick={() => workspaceFixture.changeSource(true)}>切换托管来源</Button>
+      <Button variant="outline" onclick={() => workspaceFixture.changeSource(true)}>切换为无正文来源</Button>
       <Button variant="outline" onclick={() => { workspaceFixture.online=true; workspaceFixture.loseApply=true; }}>模拟回执丢失</Button>
     </div>
     {#key navigation.current.key}

@@ -45,11 +45,24 @@ pub fn gui_client_core_snapshot(state: State<'_, AppState>) -> ClientCoreSnapsho
 }
 
 #[tauri::command]
+pub(crate) fn gui_probe_history(state: State<'_, AppState>) -> crate::services::probe_history::ProbeHistorySnapshot {
+    crate::services::probe_history::snapshot(state.inner())
+}
+
+#[tauri::command]
 pub async fn gui_node_screen_snapshot(
     state: State<'_, AppState>,
     reason: Option<String>,
 ) -> AppResult<NodeScreenSnapshot> {
     crate::services::node_screen::snapshot(state.inner(), reason.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn mobile_bootstrap_snapshot(
+    state: State<'_, AppState>,
+    reason: Option<String>,
+) -> AppResult<crate::services::node_screen::MobileBootstrapSnapshot> {
+    crate::services::node_screen::mobile_bootstrap_snapshot(state.inner(), reason.as_deref()).await
 }
 
 #[cfg(feature = "tool-node-probe")]
@@ -65,10 +78,12 @@ pub(crate) fn gui_probe_runtime_snapshot(
 pub fn gui_probe_job_get(
     state: State<'_, AppState>,
     job_id: ProbeJobId,
+    since: Option<usize>,
 ) -> AppResult<ProbeJobSnapshot> {
-    state
-        .get_client_probe_job(job_id)
-        .ok_or_else(|| AppError::not_found("probe_job", job_id.0.to_string()))
+    match since {
+        Some(cursor) => state.get_client_probe_job_since(job_id, cursor),
+        None => state.get_client_probe_job(job_id),
+    }.ok_or_else(|| AppError::not_found("probe_job", job_id.0.to_string()))
 }
 
 #[cfg(feature = "tool-node-probe")]
@@ -109,6 +124,7 @@ pub async fn gui_probe_job_start(
             "scheduled policy observations are recorded from kernel events and cannot be started manually",
         ));
     }
+    probe::runtime::check_job_size(&request.target_tags).map_err(AppError::client_core)?;
     #[cfg(target_os = "android")]
     let temporary_runtime = request.kind == ProbeJobKind::Outbound
         && !crate::mobile_host::android_vpn::is_proxy_running().await;
@@ -401,6 +417,7 @@ pub async fn gui_connection_detail(
         .await
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 pub async fn gui_close_connection(
     state: State<'_, AppState>,
@@ -474,6 +491,7 @@ pub async fn gui_tun_enable(
     }
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 pub async fn gui_tun_recover(
     app_handle: AppHandle,
@@ -1065,7 +1083,6 @@ mod policy_select_tests {
             })),
             active,
             capabilities: Default::default(),
-            managed_source: None,
             preserve_rules: None,
             prefer_profile_dns: None,
             policy_selections: BTreeMap::new(),

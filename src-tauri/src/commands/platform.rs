@@ -134,6 +134,7 @@ pub fn platform_open_url(app: AppHandle, state: State<'_, AppState>, url: String
     )
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 pub fn platform_open_path(
     app: AppHandle,
@@ -158,6 +159,7 @@ pub fn platform_open_path(
     )
 }
 
+#[cfg(not(target_os = "android"))]
 #[tauri::command]
 pub fn platform_reveal_path(
     app: AppHandle,

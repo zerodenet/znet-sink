@@ -13,6 +13,12 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Sideload APKs trade install-time extraction and disk usage for smaller downloads.
+// For the Play AAB channel pass -PznetUncompressedJni=true (mmap-ready libraries).
+val uncompressedJni = providers.gradleProperty("znetUncompressedJni")
+    .map { it.toBooleanStrict() }
+    .orElse(false)
+
 android {
     compileSdk = 36
     namespace = "org.zerodenet.znetsink"
@@ -33,6 +39,9 @@ android {
             signingConfigs.getByName("debug").storeFile =
                 file(androidUserHome).resolve("debug.keystore")
         }
+    packaging {
+        jniLibs.useLegacyPackaging = !uncompressedJni.get()
+    }
     buildTypes {
         getByName("debug") {
             // Development signing is isolated from the unsigned Release variant.
@@ -45,16 +54,16 @@ android {
             isJniDebuggable = true
             isMinifyEnabled = false
             packaging {
-                jniLibs.keepDebugSymbols.add("*/arm64-v8a/*.so")
-                jniLibs.keepDebugSymbols.add("*/armeabi-v7a/*.so")
-                jniLibs.keepDebugSymbols.add("*/x86/*.so")
-                jniLibs.keepDebugSymbols.add("*/x86_64/*.so")
+                // The debug build helper strips the staged runtime itself.
+                // AGP strips the APK's GUI copy; Cargo's original keeps its symbols.
+                jniLibs.keepDebugSymbols.add("**/libznet_mobile_runtime.so")
             }
         }
         getByName("release") {
             // Reviewable unsigned host artifact; signing is a separate, unauthorized step.
             signingConfig = null
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 *fileTree(".") { include("**/*.pro") }
                     .plus(getDefaultProguardFile("proguard-android-optimize.txt"))

@@ -14,6 +14,84 @@ class NativeVpnPolicyTest {
     private val sampleConfig = """{"route":{"final":{"type":"direct"}}}"""
 
     @Test
+    fun revokedOwnVpnGetsBoundedGraceAndThenUsesPhysicalNetwork() {
+        val own = NativeVpnPolicy.ProtectNetworkCandidate("own", 1L, true, false, true, 0, true)
+        val wifi = NativeVpnPolicy.ProtectNetworkCandidate("wifi", 2L, true, true, true, 2)
+        assertEquals(NativeVpnPolicy.ProtectDecision.OWN_VPN_REVOKING, NativeVpnPolicy.protectDecision(own, listOf(own), 1_999))
+        assertEquals(NativeVpnPolicy.ProtectDecision.NO_UPSTREAM, NativeVpnPolicy.protectDecision(own, listOf(own), 2_000))
+        assertEquals(NativeVpnPolicy.ProtectDecision.BIND, NativeVpnPolicy.protectDecision(wifi, listOf(wifi), 1_000))
+    }
+
+    @Test
+    fun unrelatedVpnFailsClosedEvenInsideOwnRevokeGrace() {
+        val other = NativeVpnPolicy.ProtectNetworkCandidate("other", 1L, true, false, true, 0)
+        val own = other.copy(network = "own", handle = 2L, ownedByApp = true)
+        assertEquals("protect_foreign_vpn", NativeVpnPolicy.protectDecision(own, listOf(own, other), 1).errorCode)
+    }
+
+    @Test
+    fun api29LearnsOnlyNewHandleAfterEstablishAndGrantsBoundedRevokeGrace() {
+        val ownership = NativeVpnPolicy.LegacyVpnOwnership()
+        val old = NativeVpnPolicy.ProtectNetworkCandidate("old", 1L, true, false, true, 0, vpnTransport = true)
+        val own = old.copy(network = "own", handle = 2L) // No owner UID on API 29.
+        val previousGeneration = ownership.generation()
+        ownership.established(setOf(old.handle))
+        val generation = ownership.generation()
+        ownership.observe(previousGeneration, setOf(own.handle))
+        ownership.observe(generation, setOf(old.handle))
+        assertNull(ownership.revokingHandle(100))
+        ownership.observe(generation, setOf(own.handle))
+        assertNull(ownership.revokingHandle(100)) // Still active, not revoking.
+        ownership.revoked(100)
+        ownership.revoked(200) // Duplicate shutdown notifications must not extend grace.
+        assertEquals(NativeVpnPolicy.ProtectDecision.OWN_VPN_REVOKING,
+            NativeVpnPolicy.protectDecision(own, listOf(own), 1_999, ownership.revokingHandle(2_099)))
+        assertNull(ownership.revokingHandle(2_100))
+        ownership.lost(own.handle)
+        assertNull(ownership.revokingHandle(200))
+    }
+
+    @Test
+    fun api29AmbiguousPreviouslyVisibleAndThirdPartyVpnFailClosed() {
+        val ownership = NativeVpnPolicy.LegacyVpnOwnership()
+        val own = NativeVpnPolicy.ProtectNetworkCandidate("own", 1L, true, false, true, 0, vpnTransport = true)
+        val foreign = own.copy(network = "third-party", handle = 2L)
+        fun decision(vararg vpns: NativeVpnPolicy.ProtectNetworkCandidate<String>) =
+            NativeVpnPolicy.protectDecision(vpns.firstOrNull(), vpns.toList(), 1, ownership.revokingHandle(101))
+        val blocked = NativeVpnPolicy.ProtectDecision.FOREIGN_VPN
+
+        ownership.established(setOf(own.handle))
+        ownership.observe(ownership.generation(), setOf(own.handle))
+        ownership.revoked(100)
+        assertEquals(blocked, decision(own))
+
+        ownership.established(emptySet())
+        ownership.observe(ownership.generation(), setOf(own.handle, foreign.handle))
+        ownership.observe(ownership.generation(), setOf(own.handle))
+        ownership.revoked(100)
+        assertEquals(blocked, decision(own))
+
+        ownership.established(emptySet())
+        ownership.observe(ownership.generation(), setOf(own.handle))
+        ownership.revoked(100)
+        ownership.observe(ownership.generation(), setOf(foreign.handle))
+        assertEquals(blocked, decision(own, foreign))
+        assertEquals(blocked, decision(foreign))
+    }
+
+    @Test
+    fun callbackInvalidatesSnapshotAndRejectsAnInFlightStaleLookup() {
+        val cache = NativeVpnPolicy.ProtectSnapshotCache<String>()
+        val before = cache.generation()
+        assertTrue(cache.install(before, "wifi"))
+        cache.invalidate()
+        assertNull(cache.read())
+        assertFalse(cache.install(before, "old wifi"))
+        assertTrue(cache.install(cache.generation(), "mobile"))
+        assertEquals("mobile", cache.read())
+    }
+
+    @Test
     fun probeWorkerBoundsAdmissionAndDoesNotBlockControl() {
         val destroyed = AtomicBoolean(false)
         val workers = NativeVpnPolicy.VpnCommandWorkers(destroyed)
@@ -960,5 +1038,728 @@ class NativeVpnPolicyTest {
         assertNull(sm.onActivityResumed())
         assertFalse(sm.isDialogInFlight())
         assertNull(sm.begin(503L))
+    }
+
+    private class FakeDebounceScheduler : NativeVpnPolicy.DebounceScheduler {
+        var scheduledCount = 0
+        var cancelledCount = 0
+        private var pending: (() -> Unit)? = null
+        var lastDelayMs: Long = -1L
+
+        override fun schedule(delayMs: Long, action: () -> Unit): NativeVpnPolicy.DebounceHandle {
+            scheduledCount += 1
+            lastDelayMs = delayMs
+            val token = action
+            pending = token
+            return object : NativeVpnPolicy.DebounceHandle {
+                override fun cancel() {
+                    if (pending === token) {
+                        pending = null
+                        cancelledCount += 1
+                    }
+                }
+            }
+        }
+
+        fun firePending() {
+            val action = pending ?: return
+            pending = null
+            action()
+        }
+
+        fun hasPending(): Boolean = pending != null
+    }
+
+    private fun wifiNet(
+        handle: Long = 100L,
+        iface: String = "wlan0",
+        routes: Set<String> = setOf("0.0.0.0/0->192.168.1.1"),
+        families: Set<String> = setOf("v4:192.168.1.42/24"),
+        dns: Set<String> = setOf("192.168.1.1"),
+        validated: Boolean = true,
+    ) = NativeVpnPolicy.PhysicalNetworkSnapshot(
+        handle = handle,
+        hasInternet = true,
+        notVpn = true,
+        validated = validated,
+        transportRank = 2,
+        interfaceName = iface,
+        defaultRoutes = routes,
+        addressFamilies = families,
+        dnsServers = dns,
+    )
+
+    private fun cellNet(
+        handle: Long = 200L,
+        iface: String = "rmnet_data0",
+        routes: Set<String> = setOf("0.0.0.0/0->10.0.0.1"),
+        families: Set<String> = setOf("v4:10.0.0.2/24"),
+        dns: Set<String> = setOf("114.114.114.114"),
+        validated: Boolean = true,
+    ) = NativeVpnPolicy.PhysicalNetworkSnapshot(
+        handle = handle,
+        hasInternet = true,
+        notVpn = true,
+        validated = validated,
+        transportRank = 1,
+        interfaceName = iface,
+        defaultRoutes = routes,
+        addressFamilies = families,
+        dnsServers = dns,
+    )
+
+    @Test
+    fun networkCoalescerIgnoresBackupNetworkLoss() {
+        val scheduler = FakeDebounceScheduler()
+        var notifications = 0
+        val coalescer = NativeVpnPolicy.NetworkChangeCoalescer(
+            debounceMs = NativeVpnPolicy.NETWORK_CHANGE_DEBOUNCE_MS,
+            scheduler = scheduler,
+            onNetworkChanged = { notifications += 1 },
+        )
+        coalescer.seedBaseline(listOf(wifiNet(100L), cellNet(200L)))
+
+        // Standby cellular drops while Wi-Fi remains active -> 0 notifications.
+        coalescer.onNetworkLost(200L)
+        scheduler.firePending()
+        assertEquals(0, notifications)
+        assertFalse(scheduler.hasPending())
+    }
+
+    @Test
+    fun networkCoalescerIgnoresWifiCellularCallbackPingPongAndVpnSelf() {
+        val scheduler = FakeDebounceScheduler()
+        var notifications = 0
+        val coalescer = NativeVpnPolicy.NetworkChangeCoalescer(
+            debounceMs = NativeVpnPolicy.NETWORK_CHANGE_DEBOUNCE_MS,
+            scheduler = scheduler,
+            onNetworkChanged = { notifications += 1 },
+        )
+        coalescer.seedBaseline(listOf(wifiNet(100L), cellNet(200L)))
+
+        // Alternate Wi-Fi and cellular callbacks with unchanged primary Wi-Fi fingerprint.
+        repeat(6) {
+            coalescer.onLinkPropertiesUpdated(
+                handle = 200L,
+                interfaceName = "rmnet_data0",
+                defaultRoutes = setOf("0.0.0.0/0->10.0.0.1"),
+                addressFamilies = setOf("v4:10.0.0.2/24"),
+                dnsServers = setOf("114.114.114.114"),
+                validated = true,
+                transportRank = 1,
+            )
+            coalescer.onLinkPropertiesUpdated(
+                handle = 100L,
+                interfaceName = "wlan0",
+                defaultRoutes = setOf("0.0.0.0/0->192.168.1.1"),
+                addressFamilies = setOf("v4:192.168.1.42/24"),
+                dnsServers = setOf("192.168.1.1"),
+                validated = true,
+                transportRank = 2,
+            )
+        }
+        // VPN interface itself (notVpn = false) must never be treated as physical upstream.
+        coalescer.onLinkPropertiesUpdated(
+            handle = 999L,
+            interfaceName = "tun0",
+            defaultRoutes = setOf("0.0.0.0/0->"),
+            addressFamilies = setOf("v4:172.19.0.1/30"),
+            dnsServers = setOf("172.19.0.2"),
+            hasInternet = true,
+            notVpn = false,
+            validated = true,
+            transportRank = 3,
+        )
+        coalescer.onNetworkLost(999L)
+
+        scheduler.firePending()
+        assertEquals(0, notifications)
+    }
+
+    @Test
+    fun networkCoalescerEmitsOnceForSameHandleIpv6PrefixOrDnsChange() {
+        val scheduler = FakeDebounceScheduler()
+        var notifications = 0
+        val coalescer = NativeVpnPolicy.NetworkChangeCoalescer(
+            debounceMs = NativeVpnPolicy.NETWORK_CHANGE_DEBOUNCE_MS,
+            scheduler = scheduler,
+            onNetworkChanged = { notifications += 1 },
+        )
+        coalescer.seedBaseline(listOf(wifiNet(100L)))
+
+        coalescer.onLinkPropertiesUpdated(
+            handle = 100L,
+            interfaceName = "wlan0",
+            defaultRoutes = setOf("0.0.0.0/0->192.168.1.1", "::/0->fe80::1"),
+            addressFamilies = setOf("v4:192.168.1.42/24", "v6:2408:8207::10/64"),
+            dnsServers = setOf("192.168.1.1", "2408:8207::1"),
+            validated = true,
+            transportRank = 2,
+        )
+        assertEquals(0, notifications)
+        assertEquals(200L, scheduler.lastDelayMs)
+        scheduler.firePending()
+        assertEquals(1, notifications)
+    }
+
+    @Test
+    fun networkCoalescerEmitsExactlyOnceForRealSwitchAndCoalescesBursts() {
+        val scheduler = FakeDebounceScheduler()
+        val dispatches = mutableListOf<NativeVpnPolicy.NetworkChangeDispatch>()
+        val coalescer = NativeVpnPolicy.NetworkChangeCoalescer(
+            debounceMs = NativeVpnPolicy.NETWORK_CHANGE_DEBOUNCE_MS,
+            maxDelayMs = NativeVpnPolicy.NETWORK_CHANGE_MAX_DELAY_MS,
+            scheduler = scheduler,
+            onNetworkChangedWithDetail = { dispatches.add(it) },
+        )
+        coalescer.seedBaseline(listOf(wifiNet(100L), cellNet(200L)))
+
+        // Real switch with qualified standby replacement: Wi-Fi drops, cellular is ready -> fast path!
+        coalescer.onNetworkLost(100L, eventElapsedNs = 1_000_000L)
+        assertEquals(1, dispatches.size)
+        assertTrue(dispatches[0].fastPath)
+        assertEquals(NativeVpnPolicy.NetworkChangeTrigger.PRIMARY_LOST_FAST_PATH, dispatches[0].trigger)
+        assertEquals(200L, dispatches[0].primaryHandle)
+        assertEquals(1_000_000L, dispatches[0].eventElapsedNs)
+        assertFalse(scheduler.hasPending())
+
+        // Rapid burst of updates on cellular (DNS + IPv6 RA + route flap) within 200ms -> 1 debounced notification.
+        coalescer.onLinkPropertiesUpdated(
+            handle = 200L,
+            interfaceName = "rmnet_data0",
+            defaultRoutes = setOf("0.0.0.0/0->10.0.0.1"),
+            addressFamilies = setOf("v4:10.0.0.9/24"),
+            dnsServers = setOf("114.114.114.114"),
+            validated = true,
+            transportRank = 1,
+        )
+        coalescer.onLinkPropertiesUpdated(
+            handle = 200L,
+            interfaceName = "rmnet_data0",
+            defaultRoutes = setOf("0.0.0.0/0->10.0.0.1", "::/0->fe80::2"),
+            addressFamilies = setOf("v4:10.0.0.9/24", "v6:2409:8900::9/64"),
+            dnsServers = setOf("223.5.5.5"),
+            validated = true,
+            transportRank = 1,
+        )
+        assertTrue(scheduler.cancelledCount >= 1)
+        assertEquals(1, dispatches.size)
+        scheduler.firePending()
+        assertEquals(2, dispatches.size)
+        assertFalse(dispatches[1].fastPath)
+        assertEquals(NativeVpnPolicy.NetworkChangeTrigger.DEBOUNCED, dispatches[1].trigger)
+    }
+
+    @Test
+    fun networkCoalescerFastPathDistinguishesConfirmedPrimaryLossFromPropertyJitter() {
+        val scheduler = FakeDebounceScheduler()
+        var clockMs = 1_000L
+        val dispatches = mutableListOf<NativeVpnPolicy.NetworkChangeDispatch>()
+        val coalescer = NativeVpnPolicy.NetworkChangeCoalescer(
+            debounceMs = NativeVpnPolicy.NETWORK_CHANGE_DEBOUNCE_MS,
+            maxDelayMs = NativeVpnPolicy.NETWORK_CHANGE_MAX_DELAY_MS,
+            scheduler = scheduler,
+            nowNs = { clockMs * 1_000_000L },
+            onNetworkChangedWithDetail = { dispatches.add(it) },
+        )
+
+        // 1. Property/validation jitter while Wi-Fi is still alive must NOT use fast path.
+        coalescer.seedBaseline(listOf(wifiNet(100L), cellNet(200L)))
+        coalescer.onCapabilitiesUpdated(
+            handle = 100L,
+            hasInternet = true,
+            notVpn = true,
+            validated = false,
+            transportRank = 2,
+            eventElapsedNs = clockMs * 1_000_000L,
+        )
+        assertEquals("validation flap should stay debounced", 0, dispatches.size)
+        assertTrue(scheduler.hasPending())
+        assertEquals(200L, scheduler.lastDelayMs)
+
+        // Transient bounce back to validated Wi-Fi cancels debounce -> 0 notifications.
+        clockMs += 50L
+        coalescer.onCapabilitiesUpdated(
+            handle = 100L,
+            hasInternet = true,
+            notVpn = true,
+            validated = true,
+            transportRank = 2,
+            eventElapsedNs = clockMs * 1_000_000L,
+        )
+        assertEquals(0, dispatches.size)
+        assertFalse(scheduler.hasPending())
+
+        // 2. Confirmed primary loss with no standby yet stays debounced until qualified replacement arrives.
+        coalescer.seedBaseline(listOf(wifiNet(100L)))
+        clockMs = 2_000L
+        val lostNs = clockMs * 1_000_000L
+        coalescer.onNetworkLost(100L, eventElapsedNs = lostNs)
+        assertEquals(0, dispatches.size)
+        assertTrue(scheduler.hasPending())
+
+        // VPN interface arriving must be ignored and never trigger fast path.
+        clockMs += 20L
+        coalescer.onLinkPropertiesUpdated(
+            handle = 999L,
+            interfaceName = "tun0",
+            defaultRoutes = setOf("0.0.0.0/0->"),
+            addressFamilies = setOf("v4:172.19.0.1/30"),
+            dnsServers = setOf("172.19.0.2"),
+            hasInternet = true,
+            notVpn = false,
+            validated = true,
+            transportRank = 3,
+            eventElapsedNs = clockMs * 1_000_000L,
+        )
+        assertEquals(0, dispatches.size)
+
+        // Qualified physical cellular arrives 40ms after Wi-Fi loss -> immediate fast path!
+        clockMs += 20L
+        coalescer.onLinkPropertiesUpdated(
+            handle = 200L,
+            interfaceName = "rmnet_data0",
+            defaultRoutes = setOf("0.0.0.0/0->10.0.0.1"),
+            addressFamilies = setOf("v4:10.0.0.2/24"),
+            dnsServers = setOf("114.114.114.114"),
+            hasInternet = true,
+            notVpn = true,
+            validated = true,
+            transportRank = 1,
+            eventElapsedNs = clockMs * 1_000_000L,
+        )
+        assertEquals(1, dispatches.size)
+        assertTrue(dispatches[0].fastPath)
+        assertEquals(NativeVpnPolicy.NetworkChangeTrigger.PRIMARY_LOST_FAST_PATH, dispatches[0].trigger)
+        assertEquals(lostNs, dispatches[0].eventElapsedNs)
+        assertEquals(200L, dispatches[0].primaryHandle)
+        assertFalse(scheduler.hasPending())
+
+        // 3. Offline for 30s then recovery -> immediate fast path on new network arrival!
+        clockMs = 10_000L
+        coalescer.onNetworkLost(200L, eventElapsedNs = clockMs * 1_000_000L)
+        assertEquals(1, dispatches.size)
+        scheduler.firePending()
+        assertEquals(2, dispatches.size) // offline notification emitted
+        assertNull(dispatches[1].primaryHandle)
+
+        clockMs = 40_000L
+        val recoverNs = clockMs * 1_000_000L
+        coalescer.onLinkPropertiesUpdated(
+            handle = 300L,
+            interfaceName = "wlan0",
+            defaultRoutes = setOf("0.0.0.0/0->192.168.1.1"),
+            addressFamilies = setOf("v4:192.168.1.50/24"),
+            dnsServers = setOf("192.168.1.1"),
+            hasInternet = true,
+            notVpn = true,
+            validated = true,
+            transportRank = 2,
+            eventElapsedNs = recoverNs,
+        )
+        assertEquals(3, dispatches.size)
+        assertTrue(dispatches[2].fastPath)
+        assertEquals(recoverNs, dispatches[2].eventElapsedNs)
+        assertEquals(300L, dispatches[2].primaryHandle)
+    }
+
+    @Test
+    fun networkCoalescerEnforcesFiveHundredMsUpperBoundUnderContinuousEvents() {
+        val scheduler = FakeDebounceScheduler()
+        var clockMs = 5_000L
+        val dispatches = mutableListOf<NativeVpnPolicy.NetworkChangeDispatch>()
+        val coalescer = NativeVpnPolicy.NetworkChangeCoalescer(
+            debounceMs = NativeVpnPolicy.NETWORK_CHANGE_DEBOUNCE_MS,
+            maxDelayMs = NativeVpnPolicy.NETWORK_CHANGE_MAX_DELAY_MS,
+            scheduler = scheduler,
+            nowNs = { clockMs * 1_000_000L },
+            onNetworkChangedWithDetail = { dispatches.add(it) },
+        )
+        coalescer.seedBaseline(listOf(wifiNet(100L)))
+
+        val firstEventNs = clockMs * 1_000_000L
+        fun emitDns(dns: String) {
+            coalescer.onLinkPropertiesUpdated(
+                handle = 100L,
+                interfaceName = "wlan0",
+                defaultRoutes = setOf("0.0.0.0/0->192.168.1.1"),
+                addressFamilies = setOf("v4:192.168.1.42/24"),
+                dnsServers = setOf(dns),
+                validated = true,
+                transportRank = 2,
+                eventElapsedNs = clockMs * 1_000_000L,
+            )
+        }
+
+        // t=0ms -> full 200ms debounce
+        emitDns("1.1.1.1")
+        assertEquals(0, dispatches.size)
+        assertEquals(200L, scheduler.lastDelayMs)
+
+        // t=120ms -> remaining 380ms -> still 200ms
+        clockMs += 120L
+        emitDns("1.0.0.1")
+        assertEquals(0, dispatches.size)
+        assertEquals(200L, scheduler.lastDelayMs)
+
+        // t=240ms -> remaining 260ms -> still 200ms
+        clockMs += 120L
+        emitDns("8.8.8.8")
+        assertEquals(0, dispatches.size)
+        assertEquals(200L, scheduler.lastDelayMs)
+
+        // t=360ms -> remaining 140ms -> clamped to 140ms!
+        clockMs += 120L
+        emitDns("8.8.4.4")
+        assertEquals(0, dispatches.size)
+        assertEquals(140L, scheduler.lastDelayMs)
+
+        // t=480ms -> remaining 20ms -> clamped to 20ms!
+        clockMs += 120L
+        emitDns("9.9.9.9")
+        assertEquals(0, dispatches.size)
+        assertEquals(20L, scheduler.lastDelayMs)
+
+        // t=500ms -> remaining 0ms -> forced immediate emission at 500ms upper bound!
+        clockMs += 20L
+        emitDns("223.5.5.5")
+        assertEquals(1, dispatches.size)
+        assertFalse(dispatches[0].fastPath)
+        assertEquals(NativeVpnPolicy.NetworkChangeTrigger.MAX_DELAY_CAP, dispatches[0].trigger)
+        assertEquals(firstEventNs, dispatches[0].eventElapsedNs)
+        assertFalse(scheduler.hasPending())
+
+        // Subsequent independent batch gets a fresh 500ms window and fires cleanly when capped timer expires.
+        clockMs += 100L
+        emitDns("119.29.29.29")
+        assertEquals(200L, scheduler.lastDelayMs)
+        clockMs += 450L
+        emitDns("114.114.114.114")
+        assertEquals(50L, scheduler.lastDelayMs)
+        scheduler.firePending()
+        assertEquals(2, dispatches.size)
+        assertEquals(NativeVpnPolicy.NetworkChangeTrigger.MAX_DELAY_CAP, dispatches[1].trigger)
+    }
+
+    @Test
+    fun networkSwitchTraceSampleSerializesEventElapsedNsAndBoundsRingBuffer() {
+        val sample = NativeVpnPolicy.NetworkSwitchTraceSample(
+            eventElapsedNs = 12_345_678_900L,
+            notifyElapsedNs = 12_350_000_000L,
+            ackElapsedNs = 12_365_000_000L,
+            networkGeneration = 7L,
+            trigger = NativeVpnPolicy.NetworkChangeTrigger.PRIMARY_LOST_FAST_PATH,
+            primaryHandle = 200L,
+        )
+        assertEquals(4_321_100L, sample.eventToNotifyNs)
+        assertEquals(15_000_000L, sample.notifyToAckNs)
+        assertEquals(19_321_100L, sample.eventToAckNs)
+
+        val json = sample.toNativeCommandJson()
+        assertTrue(json.contains(""""method":"diagnostics.net_switch_trace""""))
+        assertTrue(json.contains(""""event_elapsed_ns":12345678900"""))
+        assertTrue(json.contains(""""network_generation":7"""))
+        assertTrue(json.contains(""""fast_path":true"""))
+        assertTrue(json.contains(""""trigger":"primary_lost_fast_path""""))
+        assertTrue(json.contains(""""primary_handle":200"""))
+
+        val buffer = NativeVpnPolicy.NetworkSwitchTraceBuffer(capacity = 3)
+        repeat(5) { idx ->
+            buffer.record(sample.copy(networkGeneration = idx.toLong() + 1L))
+        }
+        val snap = buffer.snapshot()
+        assertEquals(3, snap.size)
+        assertEquals(listOf(3L, 4L, 5L), snap.map { it.networkGeneration })
+    }
+
+    @Test
+    fun probeWorkerPoolEnablesCoreThreadTimeoutForIdleReclaim() {
+        val workers = NativeVpnPolicy.VpnCommandWorkers(java.util.concurrent.atomic.AtomicBoolean(false))
+        try {
+            val probesField = workers.javaClass.getDeclaredField("probes")
+            probesField.isAccessible = true
+            val probesPool = probesField.get(workers) as java.util.concurrent.ThreadPoolExecutor
+            assertTrue(probesPool.allowsCoreThreadTimeOut())
+            assertEquals(
+                NativeVpnPolicy.VPN_PROBE_IDLE_TIMEOUT_SECONDS,
+                probesPool.getKeepAliveTime(java.util.concurrent.TimeUnit.SECONDS),
+            )
+        } finally {
+            workers.shutdown()
+        }
+    }
+
+    @Test
+    fun selectProtectNetworkCandidatesRecoversWhenActiveNetworkIsNullAfterIdle() {
+        val wifi = NativeVpnPolicy.ProtectNetworkCandidate(
+            network = "wifi",
+            handle = 101L,
+            hasInternet = true,
+            notVpn = true,
+            validated = true,
+            transportRank = 2,
+        )
+        val cell = NativeVpnPolicy.ProtectNetworkCandidate(
+            network = "cell",
+            handle = 202L,
+            hasInternet = true,
+            notVpn = true,
+            validated = true,
+            transportRank = 1,
+        )
+        val localOnly = NativeVpnPolicy.ProtectNetworkCandidate(
+            network = "local-only",
+            handle = 303L,
+            hasInternet = false,
+            notVpn = true,
+            validated = false,
+            transportRank = 3,
+        )
+
+        // Idle/Doze case: activeNetwork is null, live non-VPN internet networks still exist in allNetworks.
+        val afterIdle = NativeVpnPolicy.selectProtectNetworkCandidates(
+            activeNetwork = null,
+            allNetworks = listOf(cell, localOnly, wifi),
+            ownVpnActive = false,
+        )
+        assertEquals(listOf("wifi", "cell"), afterIdle)
+
+        // Active non-VPN internet network is preferred first, with secondary physical network as fallback.
+        val withActiveCell = NativeVpnPolicy.selectProtectNetworkCandidates(
+            activeNetwork = cell,
+            allNetworks = listOf(wifi, cell),
+            ownVpnActive = false,
+        )
+        assertEquals(listOf("cell", "wifi"), withActiveCell)
+
+        // Active network lacks NET_CAPABILITY_INTERNET -> falls back to live internet-capable physical network.
+        val activeNoInternet = NativeVpnPolicy.selectProtectNetworkCandidates(
+            activeNetwork = localOnly,
+            allNetworks = listOf(localOnly, wifi),
+            ownVpnActive = false,
+        )
+        assertEquals(listOf("wifi"), activeNoInternet)
+    }
+
+    @Test
+    fun selectProtectNetworkCandidatesFailsClosedUnderThirdPartyVpn() {
+        val otherVpn = NativeVpnPolicy.ProtectNetworkCandidate(
+            network = "other-vpn",
+            handle = 999L,
+            hasInternet = true,
+            notVpn = false,
+            validated = true,
+            transportRank = 0,
+        )
+        val wifi = NativeVpnPolicy.ProtectNetworkCandidate(
+            network = "wifi",
+            handle = 101L,
+            hasInternet = true,
+            notVpn = true,
+            validated = true,
+            transportRank = 2,
+        )
+
+        // Third-party VPN is activeNetwork -> must fail closed (never bypass another app's VPN).
+        assertEquals(
+            emptyList<String>(),
+            NativeVpnPolicy.selectProtectNetworkCandidates(
+                activeNetwork = otherVpn,
+                allNetworks = listOf(otherVpn, wifi),
+                ownVpnActive = false,
+            ),
+        )
+
+        // Third-party VPN exists in allNetworks even when activeNetwork is null -> must fail closed.
+        assertEquals(
+            emptyList<String>(),
+            NativeVpnPolicy.selectProtectNetworkCandidates(
+                activeNetwork = null,
+                allNetworks = listOf(otherVpn, wifi),
+                ownVpnActive = false,
+            ),
+        )
+
+        // When ZNet's own VPN is active, physical upstream fallback remains selectable.
+        assertEquals(
+            listOf("wifi"),
+            NativeVpnPolicy.selectProtectNetworkCandidates(
+                activeNetwork = otherVpn,
+                allNetworks = listOf(otherVpn, wifi),
+                ownVpnActive = true,
+            ),
+        )
+    }
+
+    @Test
+    fun fetchTtlBoundsAlignWithNativeTenToOneHundredTwentySeconds() {
+        assertEquals(10, NativeVpnPolicy.MIN_FETCH_TTL_SECONDS)
+        assertEquals(120, NativeVpnPolicy.DEFAULT_FETCH_TTL_SECONDS)
+        assertEquals(120, NativeVpnPolicy.MAX_FETCH_TTL_SECONDS)
+    }
+
+    @Test
+    fun protectStatusReturnsRetryWithoutSleepingOrBindingWhenOwnVpnRevoking() {
+        val ownVpn = NativeVpnPolicy.ProtectNetworkCandidate("own", 10L, true, false, true, 0, ownedByApp = true, vpnTransport = true)
+        val snap = NativeVpnPolicy.ProtectNetworkSnapshot(ownVpn, listOf(ownVpn))
+        var reads = 0
+        var refreshes = 0
+        var binds = 0
+        val rejects = mutableListOf<String>()
+
+        val startedNs = System.nanoTime()
+        val status = NativeVpnPolicy.evaluateProtectStatus(
+            fd = 42,
+            protectActiveVpn = { null },
+            readSnapshot = { reads++; snap },
+            refreshSnapshot = { refreshes++; snap },
+            decisionOf = { s -> NativeVpnPolicy.protectDecision(s.active, s.all, sinceOwnRevokeMs = 50L) },
+            bindNetwork = { binds++; true },
+            onBindFailed = {},
+            onReject = { rejects.add(it) },
+            onSuccess = {},
+        )
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
+
+        assertEquals(NativeVpnPolicy.PROTECT_RETRY_OWN_VPN_REVOKING, status)
+        assertEquals(1, reads)
+        assertEquals(1, refreshes)
+        assertEquals(0, binds)
+        assertEquals(listOf("protect_own_vpn_revoke_pending"), rejects)
+        assertTrue("evaluateProtectStatus must not sleep (took ${elapsedMs}ms)", elapsedMs < 25L)
+    }
+
+    @Test
+    fun protectStatusBindsExactlyOnceWhenSingleRefreshClearsRevokingVpn() {
+        val ownVpn = NativeVpnPolicy.ProtectNetworkCandidate("own", 10L, true, false, true, 0, ownedByApp = true, vpnTransport = true)
+        val wifi = NativeVpnPolicy.ProtectNetworkCandidate("wifi", 20L, true, true, true, 2)
+        val staleSnap = NativeVpnPolicy.ProtectNetworkSnapshot(ownVpn, listOf(ownVpn, wifi))
+        val liveSnap = NativeVpnPolicy.ProtectNetworkSnapshot(wifi, listOf(wifi))
+        var refreshes = 0
+        val bound = mutableListOf<String>()
+        var succeeded = 0
+
+        val status = NativeVpnPolicy.evaluateProtectStatus(
+            fd = 42,
+            protectActiveVpn = { null },
+            readSnapshot = { staleSnap },
+            refreshSnapshot = { refreshes++; liveSnap },
+            decisionOf = { s -> NativeVpnPolicy.protectDecision(s.active, s.all, sinceOwnRevokeMs = 50L) },
+            bindNetwork = { net -> bound.add(net); true },
+            onBindFailed = {},
+            onReject = {},
+            onSuccess = { succeeded++ },
+        )
+
+        assertEquals(NativeVpnPolicy.PROTECT_OK, status)
+        assertEquals(1, refreshes)
+        assertEquals(listOf("wifi"), bound)
+        assertEquals(1, succeeded)
+    }
+
+    @Test
+    fun protectStatusRejectsNegativeFdImmediatelyWithoutTouchingVpnOrNetwork() {
+        var activeCalls = 0
+        var reads = 0
+        var binds = 0
+        val rejects = mutableListOf<String>()
+
+        for (badFd in listOf(-1, -42, Int.MIN_VALUE)) {
+            val status = NativeVpnPolicy.evaluateProtectStatus<String>(
+                fd = badFd,
+                protectActiveVpn = { activeCalls++; true },
+                readSnapshot = { reads++; null },
+                refreshSnapshot = { reads++; null },
+                decisionOf = { NativeVpnPolicy.ProtectDecision.BIND },
+                bindNetwork = { binds++; true },
+                onBindFailed = {},
+                onReject = { rejects.add(it) },
+                onSuccess = {},
+            )
+            assertEquals(NativeVpnPolicy.PROTECT_FAIL_CLOSED, status)
+        }
+        assertEquals(0, activeCalls)
+        assertEquals(0, reads)
+        assertEquals(0, binds)
+        assertEquals(listOf("protect_invalid_fd", "protect_invalid_fd", "protect_invalid_fd"), rejects)
+    }
+
+    @Test
+    fun protectStatusFailsClosedImmediatelyForForeignVpnActiveRejectNullSnapshotAndBindError() {
+        val foreignVpn = NativeVpnPolicy.ProtectNetworkCandidate("other", 99L, true, false, true, 0, ownedByApp = false, vpnTransport = true)
+        val wifi = NativeVpnPolicy.ProtectNetworkCandidate("wifi", 20L, true, true, true, 2)
+        var refreshes = 0
+        var binds = 0
+        val rejects = mutableListOf<String>()
+
+        // Foreign VPN -> -1 immediately, no refresh, no bind, never retry (1).
+        assertEquals(
+            NativeVpnPolicy.PROTECT_FAIL_CLOSED,
+            NativeVpnPolicy.evaluateProtectStatus(
+                fd = 7,
+                protectActiveVpn = { null },
+                readSnapshot = { NativeVpnPolicy.ProtectNetworkSnapshot(foreignVpn, listOf(foreignVpn, wifi)) },
+                refreshSnapshot = { refreshes++; null },
+                decisionOf = { s -> NativeVpnPolicy.protectDecision(s.active, s.all, sinceOwnRevokeMs = 10L) },
+                bindNetwork = { binds++; true },
+                onBindFailed = {},
+                onReject = { rejects.add(it) },
+                onSuccess = {},
+            ),
+        )
+        assertEquals(0, refreshes)
+        assertEquals(0, binds)
+        assertEquals("protect_foreign_vpn", rejects.last())
+
+        // Active VpnService returns false -> -1 immediately, never falls through to default network.
+        var snapshotTouched = false
+        assertEquals(
+            NativeVpnPolicy.PROTECT_FAIL_CLOSED,
+            NativeVpnPolicy.evaluateProtectStatus<String>(
+                fd = 7,
+                protectActiveVpn = { false },
+                readSnapshot = { snapshotTouched = true; null },
+                refreshSnapshot = { snapshotTouched = true; null },
+                decisionOf = { NativeVpnPolicy.ProtectDecision.BIND },
+                bindNetwork = { binds++; true },
+                onBindFailed = {},
+                onReject = { rejects.add(it) },
+                onSuccess = {},
+            ),
+        )
+        assertFalse(snapshotTouched)
+
+        // Bind failure -> invalidates once and returns -1 (no second bind).
+        var invalidations = 0
+        assertEquals(
+            NativeVpnPolicy.PROTECT_FAIL_CLOSED,
+            NativeVpnPolicy.evaluateProtectStatus(
+                fd = 7,
+                protectActiveVpn = { null },
+                readSnapshot = { NativeVpnPolicy.ProtectNetworkSnapshot(wifi, listOf(wifi)) },
+                refreshSnapshot = { null },
+                decisionOf = { NativeVpnPolicy.ProtectDecision.BIND },
+                bindNetwork = { binds++; false },
+                onBindFailed = { invalidations++ },
+                onReject = { rejects.add(it) },
+                onSuccess = {},
+            ),
+        )
+        assertEquals(1, binds)
+        assertEquals(1, invalidations)
+        assertEquals("protect_bind_failed", rejects.last())
+    }
+
+    @Test
+    fun defaultNetworkProtectorExposesExpectedJniDescriptorsAndConstants() {
+        assertEquals(0, DefaultNetworkProtector.PROTECT_OK)
+        assertEquals(1, DefaultNetworkProtector.PROTECT_RETRY_OWN_VPN_REVOKING)
+        assertEquals(-1, DefaultNetworkProtector.PROTECT_FAIL_CLOSED)
+
+        val protectBool = DefaultNetworkProtector::class.java.getMethod("protect", Int::class.javaPrimitiveType)
+        assertEquals(Boolean::class.javaPrimitiveType, protectBool.returnType)
+
+        val protectInt = DefaultNetworkProtector::class.java.getMethod("protectStatus", Int::class.javaPrimitiveType)
+        assertEquals(Int::class.javaPrimitiveType, protectInt.returnType)
     }
 }

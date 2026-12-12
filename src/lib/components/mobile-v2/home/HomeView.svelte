@@ -24,7 +24,6 @@
 		formatProfileTimestamp,
 		formatProtocolSummary,
 		formatSubscriptionTraffic,
-		isManagedProfileSource,
 		latencyTone,
 		splitMobileRate,
 		type LatencyTone,
@@ -34,13 +33,11 @@
 	import RegionBadge from '../shared/RegionBadge.svelte';
 	import NodesNetIcon from '../shared/NodesNetIcon.svelte';
 
-	let updatingProfileId = $state<string | null>(null);
-
 	const activeProfile = $derived(mobileApp.activeProfile ?? null);
 	const hasProfile = $derived(mobileApp.profiles.length > 0 && activeProfile !== null);
 	const canRefreshActiveProfile = $derived(canRefreshProfileSubscription(activeProfile));
 	const isUpdatingActiveProfile = $derived(
-		Boolean(activeProfile && updatingProfileId === activeProfile.id),
+		Boolean(activeProfile && mobileApp.isUpdatingProfile(activeProfile.id)),
 	);
 	const activeProfileNodeCount = $derived(
 		activeProfile
@@ -54,11 +51,9 @@
 	);
 	const activeProfileSourceLabel = $derived(
 		activeProfile
-			? isManagedProfileSource(activeProfile)
-				? '插件托管'
-				: activeProfile.kind === 'subscription'
-					? '远程'
-					: '本地'
+			? activeProfile.kind === 'subscription'
+				? '远程'
+				: '本地'
 			: '',
 	);
 	const activeProfileMetaLine = $derived(
@@ -68,15 +63,8 @@
 	);
 
 	async function handleUpdateActiveProfile(profile: MobileProfileItem) {
-		if (!canRefreshProfileSubscription(profile) || updatingProfileId === profile.id) return;
-		updatingProfileId = profile.id;
-		try {
-			await mobileApp.updateProfileSubscription(profile.id);
-		} finally {
-			if (updatingProfileId === profile.id) {
-				updatingProfileId = null;
-			}
-		}
+		if (!canRefreshProfileSubscription(profile) || mobileApp.isUpdatingProfile(profile.id)) return;
+		await mobileApp.updateProfileSubscription(profile.id);
 	}
 
 	const modeSegActiveTextClass = 'data-[state=on]:text-m-blue-text';
@@ -269,7 +257,7 @@
 											e.stopPropagation();
 											void handleUpdateActiveProfile(activeProfile);
 										}}
-										class="pointer-events-auto relative -my-0.5 inline-grid size-6 flex-none place-items-center rounded-full text-m-blue transition-colors duration-150 after:absolute after:-inset-y-2.5 after:-left-1 after:-right-3 after:content-[''] active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-blue-soft/70 disabled:text-m-blue disabled:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+										class="pointer-events-auto relative -my-0.5 inline-grid size-6 flex-none place-items-center rounded-full text-m-blue transition-colors duration-150 after:absolute after:-inset-y-2.5 after:-left-1 after:-right-3 after:content-[''] active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg disabled:grayscale disabled:opacity-55 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 									>
 										<svg
 											viewBox="0 0 24 24"
@@ -389,13 +377,13 @@
 			}
 			aria-label="代理模式"
 		>
-			<SegmentedControl.Item value="rule" size="mobile" activeTextClass={modeSegActiveTextClass}>
+			<SegmentedControl.Item value="rule" size="mobile" disabled={mobileApp.isSwitchingProxyMode} activeTextClass={modeSegActiveTextClass}>
 				规则
 			</SegmentedControl.Item>
-			<SegmentedControl.Item value="global" size="mobile" activeTextClass={modeSegActiveTextClass}>
+			<SegmentedControl.Item value="global" size="mobile" disabled={mobileApp.isSwitchingProxyMode} activeTextClass={modeSegActiveTextClass}>
 				全局
 			</SegmentedControl.Item>
-			<SegmentedControl.Item value="direct" size="mobile" activeTextClass={modeSegActiveTextClass}>
+			<SegmentedControl.Item value="direct" size="mobile" disabled={mobileApp.isSwitchingProxyMode} activeTextClass={modeSegActiveTextClass}>
 				直连
 			</SegmentedControl.Item>
 		</SegmentedControl.Root>
@@ -420,7 +408,7 @@
 				<Switch
 					size="ios"
 					aria-label="切换系统代理"
-					disabled={systemProxyUnsupported}
+					disabled={systemProxyUnsupported || mobileApp.isSwitchingSystemProxy}
 					bind:checked={
 						() => mobileApp.systemProxyEnabled,
 						(v) => void mobileApp.setSystemProxyEnabled(v)
@@ -443,7 +431,7 @@
 				<Switch
 					size="ios"
 					aria-label="切换 TUN 模式"
-					disabled={vpnUnsupported}
+					disabled={vpnUnsupported || mobileApp.isSwitchingTun}
 					bind:checked={
 						() => mobileApp.tunEnabled,
 						(v) => void mobileApp.setTunEnabled(v)

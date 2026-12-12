@@ -159,6 +159,7 @@ pub(crate) struct Shared {
     dns_hijack: AtomicBool,
     dns_confirmed: AtomicBool,
     network_generation: AtomicU64,
+    fetch_port: std::sync::atomic::AtomicU16,
     last_error: Mutex<Option<String>>,
 }
 
@@ -268,6 +269,7 @@ impl RuntimeOwner {
             dns_hijack: AtomicBool::new(false),
             dns_confirmed: AtomicBool::new(false),
             network_generation: AtomicU64::new(0),
+            fetch_port: std::sync::atomic::AtomicU16::new(0),
             last_error: Mutex::new(None),
         });
         let (requests, receive) = mpsc::channel(64);
@@ -317,6 +319,7 @@ impl RuntimeOwner {
                 // blocking tasks. Drop on this owner thread and publish Stopped
                 // / Failed (and send any startup Err) only after actual disposal.
                 drop(executor);
+                purge_allocator_memory(true);
                 match outcome {
                     Ok(Ok(identity)) => publish(&background, Phase::Stopped, Some(identity), None),
                     Ok(Err(error)) => {
@@ -379,6 +382,11 @@ impl RuntimeOwner {
 
     pub fn evidence(&self) -> RuntimeEvidenceSnapshot {
         self.shared.evidence_snapshot()
+    }
+
+    pub(crate) fn fetch_port(&self) -> Option<u16> {
+        let port = self.shared.fetch_port.load(Ordering::Acquire);
+        (port != 0).then_some(port)
     }
 
     pub async fn notify_network_changed(&self) -> Result<u64, Error> {
@@ -468,6 +476,54 @@ fn build_owner_executor() -> std::io::Result<tokio::runtime::Runtime> {
         .thread_stack_size(NATIVE_STACK_BYTES)
         .enable_all()
         .build()
+}
+
+/// Ask Android Bionic/Scudo to return unused dirty heap pages to the OS via
+/// `mallopt(M_PURGE_ALL / M_PURGE)`. Resolved via `dlsym(RTLD_DEFAULT, "mallopt")`
+/// so linking stays compatible with Android API 24+ while activating on API 26+.
+/// No-op on non-Android platforms.
+pub(crate) fn purge_allocator_memory(aggressive: bool) {
+    #[cfg(target_os = "android")]
+    {
+        use std::ffi::{c_char, c_int, c_void};
+        use std::sync::OnceLock;
+
+        type MalloptFn = unsafe extern "C" fn(c_int, c_int) -> c_int;
+        const M_PURGE: c_int = -101;
+        const M_PURGE_ALL: c_int = -104;
+        // Android Bionic dlfcn.h: RTLD_DEFAULT is NULL on LP64, (void*)-1 on LP32.
+        #[cfg(target_pointer_width = "64")]
+        const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();
+        #[cfg(target_pointer_width = "32")]
+        const RTLD_DEFAULT: *mut c_void = usize::MAX as *mut c_void;
+
+        extern "C" {
+            fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        }
+
+        static MALLOPT: OnceLock<Option<MalloptFn>> = OnceLock::new();
+        let func = *MALLOPT.get_or_init(|| {
+            // SAFETY: null-terminated ASCII symbol name passed to standard POSIX dlsym.
+            let ptr = unsafe { dlsym(RTLD_DEFAULT, c"mallopt".as_ptr()) };
+            if ptr.is_null() {
+                None
+            } else {
+                // SAFETY: Android Bionic's `mallopt` has signature `extern "C" fn(c_int, c_int) -> c_int`.
+                Some(unsafe { std::mem::transmute::<*mut c_void, MalloptFn>(ptr) })
+            }
+        });
+        if let Some(mallopt) = func {
+            // SAFETY: M_PURGE_ALL (-104) and M_PURGE (-101) ignore the second argument and
+            // safely return 0 if unsupported by the active allocator/API level.
+            unsafe {
+                if !aggressive || mallopt(M_PURGE_ALL, 0) == 0 {
+                    let _ = mallopt(M_PURGE, 0);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = aggressive;
 }
 
 fn config_uses_system_dns(config: &RuntimeConfig) -> bool {
@@ -713,6 +769,11 @@ async fn run(
             shared.set_last_error(Some(ERR_RUNTIME_START_FAILED.into()));
             return Err(Error::CoreFailure);
         }
+        if let Some(address) = running.local_inbound_addr(crate::android_bridge::FETCH_INBOUND_TAG) {
+            if address.ip() == std::net::Ipv4Addr::LOCALHOST {
+                shared.fetch_port.store(address.port(), Ordering::Release);
+            }
+        }
     }
 
     #[allow(unused_mut)]
@@ -775,6 +836,11 @@ async fn run(
     let diagnostic_queue_budget =
         Arc::new(tokio::sync::Semaphore::new(MAX_QUEUED_DIAGNOSTIC_COMMANDS));
     let mut diagnostic_tasks = tokio::task::JoinSet::new();
+    let mut completed_diagnostics_since_purge: usize = 0;
+    let mut last_diagnostic_purge = std::time::Instant::now()
+        .checked_sub(Duration::from_secs(10))
+        .unwrap_or_else(std::time::Instant::now);
+    let purge_in_flight = Arc::new(AtomicBool::new(false));
     loop {
         if *stop.borrow() {
             break;
@@ -782,6 +848,28 @@ async fn run(
         tokio::select! {
             biased;
             _ = stop.changed() => break,
+            Some(_) = diagnostic_tasks.join_next(), if !diagnostic_tasks.is_empty() => {
+                completed_diagnostics_since_purge =
+                    completed_diagnostics_since_purge.saturating_add(1);
+                let drained = diagnostic_tasks.is_empty();
+                let elapsed = last_diagnostic_purge.elapsed();
+                if (drained
+                    && completed_diagnostics_since_purge >= 16
+                    && elapsed >= Duration::from_secs(2))
+                    || (completed_diagnostics_since_purge >= 64
+                        && elapsed >= Duration::from_secs(4))
+                {
+                    completed_diagnostics_since_purge = 0;
+                    last_diagnostic_purge = std::time::Instant::now();
+                    if !purge_in_flight.swap(true, Ordering::AcqRel) {
+                        let flag = Arc::clone(&purge_in_flight);
+                        tokio::task::spawn_blocking(move || {
+                            purge_allocator_memory(drained);
+                            flag.store(false, Ordering::Release);
+                        });
+                    }
+                }
+            }
             request = receive.recv() => {
                 let Some(request) = request else { break; };
                 if *stop.borrow() {
@@ -807,7 +895,10 @@ async fn run(
                     }
                     Operation::Command(command, mut reply) => {
                         if is_concurrent_diagnostic_command(&command) {
-                            while diagnostic_tasks.try_join_next().is_some() {}
+                            while diagnostic_tasks.try_join_next().is_some() {
+                                completed_diagnostics_since_purge =
+                                    completed_diagnostics_since_purge.saturating_add(1);
+                            }
                             // Bound enqueued diagnostic tasks as well as active ones so
                             // producer bursts fail closed with `Busy` instead of growing
                             // unbounded waiter tasks inside `diagnostic_tasks`.
@@ -1309,7 +1400,15 @@ mod tests {
     async fn capabilities_query_reports_authentic_compiled_build_features() {
         let config =
             RuntimeConfig::parse(r#"{"route":{"rules":[],"final":{"type":"direct"}}}"#).unwrap();
-        let mut owner = RuntimeOwner::start(config).await.unwrap();
+        let mut owner = RuntimeOwner::start_with_options(
+            config,
+            StartOptions {
+                wait_ready: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         let control = owner.control();
         let identity = control.status().identity.unwrap();
         let auth = AuthContext {
@@ -1750,6 +1849,7 @@ mod tests {
 
     #[tokio::test]
     async fn diagnostic_outbound_probes_run_concurrently_without_blocking_queries() {
+        let _serial = diagnostic_probe_test_lock().await;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
         use tokio::sync::{Barrier, Notify};
@@ -1802,7 +1902,15 @@ mod tests {
             r#"{"outbounds":[{"tag":"direct-1","protocol":{"type":"direct"}},{"tag":"direct-2","protocol":{"type":"direct"}},{"tag":"direct-3","protocol":{"type":"direct"}}],"route":{"rules":[],"final":{"type":"direct"}}}"#,
         )
         .unwrap();
-        let mut owner = RuntimeOwner::start(config).await.unwrap();
+        let mut owner = RuntimeOwner::start_with_options(
+            config,
+            StartOptions {
+                wait_ready: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         let control = owner.control();
         let identity = control.status().identity.unwrap();
         let admin = AuthContext {
@@ -2312,8 +2420,17 @@ mod tests {
         );
     }
 
+    /// Serialize unit tests that saturate the process-global `MAX_PROBE_OPERATIONS` (24)
+    /// semaphore in `zero_runtime::reserve_probe()` so parallel `cargo test` threads
+    /// cannot deadlock each other on the shared 24-permit limiter.
+    async fn diagnostic_probe_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await
+    }
+
     #[tokio::test]
     async fn p1_07_timed_out_diagnostic_caller_cancels_in_flight_probe_and_bounds_queue() {
+        let _serial = diagnostic_probe_test_lock().await;
         use tokio::io::AsyncReadExt;
 
         // 1. Create a stalling TCP listener that accepts connections and notifies us when a
@@ -2469,6 +2586,84 @@ mod tests {
         for reply in waiters {
             assert!(matches!(reply.await, Ok(Err(Error::NotSubmitted))));
         }
+    }
+
+    #[tokio::test]
+    async fn diagnostic_probe_outbound_passes_through_structured_diagnostics_json() {
+        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_port = closed_listener.local_addr().unwrap().port();
+        drop(closed_listener);
+
+        let http_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_port = http_listener.local_addr().unwrap().port();
+        let http_server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            if let Ok((mut socket, _)) = http_listener.accept().await {
+                let mut req = [0_u8; 512];
+                let _ = socket.read(&mut req).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 9X9 Bad canary-mobile.invalid\r\n\r\n")
+                    .await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let config = RuntimeConfig::parse(
+            r#"{
+                "inbounds": [],
+                "outbounds": [{ "tag": "direct-probe", "protocol": { "type": "direct" } }],
+                "route": { "rules": [], "final": { "type": "direct" } }
+            }"#,
+        )
+        .unwrap();
+        let mut owner = RuntimeOwner::start_with_options(
+            config,
+            StartOptions {
+                wait_ready: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let control = owner.control();
+        let identity = control.status().identity.unwrap();
+        let admin = AuthContext {
+            subject: Some("mobile-probe-diag-test".into()),
+            permissions: vec![Permission::Admin],
+        };
+
+        let connect_cmd: zero_api::CommandRequest = serde_json::from_value(serde_json::json!({
+            "method": "diagnostics.probe_outbound",
+            "params": {
+                "target_tag": "direct-probe",
+                "url": format!("http://127.0.0.1:{closed_port}/generate_204"),
+            }
+        }))
+        .unwrap();
+        let connect_resp = control.command(&identity, &admin, connect_cmd).await.unwrap();
+        let connect_json = serde_json::to_value(&connect_resp).unwrap();
+        assert_eq!(connect_json["result"]["failure_stage"], "connect_socket", "{connect_json}");
+        assert_eq!(connect_json["result"]["dial_operation"], "connect_socket", "{connect_json}");
+        assert_eq!(connect_json["result"]["dial_io_kind"], "connection_refused", "{connect_json}");
+
+        let http_cmd: zero_api::CommandRequest = serde_json::from_value(serde_json::json!({
+            "method": "diagnostics.probe_outbound",
+            "params": {
+                "target_tag": "direct-probe",
+                "url": format!("http://127.0.0.1:{http_port}/generate_204"),
+            }
+        }))
+        .unwrap();
+        let http_resp = control.command(&identity, &admin, http_cmd).await.unwrap();
+        let http_json = serde_json::to_value(&http_resp).unwrap();
+        assert_eq!(http_json["result"]["failure_stage"], "http", "{http_json}");
+        assert!(http_json["result"].get("dial_operation").is_none(), "{http_json}");
+        assert_eq!(http_json["result"]["dial_io_kind"], "invalid_data", "{http_json}");
+        assert!(!http_json["result"]["failure_stage"].as_str().unwrap().contains("canary-mobile.invalid"));
+
+        let _ = http_server.await;
+        let stopped = owner.shutdown().await.unwrap();
+        assert_eq!(stopped.phase, Phase::Stopped);
     }
 }
 #[tokio::test]

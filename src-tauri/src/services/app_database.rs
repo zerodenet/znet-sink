@@ -1,12 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use rusqlite::config::DbConfig;
-use rusqlite::{
-    params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
-};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::errors::{AppError, AppResult};
 use crate::models::proxy_config::ProxyConfigProfile;
@@ -17,6 +16,7 @@ use super::domain_store;
 const DATABASE_FILE: &str = "znet-sink.db";
 const SCHEMA_VERSION: i32 = 6;
 
+#[cfg(not(target_os = "android"))]
 pub(crate) mod inspection;
 pub(crate) mod ordinary_recovery;
 pub(crate) mod storage;
@@ -73,10 +73,15 @@ pub(crate) struct RelationalDomainData {
 
 pub(crate) fn load_domain_data(dir: &Path) -> AppResult<RelationalDomainData> {
     let mut connection = open(dir)?;
+    #[cfg(not(target_os = "android"))]
     import_legacy_json_once(&mut connection, dir)?;
+    #[cfg(target_os = "android")]
+    diagnose_legacy_json_without_migration(dir);
     let transaction = immediate_transaction(&mut connection)?;
+    #[allow(unused_mut)]
     let mut proxy_configs = load_proxy_configs(&transaction)?;
     let subscriptions = load_subscriptions(&transaction)?;
+    #[cfg(not(target_os = "android"))]
     if crate::services::policy_selection::inherit_legacy_selections(
         &mut proxy_configs,
         &subscriptions,
@@ -92,6 +97,7 @@ pub(crate) fn load_domain_data(dir: &Path) -> AppResult<RelationalDomainData> {
 
 pub(crate) fn save_proxy_configs(dir: &Path, items: &[ProxyConfigProfile]) -> AppResult<()> {
     let mut connection = open(dir)?;
+    #[cfg(not(target_os = "android"))]
     import_legacy_json_once(&mut connection, dir)?;
     let transaction = immediate_transaction(&mut connection)?;
     replace_proxy_configs(&transaction, items)?;
@@ -99,24 +105,11 @@ pub(crate) fn save_proxy_configs(dir: &Path, items: &[ProxyConfigProfile]) -> Ap
 }
 
 pub(crate) fn save_subscriptions(dir: &Path, items: &[SubscriptionProfile]) -> AppResult<()> {
-    save_subscriptions_authorized(dir, items, &|| Ok(()))
-}
-
-/// Recheck the original authority after acquiring SQLite's writer slot and at
-/// the durable commit boundary. A caller stopped during busy-lock wait cannot
-/// publish a previously admitted candidate after that wait ends.
-pub(crate) fn save_subscriptions_authorized(
-    dir: &Path,
-    items: &[SubscriptionProfile],
-    authorize: &dyn Fn() -> AppResult<()>,
-) -> AppResult<()> {
-    authorize()?;
     let mut connection = open(dir)?;
+    #[cfg(not(target_os = "android"))]
     import_legacy_json_once(&mut connection, dir)?;
     let transaction = immediate_transaction(&mut connection)?;
-    authorize()?;
     replace_subscriptions(&transaction, items)?;
-    authorize()?;
     commit_and_restrict(transaction, dir)
 }
 
@@ -125,24 +118,137 @@ pub(crate) fn save_domain_data(
     proxy_configs: &[ProxyConfigProfile],
     subscriptions: &[SubscriptionProfile],
 ) -> AppResult<()> {
-    save_domain_data_authorized(dir, proxy_configs, subscriptions, &|| Ok(()))
-}
-
-pub(crate) fn save_domain_data_authorized(
-    dir: &Path,
-    proxy_configs: &[ProxyConfigProfile],
-    subscriptions: &[SubscriptionProfile],
-    authorize: &dyn Fn() -> AppResult<()>,
-) -> AppResult<()> {
-    authorize()?;
     let mut connection = open(dir)?;
+    #[cfg(not(target_os = "android"))]
     import_legacy_json_once(&mut connection, dir)?;
     let transaction = immediate_transaction(&mut connection)?;
-    authorize()?;
     replace_proxy_configs(&transaction, proxy_configs)?;
     replace_subscriptions(&transaction, subscriptions)?;
-    authorize()?;
     commit_and_restrict(transaction, dir)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DbFileIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+fn verified_databases() -> &'static Mutex<HashMap<PathBuf, DbFileIdentity>> {
+    static VERIFIED: OnceLock<Mutex<HashMap<PathBuf, DbFileIdentity>>> = OnceLock::new();
+    VERIFIED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn canonical_db_key(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[cfg(unix)]
+fn file_identity(path: &Path) -> Option<DbFileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(path).ok()?;
+    Some(DbFileIdentity {
+        dev: meta.dev(),
+        ino: meta.ino(),
+    })
+}
+
+#[cfg(not(unix))]
+fn file_identity(_path: &Path) -> Option<DbFileIdentity> {
+    None
+}
+
+fn is_verified_database(path: &Path, identity: Option<DbFileIdentity>) -> bool {
+    let Some(identity) = identity else {
+        return false;
+    };
+    let key = canonical_db_key(path);
+    verified_databases()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .is_some_and(|cached| *cached == identity)
+}
+
+fn mark_database_verified(path: &Path, identity: Option<DbFileIdentity>) {
+    let Some(identity) = identity else {
+        return;
+    };
+    let key = canonical_db_key(path);
+    verified_databases()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, identity);
+}
+
+pub(super) fn invalidate_verified_database(dir: &Path) {
+    let path = database_path(dir);
+    let key = canonical_db_key(&path);
+    let mut map = verified_databases()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.remove(&key);
+    map.remove(&path);
+}
+
+#[cfg(test)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TestDbCounters {
+    pub quick_checks: u64,
+    pub write_transactions: u64,
+}
+
+#[cfg(test)]
+fn test_db_counters_map() -> &'static Mutex<HashMap<PathBuf, TestDbCounters>> {
+    static COUNTERS: OnceLock<Mutex<HashMap<PathBuf, TestDbCounters>>> = OnceLock::new();
+    COUNTERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(test)]
+fn record_test_quick_check(dir: &Path) {
+    let key = canonical_db_key(&database_path(dir));
+    test_db_counters_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(key)
+        .or_default()
+        .quick_checks += 1;
+}
+
+#[cfg(test)]
+fn record_test_write_transaction(dir: &Path) {
+    let key = canonical_db_key(&database_path(dir));
+    test_db_counters_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(key)
+        .or_default()
+        .write_transactions += 1;
+}
+
+#[cfg(test)]
+pub(crate) fn test_db_counters_for_dir(dir: &Path) -> TestDbCounters {
+    let key = canonical_db_key(&database_path(dir));
+    test_db_counters_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .copied()
+        .unwrap_or_default()
+}
+
+fn has_expected_schema_header(connection: &Connection) -> bool {
+    let app_id: i32 = match connection.pragma_query_value(None, "application_id", |row| row.get(0))
+    {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    let version: i32 = match connection.pragma_query_value(None, "user_version", |row| row.get(0)) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    app_id == APPLICATION_ID && version == SCHEMA_VERSION
 }
 
 fn open(dir: &Path) -> AppResult<Connection> {
@@ -158,8 +264,30 @@ fn open(dir: &Path) -> AppResult<Connection> {
     let mut connection =
         Connection::open_with_flags(&path, flags).map_err(|error| database_error(dir, error))?;
     configure_connection(&connection, dir)?;
-    migrate_schema(&mut connection, dir)?;
-    verify_integrity(&connection, dir)?;
+    let identity = file_identity(&path);
+    let fast_verified = is_verified_database(&path, identity)
+        && has_expected_schema_header(&connection);
+    if !fast_verified {
+        #[cfg(target_os = "android")]
+        {
+            if let Some(legacy_version) = detect_android_legacy_schema_version(&connection, dir)? {
+                drop(connection);
+                preserve_legacy_android_database(&path, legacy_version)?;
+                connection = Connection::open_with_flags(&path, flags)
+                    .map_err(|error| database_error(dir, error))?;
+                configure_connection(&connection, dir)?;
+            }
+        }
+        if let Err(error) = migrate_schema(&mut connection, dir) {
+            invalidate_verified_database(dir);
+            return Err(error);
+        }
+        if let Err(error) = verify_integrity(&connection, dir) {
+            invalidate_verified_database(dir);
+            return Err(error);
+        }
+        mark_database_verified(&path, file_identity(&path).or(identity));
+    }
     restrict_database_permissions(&path)?;
     Ok(connection)
 }
@@ -200,6 +328,164 @@ fn configure_connection(connection: &Connection, dir: &Path) -> AppResult<()> {
     Ok(())
 }
 
+#[cfg(target_os = "android")]
+fn detect_android_legacy_schema_version(connection: &Connection, dir: &Path) -> AppResult<Option<i32>> {
+    let application_id: i32 = connection
+        .pragma_query_value(None, "application_id", |row| row.get(0))
+        .map_err(|error| database_error(dir, error))?;
+    if application_id != 0 && application_id != APPLICATION_ID {
+        return Err(AppError::invalid_argument(
+            "application database belongs to a different application",
+        ));
+    }
+    let version: i32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|error| database_error(dir, error))?;
+    if version > 0 && version < SCHEMA_VERSION {
+        Ok(Some(version))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Android v1 has zero legacy schema migration code (S3): when an older schema is
+/// encountered, preserve the original database file and its `-wal`/`-shm` sidecars
+/// intact (never delete them), emit a structured diagnostic, and let the caller
+/// initialize a fresh current-schema DB.
+///
+/// Fail-closed (P2-T2-1): if a `-wal` or `-shm` sidecar exists and cannot be moved
+/// aside, roll back any already-renamed files and return `io_error` so SQLite never
+/// opens a fresh DB on top of stale WAL frames.
+#[cfg(any(target_os = "android", test))]
+fn preserve_legacy_android_database(path: &Path, legacy_version: i32) -> AppResult<PathBuf> {
+    preserve_legacy_android_database_with_renamer(path, legacy_version, |src, dst| {
+        fs::rename(src, dst)
+    })
+}
+
+#[cfg(any(target_os = "android", test))]
+fn preserve_legacy_android_database_with_renamer<R>(
+    path: &Path,
+    legacy_version: i32,
+    mut rename_fn: R,
+) -> AppResult<PathBuf>
+where
+    R: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    let sidecar_path = |base: &Path, suffix: &str| PathBuf::from(format!("{}{}", base.display(), suffix));
+    let candidate_conflicts = |candidate: &Path| {
+        candidate.exists()
+            || sidecar_path(candidate, "-wal").exists()
+            || sidecar_path(candidate, "-shm").exists()
+    };
+
+    let mut backup = path.with_file_name(format!("znet-sink.db.legacy-v{legacy_version}"));
+    if candidate_conflicts(&backup) {
+        let nonce = crate::services::common::now_unix_ms();
+        backup = path.with_file_name(format!("znet-sink.db.legacy-v{legacy_version}-{nonce}"));
+        let mut counter = 1u32;
+        while candidate_conflicts(&backup) {
+            backup = path.with_file_name(format!(
+                "znet-sink.db.legacy-v{legacy_version}-{nonce}-{counter}"
+            ));
+            counter += 1;
+        }
+    }
+
+    rename_fn(path, &backup).map_err(|error| AppError {
+        code: "io_error",
+        message: format!("failed to preserve legacy android database: {error}"),
+        details: Some(serde_json::json!({
+            "schema": "znet.android-legacy-data.v1",
+            "kind": "legacy_sqlite_schema",
+            "foundVersion": legacy_version,
+            "supportedVersion": SCHEMA_VERSION,
+            "path": path.display().to_string(),
+        })),
+    })?;
+
+    let mut moved: Vec<(PathBuf, PathBuf)> = vec![(path.to_path_buf(), backup.clone())];
+    for suffix in ["-wal", "-shm"] {
+        let src = sidecar_path(path, suffix);
+        match fs::symlink_metadata(&src) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                for (orig, dst) in moved.iter().rev() {
+                    let _ = fs::rename(dst, orig);
+                }
+                return Err(AppError {
+                    code: "io_error",
+                    message: format!(
+                        "failed to inspect legacy android database sidecar ({suffix}): {error}"
+                    ),
+                    details: Some(serde_json::json!({
+                        "schema": "znet.android-legacy-data.v1",
+                        "kind": "legacy_sqlite_sidecar",
+                        "sidecar": suffix,
+                        "foundVersion": legacy_version,
+                        "supportedVersion": SCHEMA_VERSION,
+                        "path": src.display().to_string(),
+                    })),
+                });
+            }
+            Ok(_) => {}
+        }
+        let dst = sidecar_path(&backup, suffix);
+        if let Err(error) = rename_fn(&src, &dst) {
+            for (orig, moved_dst) in moved.iter().rev() {
+                let _ = fs::rename(moved_dst, orig);
+            }
+            return Err(AppError {
+                code: "io_error",
+                message: format!(
+                    "failed to preserve legacy android database sidecar ({suffix}): {error}"
+                ),
+                details: Some(serde_json::json!({
+                    "schema": "znet.android-legacy-data.v1",
+                    "kind": "legacy_sqlite_sidecar",
+                    "sidecar": suffix,
+                    "foundVersion": legacy_version,
+                    "supportedVersion": SCHEMA_VERSION,
+                    "path": src.display().to_string(),
+                    "backupPath": dst.display().to_string(),
+                })),
+            });
+        }
+        moved.push((src, dst));
+    }
+
+    crate::services::launch_trace::mark(format!("legacy_sqlite_preserved_v{legacy_version}"));
+    crate::services::logs::znet_log(
+        None,
+        crate::models::logs::LogLevel::Warn,
+        format!(
+            "legacy_sqlite_schema_unmigrated: found_version={legacy_version} expected_version={SCHEMA_VERSION} preserved_path={}",
+            backup.display()
+        ),
+    );
+    Ok(backup)
+}
+
+/// Android v1 never migrates or deletes legacy JSON files (S3). If present, record
+/// one structured diagnostic and proceed with the current SQLite schema.
+#[cfg(target_os = "android")]
+fn diagnose_legacy_json_without_migration(dir: &Path) {
+    let legacy_proxy = domain_store::legacy_proxy_configs_path(dir);
+    let legacy_subs = domain_store::legacy_subscriptions_path(dir);
+    if legacy_proxy.exists() || legacy_subs.exists() {
+        crate::services::launch_trace::mark("legacy_json_ignored");
+        crate::services::logs::znet_log(
+            None,
+            crate::models::logs::LogLevel::Info,
+            format!(
+                "legacy_json_unmigrated: proxy_configs_exists={} subscriptions_exists={} action=preserved_unmodified",
+                legacy_proxy.exists(),
+                legacy_subs.exists(),
+            ),
+        );
+    }
+}
+
 fn migrate_schema(connection: &mut Connection, dir: &Path) -> AppResult<()> {
     let application_id: i32 = connection
         .pragma_query_value(None, "application_id", |row| row.get(0))
@@ -236,12 +522,18 @@ fn migrate_schema(connection: &mut Connection, dir: &Path) -> AppResult<()> {
     transaction
         .execute_batch(storage::SCHEMA)
         .map_err(|error| database_error(dir, error))?;
+    #[cfg(not(target_os = "android"))]
     transaction
         .execute_batch(workspace_recovery::SCHEMA)
+        .map_err(|error| database_error(dir, error))?;
+    #[cfg(target_os = "android")]
+    transaction
+        .execute_batch(workspace_recovery::RELATIONAL_EPOCH_SCHEMA)
         .map_err(|error| database_error(dir, error))?;
     transaction
         .execute_batch(ordinary_recovery::SCHEMA)
         .map_err(|error| database_error(dir, error))?;
+    #[cfg(not(target_os = "android"))]
     if version < 6 {
         backfill_proxy_config_creation_time(&transaction, dir)?;
     }
@@ -251,6 +543,7 @@ fn migrate_schema(connection: &mut Connection, dir: &Path) -> AppResult<()> {
     commit_and_restrict(transaction, dir)
 }
 
+#[cfg(not(target_os = "android"))]
 /// v6: seed `createdAtUnixMs` for configurations stored before the field
 /// existed. The row's last modification time is the only creation hint old
 /// data carries, so it becomes the backfilled creation time. The JSON predicate
@@ -263,6 +556,7 @@ UPDATE proxy_configs SET payload_json = json_set(
 WHERE json_valid(payload_json)
   AND COALESCE(json_type(payload_json, '$.createdAtUnixMs'), 'null') = 'null'"#;
 
+#[cfg(not(target_os = "android"))]
 fn backfill_proxy_config_creation_time(transaction: &Transaction<'_>, dir: &Path) -> AppResult<()> {
     transaction
         .execute(PROXY_CONFIG_BACKFILL_CREATION_TIME_SQL, [])
@@ -270,6 +564,7 @@ fn backfill_proxy_config_creation_time(transaction: &Transaction<'_>, dir: &Path
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
 fn import_legacy_json_once(connection: &mut Connection, dir: &Path) -> AppResult<()> {
     let imported = connection
         .query_row(
@@ -528,10 +823,13 @@ fn normalize_active_profile(items: &mut [ProxyConfigProfile]) {
 }
 
 fn verify_integrity(connection: &Connection, dir: &Path) -> AppResult<()> {
+    #[cfg(test)]
+    record_test_quick_check(dir);
     let result: String = connection
         .pragma_query_value(None, "quick_check", |row| row.get(0))
         .map_err(|error| database_error(dir, error))?;
     if result != "ok" {
+        invalidate_verified_database(dir);
         return Err(AppError::internal(
             "application database integrity check failed",
         ));
@@ -549,6 +847,8 @@ fn commit_and_restrict(transaction: Transaction<'_>, dir: &Path) -> AppResult<()
     transaction
         .commit()
         .map_err(|error| database_error(dir, error))?;
+    #[cfg(test)]
+    record_test_write_transaction(dir);
     restrict_database_permissions(&database_path(dir))
 }
 
@@ -557,6 +857,7 @@ fn database_path(dir: &Path) -> PathBuf {
 }
 
 fn database_error(dir: &Path, error: rusqlite::Error) -> AppError {
+    invalidate_verified_database(dir);
     AppError {
         code: "io_error",
         message: format!("application database operation failed: {error}"),
@@ -565,6 +866,11 @@ fn database_error(dir: &Path, error: rusqlite::Error) -> AppError {
 }
 
 fn database_error_from_connection(connection: &Connection, error: rusqlite::Error) -> AppError {
+    if let Some(path) = connection.path() {
+        if let Some(parent) = Path::new(path).parent() {
+            invalidate_verified_database(parent);
+        }
+    }
     let path = connection
         .path()
         .map(str::to_string)
@@ -871,11 +1177,11 @@ mod tests {
 
     #[test]
     fn relational_first_create_inserts_config_before_foreign_key_subscription() {
-        let dir = test_dir("sqlite-managed-first-create");
-        let proxy = proxy_profile("managed-config");
+        let dir = test_dir("sqlite-selected-first-create");
+        let proxy = proxy_profile("selected-config");
         let subscription = subscription_profile(
-            "managed-subscription",
-            "https://panel.example.com",
+            "selected-subscription",
+            "https://selected.example.com",
             Some(proxy.id.clone()),
         );
         save_domain_data(&dir, &[proxy], &[subscription]).unwrap();
@@ -884,19 +1190,19 @@ mod tests {
         assert_eq!(reloaded.subscriptions.len(), 1);
         assert_eq!(
             reloaded.subscriptions[0].target_proxy_config_id.as_deref(),
-            Some("managed-config")
+            Some("selected-config")
         );
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn config_insert_failure_rolls_back_subscription_insert() {
-        let dir = test_dir("sqlite-managed-config-failure");
-        let mut invalid_proxy = proxy_profile("managed-config");
+        let dir = test_dir("sqlite-selected-config-failure");
+        let mut invalid_proxy = proxy_profile("selected-config");
         invalid_proxy.id.clear();
         let subscription = subscription_profile(
-            "managed-subscription",
-            "https://panel.example.com",
+            "selected-subscription",
+            "https://selected.example.com",
             Some(String::new()),
         );
         assert!(save_domain_data(&dir, &[invalid_proxy], &[subscription]).is_err());
@@ -908,9 +1214,9 @@ mod tests {
 
     #[test]
     fn subscription_insert_failure_rolls_back_config_insert() {
-        let dir = test_dir("sqlite-managed-subscription-failure");
-        let proxy = proxy_profile("managed-config");
-        let subscription = subscription_profile("managed-subscription", "", Some(proxy.id.clone()));
+        let dir = test_dir("sqlite-selected-subscription-failure");
+        let proxy = proxy_profile("selected-config");
+        let subscription = subscription_profile("selected-subscription", "", Some(proxy.id.clone()));
         assert!(save_domain_data(&dir, &[proxy], &[subscription]).is_err());
         let reloaded = load_domain_data(&dir).unwrap();
         assert!(reloaded.proxy_configs.is_empty());
@@ -919,11 +1225,11 @@ mod tests {
     }
 
     #[test]
-    fn managed_delete_snapshot_preserves_manual_and_foreign_records() {
-        let dir = test_dir("sqlite-managed-delete-isolation");
+    fn selected_delete_snapshot_preserves_manual_and_foreign_records() {
+        let dir = test_dir("sqlite-selected-delete-isolation");
         let manual_proxy = proxy_profile("manual-config");
-        let mut managed_proxy = proxy_profile("managed-config");
-        managed_proxy.active = false;
+        let mut selected_proxy = proxy_profile("selected-config");
+        selected_proxy.active = false;
         let mut foreign_proxy = proxy_profile("foreign-config");
         foreign_proxy.active = false;
         let manual_subscription = subscription_profile(
@@ -931,10 +1237,10 @@ mod tests {
             "https://manual.example.com",
             Some(manual_proxy.id.clone()),
         );
-        let managed_subscription = subscription_profile(
-            "managed-subscription",
-            "https://panel.example.com",
-            Some(managed_proxy.id.clone()),
+        let selected_subscription = subscription_profile(
+            "selected-subscription",
+            "https://selected.example.com",
+            Some(selected_proxy.id.clone()),
         );
         let foreign_subscription = subscription_profile(
             "foreign-subscription",
@@ -943,10 +1249,10 @@ mod tests {
         );
         save_domain_data(
             &dir,
-            &[manual_proxy.clone(), managed_proxy, foreign_proxy.clone()],
+            &[manual_proxy.clone(), selected_proxy, foreign_proxy.clone()],
             &[
                 manual_subscription.clone(),
-                managed_subscription,
+                selected_subscription,
                 foreign_subscription.clone(),
             ],
         )
@@ -1027,6 +1333,61 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn preserve_legacy_android_database_moves_main_and_wal_shm_sidecars() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let db = temp.path().join(DATABASE_FILE);
+        let wal = PathBuf::from(format!("{}-wal", db.display()));
+        let shm = PathBuf::from(format!("{}-shm", db.display()));
+        fs::write(&db, b"legacy-db-bytes").expect("write db");
+        fs::write(&wal, b"legacy-wal-bytes").expect("write wal");
+        fs::write(&shm, b"legacy-shm-bytes").expect("write shm");
+
+        let backup =
+            preserve_legacy_android_database(&db, 4).expect("preserve db and wal/shm sidecars");
+        assert!(!db.exists());
+        assert!(!wal.exists());
+        assert!(!shm.exists());
+        assert_eq!(fs::read(&backup).expect("read backup db"), b"legacy-db-bytes");
+        assert_eq!(
+            fs::read(format!("{}-wal", backup.display())).expect("read backup wal"),
+            b"legacy-wal-bytes"
+        );
+        assert_eq!(
+            fs::read(format!("{}-shm", backup.display())).expect("read backup shm"),
+            b"legacy-shm-bytes"
+        );
+    }
+
+    #[test]
+    fn preserve_legacy_android_database_fails_closed_when_sidecar_rename_fails() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let db = temp.path().join(DATABASE_FILE);
+        let wal = PathBuf::from(format!("{}-wal", db.display()));
+        let shm = PathBuf::from(format!("{}-shm", db.display()));
+        fs::write(&db, b"legacy-db-bytes").expect("write db");
+        fs::write(&wal, b"legacy-wal-bytes").expect("write wal");
+        fs::write(&shm, b"legacy-shm-bytes").expect("write shm");
+
+        let err = preserve_legacy_android_database_with_renamer(&db, 4, |src, dst| {
+            if src.to_string_lossy().ends_with("-wal") {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated wal rename failure",
+                ));
+            }
+            fs::rename(src, dst)
+        })
+        .expect_err("sidecar rename failure must fail closed");
+
+        assert_eq!(err.code, "io_error");
+        assert!(err.message.contains("-wal"));
+        // Main DB rolled back cleanly; neither original DB nor sidecars deleted.
+        assert_eq!(fs::read(&db).expect("db rolled back"), b"legacy-db-bytes");
+        assert_eq!(fs::read(&wal).expect("wal intact"), b"legacy-wal-bytes");
+        assert_eq!(fs::read(&shm).expect("shm intact"), b"legacy-shm-bytes");
+    }
+
     fn proxy_profile(id: &str) -> ProxyConfigProfile {
         ProxyConfigProfile {
             preserve_rules: None,
@@ -1039,7 +1400,6 @@ mod tests {
             path: None,
             content: Some(serde_json::json!({ "outbounds": [] })),
             active: true,
-            managed_source: None,
             updated_at_unix_ms: 1,
             created_at_unix_ms: 1,
             capabilities: Default::default(),
@@ -1070,7 +1430,6 @@ mod tests {
             kernel: "zero".to_string(),
             format: "auto".to_string(),
             target_proxy_config_id,
-            managed_source: None,
             policy_selections: Default::default(),
             update_interval_secs: None,
             user_agent: None,
@@ -1079,7 +1438,6 @@ mod tests {
             node_count: None,
             upload_bytes: None,
             download_bytes: None,
-            used_bytes: None,
             total_bytes: None,
             expire_at_unix_ms: None,
             updated_at_unix_ms: 1,

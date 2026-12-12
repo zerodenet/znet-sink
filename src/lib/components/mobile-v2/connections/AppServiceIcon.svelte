@@ -1,5 +1,11 @@
 <script lang="ts">
+	import { Globe, Server } from '@lucide/svelte';
 	import type { AppIconId } from '$lib/features/mobile-v2/connections-stage';
+	import {
+		computeBrandToneStyle,
+		getBrandIconEntry,
+		resolveConnectionFallbackVisual,
+	} from '$lib/features/mobile-v2/brand-icons';
 	import chromeIcon from './icons/chrome.svg';
 	import discordIcon from './icons/discord.svg';
 	import instagramIcon from './icons/instagram.svg';
@@ -9,7 +15,17 @@
 	import whatsappIcon from './icons/whatsapp.svg';
 	import youtubeIcon from './icons/youtube.svg';
 
-	const IMAGE_ICONS: Record<Exclude<AppIconId, 'github'>, string> = {
+	type ImageAppIconId =
+		| 'youtube'
+		| 'instagram'
+		| 'chrome'
+		| 'telegram'
+		| 'discord'
+		| 'netflix'
+		| 'spotify'
+		| 'whatsapp';
+
+	const IMAGE_ICONS: Record<ImageAppIconId, string> = {
 		youtube: youtubeIcon,
 		instagram: instagramIcon,
 		chrome: chromeIcon,
@@ -20,40 +36,268 @@
 		whatsapp: whatsappIcon,
 	};
 
+	const MULTICOLOR_TILE_CLASS: Record<ImageAppIconId | 'google' | 'microsoft', string> = {
+		youtube: 'bg-[#FFF0F0] m-dark:bg-[#35181A]',
+		telegram: 'bg-[#E9F6FE] m-dark:bg-[#112A3A]',
+		discord: 'bg-[#EEF0FF] m-dark:bg-[#1D2040]',
+		netflix: 'bg-[#FFECEC] m-dark:bg-[#361517]',
+		spotify: 'bg-[#E8F8EE] m-dark:bg-[#143020]',
+		instagram: 'bg-[#FCEBF4] m-dark:bg-[#351829]',
+		whatsapp: 'bg-[#E8F8EE] m-dark:bg-[#143020]',
+		chrome: 'bg-m-fill',
+		google: 'bg-m-fill',
+		microsoft: 'bg-m-fill',
+	};
+
+	const FALLBACK_TONE_CLASSES: readonly string[] = [
+		'bg-[color-mix(in_srgb,var(--m-blue)_12%,var(--m-card))] text-m-blue-text',
+		'bg-[#E6F4F9] text-[#0E7490] m-dark:bg-[#102B36] m-dark:text-[#5AD6EE]',
+		'bg-[#EAF5F2] text-[#0F766E] m-dark:bg-[#112D2B] m-dark:text-[#2DD4BF]',
+		'bg-[#F3EAFF] text-[#7B3FE4] m-dark:bg-[#27183B] m-dark:text-[#B98CFF]',
+		'bg-[#FFF4E0] text-[#B45309] m-dark:bg-[#33240F] m-dark:text-[#FBBF24]',
+		'bg-[#FCEBF4] text-[#BE185D] m-dark:bg-[#351829] m-dark:text-[#F472B6]',
+	];
+
 	let {
-		id,
+		id = null,
+		nativeIconUrl = null,
+		fallbackLabel = '',
+		fallbackKey = '',
+		isIp = false,
 		size = 24,
+		tile = false,
 	}: {
-		id: AppIconId;
+		id?: AppIconId | null;
+		nativeIconUrl?: string | null;
+		fallbackLabel?: string;
+		fallbackKey?: string;
+		isIp?: boolean;
 		size?: number;
+		tile?: boolean;
 	} = $props();
+
+	const safeNativeIconUrl = $derived(
+		typeof nativeIconUrl === 'string' && nativeIconUrl.startsWith('data:image/')
+			? nativeIconUrl
+			: null,
+	);
+	const normalizedId = $derived(typeof id === 'string' ? id.trim().toLowerCase() : '');
+	const imageSrc = $derived(
+		normalizedId && normalizedId in IMAGE_ICONS
+			? IMAGE_ICONS[normalizedId as ImageAppIconId]
+			: null,
+	);
+	const isMulticolorInline = $derived(
+		normalizedId === 'google' || normalizedId === 'microsoft',
+	);
+	const brandEntry = $derived(
+		!safeNativeIconUrl && !imageSrc && !isMulticolorInline && normalizedId
+			? getBrandIconEntry(normalizedId)
+			: null,
+	);
+	const brandTone = $derived(brandEntry ? computeBrandToneStyle(brandEntry.hex) : null);
+	const fallbackVisual = $derived(
+		!safeNativeIconUrl && !imageSrc && !isMulticolorInline && !brandEntry
+			? resolveConnectionFallbackVisual(fallbackLabel, fallbackKey, isIp)
+			: null,
+	);
+
+	const tileRadius = $derived(
+		size <= 18 ? 'rounded-[4px]' : size <= 30 ? 'rounded-[8px]' : 'rounded-[10px]',
+	);
+	const glyphSize = $derived(tile ? Math.round(size * 0.58) : size);
+	const fallbackIconSize = $derived(Math.max(10, Math.round(size * 0.54)));
+	const fallbackFontSize = $derived(Math.max(9, Math.round(size * 0.46)));
+	const multicolorTileClass = $derived(
+		normalizedId in MULTICOLOR_TILE_CLASS
+			? MULTICOLOR_TILE_CLASS[normalizedId as keyof typeof MULTICOLOR_TILE_CLASS]
+			: 'bg-m-fill text-m-text',
+	);
 </script>
 
-{#if id === 'github'}
-	<svg
-		width={size}
-		height={size}
-		viewBox="0 0 1024 1024"
-		fill="none"
-		class="block text-m-text"
+{#snippet multicolorGlyph(iconId: string, px: number)}
+	{#if imageSrc}
+		<img
+			src={imageSrc}
+			alt=""
+			width={px}
+			height={px}
+			decoding="async"
+			class="block h-full w-full object-contain"
+			aria-hidden="true"
+		/>
+	{:else if iconId === 'google'}
+		<svg width={px} height={px} viewBox="0 0 24 24" fill="none" class="block" aria-hidden="true">
+			<path
+				d="M21.35 12.23c0-.72-.06-1.42-.18-2.09H12v3.96h5.25a4.49 4.49 0 0 1-1.95 2.95v2.45h3.15c1.85-1.7 2.9-4.2 2.9-7.27Z"
+				fill="#4285F4"
+			/>
+			<path
+				d="M12 21.75c2.63 0 4.84-.87 6.45-2.36l-3.15-2.45c-.87.58-1.99.93-3.3.93-2.54 0-4.7-1.71-5.47-4.02H3.28v2.52A9.75 9.75 0 0 0 12 21.75Z"
+				fill="#34A853"
+			/>
+			<path
+				d="M6.53 13.85a5.86 5.86 0 0 1 0-3.7V7.63H3.28a9.75 9.75 0 0 0 0 8.74l3.25-2.52Z"
+				fill="#FBBC05"
+			/>
+			<path
+				d="M12 6.13c1.43 0 2.71.49 3.72 1.46l2.79-2.79C16.83 3.23 14.63 2.25 12 2.25A9.75 9.75 0 0 0 3.28 7.63l3.25 2.52C7.3 7.84 9.46 6.13 12 6.13Z"
+				fill="#EA4335"
+			/>
+		</svg>
+	{:else if iconId === 'microsoft'}
+		<svg
+			width={Math.max(12, px - 1)}
+			height={Math.max(12, px - 1)}
+			viewBox="0 0 20 20"
+			fill="none"
+			class="block"
+			aria-hidden="true"
+		>
+			<rect x="2" y="2" width="7.2" height="7.2" rx="1" fill="#F25022" />
+			<rect x="10.8" y="2" width="7.2" height="7.2" rx="1" fill="#7FBA00" />
+			<rect x="2" y="10.8" width="7.2" height="7.2" rx="1" fill="#00A4EF" />
+			<rect x="10.8" y="10.8" width="7.2" height="7.2" rx="1" fill="#FFB900" />
+		</svg>
+	{/if}
+{/snippet}
+
+{#if safeNativeIconUrl}
+	<!-- Tier 1: Native Android PackageManager icon -->
+	<span
+		data-icon-tier="native"
+		class="grid flex-none place-items-center overflow-hidden bg-m-fill {tileRadius}"
+		style="width: {size}px; height: {size}px;"
 		aria-hidden="true"
 	>
-		<path
-			fill-rule="evenodd"
-			clip-rule="evenodd"
-			d="M8 0C3.58 0 0 3.58 0 8C0 11.54 2.29 14.53 5.47 15.59C5.87 15.66 6.02 15.42 6.02 15.21C6.02 15.02 6.01 14.39 6.01 13.72C4 14.09 3.48 13.23 3.32 12.78C3.23 12.55 2.84 11.84 2.5 11.65C2.22 11.5 1.82 11.13 2.49 11.12C3.12 11.11 3.57 11.7 3.72 11.94C4.44 13.15 5.59 12.81 6.05 12.6C6.12 12.08 6.33 11.73 6.56 11.53C4.78 11.33 2.92 10.64 2.92 7.58C2.92 6.71 3.23 5.99 3.74 5.43C3.66 5.23 3.38 4.41 3.82 3.31C3.82 3.31 4.49 3.1 6.02 4.13C6.66 3.95 7.34 3.86 8.02 3.86C8.7 3.86 9.38 3.95 10.02 4.13C11.55 3.09 12.22 3.31 12.22 3.31C12.66 4.41 12.38 5.23 12.3 5.43C12.81 5.99 13.12 6.7 13.12 7.58C13.12 10.65 11.25 11.33 9.47 11.53C9.76 11.78 10.01 12.26 10.01 13.01C10.01 14.08 10 14.94 10 15.21C10 15.42 10.15 15.67 10.55 15.59C13.71 14.53 16 11.53 16 8C16 3.58 12.42 0 8 0Z"
-			transform="scale(64)"
-			fill="currentColor"
+		<img
+			src={safeNativeIconUrl}
+			alt=""
+			width={size}
+			height={size}
+			decoding="async"
+			class="block h-full w-full object-cover"
+			aria-hidden="true"
 		/>
-	</svg>
-{:else}
-	<img
-		src={IMAGE_ICONS[id]}
-		alt=""
-		width={size}
-		height={size}
-		decoding="async"
-		class="block h-full w-full object-contain"
-		aria-hidden="true"
-	/>
+	</span>
+{:else if imageSrc || isMulticolorInline}
+	<!-- Tier 2a: High-fidelity multicolor brand assets -->
+	{#if tile}
+		<span
+			data-icon-tier="brand"
+			data-brand-id={normalizedId}
+			class="grid flex-none place-items-center overflow-hidden {tileRadius} {multicolorTileClass}"
+			style="width: {size}px; height: {size}px;"
+			aria-hidden="true"
+		>
+			<span class="grid place-items-center" style="width: {glyphSize}px; height: {glyphSize}px;">
+				{@render multicolorGlyph(normalizedId, glyphSize)}
+			</span>
+		</span>
+	{:else}
+		{@render multicolorGlyph(normalizedId, glyphSize)}
+	{/if}
+{:else if brandEntry && brandTone}
+	<!-- Tier 2b: Dynamic 500+ offline brand dictionary with auto WCAG light/dark contrast -->
+	{#if tile}
+		{#if brandTone.isNeutral}
+			<span
+				data-icon-tier="brand"
+				data-brand-id={brandEntry.id}
+				class="grid flex-none place-items-center overflow-hidden bg-m-fill text-m-text {tileRadius}"
+				style="width: {size}px; height: {size}px;"
+				aria-hidden="true"
+			>
+				<svg
+					width={glyphSize}
+					height={glyphSize}
+					viewBox="0 0 24 24"
+					fill="currentColor"
+					class="block"
+					aria-hidden="true"
+				>
+					<path d={brandEntry.path} />
+				</svg>
+			</span>
+		{:else}
+			<span
+				data-icon-tier="brand"
+				data-brand-id={brandEntry.id}
+				class="grid flex-none place-items-center overflow-hidden bg-[var(--b-bg)] text-[var(--b-fg)] m-dark:bg-[var(--b-bg-d)] m-dark:text-[var(--b-fg-d)] {tileRadius}"
+				style="width: {size}px; height: {size}px; --b-fg: {brandTone.lightFg}; --b-fg-d: {brandTone.darkFg}; --b-bg: {brandTone.lightBg}; --b-bg-d: {brandTone.darkBg};"
+				aria-hidden="true"
+			>
+				<svg
+					width={glyphSize}
+					height={glyphSize}
+					viewBox="0 0 24 24"
+					fill="currentColor"
+					class="block"
+					aria-hidden="true"
+				>
+					<path d={brandEntry.path} />
+				</svg>
+			</span>
+		{/if}
+	{:else if brandTone.isNeutral}
+		<svg
+			data-icon-tier="brand"
+			data-brand-id={brandEntry.id}
+			width={glyphSize}
+			height={glyphSize}
+			viewBox="0 0 24 24"
+			fill="currentColor"
+			class="block text-m-text"
+			aria-hidden="true"
+		>
+			<path d={brandEntry.path} />
+		</svg>
+	{:else}
+		<svg
+			data-icon-tier="brand"
+			data-brand-id={brandEntry.id}
+			width={glyphSize}
+			height={glyphSize}
+			viewBox="0 0 24 24"
+			fill="currentColor"
+			class="block text-[var(--b-fg)] m-dark:text-[var(--b-fg-d)]"
+			style="--b-fg: {brandTone.lightFg}; --b-fg-d: {brandTone.darkFg};"
+			aria-hidden="true"
+		>
+			<path d={brandEntry.path} />
+		</svg>
+	{/if}
+{:else if fallbackVisual}
+	<!-- Tier 3: Deterministic quiet alignment fallback for unrecognized domains / IPs -->
+	{#if fallbackVisual.kind === 'ip'}
+		<span
+			data-icon-tier="fallback"
+			data-fallback-kind="ip"
+			class="grid flex-none place-items-center overflow-hidden bg-m-fill text-m-sub {tileRadius}"
+			style="width: {size}px; height: {size}px;"
+			aria-hidden="true"
+		>
+			<Server size={fallbackIconSize} strokeWidth={1.85} />
+		</span>
+	{:else if fallbackVisual.kind === 'initial'}
+		<span
+			data-icon-tier="fallback"
+			data-fallback-kind="initial"
+			class="grid flex-none select-none place-items-center overflow-hidden font-semibold leading-none {tileRadius} {FALLBACK_TONE_CLASSES[fallbackVisual.toneIndex % FALLBACK_TONE_CLASSES.length]}"
+			style="width: {size}px; height: {size}px; font-size: {fallbackFontSize}px;"
+			aria-hidden="true"
+		>
+			{fallbackVisual.glyph}
+		</span>
+	{:else}
+		<span
+			data-icon-tier="fallback"
+			data-fallback-kind="globe"
+			class="grid flex-none place-items-center overflow-hidden bg-m-fill text-m-muted {tileRadius}"
+			style="width: {size}px; height: {size}px;"
+			aria-hidden="true"
+		>
+			<Globe size={fallbackIconSize} strokeWidth={1.85} />
+		</span>
+	{/if}
 {/if}

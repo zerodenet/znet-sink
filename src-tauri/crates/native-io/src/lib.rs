@@ -11,14 +11,13 @@ pub use permissions::{
     AppSettingsTarget, OpenAppSettingsResult, RuntimePermission, RuntimePermissionResult,
     RuntimePermissionStatus,
 };
-mod plugin_jobs;
-pub use plugin_jobs::PluginJobsSnapshot;
 mod policy;
 mod system_integration;
 pub use system_integration::{
     is_valid_hex_bar_color, MobileSystemIntegrationStatus, OpenBatterySettingsResult,
     OpenSettingsResult, SetAutoStartResult, SettingsOpenTarget,
 };
+#[cfg(any(target_os = "ios", test))]
 mod vault;
 #[cfg(any(test, all(target_os = "ios", debug_assertions)))]
 mod vault_diagnostics;
@@ -37,10 +36,12 @@ use tauri::{
 #[cfg(any(test, all(target_os = "ios", debug_assertions)))]
 pub use vault_diagnostics::VaultSmokeDiagnostics;
 pub use vpn::{
-    is_valid_android_package_name, InstalledAppInfo, VpnCoreVersionReceipt, VpnNativeSnapshot,
-    VpnProbeStartRequest, VpnStartReceipt, VpnStartRequest, VpnStopReceipt,
+    is_valid_android_package_name, InstalledAppInfo, VpnCoreVersionReceipt, VpnFetchStartReceipt,
+    VpnFetchStartRequest, VpnFetchStopReceipt, VpnNativeSnapshot, VpnProbeStartRequest,
+    VpnStartReceipt, VpnStartRequest, VpnStopReceipt, DEFAULT_ANDROID_FETCH_TTL_SECONDS,
     DEFAULT_ANDROID_TUN_IPV4, DEFAULT_ANDROID_TUN_IPV6, DEFAULT_ANDROID_TUN_MTU,
-    MAX_ANDROID_TUN_MTU, MAX_VPN_BYPASS_PACKAGES, MAX_VPN_CONFIG_BYTES, MAX_VPN_CONTROL_JSON_BYTES,
+    MAX_ANDROID_FETCH_TTL_SECONDS, MAX_ANDROID_TUN_MTU, MAX_VPN_BYPASS_PACKAGES,
+    MAX_VPN_CONFIG_BYTES, MAX_VPN_CONTROL_JSON_BYTES, MIN_ANDROID_FETCH_TTL_SECONDS,
     MIN_ANDROID_TUN_MTU,
 };
 
@@ -57,16 +58,17 @@ pub struct NativeLicenseResponse {
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg(any(target_os = "ios", test))]
 pub struct HostEnvironment {
     pub platform: String,
     pub device_class: String,
     #[serde(default)]
     pub secure_vault_api: bool,
 }
+#[cfg(any(target_os = "ios", test))]
 impl HostEnvironment {
-    #[cfg(any(target_os = "android", target_os = "ios", test))]
-    fn validated(self, platform: &str) -> Result<Self> {
-        if self.platform != platform || !matches!(self.device_class.as_str(), "phone" | "tablet") {
+    fn validated(self) -> Result<Self> {
+        if self.platform != "ios" || !matches!(self.device_class.as_str(), "phone" | "tablet") {
             return Err(Error::InvalidReceipt("invalid_host_environment"));
         }
         Ok(self)
@@ -93,6 +95,22 @@ impl NativeLicenseResponse {
         }
         Ok(self)
     }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeLaunchTraceMark {
+    pub stage: String,
+    pub elapsed_ns: u64,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeLaunchTraceSnapshot {
+    pub launch_id: String,
+    pub process_start_elapsed_ns: u64,
+    pub now_elapsed_ns: u64,
+    pub marks: Vec<NativeLaunchTraceMark>,
 }
 
 pub struct NativeIo<R: Runtime> {
@@ -209,24 +227,6 @@ impl<R: Runtime> NativeIo<R> {
             let _ = target;
             Err(Error::Unavailable)
         }
-    }
-    pub fn plugin_jobs_status(&self) -> Result<PluginJobsSnapshot> {
-        #[cfg(target_os = "android")]
-        {
-            let snapshot: PluginJobsSnapshot = self
-                .handle
-                .run_mobile_plugin(
-                    "pluginJobsStatus",
-                    std::collections::BTreeMap::<String, String>::new(),
-                )
-                .map_err(|_| Error::BridgeResultUnknown)?;
-            if !snapshot.valid() {
-                return Err(Error::InvalidReceipt("invalid_plugin_job_snapshot"));
-            }
-            Ok(snapshot)
-        }
-        #[cfg(not(target_os = "android"))]
-        Err(Error::Unavailable)
     }
     pub fn list_installed_apps(&self, force_refresh: bool) -> Result<Vec<InstalledAppInfo>> {
         #[cfg(target_os = "android")]
@@ -484,6 +484,20 @@ impl<R: Runtime> NativeIo<R> {
         #[cfg(not(target_os = "android"))]
         Err(Error::Unavailable)
     }
+    pub fn launch_trace_snapshot(&self) -> Result<NativeLaunchTraceSnapshot> {
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin(
+                    "launchTraceSnapshot",
+                    std::collections::BTreeMap::<String, String>::new(),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+
     pub fn vpn_stop(&self) -> Result<VpnStopReceipt> {
         #[cfg(target_os = "android")]
         {
@@ -577,6 +591,33 @@ impl<R: Runtime> NativeIo<R> {
         #[cfg(not(target_os = "android"))]
         Err(Error::Unavailable)
     }
+    pub fn vpn_fetch_start(&self, request: &VpnFetchStartRequest) -> Result<VpnFetchStartReceipt> {
+        if !request.valid() {
+            return Err(Error::InvalidRequest("invalid_vpn_fetch_start_request"));
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin("vpnFetchStart", request)
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_fetch_stop(&self, instance: &str) -> Result<VpnFetchStopReceipt> {
+        let instance = instance.trim();
+        if instance.is_empty() || instance.len() > 128 {
+            return Err(Error::InvalidRequest("invalid_vpn_fetch_stop_request"));
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin("vpnFetchStop", &vpn::VpnFetchStopRequest { instance })
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
     #[cfg(all(target_os = "ios", debug_assertions))]
     pub fn plugin_vault_smoke_diagnostics(&self, nonce: &str) -> Result<VaultSmokeDiagnostics> {
         if nonce.len() != 32
@@ -655,44 +696,31 @@ impl<R: Runtime> NativeIo<R> {
         }
     }
     /// Host-only platform vault key; never registered as a WebView command.
+    #[cfg(target_os = "ios")]
     pub fn plugin_vault_master(&self, create: bool) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        {
-            let response: vault::Response = self
-                .handle
-                .run_mobile_plugin(
-                    "readPluginVaultMaster",
-                    &vault::Request {
-                        create,
-                        smoke_nonce: None,
-                    },
-                )
-                .map_err(|_| Error::BridgeResultUnknown)?;
-            response.take(create)
-        }
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        {
-            let _ = create;
-            Err(Error::Unavailable)
-        }
+        let response: vault::Response = self
+            .handle
+            .run_mobile_plugin(
+                "readPluginVaultMaster",
+                &vault::Request {
+                    create,
+                    smoke_nonce: None,
+                },
+            )
+            .map_err(|_| Error::BridgeResultUnknown)?;
+        response.take(create)
     }
     /// Read system device facts without a picker or permission prompt.
+    #[cfg(target_os = "ios")]
     pub fn host_environment(&self) -> Result<HostEnvironment> {
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        {
-            let response: HostEnvironment = self
-                .handle
-                .run_mobile_plugin(
-                    "readHostEnvironment",
-                    std::collections::BTreeMap::<String, String>::new(),
-                )
-                .map_err(|_| Error::BridgeResultUnknown)?;
-            response.validated(std::env::consts::OS)
-        }
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        {
-            Err(Error::Unavailable)
-        }
+        let response: HostEnvironment = self
+            .handle
+            .run_mobile_plugin(
+                "readHostEnvironment",
+                std::collections::BTreeMap::<String, String>::new(),
+            )
+            .map_err(|_| Error::BridgeResultUnknown)?;
+        response.validated()
     }
     /// Read the fixed packaged license asset. No document picker, path or grant is accepted.
     pub fn license_inventory(&self) -> Result<NativeLicenseResponse> {
@@ -786,23 +814,23 @@ mod license_response_tests {
     #[test]
     fn device_environment_rejects_wrong_os_unknown_shape_and_unexpected_fields() {
         for body in [
-            r#"{"platform":"ios","deviceClass":"phone"}"#,
-            r#"{"platform":"android","deviceClass":"unknown"}"#,
+            r#"{"platform":"android","deviceClass":"phone"}"#,
+            r#"{"platform":"ios","deviceClass":"unknown"}"#,
         ] {
             let value: HostEnvironment = serde_json::from_str(body).unwrap();
-            assert!(value.validated("android").is_err());
+            assert!(value.validated().is_err());
         }
         assert!(serde_json::from_str::<HostEnvironment>(
-            r#"{"platform":"android","deviceClass":"phone","override":true}"#
+            r#"{"platform":"ios","deviceClass":"phone","override":true}"#
         )
         .is_err());
         for shape in ["phone", "tablet"] {
             assert!(HostEnvironment {
-                platform: "android".into(),
+                platform: "ios".into(),
                 device_class: shape.into(),
                 secure_vault_api: false,
             }
-            .validated("android")
+            .validated()
             .is_ok());
         }
     }

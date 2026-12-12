@@ -9,20 +9,17 @@ import {
   type StageAnimationPhase,
 } from '$lib/features/mobile-v2/dog-kinematics';
 import { cleanNodeDisplayName, extractNodeRegion } from '$lib/features/mobile-v2/helpers';
+import {
+  resolveBrandIconFromHost,
+  resolveBrandIconFromProcess,
+  type BrandIconId,
+} from '$lib/features/mobile-v2/brand-icons';
+import type { InstalledAndroidApp } from '$lib/services/mobile-app-bypass';
 import type { GuiConnectionItem } from '$lib/types/gui-api';
 import type { NodeIconStyle } from './state.svelte';
 import type { StaticExitMode } from './static-exit-draft.svelte';
 
-export type AppIconId =
-  | 'youtube'
-  | 'instagram'
-  | 'chrome'
-  | 'telegram'
-  | 'github'
-  | 'discord'
-  | 'netflix'
-  | 'spotify'
-  | 'whatsapp';
+export type AppIconId = BrandIconId;
 
 export type ConnectionFilterMode = 'app' | 'rule' | 'request';
 export type ConnectionSortMode = 'latest' | 'count' | 'traffic';
@@ -53,10 +50,12 @@ export interface ConnectionAppIdentity {
   stageLabel: string;
   /** Real process name if present in connection data; null when absent (never fabricated). */
   processLabel: string | null;
-  /** Recognized theSVG icon for the left stage app card (null when unrecognized). */
+  /** Recognized dynamic brand icon slug for the left stage app card (null when unrecognized). */
   stageIconId: AppIconId | null;
-  /** Recognized theSVG icon for the bottom connection card (null when unrecognized). */
+  /** Recognized dynamic brand icon slug for the bottom connection card (null when unrecognized). */
   cardIconId: AppIconId | null;
+  /** Tier-1 native Android PackageManager WebP icon data URL when matched to an installed app. */
+  nativeIconUrl?: string | null;
 }
 
 export interface ConnectionHopInfo {
@@ -81,6 +80,7 @@ export interface StageColumnCard {
   countLabel?: string;
   count: number;
   iconId?: AppIconId | null;
+  nativeIconUrl?: string | null;
   rawNodeName?: string;
   isDirect?: boolean;
   isStaticExit?: boolean;
@@ -298,6 +298,7 @@ export interface ConnectionAppSummary {
   groupKey: string;
   label: string;
   iconId: AppIconId | null;
+  nativeIconUrl?: string | null;
   count: number;
   downBps: number | null;
   upBps: number | null;
@@ -317,32 +318,30 @@ export interface ConnectionRuleSummary {
   items: MobileConnectionItem[];
 }
 
-const PROCESS_APP_MATCHERS: ReadonlyArray<{
-  iconId: AppIconId;
-  displayName: string;
-  pattern: RegExp;
-}> = [
-  { iconId: 'youtube', displayName: 'YouTube', pattern: /(?:^|[._\-\s/])(youtube|com\.google\.android\.youtube)(?:$|[._\-\s/])/i },
-  { iconId: 'instagram', displayName: 'Instagram', pattern: /(?:^|[._\-\s/])(instagram|com\.instagram\.android)(?:$|[._\-\s/])/i },
-  { iconId: 'chrome', displayName: 'Chrome', pattern: /(?:^|[._\-\s/])(chrome|chromium|com\.android\.chrome)(?:$|[._\-\s/])/i },
-  { iconId: 'telegram', displayName: 'Telegram', pattern: /(?:^|[._\-\s/])(telegram|org\.telegram\.messenger|org\.telegram\.plus|nekogram)(?:$|[._\-\s/])/i },
-  { iconId: 'github', displayName: 'GitHub', pattern: /(?:^|[._\-\s/])(github|com\.github\.android)(?:$|[._\-\s/])/i },
-  { iconId: 'discord', displayName: 'Discord', pattern: /(?:^|[._\-\s/])(discord|com\.discord)(?:$|[._\-\s/])/i },
-  { iconId: 'netflix', displayName: 'Netflix', pattern: /(?:^|[._\-\s/])(netflix|com\.netflix\.mediaclient)(?:$|[._\-\s/])/i },
-  { iconId: 'spotify', displayName: 'Spotify', pattern: /(?:^|[._\-\s/])(spotify|com\.spotify\.music)(?:$|[._\-\s/])/i },
-  { iconId: 'whatsapp', displayName: 'WhatsApp', pattern: /(?:^|[._\-\s/])(whatsapp|com\.whatsapp)(?:$|[._\-\s/])/i },
-];
+const ANDROID_PKG_RE = /\b([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*)+)\b/;
 
-const HOST_ICON_MATCHERS: ReadonlyArray<{ iconId: AppIconId; pattern: RegExp }> = [
-  { iconId: 'youtube', pattern: /(?:^|\.)(youtube\.com|youtu\.be|googlevideo\.com|ytimg\.com|youtube-nocookie\.com)$/i },
-  { iconId: 'instagram', pattern: /(?:^|\.)(instagram\.com|cdninstagram\.com|ig\.me)$/i },
-  { iconId: 'telegram', pattern: /(?:^|\.)(telegram\.org|telegram\.me|t\.me|telegra\.ph|tdesktop\.com|telesco\.pe)$/i },
-  { iconId: 'github', pattern: /(?:^|\.)(github\.com|githubusercontent\.com|github\.io|githubassets\.com|github\.dev)$/i },
-  { iconId: 'discord', pattern: /(?:^|\.)(discord\.com|discordapp\.com|discord\.gg|discordapp\.net|discord\.media)$/i },
-  { iconId: 'netflix', pattern: /(?:^|\.)(netflix\.com|nflxvideo\.net|nflxso\.net|nflximg\.net|nflxext\.com)$/i },
-  { iconId: 'spotify', pattern: /(?:^|\.)(spotify\.com|scdn\.co|spotifycdn\.com|spoti\.fi)$/i },
-  { iconId: 'whatsapp', pattern: /(?:^|\.)(whatsapp\.com|whatsapp\.net|wa\.me)$/i },
-];
+function matchInstalledAndroidApp(
+  conn: Pick<MobileConnectionItem, 'processName' | 'processPath'>,
+  installedAppsByPackage?: ReadonlyMap<string, InstalledAndroidApp> | null,
+): InstalledAndroidApp | null {
+  if (!installedAppsByPackage || installedAppsByPackage.size === 0) return null;
+  const rawProcess = (conn.processName ?? '').trim().toLowerCase();
+  if (rawProcess) {
+    const direct = installedAppsByPackage.get(rawProcess);
+    if (direct) return direct;
+  }
+  const rawPath = (conn.processPath ?? '').trim();
+  if (rawPath) {
+    const directPath = installedAppsByPackage.get(rawPath.toLowerCase());
+    if (directPath) return directPath;
+    const pkgMatch = ANDROID_PKG_RE.exec(rawPath);
+    if (pkgMatch) {
+      const extracted = installedAppsByPackage.get(pkgMatch[1].toLowerCase());
+      if (extracted) return extracted;
+    }
+  }
+  return null;
+}
 
 const MULTI_PART_TLDS = new Set([
   'co.uk',
@@ -390,39 +389,45 @@ export function normalizeHostForGroup(rawHost: string): string {
   return lastTwo;
 }
 
-export function matchIconFromProcess(processName?: string | null): { iconId: AppIconId; displayName: string } | null {
-  const raw = (processName ?? '').trim();
-  if (!raw) return null;
-  for (const matcher of PROCESS_APP_MATCHERS) {
-    if (matcher.pattern.test(raw)) {
-      return { iconId: matcher.iconId, displayName: matcher.displayName };
-    }
-  }
-  return null;
+export function matchIconFromProcess(
+  processName?: string | null,
+  processPath?: string | null,
+): { iconId: AppIconId; displayName: string } | null {
+  return resolveBrandIconFromProcess(processName, processPath);
 }
 
 export function matchIconFromHost(host?: string | null): AppIconId | null {
-  const cleaned = (host ?? '').trim().replace(/\.$/, '').toLowerCase();
-  if (!cleaned || isIpLiteral(cleaned)) return null;
-  for (const matcher of HOST_ICON_MATCHERS) {
-    if (matcher.pattern.test(cleaned)) {
-      return matcher.iconId;
-    }
-  }
-  return null;
+  return resolveBrandIconFromHost(host);
 }
 
 /**
  * Resolve real app/host identity for a connection without ever fabricating an app name
  * when the connection does not carry a processName.
+ * Tier 1: matches Android installed app cache (`installedAppsByPackage`) for native icon + localized label.
+ * Tier 2: falls back to the 500+ offline dynamic brand dictionary.
+ * Tier 3: returns null iconId so UI views render a unified deterministic fallback badge.
  */
 export function resolveConnectionAppIdentity(
   conn: Pick<MobileConnectionItem, 'host' | 'processName' | 'processPath'>,
+  installedAppsByPackage?: ReadonlyMap<string, InstalledAndroidApp> | null,
 ): ConnectionAppIdentity {
   const rawProcess = (conn.processName ?? '').trim();
-  const procMatch = matchIconFromProcess(rawProcess);
+  const nativeApp = matchInstalledAndroidApp(conn, installedAppsByPackage);
+  const procMatch = matchIconFromProcess(rawProcess, conn.processPath);
   const hostIconId = matchIconFromHost(conn.host);
   const groupedHost = normalizeHostForGroup(conn.host);
+
+  if (nativeApp) {
+    const processLabel = nativeApp.label.trim() || procMatch?.displayName || rawProcess || nativeApp.packageName;
+    return {
+      groupKey: `proc:${nativeApp.packageName.toLowerCase()}`,
+      stageLabel: processLabel,
+      processLabel,
+      stageIconId: procMatch?.iconId ?? hostIconId,
+      cardIconId: hostIconId ?? procMatch?.iconId ?? null,
+      nativeIconUrl: nativeApp.iconDataUrl ?? null,
+    };
+  }
 
   if (rawProcess) {
     const processLabel = procMatch ? procMatch.displayName : rawProcess;
@@ -432,6 +437,7 @@ export function resolveConnectionAppIdentity(
       processLabel,
       stageIconId: procMatch?.iconId ?? hostIconId,
       cardIconId: hostIconId ?? procMatch?.iconId ?? null,
+      nativeIconUrl: null,
     };
   }
 
@@ -441,6 +447,7 @@ export function resolveConnectionAppIdentity(
     processLabel: null,
     stageIconId: hostIconId,
     cardIconId: hostIconId,
+    nativeIconUrl: null,
   };
 }
 
@@ -1451,6 +1458,7 @@ interface AggregatedEntry {
   count: number;
   score: number;
   iconId?: AppIconId | null;
+  nativeIconUrl?: string | null;
   rawNodeName?: string;
   isDirect?: boolean;
   isStaticExit?: boolean;
@@ -2110,11 +2118,13 @@ export function buildConnectionsStageModel(
     focus?: StageFocusTarget | null;
     staticExit?: StaticExitStageContext | null;
     activeRunFlowIds?: readonly string[];
+    installedAppsByPackage?: ReadonlyMap<string, InstalledAndroidApp> | null;
   } = {},
 ): ConnectionsStageModel {
   const nodeIconStyle = options.nodeIconStyle ?? 'letter';
   const focus = options.focus ?? null;
   const staticExit = options.staticExit ?? null;
+  const installedAppsByPackage = options.installedAppsByPackage ?? null;
   const minHeight = 312;
 
   if (connections.length === 0) {
@@ -2158,7 +2168,7 @@ export function buildConnectionsStageModel(
   }
 
   const enriched: EnrichedFlow[] = connections.map((conn) => {
-    const app = resolveConnectionAppIdentity(conn);
+    const app = resolveConnectionAppIdentity(conn, installedAppsByPackage);
     const ruleLabel = formatStageRuleLabel(conn);
     const ruleId = `rule:${formatConnectionRuleLabel(conn)}`;
     const hops = resolveConnectionHops(conn);
@@ -2230,6 +2240,7 @@ export function buildConnectionsStageModel(
       appEntry.count += 1;
       appEntry.score += item.score;
       if (!appEntry.iconId && item.app.stageIconId) appEntry.iconId = item.app.stageIconId;
+      if (!appEntry.nativeIconUrl && item.app.nativeIconUrl) appEntry.nativeIconUrl = item.app.nativeIconUrl;
       if (cleanHost && appEntry.hosts) appEntry.hosts.add(cleanHost);
     } else {
       appMap.set(item.app.groupKey, {
@@ -2238,6 +2249,7 @@ export function buildConnectionsStageModel(
         count: 1,
         score: item.score,
         iconId: item.app.stageIconId,
+        nativeIconUrl: item.app.nativeIconUrl ?? null,
         hasProcessName: Boolean(item.app.processLabel),
         hosts: cleanHost ? new Set([cleanHost]) : new Set(),
       });
@@ -2884,6 +2896,7 @@ export function buildConnectionsStageModel(
       label: entry.label,
       count: entry.count,
       iconId: entry.iconId ?? null,
+      nativeIconUrl: entry.nativeIconUrl ?? null,
       x: appX,
       y: box.y,
       width: appW,
@@ -4409,11 +4422,13 @@ export function buildAppConnectionSummaries(
   connections: readonly MobileConnectionItem[],
   sortMode: ConnectionSortMode = 'latest',
   trafficDirection: ConnectionTrafficDirection = 'desc',
+  installedAppsByPackage?: ReadonlyMap<string, InstalledAndroidApp> | null,
 ): ConnectionAppSummary[] {
   interface MutableSummary {
     groupKey: string;
     label: string;
     iconId: AppIconId | null;
+    nativeIconUrl: string | null;
     hasProcessName: boolean;
     hosts: Set<string>;
     downSum: number;
@@ -4429,7 +4444,7 @@ export function buildAppConnectionSummaries(
   const map = new Map<string, MutableSummary>();
 
   for (const conn of connections) {
-    const identity = resolveConnectionAppIdentity(conn);
+    const identity = resolveConnectionAppIdentity(conn, installedAppsByPackage);
     const cleanHost = conn.host.trim();
     const startedAt = validTimestampMs(conn.startedAtUnixMs);
     let entry = map.get(identity.groupKey);
@@ -4438,6 +4453,7 @@ export function buildAppConnectionSummaries(
         groupKey: identity.groupKey,
         label: identity.stageLabel,
         iconId: identity.stageIconId ?? identity.cardIconId ?? null,
+        nativeIconUrl: identity.nativeIconUrl ?? null,
         hasProcessName: Boolean(identity.processLabel),
         hosts: new Set(),
         downSum: 0,
@@ -4462,6 +4478,9 @@ export function buildAppConnectionSummaries(
     }
     if (!entry.iconId && (identity.stageIconId || identity.cardIconId)) {
       entry.iconId = identity.stageIconId ?? identity.cardIconId;
+    }
+    if (!entry.nativeIconUrl && identity.nativeIconUrl) {
+      entry.nativeIconUrl = identity.nativeIconUrl;
     }
     if (cleanHost) entry.hosts.add(cleanHost);
     const downRate = validRateBps(conn.throughputDownBps);
@@ -4488,6 +4507,7 @@ export function buildAppConnectionSummaries(
       groupKey: entry.groupKey,
       label: entry.label,
       iconId: entry.iconId,
+      nativeIconUrl: entry.nativeIconUrl,
       count: entry.items.length,
       downBps: entry.hasDown ? entry.downSum : null,
       upBps: entry.hasUp ? entry.upSum : null,
@@ -4581,11 +4601,14 @@ export function filterConnectionsByAppKey(
   appKey: string,
   sortMode: ConnectionSortMode = 'latest',
   trafficDirection: ConnectionTrafficDirection = 'desc',
+  installedAppsByPackage?: ReadonlyMap<string, InstalledAndroidApp> | null,
 ): MobileConnectionItem[] {
   const target = appKey.trim();
   if (!target) return [];
   return sortConnectionItems(
-    connections.filter((conn) => resolveConnectionAppIdentity(conn).groupKey === target),
+    connections.filter(
+      (conn) => resolveConnectionAppIdentity(conn, installedAppsByPackage).groupKey === target,
+    ),
     sortMode,
     trafficDirection,
   );

@@ -1,5 +1,17 @@
 use crate::models::logs::{HostDiagnosticEvent as HostEvent, RuleDependencyEvent, ScheduleEvent};
 use std::{collections::HashMap, time::Duration};
+
+pub(crate) fn log_import_stage(stage: &'static str, started: std::time::Instant) {
+    crate::services::file_logger::emit(
+        "debug",
+        "subscription",
+        "subscription.import.stage",
+        Some(serde_json::json!({
+            "stage": stage,
+            "elapsed_us": started.elapsed().as_micros() as u64,
+        })),
+    );
+}
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use base64::{engine::general_purpose, Engine as _};
@@ -9,8 +21,7 @@ use crate::errors::{AppError, AppResult};
 use crate::models::logs::LogLevel;
 use crate::models::proxy_config::{ProxyConfigProfile, ProxyConfigUpsert};
 use crate::models::subscription::{
-    ManagedSubscriptionApply, ManagedSubscriptionMetadataUpdate, ManagedSubscriptionSource,
-    ManagedSubscriptionUsage, SubscriptionProfile, SubscriptionRemovalOutcome,
+    SubscriptionProfile, SubscriptionRemovalOutcome,
     SubscriptionRemovalPreview, SubscriptionRemovalTarget, SubscriptionUpsert, SyncMetadata,
 };
 use crate::services::common::{
@@ -26,23 +37,12 @@ pub(crate) mod advanced;
 #[path = "subscription/conditional_sync.rs"]
 mod conditional_sync;
 pub use conditional_sync::{reset_conditional_cache, ConditionalCacheReset};
-#[path = "subscription/plugin_cleanup.rs"]
-#[cfg(test)]
-mod plugin_cleanup;
-
 #[path = "subscription/singbox.rs"]
 mod singbox;
 #[path = "subscription/surge.rs"]
 mod surge;
-#[path = "subscription/sync_complete.rs"]
-mod sync_complete;
 #[path = "subscription/uri_list.rs"]
 mod uri_list;
-pub use sync_complete::complete_managed_sync_authorized;
-pub(crate) use sync_complete::complete_managed_sync_authorized_state;
-#[cfg(test)]
-pub(crate) use sync_complete::complete_managed_sync_in_acceptance_store;
-
 /// Default auto-sync check cadence for the background scheduler.
 const AUTO_SYNC_TICK_SECONDS: u64 = 60;
 /// Grace delay before the first auto-sync pass so the kernel and
@@ -217,13 +217,6 @@ fn upsert_with_relational_persist(
     let mut linked_profile_sync: Option<(String, Option<bool>)> = None;
     let profile = match next.iter_mut().find(|item| item.id == id) {
         Some(existing) => {
-            if existing.managed_source.is_some() {
-                return Err(AppError::conflict(
-                    "subscription",
-                    id,
-                    "managed subscription settings are owned by its plugin source",
-                ));
-            }
             // Preserve sync-derived state across edits; only the
             // user-editable fields are overwritten.
             let decrypt_password = if clear_password {
@@ -302,7 +295,6 @@ fn upsert_with_relational_persist(
                 kernel,
                 format,
                 target_proxy_config_id,
-                managed_source: None,
                 policy_selections: Default::default(),
                 update_interval_secs,
                 user_agent,
@@ -322,7 +314,6 @@ fn upsert_with_relational_persist(
                 node_count: None,
                 upload_bytes: None,
                 download_bytes: None,
-                used_bytes: None,
                 total_bytes: None,
                 expire_at_unix_ms: None,
                 updated_at_unix_ms: now_unix_ms(),
@@ -434,127 +425,6 @@ pub async fn remove(
     id: String,
     remove_associated_config: bool,
 ) -> AppResult<SubscriptionRemovalOutcome> {
-    remove_authorized(app_handle, id, remove_associated_config, None, || Ok(())).await
-}
-
-pub async fn remove_managed_authorized<F>(
-    app_handle: AppHandle,
-    id: String,
-    remove_associated_config: bool,
-    plugin_id: String,
-    authorize: F,
-) -> AppResult<SubscriptionRemovalOutcome>
-where
-    F: Fn() -> AppResult<()> + Send + Sync,
-{
-    remove_authorized(
-        app_handle,
-        id,
-        remove_associated_config,
-        Some(plugin_id),
-        authorize,
-    )
-    .await
-}
-
-/// OS workers share the same domain owner as the UI but have no Activity.
-/// Local inactive resources can be removed under the same namespace rules;
-/// deleting an active managed configuration still requires foreground runtime
-/// coordination and is rejected before mutating any relationship.
-pub(crate) async fn remove_managed_authorized_state<F>(
-    state: &AppState,
-    app_handle: Option<AppHandle>,
-    id: String,
-    remove_associated_config: bool,
-    plugin_id: String,
-    authorize: F,
-) -> AppResult<SubscriptionRemovalOutcome>
-where
-    F: Fn() -> AppResult<()> + Send + Sync,
-{
-    if let Some(app) = app_handle {
-        return remove_managed_authorized(app, id, remove_associated_config, plugin_id, authorize)
-            .await;
-    }
-    let id = normalize_required(id, "id")?;
-    let _in_flight = begin_in_flight(state.subscription_syncs(), "subscription", &id)?;
-    let _operation = state.proxy_config_operation().lock().await;
-    authorize()?;
-    let previous_profiles = lock(state.proxy_configs(), "proxy_config")?.clone();
-    let previous_subscriptions = lock(state.subscriptions(), "subscription")?.clone();
-    let app = lock(state.app_config(), "app_config")?.clone();
-    let subscription = previous_subscriptions
-        .iter()
-        .find(|profile| profile.id == id)
-        .ok_or_else(|| AppError::not_found("subscription", id.clone()))?;
-    ensure_managed_subscription_owner(state, subscription, &plugin_id)?;
-    let mut removed_proxy_config = false;
-    let mut next_profiles = previous_profiles.clone();
-    if remove_associated_config {
-        if let Some(target_id) = subscription.target_proxy_config_id.as_deref() {
-            let shared_count = shared_target_count(&previous_subscriptions, &id, target_id);
-            if shared_count > 0 {
-                return Err(AppError::invalid_argument(format!(
-                    "associated proxy config is still used by {shared_count} other subscription(s)"
-                )));
-            }
-            if let Some(target) = previous_profiles
-                .iter()
-                .find(|profile| profile.id == target_id)
-            {
-                if target.active {
-                    return Err(AppError::invalid_argument(
-                        "后台不能删除使用中的托管配置；请返回前台预览替代或停止并核对运行状态",
-                    ));
-                }
-                next_profiles.retain(|profile| profile.id != target_id);
-                removed_proxy_config = true;
-            }
-        }
-    }
-    let next_subscriptions = previous_subscriptions
-        .iter()
-        .filter(|profile| profile.id != id)
-        .cloned()
-        .collect();
-    authorize()?;
-    crate::configuration::persistence::commit_checked_authorized(
-        state,
-        &previous_profiles,
-        &previous_subscriptions,
-        &app,
-        next_profiles,
-        next_subscriptions,
-        !removed_proxy_config,
-        None,
-        None,
-        None,
-        &authorize,
-    )?;
-    // This is a separate persisted resource domain. A failure remains visible
-    // to the original attempt rather than falsely reporting all cleanup done.
-    let removed_managed_rule_set_count = if remove_associated_config {
-        authorize()?;
-        rule_set::remove_managed_subscription_rule_sets_authorized(state, &id, &authorize)?
-    } else {
-        0
-    };
-    Ok(SubscriptionRemovalOutcome {
-        removed_proxy_config,
-        removed_managed_rule_set_count,
-    })
-}
-
-async fn remove_authorized<F>(
-    app_handle: AppHandle,
-    id: String,
-    remove_associated_config: bool,
-    managed_plugin_id: Option<String>,
-    authorize: F,
-) -> AppResult<SubscriptionRemovalOutcome>
-where
-    F: Fn() -> AppResult<()> + Send + Sync,
-{
     let id = normalize_required(id, "id")?;
     let state = app_handle.state::<AppState>();
     let _in_flight = begin_in_flight(state.subscription_syncs(), "subscription", &id)?;
@@ -563,17 +433,6 @@ where
         .find(|profile| profile.id == id)
         .cloned()
         .ok_or_else(|| AppError::not_found("subscription", id.clone()))?;
-    if let Some(plugin_id) = managed_plugin_id.as_deref() {
-        ensure_managed_subscription_owner(state.inner(), &subscription, plugin_id)?;
-    } else if subscription.managed_source.is_some() {
-        return Err(AppError::conflict(
-            "subscription",
-            subscription.id.clone(),
-            "managed subscription can only be removed by its owning plugin source",
-        ));
-    }
-    authorize()?;
-
     let mut removed_proxy_config = false;
     if remove_associated_config {
         if let Some(target_id) = subscription.target_proxy_config_id.as_deref() {
@@ -591,47 +450,8 @@ where
                 .iter()
                 .find(|profile| profile.id == target_id)
                 .cloned();
-            if managed_plugin_id.is_some() && target.as_ref().is_some_and(|profile| !profile.active)
-            {
-                let previous_profiles = lock(state.proxy_configs(), "proxy_config")?.clone();
-                let previous_subscriptions = lock(state.subscriptions(), "subscription")?.clone();
-                let next_profiles = previous_profiles
-                    .iter()
-                    .filter(|profile| profile.id != target_id)
-                    .cloned()
-                    .collect();
-                let next_subscriptions = previous_subscriptions
-                    .iter()
-                    .filter(|profile| profile.id != id)
-                    .cloned()
-                    .collect();
-                authorize()?;
-                crate::configuration::persistence::commit_relational(
-                    state.inner(),
-                    &previous_profiles,
-                    &previous_subscriptions,
-                    next_profiles,
-                    next_subscriptions,
-                )?;
-                removed_proxy_config = true;
-                let removed_managed_rule_set_count =
-                    rule_set::remove_managed_subscription_rule_sets(state.inner(), &id)?;
-                return Ok(SubscriptionRemovalOutcome {
-                    removed_proxy_config,
-                    removed_managed_rule_set_count,
-                });
-            }
             if target.is_some() {
-                if let Some(owner) = subscription.managed_source.clone() {
-                    proxy_config::remove_managed_runtime(
-                        app_handle.clone(),
-                        target_id.to_string(),
-                        owner,
-                    )
-                    .await?;
-                } else {
-                    proxy_config::remove_runtime(app_handle.clone(), target_id.to_string()).await?;
-                }
+                proxy_config::remove_runtime(app_handle.clone(), target_id.to_string()).await?;
                 removed_proxy_config = true;
             }
         }
@@ -648,70 +468,6 @@ where
         removed_proxy_config,
         removed_managed_rule_set_count,
     })
-}
-
-fn ensure_managed_subscription_owner(
-    state: &AppState,
-    subscription: &SubscriptionProfile,
-    plugin_id: &str,
-) -> AppResult<()> {
-    let source = subscription.managed_source.as_ref().ok_or_else(|| {
-        AppError::conflict(
-            "subscription",
-            subscription.id.clone(),
-            "plugin cannot remove a manual subscription",
-        )
-    })?;
-    if source.plugin_id != plugin_id {
-        return Err(managed_subscription_ownership_conflict(
-            &subscription.id,
-            &ManagedSubscriptionSource {
-                plugin_id: plugin_id.to_string(),
-                provider_id: source.provider_id.clone(),
-                remote_subscription_id: source.remote_subscription_id.clone(),
-                revision: source.revision.clone(),
-                source_name: source.source_name.clone(),
-            },
-            Some(source),
-        ));
-    }
-    let (expected_subscription_id, expected_config_id) = managed_subscription_ids(
-        &source.plugin_id,
-        &source.provider_id,
-        &source.remote_subscription_id,
-    );
-    if subscription.id != expected_subscription_id
-        || subscription.target_proxy_config_id.as_deref() != Some(expected_config_id.as_str())
-    {
-        return Err(AppError::conflict(
-            "subscription",
-            subscription.id.clone(),
-            "managed subscription ownership does not match its deterministic namespace",
-        ));
-    }
-    let profiles = lock(state.proxy_configs(), "proxy_config")?;
-    let target = profiles
-        .iter()
-        .find(|profile| profile.id == expected_config_id)
-        .ok_or_else(|| {
-            AppError::conflict(
-                "proxy_config",
-                expected_config_id.clone(),
-                "managed subscription target configuration is missing",
-            )
-        })?;
-    if target
-        .managed_source
-        .as_ref()
-        .is_none_or(|owner| !owner.same_namespace(source))
-    {
-        return Err(managed_config_ownership_conflict(
-            &target.id,
-            source,
-            target.managed_source.as_ref(),
-        ));
-    }
-    Ok(())
 }
 
 fn shared_target_count(
@@ -755,7 +511,7 @@ fn validate_http_url(url: &str) -> AppResult<()> {
 
 pub(crate) fn scheduled(profile: &SubscriptionProfile) -> bool {
     profile.enabled
-        && profile.managed_source.is_none()
+        && validate_http_url(&profile.url).is_ok()
         && profile
             .update_interval_secs
             .is_some_and(|s| s >= MIN_AUTO_SYNC_INTERVAL_SECS)
@@ -782,6 +538,60 @@ pub struct SyncAllOutcome {
 }
 
 pub(crate) const SUBSCRIPTION_SYNC_PROGRESS_EVENT: &str = "subscription:sync-progress";
+pub(crate) const SUBSCRIPTION_SYNC_NOTICE_EVENT: &str = "subscription:sync-notice";
+const PROXY_UNAVAILABLE_DIRECT_FALLBACK_NOTICE: &str = "代理不可用，已直连拉取";
+const DIRECT_FAILED_AUTO_PROXY_NOTICE: &str = "直连失败，已自动通过代理导入";
+
+/// Strictly sanitized user-facing notice emitted during subscription sync.
+/// Must never contain URLs, credentials, tokens, query params, or response bodies.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SubscriptionSyncNoticeEvent {
+    pub subscription_id: String,
+    pub message: String,
+}
+
+fn emit_sync_notice(app_handle: Option<&AppHandle>, subscription_id: &str, message: &str) {
+    crate::services::file_logger::emit(
+        "info",
+        "subscription",
+        "subscription.sync.notice",
+        Some(json!({
+            "subscriptionId": subscription_id,
+            "message": message,
+        })),
+    );
+    let Some(app) = app_handle else {
+        return;
+    };
+    let _ = app.emit(
+        SUBSCRIPTION_SYNC_NOTICE_EVENT,
+        SubscriptionSyncNoticeEvent {
+            subscription_id: subscription_id.to_string(),
+            message: message.to_string(),
+        },
+    );
+}
+
+fn format_rule_set_partial_failure_notice(
+    failures: &[rule_set::ManagedRuleSetFailure],
+    total_sources: usize,
+) -> Option<String> {
+    if failures.is_empty() || total_sources == 0 {
+        return None;
+    }
+    let failed_count = failures.len().min(total_sources);
+    let used_previous = failures.iter().any(|failure| failure.used_previous_artifact);
+    if used_previous {
+        Some(format!(
+            "{failed_count}/{total_sources} 个规则集暂未更新，已使用旧版本，可稍后重试"
+        ))
+    } else {
+        Some(format!(
+            "{failed_count}/{total_sources} 个规则集暂未更新，可稍后重试"
+        ))
+    }
+}
 
 /// Strictly sanitized progress event emitted during real subscription sync stages.
 /// Must never contain URLs, domains, rule-set names, tokens, or filesystem paths.
@@ -886,7 +696,6 @@ fn matches_due_snapshot(
     now: u64,
 ) -> bool {
     current.enabled
-        && current.managed_source.is_none()
         && current.update_interval_secs.is_some_and(|interval| {
             interval >= MIN_AUTO_SYNC_INTERVAL_SECS
                 && now
@@ -922,14 +731,7 @@ async fn sync_guarded(
     batch: Option<std::sync::Arc<znet_client_capabilities::network::ConditionalGetBatch>>,
 ) -> AppResult<SubscriptionProfile> {
     let id = subscription.id.clone();
-    if subscription.managed_source.is_some() {
-        let error = AppError::invalid_argument(
-            "managed subscription refresh is owned by its plugin source",
-        );
-        update_sync_error(state, &id, &error.message)?;
-        return Err(error);
-    }
-
+    validate_http_url(&subscription.url)?;
     let result = sync_subscription(app_handle, state, subscription, batch).await;
     if let Err(error) = &result {
         // A ledger-bound UNKNOWN source is part of the exact prepared graph.
@@ -961,7 +763,7 @@ async fn sync_all_with_state(
 ) -> AppResult<SyncAllOutcome> {
     let ids: Vec<String> = lock(state.subscriptions(), "subscription")?
         .iter()
-        .filter(|profile| profile.enabled && profile.managed_source.is_none())
+        .filter(|profile| profile.enabled && validate_http_url(&profile.url).is_ok())
         .map(|profile| profile.id.clone())
         .collect();
 
@@ -1355,12 +1157,6 @@ where
         None,
         18,
     );
-    let route_resolver = build_subscription_route_resolver(state, subscription.use_proxy);
-    let preflight_resolver = route_resolver.clone();
-    let target_url = subscription.url.clone();
-    tauri::async_runtime::spawn_blocking(move || preflight_resolver(&target_url))
-        .await
-        .map_err(|_| AppError::internal("订阅路由解析工作线程中断，请重试"))??;
     let (cache, cache_revision) =
         conditional_sync::load(state.capabilities().clone(), subscription.id.clone()).await?;
     let existing_profile = {
@@ -1386,155 +1182,257 @@ where
         std::collections::BTreeMap::new()
     };
     let preserve_rules = subscription.preserve_rules != Some(false);
+
+    // Resolve initial route according to `subscription.use_proxy`:
+    // - `None`: direct-first; on transport/DNS/TLS/timeout failure auto-switches to proxy.
+    // - `Some(false)`: explicit direct only.
+    // - `Some(true)`: managed proxy -> Android isolated fetch session -> system/env proxy -> direct fallback.
+    let mut active_fetch_session: Option<ActiveFetchSession> = None;
+    let mut using_proxy_route = false;
+    let mut route_resolver: RouteResolver = match subscription.use_proxy {
+        Some(false) | None => std::sync::Arc::new(|_| {
+            Ok(znet_client_capabilities::network::HopRoute::Static(
+                znet_client_capabilities::network::Route::Direct,
+            ))
+        }),
+        Some(true) => {
+            let resolved = resolve_subscription_proxy_route_for_state(
+                state,
+                &subscription.url,
+                true,
+            )
+            .await;
+            if let Some(notice) = resolved.notice {
+                emit_sync_notice(progress_app, &subscription.id, notice);
+            }
+            using_proxy_route = resolved.origin != ResolvedProxyOrigin::DirectFallback;
+            active_fetch_session = resolved.fetch_session;
+            resolved.resolver
+        }
+    };
+
+    let preflight_resolver = route_resolver.clone();
+    let target_url = subscription.url.clone();
+    if let Err(error) = tauri::async_runtime::spawn_blocking(move || preflight_resolver(&target_url))
+        .await
+        .map_err(|_| AppError::internal("订阅路由解析工作线程中断，请重试"))?
+    {
+        if let Some(session) = active_fetch_session.take() {
+            let _ = session.stop_and_wait_receipt().await;
+        }
+        return Err(error);
+    }
+
+    let mut auto_proxy_fallback_attempted = false;
     let mut resolved_attempt: Option<(String, SubscriptionFetch, ParsedSubscriptionConfig, usize)> =
         None;
     let mut last_retryable_error: Option<AppError> = None;
 
-    for (attempt_index, candidate_ua) in candidate_user_agents.iter().enumerate() {
-        let has_more_candidates = attempt_index + 1 < candidate_user_agents.len();
-        let validators = existing_profile
-            .as_ref()
-            .and_then(|profile| {
-                cache
+    let fetch_loop_result: AppResult<Option<SubscriptionProfile>> = async {
+        'route_pass: loop {
+            for (attempt_index, candidate_ua) in candidate_user_agents.iter().enumerate() {
+                let has_more_candidates = attempt_index + 1 < candidate_user_agents.len();
+                let validators = existing_profile
                     .as_ref()
-                    .filter(|cache| cache.matches(&subscription, candidate_ua, profile))
-            })
-            .map(conditional_sync::Cache::validators)
-            .unwrap_or_default();
+                    .and_then(|profile| {
+                        cache
+                            .as_ref()
+                            .filter(|cache| cache.matches(&subscription, candidate_ua, profile))
+                    })
+                    .map(conditional_sync::Cache::validators)
+                    .unwrap_or_default();
 
-        let response = match fetch_subscription_attempt(
-            state.capabilities().clone(),
-            subscription.url.clone(),
-            candidate_ua.clone(),
-            validators,
-            extra_headers.clone(),
-            route_resolver.clone(),
-            batch.clone(),
-        )
-        .await
-        {
-            Ok(resp) => resp,
-            Err(fetch_err) => {
-                if auto_ua_fallback
-                    && has_more_candidates
-                    && (fetch_err.retryable_body_failure
-                        || fetch_err
-                            .http_status
-                            .is_some_and(should_retry_auto_ua_http_status))
-                {
-                    last_retryable_error = Some(fetch_err.error);
-                    continue;
-                }
-                return Err(fetch_err.error);
-            }
-        };
-
-        if response.not_modified {
-            // Serialize against local material edits, then recheck both identities.
-            let _operation = state.proxy_config_operation().lock().await;
-            let (updated, refreshed) = conditional_sync::confirm_not_modified(
-                state,
-                &subscription,
-                candidate_ua,
-                cache.as_ref().ok_or_else(|| {
-                    AppError::invalid_argument("304 没有已确认材料的条件请求记录")
-                })?,
-                &response.userinfo,
-                now_unix_ms(),
-                domain_store::save_subscriptions,
-            )?;
-            phase.set(SyncPublicationPhase::Published);
-            conditional_sync::save(
-                state.capabilities().clone(),
-                updated.id.clone(),
-                refreshed,
-                cache_revision,
-            )
-            .await?;
-            return Ok(updated);
-        }
-
-        emit_sync_progress(
-            progress_app,
-            &subscription.id,
-            "parsing_config",
-            None,
-            None,
-            36,
-        );
-
-        let decoded_payload = match subscription
-            .decrypt_password
-            .as_deref()
-            .filter(|password| !password.is_empty())
-        {
-            Some(password) => {
-                match advanced::decrypt_subscription_payload(&response.content, password) {
-                    Ok(text) => text,
-                    Err(decrypt_err) => {
-                        if auto_ua_fallback && has_more_candidates {
-                            last_retryable_error = Some(decrypt_err);
+                let fetch_started = std::time::Instant::now();
+                let fetched = fetch_subscription_attempt(
+                    state.capabilities().clone(),
+                    subscription.url.clone(),
+                    candidate_ua.clone(),
+                    validators,
+                    extra_headers.clone(),
+                    route_resolver.clone(),
+                    batch.clone(),
+                )
+                .await;
+                log_import_stage("fetch", fetch_started);
+                let response = match fetched {
+                    Ok(resp) => resp,
+                    Err(fetch_err) => {
+                        if subscription.use_proxy.is_none()
+                            && !auto_proxy_fallback_attempted
+                            && is_auto_proxy_fallback_eligible(&fetch_err)
+                        {
+                            auto_proxy_fallback_attempted = true;
+                            if let Some(fallback) = try_resolve_auto_proxy_fallback_for_state(
+                                state,
+                                &subscription.url,
+                            )
+                            .await
+                            {
+                                route_resolver = fallback.resolver;
+                                active_fetch_session = fallback.fetch_session;
+                                using_proxy_route = true;
+                                emit_sync_notice(
+                                    progress_app,
+                                    &subscription.id,
+                                    DIRECT_FAILED_AUTO_PROXY_NOTICE,
+                                );
+                                continue 'route_pass;
+                            }
+                        }
+                        if auto_ua_fallback
+                            && has_more_candidates
+                            && (fetch_err.retryable_body_failure
+                                || fetch_err
+                                    .http_status
+                                    .is_some_and(should_retry_auto_ua_http_status))
+                        {
+                            last_retryable_error = Some(fetch_err.error);
                             continue;
                         }
-                        return Err(decrypt_err);
+                        return Err(fetch_err.error);
                     }
-                }
-            }
-            None => response.content.clone(),
-        };
-
-        let payload_owned = decoded_payload.clone();
-        let format_owned = subscription.format.clone();
-        let parse_outcome = tauri::async_runtime::spawn_blocking(move || {
-            parse_subscription_content_with_options(&payload_owned, &format_owned, preserve_rules)
-        })
-        .await
-        .map_err(|error| {
-            AppError::internal(format!("subscription parse worker failed: {error}"))
-        })?;
-        let parsed = match parse_outcome {
-            Ok(parsed) => parsed,
-            Err(_) => {
-                let parse_err = AppError {
-                    code: "subscription_parse_error",
-                    message: "订阅正文无法按所选格式解析或验证，未应用新配置".into(),
-                    details: None,
                 };
-                if auto_ua_fallback && has_more_candidates {
-                    last_retryable_error = Some(parse_err);
-                    continue;
-                }
-                return Err(parse_err);
-            }
-        };
 
-        if auto_ua_fallback
-            && !parsed.has_proxy_providers()
-            && count_proxy_nodes(&parsed.content) == 0
-        {
-            let empty_err = AppError {
+                if response.not_modified {
+                    // Serialize against local material edits, then recheck both identities.
+                    let _operation = state.proxy_config_operation().lock().await;
+                    let (updated, refreshed) = conditional_sync::confirm_not_modified(
+                        state,
+                        &subscription,
+                        candidate_ua,
+                        cache.as_ref().ok_or_else(|| {
+                            AppError::invalid_argument("304 没有已确认材料的条件请求记录")
+                        })?,
+                        &response.userinfo,
+                        now_unix_ms(),
+                        domain_store::save_subscriptions,
+                    )?;
+                    phase.set(SyncPublicationPhase::Published);
+                    conditional_sync::save(
+                        state.capabilities().clone(),
+                        updated.id.clone(),
+                        refreshed,
+                        cache_revision,
+                    )
+                    .await?;
+                    return Ok(Some(updated));
+                }
+
+                emit_sync_progress(
+                    progress_app,
+                    &subscription.id,
+                    "parsing_config",
+                    None,
+                    None,
+                    36,
+                );
+
+                let decoded_payload = match subscription
+                    .decrypt_password
+                    .as_deref()
+                    .filter(|password| !password.is_empty())
+                {
+                    Some(password) => {
+                        match advanced::decrypt_subscription_payload(&response.content, password) {
+                            Ok(text) => text,
+                            Err(decrypt_err) => {
+                                if auto_ua_fallback && has_more_candidates {
+                                    last_retryable_error = Some(decrypt_err);
+                                    continue;
+                                }
+                                return Err(decrypt_err);
+                            }
+                        }
+                    }
+                    None => response.content.clone(),
+                };
+
+                let payload_owned = decoded_payload.clone();
+                let format_owned = subscription.format.clone();
+                let parse_outcome = tauri::async_runtime::spawn_blocking(move || {
+                    let started = std::time::Instant::now();
+                    let parsed = parse_subscription_content_with_options(
+                        &payload_owned,
+                        &format_owned,
+                        preserve_rules,
+                    );
+                    log_import_stage("format_total", started);
+                    parsed
+                })
+                .await
+                .map_err(|error| {
+                    AppError::internal(format!("subscription parse worker failed: {error}"))
+                })?;
+                let parsed = match parse_outcome {
+                    Ok(parsed) => parsed,
+                    Err(_) => {
+                        let parse_err = AppError {
+                            code: "subscription_parse_error",
+                            message: "订阅正文无法按所选格式解析或验证，未应用新配置".into(),
+                            details: None,
+                        };
+                        if auto_ua_fallback && has_more_candidates {
+                            last_retryable_error = Some(parse_err);
+                            continue;
+                        }
+                        return Err(parse_err);
+                    }
+                };
+
+                if auto_ua_fallback
+                    && !parsed.has_proxy_providers()
+                    && count_proxy_nodes(&parsed.content) == 0
+                {
+                    let empty_err = AppError {
+                        code: "subscription_parse_error",
+                        message: "订阅正文无法按所选格式解析或验证，未应用新配置".into(),
+                        details: None,
+                    };
+                    if has_more_candidates {
+                        last_retryable_error = Some(empty_err);
+                        continue;
+                    }
+                    return Err(last_retryable_error.take().unwrap_or(empty_err));
+                }
+
+                resolved_attempt = Some((candidate_ua.clone(), response, parsed, attempt_index));
+                break 'route_pass;
+            }
+            break 'route_pass;
+        }
+        Ok(None)
+    }
+    .await;
+
+    match fetch_loop_result {
+        Ok(Some(not_modified_updated)) => {
+            if let Some(session) = active_fetch_session.take() {
+                let _ = session.stop_and_wait_receipt().await;
+            }
+            return Ok(not_modified_updated);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            if let Some(session) = active_fetch_session.take() {
+                let _ = session.stop_and_wait_receipt().await;
+            }
+            return Err(error);
+        }
+    }
+
+    let (user_agent, response, mut parsed, attempt_index) = match resolved_attempt {
+        Some(attempt) => attempt,
+        None => {
+            if let Some(session) = active_fetch_session.take() {
+                let _ = session.stop_and_wait_receipt().await;
+            }
+            return Err(last_retryable_error.unwrap_or_else(|| AppError {
                 code: "subscription_parse_error",
                 message: "订阅正文无法按所选格式解析或验证，未应用新配置".into(),
                 details: None,
-            };
-            if has_more_candidates {
-                last_retryable_error = Some(empty_err);
-                continue;
-            }
-            return Err(last_retryable_error.unwrap_or(empty_err));
+            }));
         }
-
-        resolved_attempt = Some((candidate_ua.clone(), response, parsed, attempt_index));
-        break;
-    }
-
-    let (user_agent, response, mut parsed, attempt_index) = resolved_attempt.ok_or_else(|| {
-        last_retryable_error.unwrap_or_else(|| AppError {
-            code: "subscription_parse_error",
-            message: "订阅正文无法按所选格式解析或验证，未应用新配置".into(),
-            details: None,
-        })
-    })?;
+    };
 
     let logged_user_agent =
         log_safe_resolved_user_agent(subscription.user_agent.as_deref(), &user_agent);
@@ -1562,11 +1460,16 @@ where
             .filter(|value| !value.is_empty())
         {
             let pending_rule_set_tags = parsed.pending_rule_set_tags();
-            let _ = advanced::apply_node_filter_with_pending_rule_sets(
+            if let Err(error) = advanced::apply_node_filter_with_pending_rule_sets(
                 &mut parsed.content,
                 filter,
                 &pending_rule_set_tags,
-            )?;
+            ) {
+                if let Some(session) = active_fetch_session.take() {
+                    let _ = session.stop_and_wait_receipt().await;
+                }
+                return Err(error);
+            }
         }
     }
     let site_icon_data_url = if subscription.fetch_site_icon == Some(true) {
@@ -1605,12 +1508,14 @@ where
         ),
     };
 
-    let (updated, published) = Box::pin(apply_parsed_subscription(
+    let apply_result = Box::pin(apply_parsed_subscription(
         state,
         subscription,
         parsed,
         user_agent.clone(),
         route_resolver,
+        using_proxy_route,
+        active_fetch_session.take(),
         metadata,
         now,
         target_proxy_config_id,
@@ -1621,7 +1526,9 @@ where
         progress_app,
     ))
     .await
-    .map_err(sanitized_apply_error)?;
+    .map_err(sanitized_apply_error);
+
+    let (updated, published, deferred_rule_sync) = apply_result?;
     // Publication and authoritative runtime reconciliation have already succeeded.
     // If the private validator write fails, its error describes this separate phase;
     // saved material and last successful sync remain intact.
@@ -1631,13 +1538,49 @@ where
         .find(|profile| Some(&profile.id) == updated.target_proxy_config_id.as_ref())
         .cloned()
         .ok_or_else(|| AppError::invalid_argument("已保存订阅的关联配置不存在"))?;
-    let confirmed = conditional_sync::Cache::confirmed(
-        &updated,
-        &user_agent,
-        &published,
-        &response.validators,
-    )?;
-    if !confirmed.matches_material(&profile) {
+    let material_unchanged = profile.id == published.id
+        && profile.updated_at_unix_ms == published.updated_at_unix_ms
+        && profile.content == published.content;
+    // Production UI sync (`progress_app.is_some()`) already validated `published` via
+    // `validate_profile_before_persist_async` / `ZeroAdapter::validate_config`; skip
+    // redundant 3rd & 4th `RuntimeConfig::parse` passes while preserving strict check for
+    // direct test publishers.
+    let updated_for_cache = updated.clone();
+    let ua_for_cache = user_agent.clone();
+    let published_for_cache = published.clone();
+    let validators_for_cache = response.validators;
+    let prevalidated = progress_app.is_some();
+    let confirmed = tauri::async_runtime::spawn_blocking(move || {
+        if prevalidated {
+            conditional_sync::Cache::confirmed_prevalidated(
+                &updated_for_cache,
+                &ua_for_cache,
+                &published_for_cache,
+                &validators_for_cache,
+            )
+        } else {
+            conditional_sync::Cache::confirmed(
+                &updated_for_cache,
+                &ua_for_cache,
+                &published_for_cache,
+                &validators_for_cache,
+            )
+        }
+    })
+    .await
+    .map_err(|_| AppError::internal("条件同步记录校验任务中断"))??;
+    let matches_committed = if material_unchanged {
+        true
+    } else {
+        let confirmed_check = confirmed.clone();
+        tauri::async_runtime::spawn_blocking(move || confirmed_check.matches_material(&profile))
+            .await
+            .map_err(|_| AppError::internal("条件同步记录校验任务中断"))?
+    };
+    if !matches_committed {
+        if let Some(deferred) = deferred_rule_sync {
+            deferred.release_session().await;
+        }
         return Err(AppError::conflict(
             "subscription",
             updated.id.clone(),
@@ -1651,6 +1594,17 @@ where
         cache_revision,
     )
     .await?;
+    drop(_operation);
+
+    match (progress_app, deferred_rule_sync) {
+        (Some(app), Some(deferred)) => {
+            spawn_background_rule_set_stage(app.clone(), state.clone(), updated.clone(), deferred);
+        }
+        (None, Some(deferred)) => {
+            deferred.release_session().await;
+        }
+        (_, None) => {}
+    }
     Ok(updated)
 }
 
@@ -1747,13 +1701,289 @@ fn sanitized_invalid_argument_apply_message(raw: &str) -> String {
     "配置内容或规则依赖校验未通过，未应用新配置".to_string()
 }
 
+struct DeferredBackgroundRuleSync {
+    target_proxy_config_id: String,
+    raw_content: Value,
+    sources: Vec<rule_set::ManagedRuleSetSource>,
+    managed_tags: std::collections::BTreeSet<String>,
+    route_resolver: RouteResolver,
+    using_proxy_route: bool,
+    active_fetch_session: Option<ActiveFetchSession>,
+    derived_target_policy: znet_client_capabilities::network::TargetAddressPolicy,
+}
+
+impl DeferredBackgroundRuleSync {
+    async fn release_session(mut self) {
+        if let Some(session) = self.active_fetch_session.take() {
+            let _ = session.stop_and_wait_receipt().await;
+        }
+    }
+}
+
+fn spawn_background_rule_set_stage(
+    app_handle: AppHandle,
+    state: AppState,
+    subscription: SubscriptionProfile,
+    mut deferred: DeferredBackgroundRuleSync,
+) {
+    tauri::async_runtime::spawn(async move {
+        let total_sources = deferred.sources.len();
+        let started_at = std::time::Instant::now();
+        // P1-C: Never reuse Stage 1's isolated fetch session across Stage 2's 90s rule-sync
+        // budget (Stage 1 + Stage 2 could exceed the native 120s TTL and leave `alive` stale).
+        // Retire Stage 1's session immediately and acquire a fresh Stage 2 session sized to
+        // RULE_SYNC_TOTAL_BUDGET.
+        if let Some(stage1_session) = deferred.active_fetch_session.take() {
+            let _ = stage1_session.stop_and_wait_receipt().await;
+            if let Some(sample_url) = deferred.sources.first().map(|s| s.url.clone()) {
+                let stage2_ttl = compute_fetch_session_ttl_seconds(rule_set::RULE_SYNC_TOTAL_BUDGET);
+                let fresh = resolve_subscription_proxy_route_for_state_with_ttl(
+                    &state,
+                    &sample_url,
+                    true,
+                    stage2_ttl,
+                )
+                .await;
+                deferred.route_resolver = fresh.resolver;
+                deferred.active_fetch_session = fresh.fetch_session;
+                deferred.using_proxy_route = fresh.origin != ResolvedProxyOrigin::DirectFallback;
+            }
+        }
+        let subscription_id_for_progress = subscription.id.clone();
+        let app_for_progress = app_handle.clone();
+        let progress_cb = move |completed: usize, total: usize| {
+            emit_sync_progress(
+                Some(&app_for_progress),
+                &subscription_id_for_progress,
+                "loading_rules",
+                Some(completed),
+                Some(total),
+                compute_loading_rules_percent(completed, total),
+            );
+        };
+        let sync_result = rule_set::sync_managed_subscription_sources_authorized_with_route_and_policy_and_progress_and_budget(
+            &state,
+            &subscription.id,
+            &subscription.name,
+            deferred.sources.clone(),
+            None,
+            if deferred.using_proxy_route || subscription.use_proxy.is_some() {
+                Some(deferred.route_resolver.clone())
+            } else {
+                None
+            },
+            deferred.derived_target_policy,
+            Some(&progress_cb),
+            rule_set::RULE_SYNC_TOTAL_BUDGET,
+        )
+        .await;
+
+        let mut outcome = match sync_result {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                crate::services::file_logger::emit(
+                    "warn",
+                    "subscription",
+                    "subscription.stage2_rule_sync.failed",
+                    Some(json!({
+                        "subscriptionId": subscription.id,
+                        "code": error.code,
+                    })),
+                );
+                if let Some(session) = deferred.active_fetch_session.take() {
+                    let _ = session.stop_and_wait_receipt().await;
+                }
+                return;
+            }
+        };
+
+        // If Stage 2 ran direct (`use_proxy == None` and not already proxied) and some rule
+        // providers failed with transport errors, attempt one bounded proxy fallback pass
+        // for ONLY the failed sources using remaining budget.
+        let mut fallback_session: Option<ActiveFetchSession> = None;
+        let failed_transport_tags: std::collections::HashSet<String> = outcome
+            .failures
+            .iter()
+            .filter(|failure| {
+                !failure.used_previous_artifact
+                    && classify_rule_provider_failure_kind(&failure.message) == "transport"
+            })
+            .map(|failure| failure.tag.clone())
+            .collect();
+        let remaining_budget = rule_set::RULE_SYNC_TOTAL_BUDGET
+            .checked_sub(started_at.elapsed())
+            .unwrap_or(Duration::ZERO);
+        if !deferred.using_proxy_route
+            && subscription.use_proxy.is_none()
+            && !failed_transport_tags.is_empty()
+            && remaining_budget >= Duration::from_secs(5)
+        {
+            if let Some(sample_url) = deferred
+                .sources
+                .iter()
+                .find(|s| failed_transport_tags.contains(&s.tag))
+                .map(|s| s.url.clone())
+            {
+                let retry_ttl = compute_fetch_session_ttl_seconds(remaining_budget);
+                if let Some(fallback) =
+                    try_resolve_auto_proxy_fallback_for_state_with_ttl(&state, &sample_url, retry_ttl)
+                        .await
+                {
+                    fallback_session = fallback.fetch_session;
+                    let retry_sources: Vec<rule_set::ManagedRuleSetSource> = deferred
+                        .sources
+                        .iter()
+                        .filter(|s| failed_transport_tags.contains(&s.tag))
+                        .cloned()
+                        .collect();
+                    if let Ok(retry_outcome) = rule_set::sync_managed_subscription_sources_authorized_with_route_and_policy_and_progress_and_budget(
+                        &state,
+                        &subscription.id,
+                        &subscription.name,
+                        retry_sources,
+                        None,
+                        Some(fallback.resolver),
+                        deferred.derived_target_policy,
+                        None,
+                        remaining_budget,
+                    )
+                    .await
+                    {
+                        let recovered_tags: std::collections::HashSet<String> = retry_outcome
+                            .artifacts
+                            .iter()
+                            .map(|a| a.tag.clone())
+                            .collect();
+                        outcome
+                            .artifacts
+                            .retain(|a| !recovered_tags.contains(&a.tag));
+                        outcome.artifacts.extend(retry_outcome.artifacts);
+                        outcome
+                            .failures
+                            .retain(|f| !recovered_tags.contains(&f.tag));
+                        outcome.omitted_tags.extend(retry_outcome.omitted_tags);
+                    }
+                }
+            }
+        }
+
+        if let Some(session) = fallback_session.take() {
+            let _ = session.stop_and_wait_receipt().await;
+        }
+        if let Some(session) = deferred.active_fetch_session.take() {
+            let _ = session.stop_and_wait_receipt().await;
+        }
+
+        let mut managed_tags = deferred.managed_tags;
+        let mut artifacts = outcome.artifacts;
+        let mut omitted_tags: std::collections::BTreeSet<String> =
+            outcome.omitted_tags.into_iter().collect();
+        for failure in &outcome.failures {
+            log_rule_provider_failure(&state, &subscription.id, &subscription.name, failure);
+            if !failure.used_previous_artifact {
+                omitted_tags.insert(failure.tag.clone());
+            }
+        }
+        for tag in collect_referenced_builtin_rule_set_tags(&deferred.raw_content) {
+            let Some(builtin_id) =
+                crate::services::builtin_rules::builtin_id_for_subscription_tag(&tag)
+            else {
+                continue;
+            };
+            if let Ok(path) =
+                crate::services::builtin_rules::ensure_builtin_artifact_path(&state, builtin_id)
+            {
+                managed_tags.insert(tag.clone());
+                artifacts.push(rule_set::ManagedRuleSetArtifact { tag, path });
+            }
+        }
+
+        let mut next_content = deferred.raw_content;
+        if inject_synced_rule_sets(&mut next_content, &managed_tags, artifacts, &omitted_tags)
+            .is_err()
+        {
+            return;
+        }
+
+        // Only apply Stage 2 update if the subscription still exists and has not been
+        // edited/resynced since Stage 1 committed.
+        let current_subscription = match lock(state.subscriptions(), "subscription") {
+            Ok(list) => list
+                .iter()
+                .find(|item| item.id == subscription.id)
+                .cloned(),
+            Err(_) => None,
+        };
+        let Some(current_subscription) = current_subscription else {
+            return;
+        };
+        if current_subscription.updated_at_unix_ms != subscription.updated_at_unix_ms {
+            return;
+        }
+        let target_active = lock(state.proxy_configs(), "proxy_config")
+            .ok()
+            .and_then(|profiles| {
+                profiles
+                    .iter()
+                    .find(|profile| profile.id == deferred.target_proxy_config_id)
+                    .map(|profile| profile.active)
+            })
+            .unwrap_or(false);
+        let upsert = build_synced_proxy_config_upsert(
+            &current_subscription,
+            &deferred.target_proxy_config_id,
+            next_content.clone(),
+            target_active,
+        );
+        let metadata = SyncMetadata {
+            node_count: Some(count_proxy_nodes(&next_content)),
+            upload_bytes: current_subscription.upload_bytes,
+            download_bytes: current_subscription.download_bytes,
+            total_bytes: current_subscription.total_bytes,
+            expire_at_unix_ms: current_subscription.expire_at_unix_ms,
+            site_icon_data_url: current_subscription.site_icon_data_url.clone(),
+            last_resolved_user_agent: current_subscription.last_resolved_user_agent.clone(),
+        };
+        let next_source = synced_source_candidate(
+            &current_subscription,
+            &deferred.target_proxy_config_id,
+            Some(&next_content),
+            &metadata,
+            current_subscription
+                .last_sync_at_unix_ms
+                .unwrap_or_else(now_unix_ms),
+        );
+        if proxy_config::upsert_ordinary_subscription_runtime(
+            app_handle.clone(),
+            upsert,
+            &current_subscription,
+            next_source,
+        )
+        .await
+        .is_ok()
+        {
+            let _ = app_handle.emit(
+                "subscriptions:updated",
+                json!({ "subscriptionId": subscription.id }),
+            );
+        }
+        if let Some(notice) =
+            format_rule_set_partial_failure_notice(&outcome.failures, total_sources)
+        {
+            emit_sync_notice(Some(&app_handle), &subscription.id, &notice);
+        }
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn apply_parsed_subscription<P, F>(
     state: &AppState,
     subscription: SubscriptionProfile,
-    parsed: ParsedSubscriptionConfig,
+    mut parsed: ParsedSubscriptionConfig,
     user_agent: String,
     route_resolver: RouteResolver,
+    using_proxy_route: bool,
+    mut active_fetch_session: Option<ActiveFetchSession>,
     mut metadata: SyncMetadata,
     now: u64,
     target_proxy_config_id: String,
@@ -1762,24 +1992,66 @@ async fn apply_parsed_subscription<P, F>(
     rejection_has_no_effect: bool,
     derived_target_policy: znet_client_capabilities::network::TargetAddressPolicy,
     progress_app: Option<&AppHandle>,
-) -> AppResult<(SubscriptionProfile, ProxyConfigProfile)>
+) -> AppResult<(
+    SubscriptionProfile,
+    ProxyConfigProfile,
+    Option<DeferredBackgroundRuleSync>,
+)>
 where
     P: FnOnce(ProxyConfigUpsert, SubscriptionProfile, SubscriptionProfile) -> F,
     F: std::future::Future<Output = AppResult<(ProxyConfigProfile, Option<SubscriptionProfile>)>>,
 {
-    let parsed = Box::pin(prepare_parsed_subscription_with_policy_and_progress(
-        state,
-        &subscription,
-        parsed,
-        user_agent,
-        route_resolver,
-        None,
-        derived_target_policy,
-        progress_app,
-    ))
-    .await?;
+    let deferred_rule_sync = if progress_app.is_some() && subscription.preserve_rules != Some(false)
+    {
+        match Box::pin(prepare_stage1_parsed_subscription(
+            state,
+            &subscription,
+            parsed,
+            user_agent,
+            route_resolver,
+            using_proxy_route,
+            active_fetch_session.take(),
+            derived_target_policy,
+        ))
+        .await
+        {
+            Ok((stage1_parsed, deferred)) => {
+                parsed = stage1_parsed;
+                deferred
+            }
+            Err((error, session)) => {
+                if let Some(session) = session {
+                    let _ = session.stop_and_wait_receipt().await;
+                }
+                return Err(error);
+            }
+        }
+    } else {
+        let prepared_result = Box::pin(prepare_parsed_subscription_with_policy_and_progress(
+            state,
+            &subscription,
+            parsed,
+            user_agent,
+            route_resolver,
+            None,
+            derived_target_policy,
+            progress_app,
+        ))
+        .await;
+        if let Some(session) = active_fetch_session.take() {
+            let _ = session.stop_and_wait_receipt().await;
+        }
+        parsed = prepared_result?;
+        None
+    };
+
     metadata.node_count = Some(count_proxy_nodes(&parsed.content));
-    ensure_subscription_unchanged(state, &subscription)?;
+    if let Err(error) = ensure_subscription_unchanged(state, &subscription) {
+        if let Some(deferred) = deferred_rule_sync {
+            deferred.release_session().await;
+        }
+        return Err(error);
+    }
     emit_sync_progress(
         progress_app,
         &subscription.id,
@@ -1788,8 +2060,20 @@ where
         None,
         92,
     );
-    let input =
-        prepare_synced_proxy_config_upsert(state, &subscription, &target_proxy_config_id, parsed)?;
+    let input = match prepare_synced_proxy_config_upsert(
+        state,
+        &subscription,
+        &target_proxy_config_id,
+        parsed,
+    ) {
+        Ok(input) => input,
+        Err(error) => {
+            if let Some(deferred) = deferred_rule_sync {
+                deferred.release_session().await;
+            }
+            return Err(error);
+        }
+    };
     let next_source = synced_source_candidate(
         &subscription,
         &target_proxy_config_id,
@@ -1798,11 +2082,21 @@ where
         now,
     );
     phase.set(SyncPublicationPhase::Publishing);
+    let started = std::time::Instant::now();
     let result = Box::pin(publish(input, subscription.clone(), next_source)).await;
+    log_import_stage("validate_and_publish_total", started);
     if rejection_has_no_effect && result.is_err() {
         phase.set(SyncPublicationPhase::Preparing);
     }
-    let (published, confirmed_source) = result?;
+    let (published, confirmed_source) = match result {
+        Ok(pair) => pair,
+        Err(error) => {
+            if let Some(deferred) = deferred_rule_sync {
+                deferred.release_session().await;
+            }
+            return Err(error);
+        }
+    };
     phase.set(SyncPublicationPhase::Published);
     let updated = match confirmed_source {
         Some(source) => source,
@@ -1814,7 +2108,208 @@ where
             now,
         )?,
     };
-    Ok((updated, published))
+    let mut deferred_rule_sync = deferred_rule_sync;
+    if let Some(deferred) = deferred_rule_sync.as_mut() {
+        deferred.target_proxy_config_id = published.id.clone();
+    }
+    Ok((updated, published, deferred_rule_sync))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn prepare_stage1_parsed_subscription(
+    state: &AppState,
+    subscription: &SubscriptionProfile,
+    mut parsed: ParsedSubscriptionConfig,
+    user_agent: String,
+    route_resolver: RouteResolver,
+    using_proxy_route: bool,
+    mut active_fetch_session: Option<ActiveFetchSession>,
+    derived_target_policy: znet_client_capabilities::network::TargetAddressPolicy,
+) -> Result<
+    (ParsedSubscriptionConfig, Option<DeferredBackgroundRuleSync>),
+    (AppError, Option<ActiveFetchSession>),
+> {
+    let preserve_rules = subscription.preserve_rules != Some(false);
+    if let Some(clash_root) = parsed.pending_clash_root.take() {
+        let proxy_providers = std::mem::take(&mut parsed.proxy_providers);
+        if !proxy_providers.is_empty() {
+            let fetched_providers = match fetch_clash_proxy_providers(
+                state,
+                subscription,
+                &proxy_providers,
+                &user_agent,
+                route_resolver.clone(),
+                None,
+                derived_target_policy,
+            )
+            .await
+            {
+                Ok(providers) => providers,
+                Err(error) => return Err((error, active_fetch_session)),
+            };
+            let has_inline_proxies = clash_root
+                .get("proxies")
+                .and_then(Value::as_array)
+                .is_some_and(|items| !items.is_empty());
+            let has_provider_proxies = fetched_providers.iter().any(|(_, nodes)| !nodes.is_empty());
+            if !has_inline_proxies && !has_provider_proxies {
+                return Err((
+                    AppError::invalid_argument(
+                        "订阅 proxy-providers 拉取后无可用代理节点，未应用新配置",
+                    ),
+                    active_fetch_session,
+                ));
+            }
+            let clash_root_owned = clash_root;
+            let fetched_providers_owned = fetched_providers;
+            let (content, rule_providers) = match tauri::async_runtime::spawn_blocking(move || {
+                convert_clash_to_zero_with_providers(
+                    &clash_root_owned,
+                    preserve_rules,
+                    &fetched_providers_owned,
+                )
+            })
+            .await
+            {
+                Ok(Ok(pair)) => pair,
+                Ok(Err(error)) => return Err((error, active_fetch_session)),
+                Err(error) => {
+                    return Err((
+                        AppError::internal(format!(
+                            "clash provider conversion worker failed: {error}"
+                        )),
+                        active_fetch_session,
+                    ))
+                }
+            };
+            if count_proxy_nodes(&content) == 0 {
+                return Err((
+                    AppError::invalid_argument(
+                        "订阅 proxy-providers 拉取后无可用代理节点，未应用新配置",
+                    ),
+                    active_fetch_session,
+                ));
+            }
+            parsed.content = content;
+            parsed.rule_providers = rule_providers;
+            if let Some(filter) = subscription
+                .node_filter
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                let pending_rule_set_tags = parsed.pending_rule_set_tags();
+                if let Err(error) = advanced::apply_node_filter_with_pending_rule_sets(
+                    &mut parsed.content,
+                    filter,
+                    &pending_rule_set_tags,
+                ) {
+                    return Err((error, active_fetch_session));
+                }
+            }
+        }
+    }
+
+    let sources = if parsed.format.contains("clash") {
+        std::mem::take(&mut parsed.rule_providers)
+            .into_iter()
+            .map(|provider| {
+                let provider_ua =
+                    derived_request_user_agent(subscription, &user_agent, &provider.url);
+                rule_set::ManagedRuleSetSource {
+                    tag: provider.tag,
+                    url: provider.url,
+                    format: provider.format,
+                    update_interval_secs: provider.update_interval_secs,
+                    user_agent: Some(provider_ua),
+                }
+            })
+            .collect::<Vec<_>>()
+    } else {
+        let mut sources = match zero_url_rule_set_sources(&parsed.content, Some(user_agent.clone()))
+        {
+            Ok(sources) => sources,
+            Err(error) => return Err((error, active_fetch_session)),
+        };
+        for source in &mut sources {
+            source.user_agent = Some(derived_request_user_agent(
+                subscription,
+                &user_agent,
+                &source.url,
+            ));
+        }
+        sources
+    };
+
+    let mut managed_tags: std::collections::BTreeSet<String> = sources
+        .iter()
+        .map(|source| source.tag.clone())
+        .collect();
+    let raw_content_for_stage2 = parsed.content.clone();
+
+    // Stage 1: wire cached ZRS artifacts + built-in rules immediately; omit uncached remote
+    // tags so Stage 1 passes route_integrity::validate and makes nodes usable right away.
+    let mut stage1_artifacts = match rule_set::existing_managed_subscription_artifacts(
+        state,
+        &subscription.id,
+        &managed_tags,
+    ) {
+        Ok(items) => items,
+        Err(error) => return Err((error, active_fetch_session)),
+    };
+    let cached_tags: std::collections::BTreeSet<String> =
+        stage1_artifacts.iter().map(|a| a.tag.clone()).collect();
+    let stage1_omitted_tags: std::collections::BTreeSet<String> = managed_tags
+        .iter()
+        .filter(|tag| !cached_tags.contains(*tag))
+        .cloned()
+        .collect();
+    for tag in collect_referenced_builtin_rule_set_tags(&parsed.content) {
+        let Some(builtin_id) =
+            crate::services::builtin_rules::builtin_id_for_subscription_tag(&tag)
+        else {
+            continue;
+        };
+        let path = match crate::services::builtin_rules::ensure_builtin_artifact_path(
+            state, builtin_id,
+        ) {
+            Ok(path) => path,
+            Err(error) => return Err((error, active_fetch_session)),
+        };
+        managed_tags.insert(tag.clone());
+        stage1_artifacts.push(rule_set::ManagedRuleSetArtifact { tag, path });
+    }
+    if let Err(error) = inject_synced_rule_sets(
+        &mut parsed.content,
+        &managed_tags,
+        stage1_artifacts,
+        &stage1_omitted_tags,
+    ) {
+        return Err((error, active_fetch_session));
+    }
+
+    if sources.is_empty() {
+        if let Some(session) = active_fetch_session.take() {
+            let _ = session.stop_and_wait_receipt().await;
+        }
+        return Ok((parsed, None));
+    }
+
+    let target_proxy_config_id = subscription
+        .target_proxy_config_id
+        .clone()
+        .unwrap_or_default();
+    let deferred = DeferredBackgroundRuleSync {
+        target_proxy_config_id,
+        raw_content: raw_content_for_stage2,
+        sources,
+        managed_tags,
+        route_resolver,
+        using_proxy_route,
+        active_fetch_session: active_fetch_session.take(),
+        derived_target_policy,
+    };
+    Ok((parsed, Some(deferred)))
 }
 
 async fn prepare_parsed_subscription(
@@ -2007,7 +2502,7 @@ async fn prepare_parsed_subscription_with_policy_and_progress(
             None
         };
     let outcome =
-        rule_set::sync_managed_subscription_sources_authorized_with_route_and_policy_and_progress(
+        rule_set::sync_managed_subscription_sources_authorized_with_route_and_policy_and_progress_and_budget(
             state,
             &subscription.id,
             &subscription.name,
@@ -2016,6 +2511,7 @@ async fn prepare_parsed_subscription_with_policy_and_progress(
             subscription.use_proxy.map(|_| route_resolver),
             derived_target_policy,
             on_rule_progress,
+            rule_set::RULE_SYNC_TOTAL_BUDGET,
         )
         .await?;
     if let Some(guard) = commit_guard {
@@ -2061,672 +2557,6 @@ async fn prepare_parsed_subscription_with_policy_and_progress(
         guard()?;
     }
     Ok(parsed)
-}
-
-pub async fn apply_managed(
-    app_handle: AppHandle,
-    input: ManagedSubscriptionApply,
-) -> AppResult<SubscriptionProfile> {
-    apply_managed_authorized(app_handle, input, || Ok(())).await
-}
-
-pub async fn apply_managed_authorized<F>(
-    app_handle: AppHandle,
-    input: ManagedSubscriptionApply,
-    authorize: F,
-) -> AppResult<SubscriptionProfile>
-where
-    F: Fn() -> AppResult<()> + Send + Sync,
-{
-    let state = app_handle.state::<AppState>();
-    apply_managed_authorized_state(state.inner(), Some(app_handle.clone()), input, authorize).await
-}
-
-/// The same production preparation/ownership path is used by OS-owned jobs.
-/// Without a UI runtime handle publication is local-only and remains pending
-/// apply; a successful material sync never claims that VPN/runtime changed.
-pub(crate) async fn apply_managed_authorized_state<F>(
-    state: &AppState,
-    app_handle: Option<AppHandle>,
-    input: ManagedSubscriptionApply,
-    authorize: F,
-) -> AppResult<SubscriptionProfile>
-where
-    F: Fn() -> AppResult<()> + Send + Sync,
-{
-    const MAX_MANAGED_CONTENT_BYTES: usize = 5 * 1024 * 1024;
-    let provider_id = normalize_required(input.provider_id, "provider_id")?;
-    validate_http_url(&provider_id)?;
-    let parsed_provider = reqwest::Url::parse(&provider_id)
-        .map_err(|_| AppError::invalid_argument("provider_id must be an exact HTTPS origin"))?;
-    if parsed_provider.scheme() != "https"
-        || parsed_provider.path() != "/"
-        || parsed_provider.query().is_some()
-        || parsed_provider.fragment().is_some()
-        || parsed_provider.origin().ascii_serialization() != provider_id
-    {
-        return Err(AppError::invalid_argument(
-            "provider_id must be an exact HTTPS origin",
-        ));
-    }
-    let plugin_id = normalize_required(input.plugin_id, "plugin_id")?;
-    let remote_subscription_id =
-        normalize_required(input.remote_subscription_id, "remote_subscription_id")?;
-    if remote_subscription_id.len() > 160
-        || !remote_subscription_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-    {
-        return Err(AppError::invalid_argument(
-            "remote_subscription_id is invalid",
-        ));
-    }
-    let source_name = normalize_required(input.source_name, "source_name")?;
-    let subscription_name = normalize_required(input.subscription_name, "subscription_name")?;
-    if input.content.is_empty() || input.content.len() > MAX_MANAGED_CONTENT_BYTES {
-        return Err(AppError::invalid_argument(
-            "managed subscription content is empty or exceeds 5 MiB",
-        ));
-    }
-    let parsed = parse_subscription_content(&input.content, &input.format)?;
-    let (id, target_proxy_config_id) =
-        managed_subscription_ids(&plugin_id, &provider_id, &remote_subscription_id);
-    let managed_source = ManagedSubscriptionSource {
-        plugin_id: plugin_id.clone(),
-        provider_id: provider_id.clone(),
-        remote_subscription_id: remote_subscription_id.clone(),
-        revision: input.revision,
-        source_name: Some(source_name.clone()),
-    };
-    let _in_flight = begin_in_flight(state.subscription_syncs(), "subscription", &id)?;
-    let now = now_unix_ms();
-    authorize()?;
-    let (previous_subscriptions, mut next_subscriptions, mut profile, is_update) = {
-        let subscriptions = lock(state.subscriptions(), "subscription")?;
-        let previous = subscriptions.clone();
-        let (next, profile, is_update) = stage_managed_subscription(
-            &previous,
-            &id,
-            &target_proxy_config_id,
-            &managed_source,
-            &source_name,
-            &subscription_name,
-            &input.format,
-            now,
-        )?;
-        (previous, next, profile, is_update)
-    };
-
-    {
-        let profiles = lock(state.proxy_configs(), "proxy_config")?;
-        ensure_managed_config_available(
-            &profiles,
-            &target_proxy_config_id,
-            &managed_source,
-            is_update,
-        )?;
-    }
-
-    let previous_rules = rule_set::subscription_sources(state, &id)?;
-    let phase = SyncPublicationState::new();
-    let result = async {
-        let parsed = prepare_parsed_subscription(
-            state,
-            &profile,
-            parsed,
-            DEFAULT_USER_AGENT.into(),
-            build_subscription_route_resolver(state, profile.use_proxy),
-            Some(&authorize),
-        )
-        .await?;
-        let metadata = SyncMetadata {
-            node_count: Some(count_proxy_nodes(&parsed.content)),
-            ..SyncMetadata::default()
-        };
-
-        profile.target_proxy_config_id = Some(target_proxy_config_id.clone());
-        profile.last_sync_at_unix_ms = Some(now);
-        profile.last_error = None;
-        profile.updated_at_unix_ms = now;
-        profile.node_count = metadata.node_count;
-        profile.upload_bytes = metadata.upload_bytes;
-        profile.download_bytes = metadata.download_bytes;
-        profile.total_bytes = metadata.total_bytes;
-        profile.expire_at_unix_ms = metadata.expire_at_unix_ms;
-        let staged = next_subscriptions
-            .iter_mut()
-            .find(|candidate| candidate.id == id)
-            .ok_or_else(|| AppError::internal("failed to stage managed subscription"))?;
-        *staged = profile.clone();
-
-        let input =
-            prepare_synced_proxy_config_upsert(state, &profile, &target_proxy_config_id, parsed)?;
-        authorize()?;
-        phase.set(SyncPublicationPhase::Publishing);
-        if let Some(app) = app_handle.as_ref() {
-            proxy_config::upsert_managed_subscription_runtime(
-                app.clone(),
-                input,
-                managed_source,
-                previous_subscriptions,
-                next_subscriptions,
-            )
-            .await?;
-        } else {
-            proxy_config::save_managed_subscription_pending(
-                state,
-                input,
-                managed_source,
-                previous_subscriptions,
-                next_subscriptions,
-                &authorize,
-            )
-            .await?;
-        }
-
-        phase.set(SyncPublicationPhase::Published);
-        let committed = lock(state.subscriptions(), "subscription")?
-            .iter()
-            .find(|candidate| candidate.id == id)
-            .cloned()
-            .ok_or_else(|| AppError::internal("managed subscription was not committed"))?;
-        if let Some(app) = app_handle {
-            let _ = app.emit("subscriptions:updated", json!({"subscriptionId": id}));
-        }
-        Ok(committed)
-    }
-    .await;
-    finish_sync_publication(result, phase.get(), || {
-        rule_set::restore_subscription_sources_authorized(state, &id, previous_rules, &authorize)
-    })
-}
-
-/// Refresh provider-reported quota without reapplying (or even receiving)
-/// proxy configuration content. Ownership is checked against the same stable
-/// namespace used by managed subscription apply/remove.
-pub fn update_managed_metadata_authorized<F>(
-    app_handle: AppHandle,
-    input: ManagedSubscriptionMetadataUpdate,
-    authorize: F,
-) -> AppResult<SubscriptionProfile>
-where
-    F: Fn() -> AppResult<()>,
-{
-    let state = app_handle.state::<AppState>();
-    update_managed_metadata_authorized_state(state.inner(), Some(&app_handle), input, authorize)
-}
-
-pub(crate) fn update_managed_metadata_authorized_state<F>(
-    state: &AppState,
-    app_handle: Option<&AppHandle>,
-    input: ManagedSubscriptionMetadataUpdate,
-    authorize: F,
-) -> AppResult<SubscriptionProfile>
-where
-    F: Fn() -> AppResult<()>,
-{
-    let (id, owner, usage) = validate_managed_metadata_input(input)?;
-    let _in_flight = begin_in_flight(state.subscription_syncs(), "subscription", &id)?;
-    authorize()?;
-    let mut subscriptions = lock(state.subscriptions(), "subscription")?;
-    authorize()?;
-    let (next, updated) =
-        commit_managed_metadata(&subscriptions, &id, &owner, &usage, now_unix_ms(), |next| {
-            authorize()?;
-            domain_store::save_subscriptions_authorized(next, &authorize)
-        })?;
-    *subscriptions = next;
-    drop(subscriptions);
-    if let Some(app) = app_handle {
-        let _ = app.emit("subscriptions:updated", json!({"subscriptionId": id}));
-    }
-    Ok(updated)
-}
-
-fn managed_metadata_invalid(field_path: &'static str, message: &'static str) -> AppError {
-    AppError {
-        code: "invalid_argument",
-        message: message.into(),
-        details: Some(json!({"fieldPath": field_path})),
-    }
-}
-
-fn validate_managed_metadata_input(
-    input: ManagedSubscriptionMetadataUpdate,
-) -> AppResult<(String, ManagedSubscriptionSource, ManagedSubscriptionUsage)> {
-    let (id, owner) = validate_managed_owner(
-        input.plugin_id,
-        input.provider_id,
-        input.remote_subscription_id,
-    )?;
-    const MAX_SAFE_JSON_INTEGER: u64 = 9_007_199_254_740_991;
-    if input.usage.used_bytes > MAX_SAFE_JSON_INTEGER {
-        return Err(managed_metadata_invalid(
-            "usage.usedBytes",
-            "usedBytes must be a JSON safe integer",
-        ));
-    }
-    if input.usage.total_bytes == 0 || input.usage.total_bytes > MAX_SAFE_JSON_INTEGER {
-        return Err(managed_metadata_invalid(
-            "usage.totalBytes",
-            "totalBytes must be a positive JSON safe integer",
-        ));
-    }
-    if input.usage.expire_at_unix_ms == 0 || input.usage.expire_at_unix_ms > MAX_SAFE_JSON_INTEGER {
-        return Err(managed_metadata_invalid(
-            "usage.expireAtUnixMs",
-            "expireAtUnixMs must be a positive JSON safe integer",
-        ));
-    }
-    Ok((id, owner, input.usage))
-}
-
-fn validate_managed_owner(
-    plugin_id: String,
-    raw_provider_id: String,
-    raw_remote_subscription_id: String,
-) -> AppResult<(String, ManagedSubscriptionSource)> {
-    let provider_id = normalize_required(raw_provider_id.clone(), "provider_id")?;
-    if raw_provider_id != provider_id {
-        return Err(managed_metadata_invalid(
-            "providerId",
-            "providerId must be a normalized HTTPS origin",
-        ));
-    }
-    let parsed_provider = reqwest::Url::parse(&provider_id).map_err(|_| {
-        managed_metadata_invalid("providerId", "providerId must be an exact HTTPS origin")
-    })?;
-    if parsed_provider.scheme() != "https"
-        || parsed_provider.path() != "/"
-        || parsed_provider.query().is_some()
-        || parsed_provider.fragment().is_some()
-        || parsed_provider.origin().ascii_serialization() != provider_id
-    {
-        return Err(managed_metadata_invalid(
-            "providerId",
-            "providerId must be an exact HTTPS origin",
-        ));
-    }
-    let plugin_id = normalize_required(plugin_id, "plugin_id")?;
-    let remote_subscription_id =
-        normalize_required(raw_remote_subscription_id.clone(), "remote_subscription_id")?;
-    if raw_remote_subscription_id != remote_subscription_id
-        || remote_subscription_id.len() > 160
-        || !remote_subscription_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-    {
-        return Err(managed_metadata_invalid(
-            "remoteSubscriptionId",
-            "remoteSubscriptionId is invalid",
-        ));
-    }
-    let (id, _) = managed_subscription_ids(&plugin_id, &provider_id, &remote_subscription_id);
-    Ok((
-        id,
-        ManagedSubscriptionSource {
-            plugin_id,
-            provider_id,
-            remote_subscription_id,
-            revision: None,
-            source_name: None,
-        },
-    ))
-}
-
-fn commit_managed_metadata(
-    previous: &[SubscriptionProfile],
-    id: &str,
-    owner: &ManagedSubscriptionSource,
-    usage: &ManagedSubscriptionUsage,
-    now: u64,
-    persist: impl FnOnce(&[SubscriptionProfile]) -> AppResult<()>,
-) -> AppResult<(Vec<SubscriptionProfile>, SubscriptionProfile)> {
-    let (next, updated) = stage_managed_metadata(previous, id, owner, usage, now)?;
-    persist(&next)?;
-    Ok((next, updated))
-}
-
-fn stage_managed_metadata(
-    previous: &[SubscriptionProfile],
-    id: &str,
-    owner: &ManagedSubscriptionSource,
-    usage: &ManagedSubscriptionUsage,
-    now: u64,
-) -> AppResult<(Vec<SubscriptionProfile>, SubscriptionProfile)> {
-    let mut next = previous.to_vec();
-    let profile = next
-        .iter_mut()
-        .find(|profile| profile.id == id)
-        .ok_or_else(|| AppError::not_found("subscription", id.to_owned()))?;
-    if profile
-        .managed_source
-        .as_ref()
-        .is_none_or(|actual| !actual.same_namespace(owner))
-    {
-        return Err(AppError::conflict(
-            "subscription",
-            id.to_owned(),
-            "managed subscription is owned by another source",
-        ));
-    }
-    profile.used_bytes = Some(usage.used_bytes);
-    profile.total_bytes = Some(usage.total_bytes);
-    profile.expire_at_unix_ms = Some(usage.expire_at_unix_ms);
-    profile.updated_at_unix_ms = now;
-    let updated = profile.clone();
-    Ok((next, updated))
-}
-
-#[cfg(test)]
-pub(crate) fn update_managed_metadata_in_acceptance_store(
-    dir: &std::path::Path,
-    previous_subscriptions: Vec<SubscriptionProfile>,
-    input: ManagedSubscriptionMetadataUpdate,
-) -> AppResult<(Vec<SubscriptionProfile>, SubscriptionProfile)> {
-    let (id, owner, usage) = validate_managed_metadata_input(input)?;
-    commit_managed_metadata(
-        &previous_subscriptions,
-        &id,
-        &owner,
-        &usage,
-        now_unix_ms(),
-        |next| domain_store::save_subscriptions_to_dir(dir, next),
-    )
-}
-
-fn managed_subscription_ids(
-    plugin_id: &str,
-    provider_id: &str,
-    remote_subscription_id: &str,
-) -> (String, String) {
-    let digest =
-        Sha256::digest(format!("{plugin_id}\0{provider_id}\0{remote_subscription_id}").as_bytes());
-    let suffix = digest[..16]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    (
-        format!("managed-{suffix}"),
-        format!("managed-config-{suffix}"),
-    )
-}
-
-fn stage_managed_subscription(
-    previous: &[SubscriptionProfile],
-    id: &str,
-    target_proxy_config_id: &str,
-    managed_source: &ManagedSubscriptionSource,
-    source_name: &str,
-    subscription_name: &str,
-    format: &str,
-    now: u64,
-) -> AppResult<(Vec<SubscriptionProfile>, SubscriptionProfile, bool)> {
-    let mut next = previous.to_vec();
-    let mut is_update = false;
-    let profile = match next.iter_mut().find(|profile| profile.id == id) {
-        Some(existing) => {
-            is_update = true;
-            let actual = existing.managed_source.as_ref();
-            if actual.is_none_or(|source| !source.same_namespace(managed_source)) {
-                return Err(managed_subscription_ownership_conflict(
-                    id,
-                    managed_source,
-                    actual,
-                ));
-            }
-            if existing.target_proxy_config_id.as_deref() != Some(target_proxy_config_id) {
-                return Err(AppError::conflict(
-                    "subscription",
-                    id,
-                    "managed subscription target configuration does not match its namespace",
-                ));
-            }
-            existing.name = format!("{source_name} / {subscription_name}");
-            existing.url = managed_source.provider_id.clone();
-            existing.format = format.to_string();
-            existing.managed_source = Some(managed_source.clone());
-            existing.enabled = true;
-            existing.updated_at_unix_ms = now;
-            existing.clone()
-        }
-        None => {
-            let profile = SubscriptionProfile {
-                id: id.to_string(),
-                name: format!("{source_name} / {subscription_name}"),
-                url: managed_source.provider_id.clone(),
-                enabled: true,
-                kernel: "zero".into(),
-                format: format.to_string(),
-                target_proxy_config_id: Some(target_proxy_config_id.to_string()),
-                managed_source: Some(managed_source.clone()),
-                policy_selections: Default::default(),
-                update_interval_secs: None,
-                user_agent: None,
-                last_resolved_user_agent: None,
-                use_proxy: None,
-                node_filter: None,
-                website_url: None,
-                decrypt_password: None,
-                has_decrypt_password: false,
-                reload_after_update: None,
-                probe_after_update: None,
-                send_device_id: None,
-                preserve_rules: None,
-                prefer_profile_dns: None,
-                fetch_site_icon: None,
-                site_icon_data_url: None,
-                node_count: None,
-                upload_bytes: None,
-                download_bytes: None,
-                used_bytes: None,
-                total_bytes: None,
-                expire_at_unix_ms: None,
-                updated_at_unix_ms: now,
-                last_sync_at_unix_ms: None,
-                last_error: None,
-            };
-            next.push(profile.clone());
-            profile
-        }
-    };
-    Ok((next, profile, is_update))
-}
-
-fn ensure_managed_config_available(
-    profiles: &[ProxyConfigProfile],
-    target_proxy_config_id: &str,
-    managed_source: &ManagedSubscriptionSource,
-    is_update: bool,
-) -> AppResult<()> {
-    match profiles
-        .iter()
-        .find(|candidate| candidate.id == target_proxy_config_id)
-    {
-        Some(existing)
-            if existing
-                .managed_source
-                .as_ref()
-                .is_none_or(|owner| !owner.same_namespace(managed_source)) =>
-        {
-            Err(managed_config_ownership_conflict(
-                target_proxy_config_id,
-                managed_source,
-                existing.managed_source.as_ref(),
-            ))
-        }
-        None if is_update => Err(AppError::conflict(
-            "proxy_config",
-            target_proxy_config_id,
-            "managed subscription target configuration is missing",
-        )),
-        _ => Ok(()),
-    }
-}
-
-fn managed_subscription_ownership_conflict(
-    id: &str,
-    expected: &ManagedSubscriptionSource,
-    actual: Option<&ManagedSubscriptionSource>,
-) -> AppError {
-    AppError {
-        code: "conflict",
-        message: "managed subscription namespace is already owned".into(),
-        details: Some(json!({
-            "resource": "subscription",
-            "id": id,
-            "expectedOwner": expected,
-            "actualOwner": actual,
-        })),
-    }
-}
-
-fn managed_config_ownership_conflict(
-    id: &str,
-    expected: &ManagedSubscriptionSource,
-    actual: Option<&ManagedSubscriptionSource>,
-) -> AppError {
-    AppError {
-        code: "conflict",
-        message: "managed proxy configuration namespace is already owned".into(),
-        details: Some(json!({
-            "resource": "proxy_config",
-            "id": id,
-            "expectedOwner": expected,
-            "actualOwner": actual,
-        })),
-    }
-}
-
-/// Isolated installed-package acceptance adapter. It deliberately uses the
-/// same staging, ownership, profile construction, and SQLite transaction as
-/// production while avoiding a desktop runtime/AppHandle in the VM test.
-#[cfg(test)]
-pub(crate) fn apply_managed_to_acceptance_store(
-    dir: &std::path::Path,
-    previous_profiles: Vec<ProxyConfigProfile>,
-    previous_subscriptions: Vec<SubscriptionProfile>,
-    input: ManagedSubscriptionApply,
-) -> AppResult<(
-    Vec<ProxyConfigProfile>,
-    Vec<SubscriptionProfile>,
-    SubscriptionProfile,
-)> {
-    let plugin_id = normalize_required(input.plugin_id, "plugin_id")?;
-    let provider_id = normalize_required(input.provider_id, "provider_id")?;
-    validate_http_url(&provider_id)?;
-    let remote_subscription_id =
-        normalize_required(input.remote_subscription_id, "remote_subscription_id")?;
-    let source_name = normalize_required(input.source_name, "source_name")?;
-    let subscription_name = normalize_required(input.subscription_name, "subscription_name")?;
-    let parsed = parse_subscription_content(&input.content, &input.format)?;
-    let (id, target_proxy_config_id) =
-        managed_subscription_ids(&plugin_id, &provider_id, &remote_subscription_id);
-    let owner = ManagedSubscriptionSource {
-        plugin_id,
-        provider_id,
-        remote_subscription_id,
-        revision: input.revision,
-        source_name: Some(source_name.clone()),
-    };
-    let now = now_unix_ms();
-    let (mut next_subscriptions, mut profile, is_update) = stage_managed_subscription(
-        &previous_subscriptions,
-        &id,
-        &target_proxy_config_id,
-        &owner,
-        &source_name,
-        &subscription_name,
-        &input.format,
-        now,
-    )?;
-    ensure_managed_config_available(
-        &previous_profiles,
-        &target_proxy_config_id,
-        &owner,
-        is_update,
-    )?;
-    profile.target_proxy_config_id = Some(target_proxy_config_id.clone());
-    profile.node_count = Some(count_proxy_nodes(&parsed.content));
-    profile.last_sync_at_unix_ms = Some(now);
-    profile.last_error = None;
-    *next_subscriptions
-        .iter_mut()
-        .find(|candidate| candidate.id == id)
-        .ok_or_else(|| AppError::internal("failed to stage acceptance subscription"))? =
-        profile.clone();
-
-    let state = AppState::with_domain_data(
-        Default::default(),
-        previous_profiles.clone(),
-        previous_subscriptions.clone(),
-        Vec::new(),
-        Vec::new(),
-    );
-    let upsert =
-        prepare_synced_proxy_config_upsert(&state, &profile, &target_proxy_config_id, parsed)?;
-    let (mut next_profiles, mut managed_profile) =
-        proxy_config::build_upsert_profiles(&previous_profiles, upsert)?;
-    managed_profile.managed_source = Some(owner.clone());
-    next_profiles
-        .iter_mut()
-        .find(|candidate| candidate.id == target_proxy_config_id)
-        .ok_or_else(|| AppError::internal("failed to stage acceptance proxy config"))?
-        .managed_source = Some(owner);
-
-    crate::services::app_database::save_domain_data(dir, &next_profiles, &next_subscriptions)?;
-    let committed = crate::services::app_database::load_domain_data(dir)?;
-    let committed_subscription = committed
-        .subscriptions
-        .iter()
-        .find(|candidate| candidate.id == id)
-        .cloned()
-        .ok_or_else(|| AppError::internal("acceptance subscription was not committed"))?;
-    Ok((
-        committed.proxy_configs,
-        committed.subscriptions,
-        committed_subscription,
-    ))
-}
-
-#[cfg(test)]
-pub(crate) fn remove_managed_from_acceptance_store(
-    dir: &std::path::Path,
-    previous_profiles: Vec<ProxyConfigProfile>,
-    previous_subscriptions: Vec<SubscriptionProfile>,
-    subscription_id: &str,
-    plugin_id: &str,
-) -> AppResult<(Vec<ProxyConfigProfile>, Vec<SubscriptionProfile>)> {
-    let subscription = previous_subscriptions
-        .iter()
-        .find(|candidate| candidate.id == subscription_id)
-        .cloned()
-        .ok_or_else(|| AppError::not_found("subscription", subscription_id.to_string()))?;
-    let state = AppState::with_domain_data(
-        Default::default(),
-        previous_profiles.clone(),
-        previous_subscriptions.clone(),
-        Vec::new(),
-        Vec::new(),
-    );
-    ensure_managed_subscription_owner(&state, &subscription, plugin_id)?;
-    let target_id = subscription
-        .target_proxy_config_id
-        .as_deref()
-        .ok_or_else(|| {
-            AppError::conflict("subscription", subscription_id, "managed target is missing")
-        })?;
-    let next_profiles = previous_profiles
-        .into_iter()
-        .filter(|candidate| candidate.id != target_id)
-        .collect::<Vec<_>>();
-    let next_subscriptions = previous_subscriptions
-        .into_iter()
-        .filter(|candidate| candidate.id != subscription_id)
-        .collect::<Vec<_>>();
-    crate::services::app_database::save_domain_data(dir, &next_profiles, &next_subscriptions)?;
-    let committed = crate::services::app_database::load_domain_data(dir)?;
-    Ok((committed.proxy_configs, committed.subscriptions))
 }
 
 fn default_user_agent_for_format(format: &str) -> &'static str {
@@ -3499,10 +3329,513 @@ fn build_subscription_route_resolver_with_dial_probe(
     }
 }
 
+type FetchSessionStopFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = AppResult<()>> + Send>>;
+type FetchSessionStopFn = Box<dyn FnOnce(String) -> FetchSessionStopFuture + Send>;
+type FetchSessionStartFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = AppResult<Option<ActiveFetchSession>>> + Send>>;
+type FetchSessionStarter =
+    std::sync::Arc<dyn Fn(u32) -> FetchSessionStartFuture + Send + Sync>;
+
+const MIN_FETCH_SESSION_TTL_SECONDS: u32 = 10;
+const DEFAULT_FETCH_SESSION_TTL_SECONDS: u32 = 120;
+const MAX_FETCH_SESSION_TTL_SECONDS: u32 = 120;
+
+fn compute_fetch_session_ttl_seconds(budget: Duration) -> u32 {
+    budget
+        .as_secs()
+        .saturating_add(15)
+        .clamp(
+            MIN_FETCH_SESSION_TTL_SECONDS as u64,
+            MAX_FETCH_SESSION_TTL_SECONDS as u64,
+        ) as u32
+}
+
+/// Lease over an isolated per-import temporary proxy session (Android `nativeFetchStart` /
+/// `nativeFetchStop` in production; injectable in tests).
+///
+/// Credentials embedded in `http_proxy_url` are redacted in `Debug` and never logged.
+pub(crate) struct ActiveFetchSession {
+    instance: String,
+    http_proxy_url: String,
+    alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    expires_at: std::time::Instant,
+    stopper: Option<FetchSessionStopFn>,
+}
+
+impl std::fmt::Debug for ActiveFetchSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActiveFetchSession")
+            .field("instance", &self.instance)
+            .field("http_proxy_url", &"<redacted>")
+            .field(
+                "alive",
+                &self.alive.load(std::sync::atomic::Ordering::SeqCst),
+            )
+            .finish()
+    }
+}
+
+impl ActiveFetchSession {
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn new(
+        instance: String,
+        http_proxy_url: String,
+        alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        stopper: FetchSessionStopFn,
+    ) -> Self {
+        Self::new_with_deadline(
+            instance,
+            http_proxy_url,
+            alive,
+            std::time::Instant::now()
+                + Duration::from_secs(DEFAULT_FETCH_SESSION_TTL_SECONDS as u64),
+            stopper,
+        )
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn new_with_deadline(
+        instance: String,
+        http_proxy_url: String,
+        alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        expires_at: std::time::Instant,
+        stopper: FetchSessionStopFn,
+    ) -> Self {
+        Self {
+            instance,
+            http_proxy_url,
+            alive,
+            expires_at,
+            stopper: Some(stopper),
+        }
+    }
+
+    pub(crate) fn alive_handle(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.alive.clone()
+    }
+
+    pub(crate) fn expires_at(&self) -> std::time::Instant {
+        self.expires_at
+    }
+
+    pub(crate) fn http_proxy_url(&self) -> &str {
+        &self.http_proxy_url
+    }
+
+    pub(crate) async fn stop_and_wait_receipt(mut self) -> AppResult<()> {
+        self.alive.store(false, std::sync::atomic::Ordering::SeqCst);
+        let Some(stopper) = self.stopper.take() else {
+            return Ok(());
+        };
+        stopper(std::mem::take(&mut self.instance)).await
+    }
+}
+
+impl Drop for ActiveFetchSession {
+    fn drop(&mut self) {
+        self.alive.store(false, std::sync::atomic::Ordering::SeqCst);
+        if let Some(stopper) = self.stopper.take() {
+            let instance = std::mem::take(&mut self.instance);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let _ = stopper(instance).await;
+                });
+            } else {
+                tauri::async_runtime::spawn(async move {
+                    let _ = stopper(instance).await;
+                });
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResolvedProxyOrigin {
+    ManagedProxy,
+    IsolatedFetchSession,
+    SystemOrEnvProxy,
+    DirectFallback,
+}
+
+struct ResolvedSubscriptionRoute {
+    resolver: RouteResolver,
+    fetch_session: Option<ActiveFetchSession>,
+    origin: ResolvedProxyOrigin,
+    notice: Option<&'static str>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    fetch_session_error: Option<AppError>,
+}
+
+fn sanitized_fetch_session_error_fields(error: &AppError) -> serde_json::Value {
+    let native_error = error
+        .details
+        .as_ref()
+        .and_then(|d| d.get("nativeError"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.contains("://") && !s.contains('@') && !s.contains('?'));
+    json!({
+        "code": error.code,
+        "nativeError": native_error,
+    })
+}
+
+fn default_fetch_session_starter(state: &AppState) -> FetchSessionStarter {
+    #[cfg(target_os = "android")]
+    {
+        let owned_state = state.clone();
+        std::sync::Arc::new(move |ttl_seconds: u32| {
+            let state = owned_state.clone();
+            Box::pin(async move {
+                let bounded_ttl = ttl_seconds.clamp(
+                    MIN_FETCH_SESSION_TTL_SECONDS,
+                    MAX_FETCH_SESSION_TTL_SECONDS,
+                );
+                let expires_at =
+                    std::time::Instant::now() + Duration::from_secs(bounded_ttl.saturating_sub(1) as u64);
+                match crate::mobile_host::android_vpn::start_fetch_session(&state, bounded_ttl).await
+                {
+                    Ok(lease) => {
+                        let instance = lease.instance().to_string();
+                        let http_proxy_url = lease.http_proxy_url().to_string();
+                        let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+                        let lease_cell = std::sync::Arc::new(tokio::sync::Mutex::new(Some(lease)));
+                        let stopper: FetchSessionStopFn = Box::new(move |_id| {
+                            let lease_cell = lease_cell.clone();
+                            Box::pin(async move {
+                                if let Some(lease) = lease_cell.lock().await.take() {
+                                    lease.release().await?;
+                                }
+                                Ok(())
+                            })
+                        });
+                        Ok(Some(ActiveFetchSession::new_with_deadline(
+                            instance,
+                            http_proxy_url,
+                            alive,
+                            expires_at,
+                            stopper,
+                        )))
+                    }
+                    Err(error) => {
+                        crate::services::file_logger::emit(
+                            "warn",
+                            "subscription",
+                            "subscription.fetch_session.start_failed",
+                            Some(sanitized_fetch_session_error_fields(&error)),
+                        );
+                        Err(error)
+                    }
+                }
+            })
+        })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = state;
+        std::sync::Arc::new(|_ttl_seconds: u32| Box::pin(async { Ok(None) }))
+    }
+}
+
+async fn resolve_subscription_proxy_route_for_state(
+    state: &AppState,
+    target_url: &str,
+    allow_direct_fallback: bool,
+) -> ResolvedSubscriptionRoute {
+    resolve_subscription_proxy_route_for_state_with_ttl(
+        state,
+        target_url,
+        allow_direct_fallback,
+        DEFAULT_FETCH_SESSION_TTL_SECONDS,
+    )
+    .await
+}
+
+async fn resolve_subscription_proxy_route_for_state_with_ttl(
+    state: &AppState,
+    target_url: &str,
+    allow_direct_fallback: bool,
+    fetch_ttl_seconds: u32,
+) -> ResolvedSubscriptionRoute {
+    let owned_state = state.clone();
+    let dial_state = state.clone();
+    let blocked_state = state.clone();
+    resolve_subscription_proxy_route_with_probes_and_ttl(
+        target_url,
+        allow_direct_fallback,
+        fetch_ttl_seconds,
+        std::sync::Arc::new(move || owned_state.owned_managed_http_proxy()),
+        std::sync::Arc::new(move |expected| dial_state.begin_managed_proxy_dial(expected)),
+        std::sync::Arc::new(move |proxy_url| {
+            blocked_state.is_suspended_or_retired_managed_proxy_url(proxy_url)
+        }),
+        std::sync::Arc::new(crate::services::system_proxy::http_proxy_for_url),
+        std::sync::Arc::new(|key| std::env::var(key).ok()),
+        default_fetch_session_starter(state),
+    )
+    .await
+}
+
+async fn try_resolve_auto_proxy_fallback_for_state(
+    state: &AppState,
+    target_url: &str,
+) -> Option<ResolvedSubscriptionRoute> {
+    try_resolve_auto_proxy_fallback_for_state_with_ttl(
+        state,
+        target_url,
+        DEFAULT_FETCH_SESSION_TTL_SECONDS,
+    )
+    .await
+}
+
+async fn try_resolve_auto_proxy_fallback_for_state_with_ttl(
+    state: &AppState,
+    target_url: &str,
+    fetch_ttl_seconds: u32,
+) -> Option<ResolvedSubscriptionRoute> {
+    let resolved = resolve_subscription_proxy_route_for_state_with_ttl(
+        state,
+        target_url,
+        false,
+        fetch_ttl_seconds,
+    )
+    .await;
+    if resolved.origin == ResolvedProxyOrigin::DirectFallback {
+        None
+    } else {
+        Some(resolved)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+async fn resolve_subscription_proxy_route_with_probes(
+    target_url: &str,
+    allow_direct_fallback: bool,
+    owned_managed_proxy: std::sync::Arc<
+        dyn Fn() -> Option<crate::runtime_host::OwnedManagedHttpProxy> + Send + Sync,
+    >,
+    acquire_dial_guard: ManagedDialAcquire,
+    is_blocked_managed_proxy: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    desktop_system_proxy: std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    env_lookup: std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    fetch_session_starter: FetchSessionStarter,
+) -> ResolvedSubscriptionRoute {
+    resolve_subscription_proxy_route_with_probes_and_ttl(
+        target_url,
+        allow_direct_fallback,
+        DEFAULT_FETCH_SESSION_TTL_SECONDS,
+        owned_managed_proxy,
+        acquire_dial_guard,
+        is_blocked_managed_proxy,
+        desktop_system_proxy,
+        env_lookup,
+        fetch_session_starter,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_subscription_proxy_route_with_probes_and_ttl(
+    target_url: &str,
+    allow_direct_fallback: bool,
+    fetch_ttl_seconds: u32,
+    owned_managed_proxy: std::sync::Arc<
+        dyn Fn() -> Option<crate::runtime_host::OwnedManagedHttpProxy> + Send + Sync,
+    >,
+    acquire_dial_guard: ManagedDialAcquire,
+    is_blocked_managed_proxy: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    desktop_system_proxy: std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    env_lookup: std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    fetch_session_starter: FetchSessionStarter,
+) -> ResolvedSubscriptionRoute {
+    use crate::configuration::preferences::LocalHttpProxyEndpoint;
+    use std::sync::atomic::Ordering;
+    use znet_client_capabilities::network::{HopRoute, Route};
+
+    let fetch_session_ttl =
+        fetch_ttl_seconds.clamp(MIN_FETCH_SESSION_TTL_SECONDS, MAX_FETCH_SESSION_TTL_SECONDS);
+
+    let parsed_target = crate::services::system_proxy::parse_http_target_url(target_url);
+
+    // 1. Running managed proxy (existing ownership-pinned GuardedProxy path).
+    if let Some(owned) = owned_managed_proxy() {
+        if owned.proxy_alive.load(Ordering::SeqCst)
+            && matches!(owned.endpoint, LocalHttpProxyEndpoint::Http { .. })
+        {
+            let expected = owned;
+            let owned_probe = owned_managed_proxy.clone();
+            let dial_probe = acquire_dial_guard.clone();
+            let env_probe = env_lookup.clone();
+            let resolver: RouteResolver = std::sync::Arc::new(move |hop_url: &str| {
+                let parsed = crate::services::system_proxy::parse_http_target_url(hop_url)
+                    .ok_or_else(|| {
+                        AppError::invalid_argument("订阅地址无效：仅支持 http:// 或 https:// 地址")
+                    })?;
+                if !expected.proxy_alive.load(Ordering::SeqCst)
+                    || owned_probe().as_ref() != Some(&expected)
+                {
+                    return Err(AppError {
+                        code: MANAGED_PROXY_LOST_CODE,
+                        message: MANAGED_PROXY_LOST_ERROR.into(),
+                        details: None,
+                    });
+                }
+                if crate::services::system_proxy::url_matches_no_proxy_env(&parsed, &*env_probe) {
+                    return Ok(HopRoute::Static(Route::Direct));
+                }
+                make_managed_proxy_hop_route(
+                    expected.clone(),
+                    owned_probe.clone(),
+                    dial_probe.clone(),
+                )
+            });
+            return ResolvedSubscriptionRoute {
+                resolver,
+                fetch_session: None,
+                origin: ResolvedProxyOrigin::ManagedProxy,
+                notice: None,
+                fetch_session_error: None,
+            };
+        }
+    }
+
+    // 2. Android isolated fetch session (never opens VPN/TUN or alters main switch).
+    let mut fetch_session_error: Option<AppError> = None;
+    match fetch_session_starter(fetch_session_ttl).await {
+        Ok(Some(session)) => {
+            let proxy_url = session.http_proxy_url().to_string();
+            let alive = session.alive_handle();
+            let expires_at = session.expires_at();
+            let env_probe = env_lookup.clone();
+            let resolver: RouteResolver = std::sync::Arc::new(move |hop_url: &str| {
+                let parsed = crate::services::system_proxy::parse_http_target_url(hop_url)
+                    .ok_or_else(|| {
+                        AppError::invalid_argument("订阅地址无效：仅支持 http:// 或 https:// 地址")
+                    })?;
+                if !alive.load(Ordering::SeqCst) || std::time::Instant::now() >= expires_at {
+                    alive.store(false, Ordering::SeqCst);
+                    return Err(AppError {
+                        code: MANAGED_PROXY_LOST_CODE,
+                        message: MANAGED_PROXY_LOST_ERROR.into(),
+                        details: None,
+                    });
+                }
+                if crate::services::system_proxy::url_matches_no_proxy_env(&parsed, &*env_probe) {
+                    return Ok(HopRoute::Static(Route::Direct));
+                }
+                Ok(HopRoute::Static(Route::Proxy(proxy_url.clone())))
+            });
+            return ResolvedSubscriptionRoute {
+                resolver,
+                fetch_session: Some(session),
+                origin: ResolvedProxyOrigin::IsolatedFetchSession,
+                notice: None,
+                fetch_session_error: None,
+            };
+        }
+        Ok(None) => {}
+        Err(error) => {
+            crate::services::file_logger::emit(
+                "warn",
+                "subscription",
+                "subscription.fetch_session.fallback_after_error",
+                Some(sanitized_fetch_session_error_fields(&error)),
+            );
+            fetch_session_error = Some(error);
+        }
+    }
+
+    // 3. Desktop system proxy or environment proxy (with per-hop fallback to Direct rather
+    // than NO_PROXY_AVAILABLE so rule_set.rs never aborts_all).
+    let has_system_or_env = parsed_target.as_ref().is_some_and(|parsed| {
+        if crate::services::system_proxy::url_matches_no_proxy_env(parsed, &*env_lookup) {
+            return false;
+        }
+        let sys_ok = desktop_system_proxy(target_url)
+            .and_then(|v| crate::services::system_proxy::normalize_concrete_http_proxy_url(&v))
+            .is_some_and(|url| !is_blocked_managed_proxy(&url));
+        if sys_ok {
+            return true;
+        }
+        resolve_env_http_proxy_for_url(parsed, &*env_lookup)
+            .is_some_and(|url| !is_blocked_managed_proxy(&url))
+    });
+    if has_system_or_env {
+        let sys_probe = desktop_system_proxy.clone();
+        let env_probe = env_lookup.clone();
+        let blocked_probe = is_blocked_managed_proxy.clone();
+        let resolver: RouteResolver = std::sync::Arc::new(move |hop_url: &str| {
+            let parsed = crate::services::system_proxy::parse_http_target_url(hop_url)
+                .ok_or_else(|| {
+                    AppError::invalid_argument("订阅地址无效：仅支持 http:// 或 https:// 地址")
+                })?;
+            if crate::services::system_proxy::url_matches_no_proxy_env(&parsed, &*env_probe) {
+                return Ok(HopRoute::Static(Route::Direct));
+            }
+            if let Some(sys_url) = sys_probe(hop_url)
+                .and_then(|v| crate::services::system_proxy::normalize_concrete_http_proxy_url(&v))
+            {
+                if blocked_probe(&sys_url) {
+                    return Err(AppError {
+                        code: MANAGED_PROXY_LOST_CODE,
+                        message: MANAGED_PROXY_LOST_ERROR.into(),
+                        details: None,
+                    });
+                }
+                return Ok(HopRoute::Static(Route::Proxy(sys_url)));
+            }
+            if let Some(env_url) = resolve_env_http_proxy_for_url(&parsed, &*env_probe) {
+                if blocked_probe(&env_url) {
+                    return Err(AppError {
+                        code: MANAGED_PROXY_LOST_CODE,
+                        message: MANAGED_PROXY_LOST_ERROR.into(),
+                        details: None,
+                    });
+                }
+                return Ok(HopRoute::Static(Route::Proxy(env_url)));
+            }
+            Ok(HopRoute::Static(Route::Direct))
+        });
+        return ResolvedSubscriptionRoute {
+            resolver,
+            fetch_session: None,
+            origin: ResolvedProxyOrigin::SystemOrEnvProxy,
+            notice: None,
+            fetch_session_error,
+        };
+    }
+
+    // 4. Direct fallback (never returns NO_PROXY_AVAILABLE_ERROR).
+    let resolver: RouteResolver = std::sync::Arc::new(|_| Ok(HopRoute::Static(Route::Direct)));
+    ResolvedSubscriptionRoute {
+        resolver,
+        fetch_session: None,
+        origin: ResolvedProxyOrigin::DirectFallback,
+        notice: if allow_direct_fallback {
+            Some(PROXY_UNAVAILABLE_DIRECT_FALLBACK_NOTICE)
+        } else {
+            None
+        },
+        fetch_session_error,
+    }
+}
+
+fn is_auto_proxy_fallback_eligible(err: &FetchAttemptError) -> bool {
+    if !err.transport_or_timeout || err.http_status.is_some() {
+        return false;
+    }
+    !matches!(
+        err.error.code,
+        "invalid_argument" | "subscription_parse_error" | MANAGED_PROXY_LOST_CODE
+    )
+}
+
 struct FetchAttemptError {
     error: AppError,
     http_status: Option<u16>,
     retryable_body_failure: bool,
+    transport_or_timeout: bool,
 }
 
 async fn fetch_subscription_attempt(
@@ -3555,6 +3888,7 @@ async fn fetch_subscription_attempt_with_policy(
         error: AppError::internal("订阅读取工作线程中断，结果未确认"),
         http_status: None,
         retryable_body_failure: false,
+        transport_or_timeout: false,
     })?
 }
 
@@ -3669,31 +4003,40 @@ fn fetch_subscription_attempt_blocking_with_route_and_headers(
     target_policy: znet_client_capabilities::network::TargetAddressPolicy,
 ) -> Result<SubscriptionFetch, FetchAttemptError> {
     use znet_client_capabilities::network;
-    let error = |error| FetchAttemptError {
-        error: AppError {
-            code: "upstream_error",
-            message: match error {
-                znet_client_core::capability::Error::BudgetExceeded => {
-                    "订阅读取超出限制：正文最多 8 MiB，重定向最多 10 次"
+    let error = |error| {
+        let transport_or_timeout = matches!(
+            error,
+            znet_client_core::capability::Error::Transport
+                | znet_client_core::capability::Error::Expired
+                | znet_client_core::capability::Error::Deadline
+        );
+        FetchAttemptError {
+            error: AppError {
+                code: "upstream_error",
+                message: match error {
+                    znet_client_core::capability::Error::BudgetExceeded => {
+                        "订阅读取超出限制：正文最多 8 MiB，重定向最多 10 次"
+                    }
+                    znet_client_core::capability::Error::Expired
+                    | znet_client_core::capability::Error::Deadline => "订阅读取超时，请稍后重试",
+                    znet_client_core::capability::Error::InvalidRequest => {
+                        "订阅地址或请求参数无效：仅支持不含用户名和密码的 HTTP(S) 地址"
+                    }
+                    znet_client_core::capability::Error::PermissionDenied => {
+                        "订阅读取被访问策略拒绝，请检查地址及重定向目标"
+                    }
+                    znet_client_core::capability::Error::Busy => "当前网络任务较多，请稍后重试",
+                    znet_client_core::capability::Error::Cancelled
+                    | znet_client_core::capability::Error::Revoked => "订阅读取已停止",
+                    _ => "订阅网络请求失败，请检查连接后重试",
                 }
-                znet_client_core::capability::Error::Expired
-                | znet_client_core::capability::Error::Deadline => "订阅读取超时，请稍后重试",
-                znet_client_core::capability::Error::InvalidRequest => {
-                    "订阅地址或请求参数无效：仅支持不含用户名和密码的 HTTP(S) 地址"
-                }
-                znet_client_core::capability::Error::PermissionDenied => {
-                    "订阅读取被访问策略拒绝，请检查地址及重定向目标"
-                }
-                znet_client_core::capability::Error::Busy => "当前网络任务较多，请稍后重试",
-                znet_client_core::capability::Error::Cancelled
-                | znet_client_core::capability::Error::Revoked => "订阅读取已停止",
-                _ => "订阅网络请求失败，请检查连接后重试",
-            }
-            .to_owned(),
-            details: None,
-        },
-        http_status: None,
-        retryable_body_failure: false,
+                .to_owned(),
+                details: None,
+            },
+            http_status: None,
+            retryable_body_failure: false,
+            transport_or_timeout,
+        }
     };
     let lease = znet_client_capabilities::subscription::begin(manager).map_err(error)?;
     let response = match network::get_conditional_in_batch_with_route_resolver_headers_and_policy(
@@ -3714,6 +4057,7 @@ fn fetch_subscription_attempt_blocking_with_route_and_headers(
                 error: route_error,
                 http_status: None,
                 retryable_body_failure: false,
+                transport_or_timeout: false,
             })
         }
         Err(network::RouteResolveError::Capability(cap_error)) => return Err(error(cap_error)),
@@ -3738,6 +4082,7 @@ fn fetch_subscription_attempt_blocking_with_route_and_headers(
                 },
                 http_status: Some(response.status),
                 retryable_body_failure: false,
+                transport_or_timeout: false,
             });
         }
         if !conditional_sync::valid_validator(&response_validators.etag)
@@ -3747,6 +4092,7 @@ fn fetch_subscription_attempt_blocking_with_route_and_headers(
                 error: AppError::invalid_argument("订阅服务器返回了无效条件请求字段，未应用新配置"),
                 http_status: Some(response.status),
                 retryable_body_failure: false,
+                transport_or_timeout: false,
             });
         }
         return Ok(SubscriptionFetch {
@@ -3758,20 +4104,34 @@ fn fetch_subscription_attempt_blocking_with_route_and_headers(
     }
     if response.status != 200 {
         let retryable_body_failure = (200..300).contains(&response.status);
+        let message = match response.status {
+            404 => "订阅链接不存在或已失效（HTTP 404），请检查订阅地址".to_string(),
+            401 | 403 => format!(
+                "订阅服务拒绝访问（HTTP {}），请检查订阅链接是否有效",
+                response.status
+            ),
+            500..=599 => format!(
+                "订阅服务器暂时不可用（HTTP {}），请稍后重试",
+                response.status
+            ),
+            status => format!("订阅服务器返回异常状态（HTTP {status}），请稍后重试"),
+        };
         return Err(FetchAttemptError {
             error: AppError {
                 code: "upstream_error",
-                message: format!("subscription server returned HTTP {}", response.status),
+                message,
                 details: None,
             },
             http_status: Some(response.status),
             retryable_body_failure,
+            transport_or_timeout: false,
         });
     }
     let content = String::from_utf8(response.body).map_err(|_| FetchAttemptError {
         error: AppError::invalid_argument("订阅正文不是有效 UTF-8，未应用新配置"),
         http_status: Some(200),
         retryable_body_failure: true,
+        transport_or_timeout: false,
     })?;
     if content.trim().is_empty() {
         return Err(FetchAttemptError {
@@ -3782,6 +4142,7 @@ fn fetch_subscription_attempt_blocking_with_route_and_headers(
             },
             http_status: Some(200),
             retryable_body_failure: true,
+            transport_or_timeout: false,
         });
     }
     if !conditional_sync::valid_validator(&response_validators.etag)
@@ -3791,6 +4152,7 @@ fn fetch_subscription_attempt_blocking_with_route_and_headers(
             error: AppError::invalid_argument("订阅服务器返回了无效条件请求字段，旧材料已保留"),
             http_status: Some(200),
             retryable_body_failure: false,
+            transport_or_timeout: false,
         });
     }
     Ok(SubscriptionFetch {
@@ -4216,13 +4578,18 @@ fn parse_clash_yaml_subscription_content_with_options(
     content: &str,
     preserve_rules: bool,
 ) -> AppResult<ParsedSubscriptionConfig> {
+    let started = std::time::Instant::now();
     let clash: Value = serde_yaml::from_str(content).map_err(|error| AppError {
         code: "invalid_argument",
         message: format!("subscription Clash YAML is invalid: {error}"),
         details: None,
     })?;
 
-    build_parsed_clash_config(clash, "clash-yaml-converted", preserve_rules)
+    log_import_stage("yaml", started);
+    let started = std::time::Instant::now();
+    let result = build_parsed_clash_config(clash, "clash-yaml-converted", preserve_rules);
+    log_import_stage("clash_conversion_total", started);
+    result
 }
 
 fn parse_base64_clash_yaml_subscription_content_with_options(
@@ -4702,6 +5069,9 @@ fn convert_clash_to_zero_with_providers(
         std::collections::BTreeSet::from(["direct".to_string(), "block".to_string()]);
     let mut skipped_outbound_tags = std::collections::BTreeSet::new();
     let mut merged_proxies: Vec<ConvertedClashProxy> = Vec::new();
+    let mut merged_proxy_tags = std::collections::HashSet::with_capacity(
+        inline_proxies_array.map_or(0, |proxies| proxies.len()),
+    );
     let mut inline_proxy_tags: Vec<String> = Vec::new();
     let mut skipped_incompatible_transport: usize = 0;
     let mut skipped_unsupported_protocol: usize = 0;
@@ -4712,6 +5082,7 @@ fn convert_clash_to_zero_with_providers(
                 ClashProxyConversion::Converted(entry) => {
                     if seen_proxy_tags.insert(entry.tag.clone()) {
                         inline_proxy_tags.push(entry.tag.clone());
+                        merged_proxy_tags.insert(entry.tag.clone());
                         merged_proxies.push(entry);
                     }
                 }
@@ -4721,21 +5092,21 @@ fn convert_clash_to_zero_with_providers(
                     reason,
                 } => {
                     skipped_incompatible_transport += 1;
-                    if !merged_proxies.iter().any(|proxy| proxy.tag == tag) {
+                    if !merged_proxy_tags.contains(&tag) {
                         skipped_outbound_tags.insert(tag.clone());
                     }
                     warn_skipped_clash_outbound(&tag, &protocol, reason);
                 }
                 ClashProxyConversion::SkippedUnsupportedProtocol { tag, protocol } => {
                     skipped_unsupported_protocol += 1;
-                    if !merged_proxies.iter().any(|proxy| proxy.tag == tag) {
+                    if !merged_proxy_tags.contains(&tag) {
                         skipped_outbound_tags.insert(tag.clone());
                     }
                     warn_skipped_clash_outbound(&tag, &protocol, "unsupported protocol");
                 }
                 ClashProxyConversion::SkippedInvalid => {
                     if let Some(tag) = raw_proxy.as_object().and_then(|o| string_field(o, "name")) {
-                        if !merged_proxies.iter().any(|proxy| proxy.tag == tag) {
+                        if !merged_proxy_tags.contains(&tag) {
                             skipped_outbound_tags.insert(tag);
                         }
                     }
@@ -4762,6 +5133,7 @@ fn convert_clash_to_zero_with_providers(
                 all_provider_proxy_tags.push(entry.tag.clone());
             }
             if seen_proxy_tags.insert(entry.tag.clone()) {
+                merged_proxy_tags.insert(entry.tag.clone());
                 merged_proxies.push(entry.clone());
             }
         }
@@ -7864,9 +8236,7 @@ fn collect_due_subscription_attempts(
     retry_states.retain(|id, retry| {
         subscriptions.iter().any(|profile| {
             profile.id == *id
-                && profile.enabled
-                && profile.managed_source.is_none()
-                && profile.update_interval_secs.is_some()
+                && scheduled(profile)
                 && profile.last_sync_at_unix_ms == retry.cycle_last_sync_at_unix_ms
         })
     });
@@ -8045,435 +8415,8 @@ mod tests {
     }
 
     #[test]
-    fn managed_subscription_identity_is_stable_and_provider_namespaced() {
-        let first = managed_subscription_ids(
-            "org.zerodenet.connect.znet-sink",
-            "https://panel.example.com",
-            "primary",
-        );
-        assert_eq!(
-            first,
-            managed_subscription_ids(
-                "org.zerodenet.connect.znet-sink",
-                "https://panel.example.com",
-                "primary",
-            )
-        );
-        assert_ne!(
-            first,
-            managed_subscription_ids(
-                "org.zerodenet.connect.znet-sink",
-                "https://other.example.com",
-                "primary",
-            )
-        );
-        assert!(first.0.starts_with("managed-"));
-        assert!(first.1.starts_with("managed-config-"));
-    }
-
-    #[test]
-    fn managed_usage_refresh_changes_only_owned_metadata() {
-        let owner = managed_source("org.example.plugin", "primary", Some("same-revision"));
-        let (id, config_id) = managed_subscription_ids(
-            &owner.plugin_id,
-            &owner.provider_id,
-            &owner.remote_subscription_id,
-        );
-        let mut profile = subscription_with_target(&id, Some(&config_id));
-        profile.managed_source = Some(owner.clone());
-        profile.node_count = Some(19);
-        profile.last_sync_at_unix_ms = Some(10);
-        let usage = ManagedSubscriptionUsage {
-            used_bytes: 375,
-            total_bytes: 1000,
-            expire_at_unix_ms: 1_800_000_000_000,
-        };
-        let (next, updated) =
-            stage_managed_metadata(&[profile.clone()], &id, &owner, &usage, 20).unwrap();
-        assert_eq!(next.len(), 1);
-        assert_eq!(updated.used_bytes, Some(375));
-        assert_eq!(updated.total_bytes, Some(1000));
-        assert_eq!(updated.expire_at_unix_ms, Some(1_800_000_000_000));
-        assert_eq!(updated.node_count, profile.node_count);
-        assert_eq!(updated.last_sync_at_unix_ms, profile.last_sync_at_unix_ms);
-        assert_eq!(
-            updated.target_proxy_config_id,
-            profile.target_proxy_config_id
-        );
-        assert_eq!(updated.managed_source, profile.managed_source);
-
-        let exhausted = ManagedSubscriptionUsage {
-            used_bytes: 1200,
-            ..usage.clone()
-        };
-        let (_, exhausted_profile) =
-            stage_managed_metadata(&[profile.clone()], &id, &owner, &exhausted, 21).unwrap();
-        assert_eq!(exhausted_profile.used_bytes, Some(1200));
-        assert_eq!(exhausted_profile.total_bytes, Some(1000));
-
-        let foreign = managed_source("org.other.plugin", "primary", None);
-        assert_eq!(
-            stage_managed_metadata(&[profile.clone()], &id, &foreign, &usage, 30)
-                .unwrap_err()
-                .code,
-            "conflict"
-        );
-        let mut manual = profile.clone();
-        manual.managed_source = None;
-        assert_eq!(
-            stage_managed_metadata(&[manual], &id, &owner, &usage, 30)
-                .unwrap_err()
-                .code,
-            "conflict"
-        );
-
-        assert_eq!(
-            stage_managed_metadata(&[], &id, &owner, &usage, 30)
-                .unwrap_err()
-                .code,
-            "not_found"
-        );
-
-        for mismatched in [
-            managed_source("org.example.plugin", "other-provider", None),
-            ManagedSubscriptionSource {
-                remote_subscription_id: "other-remote".into(),
-                ..owner.clone()
-            },
-        ] {
-            assert_eq!(
-                stage_managed_metadata(&[profile.clone()], &id, &mismatched, &usage, 30)
-                    .unwrap_err()
-                    .code,
-                "conflict"
-            );
-        }
-    }
-
-    #[test]
-    fn managed_usage_input_is_strict_and_field_specific() {
-        let valid = || ManagedSubscriptionMetadataUpdate {
-            plugin_id: "org.example.plugin".into(),
-            provider_id: "https://example.com".into(),
-            remote_subscription_id: "1".into(),
-            usage: ManagedSubscriptionUsage {
-                used_bytes: 123,
-                total_bytes: 1000,
-                expire_at_unix_ms: 1_800_000_000_000,
-            },
-        };
-        assert!(validate_managed_metadata_input(valid()).is_ok());
-
-        let mut invalid = valid();
-        invalid.provider_id = "http://example.com".into();
-        assert_eq!(
-            validate_managed_metadata_input(invalid)
-                .unwrap_err()
-                .details
-                .unwrap()["fieldPath"],
-            "providerId"
-        );
-        let mut invalid = valid();
-        invalid.remote_subscription_id = "foreign/id".into();
-        assert_eq!(
-            validate_managed_metadata_input(invalid)
-                .unwrap_err()
-                .details
-                .unwrap()["fieldPath"],
-            "remoteSubscriptionId"
-        );
-        let mut invalid = valid();
-        invalid.usage.total_bytes = 0;
-        assert_eq!(
-            validate_managed_metadata_input(invalid)
-                .unwrap_err()
-                .details
-                .unwrap()["fieldPath"],
-            "usage.totalBytes"
-        );
-        let mut invalid = valid();
-        invalid.usage.expire_at_unix_ms = 9_007_199_254_740_992;
-        assert_eq!(
-            validate_managed_metadata_input(invalid)
-                .unwrap_err()
-                .details
-                .unwrap()["fieldPath"],
-            "usage.expireAtUnixMs"
-        );
-    }
-
-    #[test]
-    fn managed_usage_persistence_failure_does_not_change_memory_snapshot() {
-        let owner = managed_source("org.example.plugin", "primary", Some("rev-1"));
-        let (id, config_id) = managed_subscription_ids(
-            &owner.plugin_id,
-            &owner.provider_id,
-            &owner.remote_subscription_id,
-        );
-        let mut profile = subscription_with_target(&id, Some(&config_id));
-        profile.managed_source = Some(owner.clone());
-        profile.used_bytes = Some(5);
-        profile.total_bytes = Some(10);
-        profile.expire_at_unix_ms = Some(20);
-        let previous = vec![profile.clone()];
-        let error = commit_managed_metadata(
-            &previous,
-            &id,
-            &owner,
-            &ManagedSubscriptionUsage {
-                used_bytes: 375,
-                total_bytes: 1000,
-                expire_at_unix_ms: 1_800_000_000_000,
-            },
-            30,
-            |_| Err(AppError::internal("injected persistence failure")),
-        )
-        .unwrap_err();
-        assert_eq!(error.code, "internal");
-        assert_eq!(previous[0].used_bytes, profile.used_bytes);
-        assert_eq!(previous[0].total_bytes, profile.total_bytes);
-        assert_eq!(previous[0].expire_at_unix_ms, profile.expire_at_unix_ms);
-        assert_eq!(previous[0].updated_at_unix_ms, profile.updated_at_unix_ms);
-    }
-
-    #[test]
-    fn managed_subscription_removal_is_limited_to_the_owning_plugin() {
-        let owner = managed_source("org.example.plugin", "primary", None);
-        let (subscription_id, config_id) = managed_subscription_ids(
-            &owner.plugin_id,
-            &owner.provider_id,
-            &owner.remote_subscription_id,
-        );
-        let mut profile = subscription_with_target(&subscription_id, Some(&config_id));
-        profile.managed_source = Some(owner.clone());
-        let state = AppState::with_domain_data(
-            Default::default(),
-            vec![proxy_profile(&config_id, true, Some(owner))],
-            vec![profile.clone()],
-            vec![],
-            vec![],
-        );
-        assert!(ensure_managed_subscription_owner(&state, &profile, "org.example.plugin").is_ok());
-        let error =
-            ensure_managed_subscription_owner(&state, &profile, "org.other.plugin").unwrap_err();
-        assert_eq!(error.code, "conflict");
-    }
-
-    #[test]
-    fn first_managed_apply_stages_subscription_on_empty_database() {
-        let owner = managed_source("org.example.plugin", "primary", Some("r1"));
-        let (id, config_id) = managed_subscription_ids(
-            &owner.plugin_id,
-            &owner.provider_id,
-            &owner.remote_subscription_id,
-        );
-        let (next, profile, update) = stage_managed_subscription(
-            &[],
-            &id,
-            &config_id,
-            &owner,
-            "Panel",
-            "Primary",
-            "zero",
-            10,
-        )
-        .unwrap();
-        ensure_managed_config_available(&[], &config_id, &owner, update).unwrap();
-        assert!(!update);
-        assert_eq!(next.len(), 1);
-        assert_eq!(next[0].id, profile.id);
-        assert_eq!(
-            profile.target_proxy_config_id.as_deref(),
-            Some(config_id.as_str())
-        );
-        assert_eq!(profile.name, "Panel / Primary");
-    }
-
-    #[test]
-    fn first_managed_apply_preserves_existing_manual_subscription() {
-        let manual = subscription_with_target("manual", Some("manual-config"));
-        let owner = managed_source("org.example.plugin", "primary", None);
-        let (id, config_id) = managed_subscription_ids(
-            &owner.plugin_id,
-            &owner.provider_id,
-            &owner.remote_subscription_id,
-        );
-        let (next, _, _) = stage_managed_subscription(
-            std::slice::from_ref(&manual),
-            &id,
-            &config_id,
-            &owner,
-            "Panel",
-            "Primary",
-            "zero",
-            10,
-        )
-        .unwrap();
-        assert_eq!(next.len(), 2);
-        assert_eq!(next[0].id, manual.id);
-        assert!(next[0].managed_source.is_none());
-    }
-
-    #[test]
-    fn same_name_manual_subscription_is_not_claimed() {
-        let mut manual = subscription_with_target("manual", None);
-        manual.name = "Panel / Primary".into();
-        let owner = managed_source("org.example.plugin", "primary", None);
-        let (id, config_id) = managed_subscription_ids(
-            &owner.plugin_id,
-            &owner.provider_id,
-            &owner.remote_subscription_id,
-        );
-        let (next, managed, _) = stage_managed_subscription(
-            std::slice::from_ref(&manual),
-            &id,
-            &config_id,
-            &owner,
-            "Panel",
-            "Primary",
-            "zero",
-            10,
-        )
-        .unwrap();
-        assert_eq!(next.len(), 2);
-        assert_ne!(manual.id, managed.id);
-        assert!(next[0].managed_source.is_none());
-    }
-
-    #[test]
-    fn same_url_manual_subscription_is_not_claimed() {
-        let mut manual = subscription_with_target("manual", None);
-        manual.url = "https://panel.example.com".into();
-        let owner = managed_source("org.example.plugin", "primary", None);
-        let (id, config_id) = managed_subscription_ids(
-            &owner.plugin_id,
-            &owner.provider_id,
-            &owner.remote_subscription_id,
-        );
-        let (next, managed, _) = stage_managed_subscription(
-            std::slice::from_ref(&manual),
-            &id,
-            &config_id,
-            &owner,
-            "Panel",
-            "Primary",
-            "zero",
-            10,
-        )
-        .unwrap();
-        assert_eq!(managed.url, manual.url);
-        assert_eq!(next.len(), 2);
-        assert!(next[0].managed_source.is_none());
-    }
-
-    #[test]
-    fn managed_config_does_not_replace_active_manual_config() {
-        let manual = proxy_profile("manual-config", true, None);
-        let owner = managed_source("org.example.plugin", "primary", None);
-        let (_, config_id) = managed_subscription_ids(
-            &owner.plugin_id,
-            &owner.provider_id,
-            &owner.remote_subscription_id,
-        );
-        let input = ProxyConfigUpsert {
-            preserve_rules: None,
-            prefer_profile_dns: None,
-            id: Some(config_id.clone()),
-            name: "Panel / Primary".into(),
-            kernel: Some("zero".into()),
-            format: Some("json".into()),
-            path: Some(owner.provider_id.clone()),
-            content: Some(json!({"outbounds": []})),
-            active: Some(false),
-        };
-        let (next, managed) = proxy_config::build_upsert_profiles(&[manual], input).unwrap();
-        assert!(next
-            .iter()
-            .any(|profile| profile.id == "manual-config" && profile.active));
-        assert!(!managed.active);
-    }
-
-    #[test]
-    fn repeated_managed_apply_is_idempotent_and_updates_revision() {
-        let owner = managed_source("org.example.plugin", "primary", Some("r1"));
-        let (id, config_id) = managed_subscription_ids(
-            &owner.plugin_id,
-            &owner.provider_id,
-            &owner.remote_subscription_id,
-        );
-        let (first, _, _) = stage_managed_subscription(
-            &[],
-            &id,
-            &config_id,
-            &owner,
-            "Panel",
-            "Primary",
-            "zero",
-            10,
-        )
-        .unwrap();
-        let updated_owner = managed_source("org.example.plugin", "primary", Some("r2"));
-        let (second, updated, is_update) = stage_managed_subscription(
-            &first,
-            &id,
-            &config_id,
-            &updated_owner,
-            "Panel",
-            "Renamed",
-            "zero",
-            20,
-        )
-        .unwrap();
-        assert!(is_update);
-        assert_eq!(second.len(), 1);
-        assert_eq!(
-            updated.managed_source.unwrap().revision.as_deref(),
-            Some("r2")
-        );
-    }
-
-    #[test]
-    fn different_plugins_share_remote_ids_without_sharing_namespace() {
-        let first = managed_source("org.example.first", "primary", None);
-        let second = managed_source("org.example.second", "primary", None);
-        assert_ne!(
-            managed_subscription_ids(&first.plugin_id, &first.provider_id, "primary"),
-            managed_subscription_ids(&second.plugin_id, &second.provider_id, "primary")
-        );
-    }
-
-    #[test]
-    fn managed_apply_rejects_manual_or_foreign_namespace() {
-        let owner = managed_source("org.example.plugin", "primary", None);
-        let (id, config_id) = managed_subscription_ids(
-            &owner.plugin_id,
-            &owner.provider_id,
-            &owner.remote_subscription_id,
-        );
-        let manual = subscription_with_target(&id, Some(&config_id));
-        let error = stage_managed_subscription(
-            &[manual],
-            &id,
-            &config_id,
-            &owner,
-            "Panel",
-            "Primary",
-            "zero",
-            10,
-        )
-        .unwrap_err();
-        assert_eq!(error.code, "conflict");
-
-        let foreign = managed_source("org.example.foreign", "primary", None);
-        let config = proxy_profile(&config_id, false, Some(foreign));
-        let error =
-            ensure_managed_config_available(&[config], &config_id, &owner, false).unwrap_err();
-        assert_eq!(error.code, "conflict");
-    }
-
-    #[test]
     fn subscription_sync_replaces_config_content_but_keeps_its_creation_time() {
-        let mut existing = proxy_profile("cfg-synced", true, None);
+        let mut existing = proxy_profile("cfg-synced", true);
         existing.created_at_unix_ms = 1_600_000_000_000;
         existing.updated_at_unix_ms = 1_600_000_000_000;
         let state = AppState::with_domain_data(
@@ -8528,24 +8471,9 @@ mod tests {
         assert!(resynced.updated_at_unix_ms > synced.updated_at_unix_ms);
     }
 
-    fn managed_source(
-        plugin_id: &str,
-        remote_subscription_id: &str,
-        revision: Option<&str>,
-    ) -> ManagedSubscriptionSource {
-        ManagedSubscriptionSource {
-            plugin_id: plugin_id.into(),
-            provider_id: "https://panel.example.com".into(),
-            remote_subscription_id: remote_subscription_id.into(),
-            revision: revision.map(str::to_string),
-            source_name: Some("Panel".into()),
-        }
-    }
-
     fn proxy_profile(
         id: &str,
         active: bool,
-        managed_source: Option<ManagedSubscriptionSource>,
     ) -> ProxyConfigProfile {
         ProxyConfigProfile {
             policy_selections: Default::default(),
@@ -8556,7 +8484,6 @@ mod tests {
             path: None,
             content: Some(json!({"outbounds": []})),
             active,
-            managed_source,
             preserve_rules: None,
             prefer_profile_dns: None,
             updated_at_unix_ms: 1,
@@ -8585,7 +8512,6 @@ mod tests {
             kernel: "zero".into(),
             format: "zero".into(),
             target_proxy_config_id: target.map(str::to_string),
-            managed_source: None,
             policy_selections: Default::default(),
             update_interval_secs: None,
             user_agent: None,
@@ -8594,7 +8520,6 @@ mod tests {
             node_count: None,
             upload_bytes: None,
             download_bytes: None,
-            used_bytes: None,
             total_bytes: None,
             expire_at_unix_ms: None,
             updated_at_unix_ms: 1,
@@ -9081,7 +9006,6 @@ rule-providers:
             kernel: "zero".to_string(),
             format: "clash-yaml".to_string(),
             target_proxy_config_id: None,
-            managed_source: None,
             policy_selections: Default::default(),
             update_interval_secs: None,
             user_agent: None,
@@ -9090,7 +9014,6 @@ rule-providers:
             node_count: None,
             upload_bytes: None,
             download_bytes: None,
-            used_bytes: None,
             total_bytes: None,
             expire_at_unix_ms: None,
             updated_at_unix_ms: 1,
@@ -9319,7 +9242,6 @@ proxy-groups:
                 kernel: "zero".to_string(),
                 format: "auto".to_string(),
                 target_proxy_config_id: None,
-                managed_source: None,
                 policy_selections: Default::default(),
                 update_interval_secs: interval,
                 user_agent: None,
@@ -9328,7 +9250,6 @@ proxy-groups:
                 node_count: None,
                 upload_bytes: None,
                 download_bytes: None,
-                used_bytes: None,
                 total_bytes: None,
                 expire_at_unix_ms: None,
                 updated_at_unix_ms: now,
@@ -9348,6 +9269,9 @@ proxy-groups:
             subs.push(mk("disabled", false, Some(3600), Some(one_hour_ago)));
             // skipped: no interval (manual)
             subs.push(mk("manual", true, None, Some(one_hour_ago)));
+            let mut invalid = mk("invalid", true, Some(3600), Some(one_hour_ago));
+            invalid.url = "example.identifier".into();
+            subs.push(invalid);
         }
 
         let ids = collect_due_subscription_ids(&state).unwrap();
@@ -9394,7 +9318,6 @@ proxy-groups:
                 kernel: "zero".to_string(),
                 format: "auto".to_string(),
                 target_proxy_config_id: None,
-                managed_source: None,
                 policy_selections: Default::default(),
                 update_interval_secs: Some(interval_secs),
                 user_agent: None,
@@ -9403,7 +9326,6 @@ proxy-groups:
                 node_count: None,
                 upload_bytes: None,
                 download_bytes: None,
-                used_bytes: None,
                 total_bytes: None,
                 expire_at_unix_ms: None,
                 updated_at_unix_ms: initial_now,
@@ -9503,7 +9425,6 @@ proxy-groups:
                 kernel: "zero".to_string(),
                 format: "auto".to_string(),
                 target_proxy_config_id: None,
-                managed_source: None,
                 policy_selections: Default::default(),
                 update_interval_secs: Some(60),
                 user_agent: None,
@@ -9512,7 +9433,6 @@ proxy-groups:
                 node_count: None,
                 upload_bytes: None,
                 download_bytes: None,
-                used_bytes: None,
                 total_bytes: None,
                 expire_at_unix_ms: None,
                 updated_at_unix_ms: 1,
@@ -9649,7 +9569,6 @@ proxy-groups:
             })),
             active: true,
             policy_selections: Default::default(),
-            managed_source: None,
             updated_at_unix_ms: 1,
             created_at_unix_ms: 1,
             capabilities: Default::default(),
@@ -9758,7 +9677,6 @@ proxy-groups:
             })),
             active: true,
             policy_selections: Default::default(),
-            managed_source: None,
             updated_at_unix_ms: 1,
             created_at_unix_ms: 1,
             capabilities: Default::default(),
@@ -9821,7 +9739,6 @@ proxy-groups:
             })),
             active: true,
             policy_selections: Default::default(),
-            managed_source: None,
             updated_at_unix_ms: 1,
             created_at_unix_ms: 1,
             capabilities: Default::default(),
@@ -10716,7 +10633,6 @@ rules:
                 "route": { "final": { "type": "direct" } }
             })),
             active: true,
-            managed_source: None,
             updated_at_unix_ms: 1,
             created_at_unix_ms: 1,
             capabilities: Default::default(),
@@ -10738,12 +10654,10 @@ rules:
             node_count: Some(1),
             upload_bytes: None,
             download_bytes: None,
-            used_bytes: None,
             total_bytes: None,
             expire_at_unix_ms: None,
             update_interval_secs: None,
             policy_selections: Default::default(),
-            managed_source: None,
             node_filter: Some("HK|JP".into()),
             decrypt_password: None,
             has_decrypt_password: false,
@@ -14422,7 +14336,6 @@ rules:
             preserve_rules: Some(true),
             prefer_profile_dns: None,
             policy_selections: Default::default(),
-            managed_source: None,
             updated_at_unix_ms: 1,
             created_at_unix_ms: 1,
             capabilities: Default::default(),
@@ -14622,7 +14535,6 @@ rules:
             preserve_rules: Some(true),
             prefer_profile_dns: None,
             policy_selections: Default::default(),
-            managed_source: None,
             updated_at_unix_ms: 1,
             created_at_unix_ms: 1,
             capabilities: Default::default(),
@@ -14884,7 +14796,6 @@ rules:
             preserve_rules: Some(true),
             prefer_profile_dns: None,
             policy_selections: Default::default(),
-            managed_source: None,
             updated_at_unix_ms: 1,
             created_at_unix_ms: 1,
             capabilities: Default::default(),
@@ -15034,7 +14945,6 @@ rules:
             preserve_rules: Some(true),
             prefer_profile_dns: None,
             policy_selections: Default::default(),
-            managed_source: None,
             updated_at_unix_ms: 1,
             created_at_unix_ms: 1,
             capabilities: Default::default(),
@@ -15073,7 +14983,6 @@ rules:
             preserve_rules: Some(true),
             prefer_profile_dns: None,
             policy_selections: Default::default(),
-            managed_source: None,
             updated_at_unix_ms: 1,
             created_at_unix_ms: 1,
             capabilities: Default::default(),
@@ -15246,6 +15155,568 @@ rules:
         assert_eq!(compute_loading_rules_percent(99, 37), 86);
         assert_eq!(compute_loading_rules_percent(0, 0), 86);
     }
+
+    #[tokio::test]
+    async fn auto_proxy_fallback_and_explicit_proxy_cover_all_four_branches_and_session_lifecycle() {
+        use crate::configuration::preferences::LocalHttpProxyEndpoint;
+        use crate::runtime_host::{DialGate, OwnedManagedHttpProxy};
+        use std::sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc,
+        };
+        use znet_client_capabilities::network::{HopRoute, Route};
+
+        let target = "https://sub.example.com/feed";
+        let no_managed: Arc<dyn Fn() -> Option<OwnedManagedHttpProxy> + Send + Sync> =
+            Arc::new(|| None);
+        let no_dial: ManagedDialAcquire = Arc::new(|_| None);
+        let no_blocked: Arc<dyn Fn(&str) -> bool + Send + Sync> = Arc::new(|_| false);
+        let no_sys: Arc<dyn Fn(&str) -> Option<String> + Send + Sync> = Arc::new(|_| None);
+        let no_env: Arc<dyn Fn(&str) -> Option<String> + Send + Sync> = Arc::new(|_| None);
+        let no_fetch: FetchSessionStarter = Arc::new(|_| Box::pin(async { Ok(None) }));
+
+        // Branch 1: running managed proxy
+        let alive = Arc::new(AtomicBool::new(true));
+        let owned = OwnedManagedHttpProxy {
+            pid: 9001,
+            generation: 1,
+            endpoint: LocalHttpProxyEndpoint::Http {
+                host: "127.0.0.1".into(),
+                port: 17890,
+            },
+            proxy_alive: alive.clone(),
+            dial_gate: DialGate::new_open(),
+        };
+        let owned_for_probe = owned.clone();
+        let managed_res = resolve_subscription_proxy_route_with_probes(
+            target,
+            true,
+            Arc::new(move || Some(owned_for_probe.clone())),
+            Arc::new(|exp| exp.dial_gate.try_acquire_read()),
+            no_blocked.clone(),
+            no_sys.clone(),
+            no_env.clone(),
+            no_fetch.clone(),
+        )
+        .await;
+        assert_eq!(managed_res.origin, ResolvedProxyOrigin::ManagedProxy);
+        assert!(managed_res.notice.is_none());
+        assert!(matches!(
+            (managed_res.resolver)(target).unwrap(),
+            HopRoute::GuardedProxy { port: 17890, .. }
+        ));
+        alive.store(false, Ordering::SeqCst);
+        assert_eq!(
+            (managed_res.resolver)(target).unwrap_err().code,
+            MANAGED_PROXY_LOST_CODE
+        );
+
+        // Branch 2: Android isolated fetch session (with redacted Debug, mid-flight loss, stop receipt, and Drop cleanup)
+        let stop_count = Arc::new(AtomicUsize::new(0));
+        let stop_count_for_starter = stop_count.clone();
+        let fetch_starter: FetchSessionStarter = Arc::new(move |ttl| {
+            assert_eq!(ttl, 120);
+            let stops = stop_count_for_starter.clone();
+            Box::pin(async move {
+                let alive = Arc::new(AtomicBool::new(true));
+                let stopper: FetchSessionStopFn = Box::new(move |inst| {
+                    assert_eq!(inst, "fetch-1");
+                    Box::pin(async move {
+                        stops.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    })
+                });
+                Ok(Some(ActiveFetchSession::new(
+                    "fetch-1".into(),
+                    "http://secret_user:secret_pass@127.0.0.1:45123".into(),
+                    alive,
+                    stopper,
+                )))
+            })
+        });
+        let fetch_res = resolve_subscription_proxy_route_with_probes(
+            target,
+            true,
+            no_managed.clone(),
+            no_dial.clone(),
+            no_blocked.clone(),
+            no_sys.clone(),
+            no_env.clone(),
+            fetch_starter.clone(),
+        )
+        .await;
+        assert_eq!(fetch_res.origin, ResolvedProxyOrigin::IsolatedFetchSession);
+        let session = fetch_res
+            .fetch_session
+            .expect("isolated fetch session must be attached");
+        let debug_str = format!("{session:?}");
+        assert!(
+            !debug_str.contains("secret_user") && !debug_str.contains("secret_pass"),
+            "ActiveFetchSession Debug must redact credentials: {debug_str}"
+        );
+        assert!(matches!(
+            (fetch_res.resolver)(target).unwrap(),
+            HopRoute::Static(Route::Proxy(ref url)) if url.contains("127.0.0.1:45123")
+        ));
+        session.stop_and_wait_receipt().await.unwrap();
+        assert_eq!(stop_count.load(Ordering::SeqCst), 1);
+        // After stop, resolver rejects further hops with managed_proxy_lost.
+        assert_eq!(
+            (fetch_res.resolver)(target).unwrap_err().code,
+            MANAGED_PROXY_LOST_CODE
+        );
+
+        // Simulated mid-flight cancellation (Drop without explicit stop) still stops the session!
+        let dropped_res = resolve_subscription_proxy_route_with_probes(
+            target,
+            true,
+            no_managed.clone(),
+            no_dial.clone(),
+            no_blocked.clone(),
+            no_sys.clone(),
+            no_env.clone(),
+            fetch_starter,
+        )
+        .await;
+        drop(dropped_res.fetch_session);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            stop_count.load(Ordering::SeqCst),
+            2,
+            "Drop cleanup must still invoke stop on cancellation"
+        );
+
+        // Branch 3: system/env proxy, and NO_PROXY-excluded rule-set falls back to Direct (never NO_PROXY_AVAILABLE)
+        let env_res = resolve_subscription_proxy_route_with_probes(
+            target,
+            true,
+            no_managed.clone(),
+            no_dial.clone(),
+            no_blocked.clone(),
+            no_sys.clone(),
+            Arc::new(|key| match key {
+                "HTTPS_PROXY" => Some("http://127.0.0.1:7897".into()),
+                "NO_PROXY" => Some("excluded.local".into()),
+                _ => None,
+            }),
+            no_fetch.clone(),
+        )
+        .await;
+        assert_eq!(env_res.origin, ResolvedProxyOrigin::SystemOrEnvProxy);
+        assert!(matches!(
+            (env_res.resolver)(target).unwrap(),
+            HopRoute::Static(Route::Proxy(ref p)) if p == "http://127.0.0.1:7897"
+        ));
+        assert!(matches!(
+            (env_res.resolver)("http://excluded.local/rules.yaml").unwrap(),
+            HopRoute::Static(Route::Direct)
+        ));
+
+        // Branch 4: no proxy available -> direct fallback with one-line Chinese notice
+        let direct_res = resolve_subscription_proxy_route_with_probes(
+            target,
+            true,
+            no_managed,
+            no_dial,
+            no_blocked,
+            no_sys,
+            no_env,
+            no_fetch,
+        )
+        .await;
+        assert_eq!(direct_res.origin, ResolvedProxyOrigin::DirectFallback);
+        assert_eq!(direct_res.notice, Some(PROXY_UNAVAILABLE_DIRECT_FALLBACK_NOTICE));
+        assert!(matches!(
+            (direct_res.resolver)(target).unwrap(),
+            HopRoute::Static(Route::Direct)
+        ));
+
+        // Auto-proxy fallback eligibility: transport/timeout = true; 401/403/404/invalid/parse = false
+        assert!(is_auto_proxy_fallback_eligible(&FetchAttemptError {
+            error: AppError {
+                code: "upstream_error",
+                message: "timeout".into(),
+                details: None,
+            },
+            http_status: None,
+            retryable_body_failure: false,
+            transport_or_timeout: true,
+        }));
+        for status in [401u16, 403, 404] {
+            assert!(!is_auto_proxy_fallback_eligible(&FetchAttemptError {
+                error: AppError {
+                    code: "upstream_error",
+                    message: "http err".into(),
+                    details: None,
+                },
+                http_status: Some(status),
+                retryable_body_failure: false,
+                transport_or_timeout: false,
+            }));
+        }
+        assert!(!is_auto_proxy_fallback_eligible(&FetchAttemptError {
+            error: AppError::invalid_argument("bad url"),
+            http_status: None,
+            retryable_body_failure: false,
+            transport_or_timeout: true,
+        }));
+    }
+
+    #[test]
+    fn staged_import_commits_nodes_immediately_and_isolates_43_source_partial_failures() {
+        let _serial = rule_set::TEST_RULE_SYNC_BLACKHOLE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+        use znet_client_capabilities::network::{HopRoute, Route};
+
+        let dir = tempfile::tempdir().unwrap();
+        crate::services::with_test_data_dir(dir.path(), || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let stop_server = Arc::new(AtomicBool::new(false));
+            let stop_flag = stop_server.clone();
+            let server_handle = std::thread::spawn(move || {
+                let mut workers = Vec::new();
+                while !stop_flag.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let worker_stop = stop_flag.clone();
+                            workers.push(std::thread::spawn(move || {
+                                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                                let mut reader = BufReader::new(match stream.try_clone() {
+                                    Ok(s) => s,
+                                    Err(_) => return,
+                                });
+                                let mut first_line = String::new();
+                                if reader.read_line(&mut first_line).is_err() {
+                                    return;
+                                }
+                                if first_line.contains("/blackhole-") {
+                                    let start = std::time::Instant::now();
+                                    while !worker_stop.load(Ordering::Relaxed)
+                                        && start.elapsed() < Duration::from_secs(10)
+                                    {
+                                        std::thread::sleep(Duration::from_millis(50));
+                                    }
+                                    return;
+                                }
+                                if first_line.contains("/missing-") {
+                                    let _ = stream.write_all(
+                                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found",
+                                    );
+                                    return;
+                                }
+                                let body = b"payload:\n  - DOMAIN-SUFFIX,staged.example\n";
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    body.len()
+                                );
+                                let _ = stream.write_all(resp.as_bytes());
+                                let _ = stream.write_all(body);
+                            }));
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+                for worker in workers {
+                    let _ = worker.join();
+                }
+            });
+
+            let mut yaml = String::from(
+                "proxies:\n  - {name: HK-01, type: ss, server: 198.51.100.1, port: 443, cipher: aes-128-gcm, password: demo}\n  - {name: JP-01, type: ss, server: 198.51.100.2, port: 443, cipher: aes-128-gcm, password: demo}\nproxy-groups:\n  - name: Proxy\n    type: select\n    proxies: [HK-01, JP-01]\nrule-providers:\n",
+            );
+            for i in 0..36 {
+                yaml.push_str(&format!(
+                    "  ok_{i}:\n    type: http\n    behavior: classical\n    url: http://{addr}/ok-{i}.yaml\n"
+                ));
+            }
+            for i in 0..2 {
+                yaml.push_str(&format!(
+                    "  missing_{i}:\n    type: http\n    behavior: classical\n    url: http://{addr}/missing-{i}.yaml\n"
+                ));
+            }
+            for i in 0..5 {
+                yaml.push_str(&format!(
+                    "  blackhole_{i}:\n    type: http\n    behavior: classical\n    url: http://{addr}/blackhole-{i}.yaml\n"
+                ));
+            }
+            yaml.push_str("rules:\n");
+            for i in 0..36 {
+                yaml.push_str(&format!("  - RULE-SET,ok_{i},Proxy\n"));
+            }
+            for i in 0..2 {
+                yaml.push_str(&format!("  - RULE-SET,missing_{i},Proxy\n"));
+            }
+            for i in 0..5 {
+                yaml.push_str(&format!("  - RULE-SET,blackhole_{i},Proxy\n"));
+            }
+            yaml.push_str("  - MATCH,Proxy\n");
+
+            let parsed = parse_subscription_content_with_options(&yaml, "clash", true).unwrap();
+            let mut sub = subscription_with_target("sub-staged-43", Some("cfg-staged-43"));
+            sub.format = "clash".into();
+            let state = AppState::with_domain_data(
+                Default::default(),
+                vec![],
+                vec![sub.clone()],
+                vec![],
+                vec![],
+            );
+            let direct_resolver: RouteResolver = Arc::new(|_| Ok(HopRoute::Static(Route::Direct)));
+
+            let stage1_start = std::time::Instant::now();
+            let (stage1_parsed, deferred) = rt
+                .block_on(prepare_stage1_parsed_subscription(
+                    &state,
+                    &sub,
+                    parsed,
+                    "Clash.Meta".into(),
+                    direct_resolver,
+                    false,
+                    None,
+                    znet_client_capabilities::network::TargetAddressPolicy::Any,
+                ))
+                .expect("stage 1 must succeed immediately");
+            assert!(
+                stage1_start.elapsed() < Duration::from_secs(1),
+                "stage 1 must not block on remote rule downloads"
+            );
+            assert_eq!(count_proxy_nodes(&stage1_parsed.content), 2);
+            crate::services::route_integrity::validate(&stage1_parsed.content).unwrap();
+
+            let deferred = deferred.expect("stage 2 work must be scheduled");
+            assert_eq!(deferred.sources.len(), 43);
+            let stage2_start = std::time::Instant::now();
+            let outcome = rt
+                .block_on(
+                    rule_set::sync_managed_subscription_sources_authorized_with_route_and_policy_and_progress_and_budget(
+                        &state,
+                        &sub.id,
+                        &sub.name,
+                        deferred.sources,
+                        None,
+                        None,
+                        deferred.derived_target_policy,
+                        None,
+                        Duration::from_secs(8),
+                    ),
+                )
+                .unwrap();
+            let stage2_elapsed = stage2_start.elapsed();
+            stop_server.store(true, Ordering::Relaxed);
+            let _ = server_handle.join();
+
+            assert!(stage2_elapsed <= Duration::from_secs(10));
+            assert_eq!(outcome.artifacts.len(), 36);
+            assert_eq!(outcome.failures.len(), 7);
+            assert_eq!(
+                format_rule_set_partial_failure_notice(&outcome.failures, 43).as_deref(),
+                Some("7/43 个规则集暂未更新，可稍后重试")
+            );
+
+            let mut stage2_content = deferred.raw_content;
+            let omitted: std::collections::BTreeSet<String> = outcome
+                .failures
+                .iter()
+                .filter(|f| !f.used_previous_artifact)
+                .map(|f| f.tag.clone())
+                .collect();
+            inject_synced_rule_sets(
+                &mut stage2_content,
+                &deferred.managed_tags,
+                outcome.artifacts,
+                &omitted,
+            )
+            .expect("stage 2 injection with isolated failures must validate cleanly");
+            assert_eq!(count_proxy_nodes(&stage2_content), 2);
+            assert_eq!(
+                stage2_content["route"]["rule_sets"].as_array().unwrap().len(),
+                36
+            );
+        });
+    }
+
+    #[test]
+    fn subscription_http_404_returns_single_clean_chinese_error_with_zero_residue() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        crate::services::with_test_data_dir(dir.path(), || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let body = b"canary-secret-404-body";
+                let resp = format!(
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+                stream.write_all(body).unwrap();
+            });
+
+            let mut sub = subscription_with_target("sub-404", None);
+            sub.url = format!("http://{addr}/subscribe?token=secret_token_xyz");
+            sub.format = "clash".into();
+            let state = AppState::with_domain_data(
+                Default::default(),
+                vec![],
+                vec![sub.clone()],
+                vec![],
+                vec![],
+            );
+
+            let err = rt
+                .block_on(Box::pin(sync_with_publish_and_derived_target_policy(
+                    &state,
+                    sub,
+                    znet_client_capabilities::network::TargetAddressPolicy::Any,
+                    |_upsert| async {
+                        panic!("HTTP 404 must never publish any partial profile");
+                    },
+                )))
+                .expect_err("HTTP 404 must fail cleanly");
+            server.join().unwrap();
+
+            assert_eq!(err.code, "upstream_error");
+            assert_eq!(
+                err.message,
+                "订阅链接不存在或已失效（HTTP 404），请检查订阅地址"
+            );
+            assert!(!err.message.contains("secret_token_xyz"));
+            assert!(!err.message.contains("canary-secret-404-body"));
+            assert!(lock(state.proxy_configs(), "proxy_config").unwrap().is_empty());
+            assert!(lock(state.rule_sets(), "rule_set").unwrap().is_empty());
+        });
+    }
+
+    #[tokio::test]
+    async fn p1b_p1c_fetch_session_error_preserved_ttl_bounded_and_expiry_disables_alive() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use znet_client_capabilities::network::Route;
+
+        // P2 bonus: Route::Proxy Debug always redacts credentials.
+        let proxy_debug = format!(
+            "{:?}",
+            Route::Proxy("http://ephemeral_user:ephemeral_pass@127.0.0.1:44444".into())
+        );
+        assert!(
+            !proxy_debug.contains("ephemeral_user") && !proxy_debug.contains("ephemeral_pass"),
+            "Route::Proxy Debug must redact credentials: {proxy_debug}"
+        );
+
+        // P1-C: compute_fetch_session_ttl_seconds strictly stays within 10..=120s.
+        assert_eq!(compute_fetch_session_ttl_seconds(Duration::from_secs(0)), 15);
+        assert_eq!(compute_fetch_session_ttl_seconds(Duration::from_secs(90)), 105);
+        assert_eq!(compute_fetch_session_ttl_seconds(Duration::from_secs(240)), 120);
+
+        let target = "https://sub.example.com/feed";
+        let no_managed = Arc::new(|| None);
+        let no_dial: ManagedDialAcquire = Arc::new(|_| None);
+        let no_blocked = Arc::new(|_: &str| false);
+        let no_sys = Arc::new(|_: &str| None);
+        let no_env = Arc::new(|_: &str| None);
+
+        // P1-B: fetch_session_starter failure is NOT swallowed; nativeError is preserved while
+        // still allowing fallback to direct.
+        let failing_starter: FetchSessionStarter = Arc::new(|ttl| {
+            assert!((MIN_FETCH_SESSION_TTL_SECONDS..=MAX_FETCH_SESSION_TTL_SECONDS).contains(&ttl));
+            Box::pin(async {
+                Err(AppError {
+                    code: "fetch_session_start_failed",
+                    message: "临时订阅拉取会话启动失败（fetch_selected_outbound_required）".into(),
+                    details: Some(json!({ "nativeError": "fetch_selected_outbound_required" })),
+                })
+            })
+        });
+        let failed_res = resolve_subscription_proxy_route_with_probes_and_ttl(
+            target,
+            true,
+            300, // deliberately out-of-range: must be clamped to 120s
+            no_managed.clone(),
+            no_dial.clone(),
+            no_blocked.clone(),
+            no_sys.clone(),
+            no_env.clone(),
+            failing_starter,
+        )
+        .await;
+        assert_eq!(failed_res.origin, ResolvedProxyOrigin::DirectFallback);
+        let preserved = failed_res
+            .fetch_session_error
+            .expect("fetch_session_starter error must not be swallowed");
+        assert_eq!(preserved.code, "fetch_session_start_failed");
+        assert_eq!(
+            preserved.details.as_ref().and_then(|d| d.get("nativeError")),
+            Some(&json!("fetch_selected_outbound_required"))
+        );
+
+        // P1-C: Once ActiveFetchSession passes its deadline, resolver rejects hops AND flips alive=false.
+        let alive_flag = Arc::new(AtomicBool::new(true));
+        let alive_for_starter = alive_flag.clone();
+        let expired_starter: FetchSessionStarter = Arc::new(move |_ttl| {
+            let alive = alive_for_starter.clone();
+            Box::pin(async move {
+                let stopper: FetchSessionStopFn = Box::new(|_| Box::pin(async { Ok(()) }));
+                Ok(Some(ActiveFetchSession::new_with_deadline(
+                    "fetch-expired".into(),
+                    "http://u:p@127.0.0.1:45999".into(),
+                    alive,
+                    std::time::Instant::now() - Duration::from_secs(1),
+                    stopper,
+                )))
+            })
+        });
+        let expired_res = resolve_subscription_proxy_route_with_probes_and_ttl(
+            target,
+            true,
+            90,
+            no_managed,
+            no_dial,
+            no_blocked,
+            no_sys,
+            no_env,
+            expired_starter,
+        )
+        .await;
+        assert_eq!(expired_res.origin, ResolvedProxyOrigin::IsolatedFetchSession);
+        assert_eq!(
+            (expired_res.resolver)(target).unwrap_err().code,
+            MANAGED_PROXY_LOST_CODE
+        );
+        assert!(
+            !alive_flag.load(Ordering::SeqCst),
+            "expired fetch session must flip alive to false"
+        );
+        if let Some(session) = expired_res.fetch_session {
+            let _ = session.stop_and_wait_receipt().await;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -15255,7 +15726,3 @@ mod capability_tests;
 #[cfg(test)]
 #[path = "subscription_stack_tests.rs"]
 mod stack_tests;
-
-#[cfg(test)]
-#[path = "subscription/headless_tests.rs"]
-mod headless_tests;

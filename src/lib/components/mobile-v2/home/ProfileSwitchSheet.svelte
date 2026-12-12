@@ -20,9 +20,11 @@
 					<button
 						data-slot="surface-button"
 						type="button"
+						disabled={mobileApp.isSwitchingProfile}
+						aria-busy={mobileApp.isSwitchingProfile}
 						aria-pressed={profile.active}
 						onclick={() => void mobileApp.selectProfile(profile.id)}
-						class="m-divider-row flex min-h-[60px] w-full items-center gap-2.5 px-4 py-2.5 text-left transition-colors active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+						class="m-divider-row flex min-h-[60px] w-full items-center gap-2.5 px-4 py-2.5 text-left transition-colors active:bg-m-bg/60 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 					>
 						<div class="min-w-0 flex-1">
 							<div class="truncate text-[16px] leading-[22px] font-medium text-m-text">

@@ -180,130 +180,42 @@ async fn page_sdk_execute(
         .strip_prefix(&format!("{plugin_id}/"))
         .ok_or_else(|| crate::errors::AppError::invalid_argument("插件组件来源已变化"))?
         .to_owned();
-    let result = match method {
-        Method::SubscriptionApply => {
-            let state = app.state::<AppState>();
-            let (input, permission) = state
-                .plugins()
-                .managed_subscription_input_with_lease(&plugin_id, &lease, call)?;
-            let auth_binding = binding.clone();
-            let auth_lease = lease.clone();
-            crate::services::subscription::apply_managed_authorized(app.clone(), input, move || {
-                auth_binding.check_lease(&auth_lease, Some(&permission))
-            })
-            .await
-            .and_then(|value| {
-                serde_json::to_value(value)
-                    .map_err(|_| crate::errors::AppError::internal("插件操作结果无法序列化"))
-            })
-        }
-        Method::SubscriptionMetadataUpdate => {
-            let state = app.state::<AppState>();
-            let (input, permission) = state
-                .plugins()
-                .managed_subscription_metadata_with_lease(&plugin_id, &lease, call)?;
-            let auth_binding = binding.clone();
-            let auth_lease = lease.clone();
-            let work_app = app.clone();
-            blocking(app.clone(), move |_| {
-                crate::services::subscription::update_managed_metadata_authorized(
-                    work_app,
-                    input,
-                    move || auth_binding.check_lease(&auth_lease, Some(&permission)),
-                )
-                .and_then(|value| {
-                    serde_json::to_value(value)
-                        .map_err(|_| crate::errors::AppError::internal("插件操作结果无法序列化"))
-                })
-            })
-            .await
-        }
-        Method::SubscriptionSyncComplete => {
-            let state = app.state::<AppState>();
-            let (input, permission) = state
-                .plugins()
-                .managed_subscription_sync_complete_with_lease(&plugin_id, &lease, call)?;
-            let auth_binding = binding.clone();
-            let auth_lease = lease.clone();
-            let work_app = app.clone();
-            blocking(app.clone(), move |_| {
-                crate::services::subscription::complete_managed_sync_authorized(
-                    work_app,
-                    input,
-                    move || auth_binding.check_lease(&auth_lease, Some(&permission)),
-                )
-                .and_then(|value| {
-                    serde_json::to_value(value)
-                        .map_err(|_| crate::errors::AppError::internal("插件操作结果无法序列化"))
-                })
-            })
-            .await
-        }
-        Method::SubscriptionRemove => {
-            let state = app.state::<AppState>();
-            let (id, remove_config, permission) = state
-                .plugins()
-                .managed_subscription_removal_with_lease(&lease, call)?;
-            let auth_binding = binding.clone();
-            let auth_lease = lease.clone();
-            crate::services::subscription::remove_managed_authorized(
-                app.clone(),
-                id,
-                remove_config,
-                plugin_id.clone(),
-                move || auth_binding.check_lease(&auth_lease, Some(&permission)),
-            )
-            .await
-            .and_then(|value| {
-                serde_json::to_value(value)
-                    .map_err(|_| crate::errors::AppError::internal("插件操作结果无法序列化"))
-            })
-        }
-        _ => {
-            let use_binding = binding.clone();
-            let use_lease = lease.clone();
-            let use_app = app.clone();
-            let use_request = request.clone();
-            let use_plugin = plugin_id.clone();
-            blocking(app.clone(), move |state| {
+    let use_binding = binding.clone();
+    let use_lease = lease.clone();
+    let use_app = app.clone();
+    let use_request = request.clone();
+    let result = blocking(app.clone(), move |state| {
+        use_binding.check_lease(&use_lease, Some(&use_request))?;
+        let network_proxy = crate::configuration::preferences::plugin_network_proxy_url(state);
+        let value = state.plugins().sdk_call_with_lease(
+            state.capabilities(),
+            &plugin_id,
+            &component_id,
+            &use_lease,
+            call,
+            network_proxy,
+            Some(state),
+        )?;
+        use_binding.check_lease(&use_lease, Some(&use_request))?;
+        let value = if method == Method::BrowserOpen {
+            crate::services::plugins::sdk::open_browser_with_lease(
+                &use_app,
+                &use_lease,
+                &use_request,
+                value,
+            )?
+        } else if method == Method::NotificationPost {
+            crate::services::plugins::notification::deliver_if_post(method, value, |value| {
                 use_binding.check_lease(&use_lease, Some(&use_request))?;
-                let network_proxy =
-                    crate::configuration::preferences::plugin_network_proxy_url(state);
-                let value = state.plugins().sdk_call_with_lease(
-                    state.capabilities(),
-                    &use_plugin,
-                    &component_id,
-                    &use_lease,
-                    call,
-                    network_proxy,
-                    Some(state),
-                )?;
-                use_binding.check_lease(&use_lease, Some(&use_request))?;
-                let value = if method == Method::BrowserOpen {
-                    crate::services::plugins::sdk::open_browser_with_lease(
-                        &use_app,
-                        &use_lease,
-                        &use_request,
-                        value,
-                    )?
-                } else if method == Method::NotificationPost {
-                    crate::services::plugins::notification::deliver_if_post(
-                        method,
-                        value,
-                        |value| {
-                            use_binding.check_lease(&use_lease, Some(&use_request))?;
-                            crate::services::plugins::notification::publish(&use_app, value)
-                        },
-                    )?
-                } else {
-                    value
-                };
-                use_binding.check_lease(&use_lease, Some(&use_request))?;
-                Ok(value)
-            })
-            .await
-        }
-    }?;
+                crate::services::plugins::notification::publish(&use_app, value)
+            })?
+        } else {
+            value
+        };
+        use_binding.check_lease(&use_lease, Some(&use_request))?;
+        Ok(value)
+    })
+    .await?;
     binding.check_lease(&lease, Some(&request))?;
     let token = document_review.clone();
     blocking(app, move |state| {

@@ -1,4 +1,4 @@
-import type {FlowCloseInventory,FlowCloseItem,FlowCloseOutcome,FlowClosePorts,FlowClosePreview,FlowCloseResult,FlowCloseTarget,FlowCloseReceipt,FlowCloseView} from '$lib/features/flow-close/types';
+import type {FlowCloseInventory,FlowCloseOutcome,FlowClosePorts,FlowClosePreview,FlowCloseResult,FlowCloseTarget,FlowCloseReceipt,FlowCloseView} from '$lib/features/flow-close/types';
 const initial=():FlowCloseView=>({receipts:[],phase:'idle',inventory:null,selectedKeys:[],plan:null,items:[],message:null,checking:false,attempted:false});
 const text=(v:unknown):v is string=>typeof v==='string' && v.length>0 && v.length<=2048;
 const u64=(v:unknown):v is string=>typeof v==='string' && /^(0|[1-9]\d{0,19})$/.test(v) && BigInt(v)<=18446744073709551615n;

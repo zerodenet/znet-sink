@@ -1,8 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::subscription::ManagedSubscriptionSource;
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyConfigProfile {
@@ -16,10 +14,6 @@ pub struct ProxyConfigProfile {
     /// Client selector preferences belong to the configuration, independent of its source.
     #[serde(default)]
     pub policy_selections: std::collections::BTreeMap<String, String>,
-    /// Stable plugin ownership for a configuration projected from a managed
-    /// subscription. Manual configurations never populate this field.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub managed_source: Option<ManagedSubscriptionSource>,
     /// Whether routing rules bundled in this configuration should be preserved (default true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preserve_rules: Option<bool>,
@@ -34,6 +28,136 @@ pub struct ProxyConfigProfile {
     #[serde(default)]
     pub created_at_unix_ms: u64,
     pub capabilities: ProxyConfigCapabilities,
+}
+
+/// Read-only mobile list item. This is not the persisted or editable profile.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyConfigListItem {
+    id: String,
+    name: String,
+    kernel: String,
+    format: String,
+    active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    preserve_rules: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prefer_profile_dns: Option<bool>,
+    created_at_unix_ms: u64,
+    updated_at_unix_ms: u64,
+    capabilities: ProxyConfigCapabilities,
+    node_count: usize,
+    group_count: usize,
+}
+
+impl ProxyConfigListItem {
+    /// Lightweight metadata summary without cloning the full raw JSON profile content
+    /// (used by `mobile_bootstrap_snapshot` to keep cold-start IPC payloads small).
+    pub fn summary_from(profile: &ProxyConfigProfile) -> Self {
+        let (node_count, group_count) = profile.content.as_ref().map_or((0, 0), config_counts);
+        Self {
+            id: profile.id.clone(),
+            name: profile.name.clone(),
+            kernel: profile.kernel.clone(),
+            format: profile.format.clone(),
+            active: profile.active,
+            content: None,
+            preserve_rules: profile.preserve_rules,
+            prefer_profile_dns: profile.prefer_profile_dns,
+            created_at_unix_ms: profile.created_at_unix_ms,
+            updated_at_unix_ms: profile.updated_at_unix_ms,
+            capabilities: profile.capabilities.clone(),
+            node_count,
+            group_count,
+        }
+    }
+}
+
+impl From<&ProxyConfigProfile> for ProxyConfigListItem {
+    fn from(profile: &ProxyConfigProfile) -> Self {
+        let (node_count, group_count) = profile.content.as_ref().map_or((0, 0), config_counts);
+        Self {
+            id: profile.id.clone(),
+            name: profile.name.clone(),
+            kernel: profile.kernel.clone(),
+            format: profile.format.clone(),
+            active: profile.active,
+            content: if profile.active {
+                profile.content.clone()
+            } else {
+                None
+            },
+            preserve_rules: profile.preserve_rules,
+            prefer_profile_dns: profile.prefer_profile_dns,
+            created_at_unix_ms: profile.created_at_unix_ms,
+            updated_at_unix_ms: profile.updated_at_unix_ms,
+            capabilities: profile.capabilities.clone(),
+            node_count,
+            group_count,
+        }
+    }
+}
+
+fn config_counts(config: &Value) -> (usize, usize) {
+    const GROUP_KINDS: &[&str] = &[
+        "selector",
+        "select",
+        "urltest",
+        "url_test",
+        "url-test",
+        "fallback",
+        "loadbalance",
+        "load_balance",
+        "load-balance",
+        "relay",
+    ];
+    const SPECIAL: &[&str] = &["direct", "block", "reject", "dns"];
+    let equals_kind = |value: &str, kinds: &[&str]| {
+        let value = value.trim();
+        kinds.iter().any(|kind| value.eq_ignore_ascii_case(kind))
+    };
+    // Zero uses outbound_groups; older JSON and imported formats have these aliases.
+    let array = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| config.get(key).and_then(Value::as_array))
+    };
+    let mut groups = array(&[
+        "outbound_groups",
+        "proxy-groups",
+        "proxy_groups",
+        "policy_groups",
+        "policies",
+    ])
+    .map_or(0, |items| {
+        items.iter().filter(|item| item.is_object()).count()
+    });
+    let mut nodes = 0;
+    for outbound in array(&["outbounds", "proxies"])
+        .into_iter()
+        .flatten()
+        .filter(|item| item.is_object())
+    {
+        let tag = outbound
+            .get("tag")
+            .or_else(|| outbound.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let protocol = outbound.get("protocol");
+        let kind = protocol
+            .and_then(|p| p.get("type"))
+            .and_then(Value::as_str)
+            .or_else(|| outbound.get("type").and_then(Value::as_str))
+            .or_else(|| protocol.and_then(Value::as_str))
+            .unwrap_or_default();
+        if equals_kind(kind, GROUP_KINDS) {
+            groups += 1;
+        } else if !equals_kind(tag, SPECIAL) && !equals_kind(kind, SPECIAL) {
+            nodes += 1;
+        }
+    }
+    (nodes, groups)
 }
 
 #[derive(Clone, Debug, Deserialize)]

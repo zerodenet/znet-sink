@@ -50,8 +50,19 @@
 	);
 	let activeRuns = $state<StageAnimationRun[]>([]);
 	const runQueue = createStageAnimationQueue();
+	let cachedStageBuild: {
+		conns: readonly MobileConnectionItem[];
+		stageWidth: number;
+		nodeIconStyle: typeof mobileApp.nodeIconStyle;
+		focus: StageFocusTarget | null;
+		staticExit: StaticExitStageContext;
+		installedApps: typeof mobileApp.installedAppsByPackage;
+		activeIdsKey: string;
+		model: ReturnType<typeof buildConnectionsStageModel>;
+	} | null = null;
 
 	onMount(() => {
+		mobileApp.ensureInstalledAppsLoaded();
 		if (typeof document === 'undefined') return;
 		const onVisibility = () => {
 			pageVisible = document.visibilityState !== 'hidden';
@@ -88,15 +99,47 @@
 		[...activeRuns].reverse().map((run) => run.flowId),
 	);
 
-	const stageModel = $derived(
-		buildConnectionsStageModel(visibleConnections, {
-			stageWidth,
-			nodeIconStyle: mobileApp.nodeIconStyle,
-			focus: stageFocus,
-			staticExit: staticExitContext,
-			activeRunFlowIds,
-		}),
-	);
+	const stageModel = $derived.by(() => {
+		const conns = visibleConnections;
+		const width = stageWidth;
+		const iconStyle = mobileApp.nodeIconStyle;
+		const focus = stageFocus;
+		const staticExit = staticExitContext;
+		const installedApps = mobileApp.installedAppsByPackage;
+		const flowIds = activeRunFlowIds;
+		const activeIdsKey = flowIds.join('\0');
+		if (
+			cachedStageBuild &&
+			cachedStageBuild.conns === conns &&
+			cachedStageBuild.stageWidth === width &&
+			cachedStageBuild.nodeIconStyle === iconStyle &&
+			cachedStageBuild.focus === focus &&
+			cachedStageBuild.staticExit === staticExit &&
+			cachedStageBuild.installedApps === installedApps &&
+			cachedStageBuild.activeIdsKey === activeIdsKey
+		) {
+			return cachedStageBuild.model;
+		}
+		const model = buildConnectionsStageModel(conns, {
+			stageWidth: width,
+			nodeIconStyle: iconStyle,
+			focus,
+			staticExit,
+			activeRunFlowIds: flowIds,
+			installedAppsByPackage: installedApps,
+		});
+		cachedStageBuild = {
+			conns,
+			stageWidth: width,
+			nodeIconStyle: iconStyle,
+			focus,
+			staticExit,
+			installedApps,
+			activeIdsKey,
+			model,
+		};
+		return model;
+	});
 
 	function prefersReducedMotion(): boolean {
 		return (
@@ -148,6 +191,7 @@
 					focus: stageFocus,
 					staticExit: staticExitContext,
 					activeRunFlowIds: priorityIds,
+					installedAppsByPackage: mobileApp.installedAppsByPackage,
 				});
 				const added = enqueueStageAnimationRuns(runQueue, newFlows, resolvedModel.flowRoutes, nowMs, {
 					maxConcurrent: MAX_CONCURRENT_STAGE_ANIMATIONS,
@@ -155,6 +199,22 @@
 				});
 				if (added.length > 0) {
 					changed = true;
+					const nextActiveIdsKey = [...runQueue.runs]
+						.reverse()
+						.map((run) => run.flowId)
+						.join('\0');
+					if (nextActiveIdsKey === priorityIds.join('\0')) {
+						cachedStageBuild = {
+							conns,
+							stageWidth,
+							nodeIconStyle: mobileApp.nodeIconStyle,
+							focus: stageFocus,
+							staticExit: staticExitContext,
+							installedApps: mobileApp.installedAppsByPackage,
+							activeIdsKey: nextActiveIdsKey,
+							model: resolvedModel,
+						};
+					}
 				}
 			}
 
@@ -165,13 +225,24 @@
 	});
 
 	const appSummaries = $derived(
-		buildAppConnectionSummaries(visibleConnections, sortMode, trafficDirection),
+		filterMode === 'app'
+			? buildAppConnectionSummaries(
+					visibleConnections,
+					sortMode,
+					trafficDirection,
+					mobileApp.installedAppsByPackage,
+				)
+			: [],
 	);
 	const ruleSummaries = $derived(
-		buildRuleConnectionSummaries(visibleConnections, sortMode, trafficDirection),
+		filterMode === 'rule'
+			? buildRuleConnectionSummaries(visibleConnections, sortMode, trafficDirection)
+			: [],
 	);
 	const allRequests = $derived(
-		buildConnectionsByRequest(visibleConnections, sortMode, trafficDirection),
+		filterMode === 'request'
+			? buildConnectionsByRequest(visibleConnections, sortMode, trafficDirection)
+			: [],
 	);
 
 	function handleStageFocus(target: StageFocusTarget) {
@@ -333,11 +404,16 @@
 							class="block w-full rounded-[16px] bg-m-card px-3 py-[10px] text-left shadow-[var(--m-conn-card-shadow)] transition-opacity duration-150 active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 						>
 							<div class="flex items-center gap-2">
-								{#if group.iconId}
-									<span class="flex size-[28px] flex-none items-center justify-center">
-										<AppServiceIcon id={group.iconId} size={28} />
-									</span>
-								{/if}
+								<span class="flex size-[28px] flex-none items-center justify-center">
+									<AppServiceIcon
+										id={group.iconId}
+										nativeIconUrl={group.nativeIconUrl}
+										fallbackLabel={group.label}
+										fallbackKey={group.groupKey}
+										size={28}
+										tile
+									/>
+								</span>
 								<div class="min-w-0 flex-1">
 									<div class="truncate text-[14px] leading-[18px] font-semibold text-m-text">
 										{group.label}

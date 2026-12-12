@@ -35,12 +35,12 @@ export const workspaceFixture = {
   releaseSave: (() => {}) as () => void,
   releasePlan: (() => {}) as () => void,
   calls,
-  changeSource(managed = false) {
+  changeSource(withheld = false) {
     version++;
-    current = { ...current, binding: managed ? null : `source-${version}`, sourceUpdatedAtUnixMs: '1',
-      sourceJson: managed ? null : nativeText.replace('"direct"', '"reject"'),
-      localEditsJson: managed ? null : '{}', effectiveJson: managed ? null : nativeText,
-      readOnlyReason: managed ? '此配置由插件托管，普通工作区不读取正文；请到来源插件管理' : null };
+    current = { ...current, binding: withheld ? null : `source-${version}`, sourceUpdatedAtUnixMs: '1',
+      sourceJson: withheld ? null : nativeText.replace('"direct"', '"reject"'),
+      localEditsJson: withheld ? null : '{}', effectiveJson: withheld ? null : nativeText,
+      readOnlyReason: withheld ? '来源正文未提供，普通工作区不读取正文' : null };
     staleRecovery = true; storeRecovery(); proxyConfigSignal.markChanged(true);
   },
 };

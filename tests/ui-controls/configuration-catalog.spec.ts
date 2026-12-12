@@ -89,11 +89,9 @@ for (const [width, height, theme] of [[1200, 800, 'light'], [900, 650, 'dark']] 
     await page.goto(`/?panel=profiles&mode=unified-mixed&theme=${theme}`);
     const card = (name: string) => page.getByRole('article', {name:'配置 ' + name, exact:true});
     const list = page.locator('.config-list');
-    await expect(list.getByRole('article')).toHaveCount(5);
+    await expect(list.getByRole('article')).toHaveCount(4);
     await expect(list).not.toContainText('https://');
     await expect(card('日常网络配置').getByText('使用中',{exact:true})).toBeVisible();
-    await expect(card('托管配置').getByRole('button',{name:'前往来源插件'})).toBeEnabled();
-    await expect(card('托管配置').getByRole('button',{name:'更新配置'})).toHaveCount(0);
     await expect(card('日常网络配置').getByRole('button',{name:'启用配置'})).toHaveCount(0);
     const pending = card('待同步来源');
     await pending.getByRole('button',{name:'更新配置'}).click();

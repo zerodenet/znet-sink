@@ -54,8 +54,6 @@ pub enum Capability {
     PersistentSecretsWrite,
     #[serde(rename = "crypto.device.use")]
     CryptoDeviceUse,
-    #[serde(rename = "subscriptions.manage")]
-    SubscriptionsManage,
     #[serde(rename = "runtime.protected.load")]
     RuntimeProtectedLoad,
 }
@@ -83,7 +81,6 @@ impl Capability {
             Self::PersistentSecretsRead => "secrets.persistent.read",
             Self::PersistentSecretsWrite => "secrets.persistent.write",
             Self::CryptoDeviceUse => "crypto.device.use",
-            Self::SubscriptionsManage => "subscriptions.manage",
             Self::RuntimeProtectedLoad => "runtime.protected.load",
         }
     }
@@ -100,8 +97,7 @@ impl Capability {
             | Self::CryptoSessionUse
             | Self::PersistentSecretsRead
             | Self::PersistentSecretsWrite
-            | Self::CryptoDeviceUse
-            | Self::SubscriptionsManage => scope == "self",
+            | Self::CryptoDeviceUse => scope == "self",
             Self::FilesSelectionRead | Self::FilesSelectionWrite => scope == "user",
             Self::MaterialsSubmit => scope == "configuration",
             Self::RuntimeProtectedLoad => scope == "active-runtime",
@@ -210,10 +206,6 @@ pub enum Method {
     CryptoHpkeKeyGenerate,
     CryptoHpkeSeal,
     CryptoHpkeOpen,
-    SubscriptionApply,
-    SubscriptionMetadataUpdate,
-    SubscriptionSyncComplete,
-    SubscriptionRemove,
     ProtectedLoad,
 }
 
@@ -253,10 +245,6 @@ impl Method {
             | Self::CryptoHpkeKeyGenerate
             | Self::CryptoHpkeSeal
             | Self::CryptoHpkeOpen => Capability::CryptoDeviceUse,
-            Self::SubscriptionApply
-            | Self::SubscriptionMetadataUpdate
-            | Self::SubscriptionSyncComplete
-            | Self::SubscriptionRemove => Capability::SubscriptionsManage,
             Self::ProtectedLoad => Capability::RuntimeProtectedLoad,
         }
     }
@@ -352,13 +340,6 @@ pub struct Failure {
     pub retry_after_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ManagedSubscriptionUsage {
-    pub used_bytes: u64,
-    pub total_bytes: u64,
-    pub expire_at_unix_ms: u64,
-}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reply {
@@ -543,36 +524,4 @@ impl<T: Transport> Client<T> {
         )
     }
 
-    /// Confirm that a successful provider check matched the applied revision.
-    pub fn complete_subscription_sync(
-        &self,
-        provider_id: &str,
-        remote_subscription_id: &str,
-        revision: &str,
-    ) -> Result<Reply, T::Error> {
-        self.call(
-            Capability::SubscriptionsManage,
-            "self",
-            Method::SubscriptionSyncComplete,
-            json!({"providerId": provider_id, "remoteSubscriptionId": remote_subscription_id, "revision": revision}),
-        )
-    }
-
-    pub fn update_subscription_metadata(
-        &self,
-        provider_id: &str,
-        remote_subscription_id: &str,
-        usage: ManagedSubscriptionUsage,
-    ) -> Result<Reply, T::Error> {
-        self.call(
-            Capability::SubscriptionsManage,
-            "self",
-            Method::SubscriptionMetadataUpdate,
-            json!({
-                "providerId": provider_id,
-                "remoteSubscriptionId": remote_subscription_id,
-                "usage": usage,
-            }),
-        )
-    }
 }
