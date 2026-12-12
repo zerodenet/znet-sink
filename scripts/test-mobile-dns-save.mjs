@@ -11,22 +11,50 @@ function between(start, end) {
 const methods = between('get dnsEffectiveSnapshot()', 'async refreshProfileSettings(')
   + between('async saveDnsSettings(', 'async setIpv6Enabled(');
 const preconditions = stripTypeScriptTypes(between('export function validateDnsSavePreconditions(', 'export function validateBatchCloseInventoryId(').replace('export function', 'function'));
+const readback = stripTypeScriptTypes(between('async function loadMobileDnsEditSnapshot()', 'const DEV_DEMO_ALLOWED'));
 function setup(scenario) {
-  const calls = [], toasts = [];
+  const calls = [], toasts = [], writes = [];
   const dns = { enabled: true, dnsHijack: false, config: { servers: ['synthetic-dns'] } };
-  const Store = new Function('guiApplyDnsConfig', 'loadMobileDnsEditSnapshot', 'buildMobileDnsDraft',
-    'isDnsConflictError', 'formatMobileErrorMessage', preconditions + stripTypeScriptTypes(`class Store { ${methods} }`) + '\nreturn Store;')(
-    async () => { calls.push('save'); if (scenario === 'save-failed') throw Error('synthetic write failure'); if (scenario === 'conflict') throw { code: 'conflict' }; },
-    async () => { calls.push('read'); if (scenario === 'read-failed') throw Error('synthetic read failure'); return { dns, digest: 'confirmed-digest' }; },
-    () => ({ ok: true, projected: dns }), e => e?.code === 'conflict', (_e, fallback) => fallback,
+  const Store = new Function('guiApplyDnsConfig', 'getDnsEditSnapshot', 'buildMobileDnsDraft',
+    'isDnsConflictError', 'formatMobileErrorMessage', preconditions + readback + stripTypeScriptTypes(`class Store { ${methods} }`) + '\nreturn Store;')(
+    async input => {
+      calls.push('save');
+      writes.push(input);
+      if (scenario === 'save-failed') throw Error('synthetic write failure');
+      if (scenario === 'conflict') throw { code: 'conflict' };
+      return { ok: true, applied: false };
+    },
+    async () => {
+      calls.push('read');
+      if (scenario === 'read-failed') throw Error('synthetic read failure');
+      return { config: dns.config, disabled: scenario === 'disabled', dnsHijack: false, digest: 'confirmed-digest' };
+    },
+    (_, input) => ({ ok: true, projected: { ...dns, enabled: input.mode !== 'disabled' } }),
+    e => e?.code === 'conflict', (_e, fallback) => fallback,
   );
   const store = Object.assign(new Store(), { demoMode: false, dnsLoadState: 'loaded', dnsAppConfig: dns,
     dnsEffectiveDigest: 'original-digest', dnsLoadError: null,
     syncEffectiveDns(value, digest) { this.dnsAppConfig = value; this.dnsEffectiveDigest = digest; this.dnsLoadState = 'loaded'; },
     showToast(message) { toasts.push(message); },
   });
-  return { store, calls, toasts, save: () => store.saveDnsSettings({}, { baseDns: dns, expectedDigest: 'original-digest' }) };
+  return { store, calls, writes, toasts, save: (mode = 'real') => store.saveDnsSettings({ mode }, { baseDns: dns, expectedDigest: 'original-digest' }) };
 }
+test('offline disable distinguishes client preference from effective profile DNS', async () => {
+  for (const scenario of ['disabled', 'profile-wins']) {
+    const { store, calls, writes, toasts, save } = setup(scenario);
+    const matches = scenario === 'disabled';
+    assert.equal(await save('disabled'), matches);
+    assert.equal(writes[0].disabled, true);
+    assert.equal(store.dnsEffectiveSnapshot.dns.enabled, !matches);
+    assert.equal(store.dnsEffectiveSnapshot.digest, 'confirmed-digest');
+    assert.equal(toasts.includes('DNS 设置已更新'), matches);
+    if (!matches) {
+      assert.match(store.lastActionError, /偏好已保存.*仍启用/);
+      assert.equal(await save('disabled'), false);
+    }
+    assert.deepEqual(calls, ['save', 'read']);
+  }
+});
 test('confirmed save and readback alone report updated', async () => {
   const { store, calls, toasts, save } = setup('success');
   assert.equal(await save(), true);

@@ -1368,6 +1368,24 @@ mod tests {
     }
 
     #[test]
+    fn prepared_http_port_requires_ipv4_coverage_even_when_ports_match() {
+        for (socks, http, expected) in
+            [("127.0.0.1", "::1", None), ("::1", "127.0.0.1", Some(8080))]
+        {
+            let raw = serde_json::json!({
+                "inbounds": [
+                    {"tag":"socks", "protocol":{"type":"socks5"}, "listen":{"address":socks,"port":8080}},
+                    {"tag":"web", "protocol":{"type":"http"}, "listen":{"address":http,"port":8080}}
+                ],
+                "outbounds": [{"tag":"direct", "protocol":{"type":"direct"}}],
+                "route": {"final":{"type":"direct"}}
+            });
+            let prepared = prepare_android_config(&raw.to_string()).unwrap();
+            assert_eq!(prepared.managed_http_proxy_port, expected);
+        }
+    }
+
+    #[test]
     fn detect_managed_http_proxy_port_ignores_non_local_and_prefers_mixed() {
         let cfg = serde_json::json!({
             "inbounds": [

@@ -7751,6 +7751,13 @@ class MobileV2AppStore {
         this.showToast(msg, { tone: 'info' });
         return false;
       }
+      if (confirmed.dns.enabled !== built.projected.enabled) {
+        const status = confirmed.dns.enabled ? '仍启用' : '仍停用';
+        const msg = `客户端 DNS 偏好已保存，但当前配置${status} DNS，请核对配置优先级`;
+        this.lastActionError = msg;
+        this.showToast(msg, { tone: 'info' });
+        return false;
+      }
       this.showToast('DNS 设置已更新');
       return true;
     } catch (err) {

@@ -2807,7 +2807,40 @@ pub(crate) fn prepare_android_start_request_for_profile(
     }
 
     let app_config = state.get_app_config()?;
-    let bundle = compose::build_runtime_config(&app_config, profile, state.db().data_dir(), None)?;
+    let mut bundle =
+        compose::build_runtime_config(&app_config, profile, state.db().data_dir(), None)?;
+    // A later proxy toggle can reuse a running TUN. Pin localhost before
+    // validation on both paths: Zero may otherwise fall back to ::1. Leave
+    // contested aliases unverified rather than breaking TUN-only startup.
+    if let Some(inbounds) = bundle
+        .kernel_config
+        .get_mut("inbounds")
+        .and_then(Value::as_array_mut)
+    {
+        let occupied: std::collections::HashSet<_> = inbounds
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry.pointer("/listen/address").and_then(Value::as_str),
+                    Some("127.0.0.1" | "0.0.0.0")
+                )
+            })
+            .filter_map(|entry| entry.pointer("/listen/port")?.as_u64())
+            .collect();
+        for inbound in inbounds {
+            if matches!(
+                inbound.pointer("/protocol/type").and_then(Value::as_str),
+                Some("http" | "mixed")
+            ) && inbound.pointer("/listen/address").and_then(Value::as_str) == Some("localhost")
+                && inbound
+                    .pointer("/listen/port")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|port| !occupied.contains(&port))
+            {
+                inbound["listen"]["address"] = json!("127.0.0.1");
+            }
+        }
+    }
     compose::validate_kernel_candidate(&bundle)?;
     let resolved_tun = resolve_android_tun_plan(&bundle.tun_params, &app_config.system_proxy.tun);
     let tun_dns_hijack = bundle.tun_params["dns_hijack"].as_bool().unwrap_or(false);
@@ -4060,6 +4093,33 @@ mod tests {
             "listen":{"address":"127.0.0.1","port":8080}
         }));
         assert_eq!(prepare(&target, true).unwrap().http_proxy_port, Some(8080));
+
+        target.content.as_mut().unwrap()["inbounds"][0]["listen"]["port"] = json!(8080);
+        target.content.as_mut().unwrap()["inbounds"][1]["listen"]["address"] = json!("::1");
+        // The same candidate must validate for TUN alone, not fail parsing.
+        assert_eq!(prepare(&target, false).unwrap().http_proxy_port, None);
+        assert!(prepare(&target, true).is_err());
+
+        let inbounds = &mut target.content.as_mut().unwrap()["inbounds"];
+        inbounds[0]["listen"]["address"] = json!("::1");
+        inbounds[1]["listen"]["address"] = json!("127.0.0.1");
+        assert_eq!(prepare(&target, true).unwrap().http_proxy_port, Some(8080));
+
+        target.content.as_mut().unwrap()["inbounds"][1]["listen"]["address"] = json!("localhost");
+        let request = prepare(&target, true).unwrap();
+        let candidate: Value = serde_json::from_str(&request.config_json).unwrap();
+        assert_eq!(candidate["inbounds"][1]["listen"]["address"], "127.0.0.1");
+        assert_eq!(request.http_proxy_port, Some(8080));
+        assert_eq!(
+            prepare(&target, false).unwrap().config_json,
+            request.config_json
+        );
+        assert_eq!(
+            target.content.as_ref().unwrap()["inbounds"][1]["listen"]["address"],
+            "localhost"
+        );
+        target.content.as_mut().unwrap()["inbounds"][0]["listen"]["address"] = json!("127.0.0.1");
+        assert!(prepare(&target, true).is_err());
     }
 
     #[test]

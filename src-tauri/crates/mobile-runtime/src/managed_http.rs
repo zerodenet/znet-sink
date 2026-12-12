@@ -14,16 +14,10 @@ pub fn detect_managed_http_proxy_port(config: &Value) -> Option<u16> {
             continue;
         }
         let listen = inbound.get("listen")?;
-        let address = listen
-            .get("address")
-            .and_then(Value::as_str)
-            .unwrap_or("127.0.0.1")
-            .trim();
-        let is_local = matches!(
-            address,
-            "127.0.0.1" | "localhost" | "::1" | "0.0.0.0" | "::"
-        );
-        if !is_local {
+        let address = listen.get("address").and_then(Value::as_str);
+        // Android publishes 127.0.0.1 for both proxy-only and TUN sessions.
+        // An IPv6 listener on the same port does not establish IPv4 coverage.
+        if !matches!(address, Some("127.0.0.1" | "0.0.0.0")) {
             continue;
         }
         let port = listen

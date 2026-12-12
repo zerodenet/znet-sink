@@ -106,6 +106,34 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
+    async fn offline_disable_saves_preference_but_profile_can_keep_dns_enabled() {
+        for preferred in [false, true] {
+            let app = crate::models::app_config::AppConfig::default();
+            let profile = serde_json::from_value(json!({
+                "id": "dns-test", "name": "DNS", "preferProfileDns": preferred,
+                "createdAtUnixMs": 1, "updatedAtUnixMs": 1,
+                "content": {
+                    "runtime": {"dns": app.dns},
+                    "outbounds": [{"tag": "direct", "protocol": {"type": "direct"}}]
+                }
+            }))
+            .unwrap();
+            let state = AppState::with_test_configs(app, vec![profile], Some("dns-test"));
+            let before = edit_snapshot(&state).await.unwrap();
+            let input = serde_json::from_value(json!({
+                "config": before["config"], "disabled": true, "dnsHijack": false,
+                "expectedDigest": before["digest"]
+            }))
+            .unwrap();
+            assert_eq!(apply(&state, input).await.unwrap()["applied"], false);
+            assert!(state.get_app_config().unwrap().dns_disabled);
+            let after = edit_snapshot(&state).await.unwrap();
+            assert_ne!(before["digest"], after["digest"]);
+            assert_eq!(after["disabled"], !preferred);
+        }
+    }
+
+    #[tokio::test]
     async fn offline_save_does_not_claim_runtime_apply_and_stale_snapshot_does_not_write() {
         let state = AppState::default();
         let snapshot = edit_snapshot(&state).await.unwrap();
