@@ -40,6 +40,7 @@ pub(crate) struct ToolRuntime {
     dns: Arc<tokio::sync::Semaphore>,
     route: Arc<tokio::sync::Semaphore>,
     mutation: Arc<tokio::sync::Semaphore>,
+    restored: std::sync::OnceLock<crate::errors::AppResult<()>>,
     storage_revision: Mutex<Option<i64>>,
 }
 
@@ -52,6 +53,7 @@ impl Default for ToolRuntime {
             dns: Arc::new(tokio::sync::Semaphore::new(DNS_CONCURRENCY)),
             route: Arc::new(tokio::sync::Semaphore::new(ROUTE_CONCURRENCY)),
             mutation: Arc::new(tokio::sync::Semaphore::new(MUTATION_CONCURRENCY)),
+            restored: Default::default(),
             storage_revision: Mutex::new(None),
         }
     }
@@ -109,7 +111,36 @@ impl ToolRuntime {
             .unwrap_or_else(|e| e.into_inner()) = revision;
     }
 
+    // First admission and maintenance share this store's revision barrier.
+    pub(crate) fn ensure_restored(
+        &self,
+        manager: &crate::client_core::capability::Manager,
+    ) -> crate::errors::AppResult<()> {
+        self.restored
+            .get_or_init(|| {
+                let (jobs, revision) = crate::services::tool_job_store::load(manager)?;
+                let had_history = !jobs.is_empty();
+                self.restore(jobs, revision, crate::services::common::now_unix_ms());
+                if had_history {
+                    self.persist(manager)?;
+                }
+                Ok(())
+            })
+            .clone()
+    }
+
     pub(crate) fn checkpoint(
+        &self,
+        manager: &crate::client_core::capability::Manager,
+    ) -> AppResult<()> {
+        self.restored
+            .get()
+            .ok_or_else(|| crate::errors::AppError::internal("任务历史尚未恢复"))?
+            .clone()?;
+        self.persist(manager)
+    }
+
+    fn persist(
         &self,
         manager: &crate::client_core::capability::Manager,
     ) -> AppResult<()> {

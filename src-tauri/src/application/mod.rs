@@ -317,38 +317,30 @@ pub(crate) fn restore_persisted_probe_observations_only(app_state: &AppState) {
     }
 }
 
-/// First admission and deferred maintenance share one restoration boundary.
-/// No jobs can enter before their persisted IDs and revisions are loaded. A
-/// failed restore remains visible and cannot later erase newly admitted work.
-pub(crate) fn restore_deferred_runtime_jobs(app_state: &AppState) -> crate::errors::AppResult<()> {
-    app_state.runtime_jobs_restored.get_or_init(|| restore_runtime_jobs_once(app_state)).clone()
+pub(crate) fn restore_deferred_runtime_jobs(app_state: &AppState) {
+    #[cfg(feature = "tool-node-probe")]
+    if let Err(error) = app_state.probe_runtime().ensure_restored(app_state.capabilities()) {
+        crate::services::file_logger::line(&format!("probe jobs restore failed: {}", error.code));
+    }
+    #[cfg(any(feature = "tool-dns", feature = "tool-route"))]
+    if let Err(error) = app_state.tool_runtime().ensure_restored(app_state.capabilities()) {
+        crate::services::file_logger::line(&format!("tool jobs restore failed: {}", error.code));
+    }
 }
 
-fn restore_runtime_jobs_once(app_state: &AppState) -> crate::errors::AppResult<()> {
-    // Read both stores before changing either owner.
-    #[cfg(feature = "tool-node-probe")]
-    let (probes, probe_revision) = crate::services::probe_job_store::load(app_state.capabilities())?;
-    #[cfg(any(feature = "tool-dns", feature = "tool-route"))]
-    let (tools, tool_revision) = crate::services::tool_job_store::load(app_state.capabilities())?;
-    let now = crate::services::common::now_unix_ms();
-    #[cfg(feature = "tool-node-probe")]
-    {
-        let had_history = !probes.is_empty();
-        app_state.probe_runtime().restore(probes, probe_revision, now);
-        if had_history { app_state.probe_runtime().checkpoint(app_state.capabilities())?; }
-    }
-    #[cfg(any(feature = "tool-dns", feature = "tool-route"))]
-    {
-        let had_history = !tools.is_empty();
-        app_state.tool_runtime().restore(tools, tool_revision, now);
-        if had_history { app_state.tool_runtime().checkpoint(app_state.capabilities())?; }
-    }
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+pub(crate) fn restore_mobile_jobs_and_catalog(state: &AppState) -> crate::errors::AppResult<()> {
+    restore_deferred_runtime_jobs(state);
+    let catalog = crate::services::builtin_rules::install_embedded_catalog(state.db())?;
+    *state
+        .builtin_rule_sets()
+        .write()
+        .map_err(|_| crate::errors::AppError::internal("builtin rule catalog lock poisoned"))? =
+        catalog;
     Ok(())
 }
 
 pub(crate) fn restore_persisted_runtime_state(app_state: &AppState) {
     restore_persisted_probe_observations_only(app_state);
-    if let Err(error) = restore_deferred_runtime_jobs(app_state) {
-        crate::services::file_logger::line(&format!("runtime jobs restore failed: {}", error.code));
-    }
+    restore_deferred_runtime_jobs(app_state);
 }

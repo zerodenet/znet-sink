@@ -13,6 +13,7 @@ pub(crate) struct ProbeRuntime {
     turns: Mutex<VecDeque<(ProbeJobId, usize)>>,
     turn_changed: tokio::sync::Notify,
     operations: Mutex<HashMap<(ProbeJobId, String), String>>,
+    restored: std::sync::OnceLock<crate::errors::AppResult<()>>,
     storage_revision: Mutex<Option<i64>>,
 }
 
@@ -25,6 +26,7 @@ impl Default for ProbeRuntime {
             turns: Mutex::new(VecDeque::new()),
             turn_changed: tokio::sync::Notify::new(),
             operations: Mutex::new(HashMap::new()),
+            restored: Default::default(),
             storage_revision: Mutex::new(None),
         }
     }
@@ -47,7 +49,36 @@ impl ProbeRuntime {
             .unwrap_or_else(|error| error.into_inner()) = revision;
     }
 
+    // First admission and maintenance share this store's revision barrier.
+    pub(crate) fn ensure_restored(
+        &self,
+        manager: &crate::client_core::capability::Manager,
+    ) -> crate::errors::AppResult<()> {
+        self.restored
+            .get_or_init(|| {
+                let (jobs, revision) = crate::services::probe_job_store::load(manager)?;
+                let had_history = !jobs.is_empty();
+                self.restore(jobs, revision, crate::services::common::now_unix_ms());
+                if had_history {
+                    self.persist(manager)?;
+                }
+                Ok(())
+            })
+            .clone()
+    }
+
     pub(crate) fn checkpoint(
+        &self,
+        manager: &crate::client_core::capability::Manager,
+    ) -> crate::errors::AppResult<()> {
+        self.restored
+            .get()
+            .ok_or_else(|| crate::errors::AppError::internal("任务历史尚未恢复"))?
+            .clone()?;
+        self.persist(manager)
+    }
+
+    fn persist(
         &self,
         manager: &crate::client_core::capability::Manager,
     ) -> crate::errors::AppResult<()> {

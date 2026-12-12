@@ -142,13 +142,7 @@ fn maintain_mobile_state(
     crate::models::debug::initialize_capture_recovery(
         &state.db().data_dir().join("capture-recovery.json"),
     )?;
-    crate::application::restore_deferred_runtime_jobs(state)?;
-    let catalog = crate::services::builtin_rules::install_embedded_catalog(state.db())?;
-    *state
-        .builtin_rule_sets()
-        .write()
-        .map_err(|_| crate::errors::AppError::internal("builtin rule catalog lock poisoned"))? =
-        catalog;
+    crate::application::restore_mobile_jobs_and_catalog(state)?;
     let app = state.get_app_config()?;
     crate::services::log_store::rotate(app.logs.max_entries)?;
     crate::services::debug_store::rotate()?;

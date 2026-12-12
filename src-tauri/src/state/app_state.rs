@@ -5,7 +5,7 @@ use crate::client_core::{
 use sha2::{Digest, Sha256};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc, Mutex, OnceLock, RwLock,
+    Arc, Mutex, RwLock,
 };
 
 use crate::client_core::{
@@ -66,7 +66,6 @@ pub struct AppStateInner {
     flow_closes: crate::services::flow_close::Owner,
     pub(crate) last_applied: Mutex<Option<crate::configuration::capture_apply::ConfirmedBundle>>,
     runtime_apply_lock: tokio::sync::Mutex<()>,
-    pub(crate) runtime_jobs_restored: OnceLock<AppResult<()>>,
     logs: Mutex<Vec<LogEntry>>,
     traffic_sample: Mutex<Option<TrafficSample>>,
     runtime_host: crate::runtime_host::Host,
@@ -217,7 +216,6 @@ impl AppState {
             flow_closes: crate::services::flow_close::Owner::default(),
             last_applied: Mutex::new(None),
             runtime_apply_lock: tokio::sync::Mutex::new(()),
-            runtime_jobs_restored: OnceLock::new(),
             logs: Mutex::new(logs),
             traffic_sample: Mutex::new(None),
             runtime_host: crate::runtime_host::Host::default(),
@@ -303,7 +301,7 @@ impl AppState {
         &self,
         request: crate::models::tool_job::StartToolJobRequest,
     ) -> crate::errors::AppResult<crate::models::tool_job::ToolJobSnapshot> {
-        crate::application::restore_deferred_runtime_jobs(self)?;
+        self.tool_runtime.ensure_restored(self.capabilities())?;
         let core = self
             .client_core
             .lock()
@@ -584,7 +582,7 @@ impl AppState {
         request: StartProbeRequest,
         expected_scope: Option<&ClientScope>,
     ) -> Result<StartProbeOutcome, ClientCoreError> {
-        crate::application::restore_deferred_runtime_jobs(self).map_err(|error| ClientCoreError {
+        self.probe_runtime.ensure_restored(self.capabilities()).map_err(|error| ClientCoreError {
             code: error.code.into(),
             message: error.message,
         })?;

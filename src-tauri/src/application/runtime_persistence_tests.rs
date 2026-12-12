@@ -31,10 +31,49 @@ fn first_probe_admission_restores_ids_before_delayed_maintenance_and_is_not_eras
         }).unwrap().job;
         assert!(current.id.0 > old.id.0);
         assert_eq!(restarted.get_client_probe_job(old.id).unwrap().state, ProbeJobState::InvalidatedByCoreRestart);
-        super::restore_deferred_runtime_jobs(&restarted).unwrap();
+        super::restore_deferred_runtime_jobs(&restarted);
         assert_eq!(restarted.get_client_probe_job(current.id).unwrap(), current);
         assert_eq!(current.state, ProbeJobState::Running);
     });
+}
+
+#[test]
+fn corrupt_job_history_blocks_only_its_owner_and_cannot_be_overwritten() {
+    for broken in ["builtin.probe-jobs", "builtin.tool-jobs"] {
+        let dir = tempfile::tempdir().unwrap();
+        with_test_data_dir(dir.path(), || {
+            let state = AppState::open_in_dir(dir.path()).unwrap();
+            let mut profile = serde_json::from_value(serde_json::json!({
+                "id":"startup-fixture", "name":"Synthetic startup", "createdAtUnixMs":1,
+                "updatedAtUnixMs":1, "content":{"outbounds":[{"tag":"direct", "protocol":{"type":"direct"}}]}
+            })).unwrap();
+            state.db().upsert_proxy_config(&mut profile, None, true).unwrap();
+            state.sync_memory_from_db().unwrap();
+            let db = rusqlite::Connection::open(state.db().db_path()).unwrap();
+            db.execute(
+                "INSERT INTO capability_values(owner,key,value,revision) VALUES(?1,'history',x'ff',1)",
+                [broken],
+            ).unwrap();
+            super::restore_mobile_jobs_and_catalog(&state).unwrap();
+            assert!(!state.builtin_rule_sets().read().unwrap().is_empty());
+            let probe = state.start_client_probe(crate::client_core::StartProbeRequest {
+                kind: ProbeJobKind::Outbound, target_tags: vec!["direct".into()], timeout_ms: Some(30_000),
+            });
+            let tool = state.start_client_tool_job(crate::models::tool_job::StartToolJobRequest {
+                expected_scope: None, expected_client_revision: None, kind: ToolJobKind::DnsCache,
+                params: serde_json::json!({"limit": 50}), timeout_ms: None,
+            });
+            assert_eq!(probe.is_err(), broken == "builtin.probe-jobs");
+            assert_eq!(tool.is_err(), broken == "builtin.tool-jobs");
+            assert_eq!(state.probe_runtime().checkpoint(state.capabilities()).is_err(), probe.is_err());
+            assert_eq!(state.tool_runtime().checkpoint(state.capabilities()).is_err(), tool.is_err());
+            let value: Vec<u8> = db.query_row(
+                "SELECT value FROM capability_values WHERE owner=?1 AND key='history'",
+                [broken], |row| row.get(0),
+            ).unwrap();
+            assert_eq!(value, [0xff]);
+        });
+    }
 }
 
 #[test]
