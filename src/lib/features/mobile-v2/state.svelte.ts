@@ -7744,7 +7744,13 @@ class MobileV2AppStore {
         dnsHijack: built.projected.dnsHijack,
         expectedDigest: pre.expectedDigest,
       });
-      await this.refreshEffectiveDns();
+      const confirmed = await this.refreshEffectiveDns();
+      if (!confirmed) {
+        const msg = 'DNS 设置已保存，但回读未确认，请重新加载核对，勿重复保存';
+        this.lastActionError = msg;
+        this.showToast(msg, { tone: 'info' });
+        return false;
+      }
       this.showToast('DNS 设置已更新');
       return true;
     } catch (err) {

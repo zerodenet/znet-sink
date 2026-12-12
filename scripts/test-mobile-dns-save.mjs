@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { test } from 'node:test';
+const source = readFileSync('src/lib/features/mobile-v2/state.svelte.ts', 'utf8');
+function between(start, end) {
+  const from = source.indexOf(start), to = source.indexOf(end, from + start.length);
+  assert.ok(from >= 0 && to > from);
+  return source.slice(from, to);
+}
+const methods = between('get dnsEffectiveSnapshot()', 'async refreshProfileSettings(')
+  + between('async saveDnsSettings(', 'async setIpv6Enabled(');
+const preconditions = stripTypeScriptTypes(between('export function validateDnsSavePreconditions(', 'export function validateBatchCloseInventoryId(').replace('export function', 'function'));
+function setup(scenario) {
+  const calls = [], toasts = [];
+  const dns = { enabled: true, dnsHijack: false, config: { servers: ['synthetic-dns'] } };
+  const Store = new Function('guiApplyDnsConfig', 'loadMobileDnsEditSnapshot', 'buildMobileDnsDraft',
+    'isDnsConflictError', 'formatMobileErrorMessage', preconditions + stripTypeScriptTypes(`class Store { ${methods} }`) + '\nreturn Store;')(
+    async () => { calls.push('save'); if (scenario === 'save-failed') throw Error('synthetic write failure'); if (scenario === 'conflict') throw { code: 'conflict' }; },
+    async () => { calls.push('read'); if (scenario === 'read-failed') throw Error('synthetic read failure'); return { dns, digest: 'confirmed-digest' }; },
+    () => ({ ok: true, projected: dns }), e => e?.code === 'conflict', (_e, fallback) => fallback,
+  );
+  const store = Object.assign(new Store(), { demoMode: false, dnsLoadState: 'loaded', dnsAppConfig: dns,
+    dnsEffectiveDigest: 'original-digest', dnsLoadError: null,
+    syncEffectiveDns(value, digest) { this.dnsAppConfig = value; this.dnsEffectiveDigest = digest; this.dnsLoadState = 'loaded'; },
+    showToast(message) { toasts.push(message); },
+  });
+  return { store, calls, toasts, save: () => store.saveDnsSettings({}, { baseDns: dns, expectedDigest: 'original-digest' }) };
+}
+test('confirmed save and readback alone report updated', async () => {
+  const { store, calls, toasts, save } = setup('success');
+  assert.equal(await save(), true);
+  assert.deepEqual(calls, ['save', 'read']);
+  assert.deepEqual(toasts, ['DNS 设置已更新']);
+  assert.equal(store.dnsLoadState, 'loaded');
+});
+test('save failure never reads back or reports a saved configuration', async () => {
+  const { calls, toasts, save } = setup('save-failed');
+  assert.equal(await save(), false);
+  assert.deepEqual(calls, ['save']);
+  assert.deepEqual(toasts, ['保存 DNS 设置失败']);
+});
+test('saved but unconfirmed readback blocks replay and retains explicit uncertainty', async () => {
+  const { store, calls, toasts, save } = setup('read-failed');
+  assert.equal(await save(), false);
+  assert.deepEqual(calls, ['save', 'read']);
+  assert.equal(store.dnsLoadState, 'error');
+  assert.equal(store.dnsEffectiveDigest, null);
+  assert.match(store.lastActionError, /已保存.*回读未确认/);
+  assert.ok(!toasts.includes('DNS 设置已更新'));
+  assert.equal(await save(), false);
+  assert.deepEqual(calls, ['save', 'read'], 'an unconfirmed save must not blindly repeat the write');
+});
+test('version conflict refreshes authority and never reports saved', async () => {
+  const { calls, toasts, save } = setup('conflict');
+  assert.equal(await save(), false);
+  assert.deepEqual(calls, ['save', 'read']);
+  assert.deepEqual(toasts, ['DNS 配置已被其他页面修改，请确认最新配置后重新保存']);
+});
