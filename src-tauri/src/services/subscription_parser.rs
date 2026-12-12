@@ -1332,23 +1332,162 @@ fn value_as_u64(value: &Value) -> Option<u64> {
 const BASE64_BUDGET_EXCEEDED_MESSAGE: &str = "base64 payload exceeds maximum allowed size (8 MiB)";
 
 pub fn decode_base64(content: &str) -> AppResult<Vec<u8>> {
-    let compact = content.split_whitespace().collect::<String>();
-    if compact.is_empty() {
+    use std::borrow::Cow;
+
+    use base64::engine::{DecodePaddingMode, GeneralPurpose};
+
+    const OPTIONAL_PADDING: general_purpose::GeneralPurposeConfig =
+        general_purpose::PAD.with_decode_padding_mode(DecodePaddingMode::Indifferent);
+    const STANDARD_OPTIONAL: GeneralPurpose =
+        GeneralPurpose::new(&base64::alphabet::STANDARD, OPTIONAL_PADDING);
+    const URL_SAFE_OPTIONAL: GeneralPurpose =
+        GeneralPurpose::new(&base64::alphabet::URL_SAFE, OPTIONAL_PADDING);
+
+    // Bytes in 0x21..=0x7f are never whitespace. Test eight at a time;
+    // subtraction or the original high bits flag bytes outside that range.
+    fn plain_prefix(bytes: &[u8]) -> usize {
+        const HIGH_BITS: u64 = 0x8080_8080_8080_8080;
+        const FIRST_PLAIN: u64 = 0x2121_2121_2121_2121;
+        let mut chunks = bytes.chunks_exact(8);
+        for (i, chunk) in chunks.by_ref().enumerate() {
+            let word = u64::from_ne_bytes(chunk.try_into().unwrap());
+            if (word | word.wrapping_sub(FIRST_PLAIN)) & HIGH_BITS != 0 {
+                return i * 8 + tail_prefix(chunk);
+            }
+        }
+        bytes.len() - chunks.remainder().len() + tail_prefix(chunks.remainder())
+    }
+
+    fn tail_prefix(bytes: &[u8]) -> usize {
+        bytes
+            .iter()
+            .position(|&b| !(b'!'..=0x7f).contains(&b))
+            .unwrap_or(bytes.len())
+    }
+
+    fn decode_into(
+        input: &str,
+        output: &mut [u8],
+        standard: &GeneralPurpose,
+        url_safe: &GeneralPurpose,
+    ) -> Result<usize, base64::DecodeError> {
+        standard
+            .decode_slice_unchecked(input, output)
+            .or_else(|_| url_safe.decode_slice_unchecked(input, output))
+    }
+
+    let content = content.trim();
+    if content.is_empty() {
         return Err(AppError::invalid_argument(
             "subscription response must not be empty",
         ));
     }
-    let mut padded = compact;
-    let remainder = padded.len() % 4;
-    if remainder != 0 {
-        padded.extend(std::iter::repeat_n('=', 4 - remainder));
+
+    let prefix = plain_prefix(content.as_bytes());
+    let mut compact = Cow::Borrowed(content);
+    if prefix < content.len() {
+        let mut normalized = String::with_capacity(content.len());
+        normalized.push_str(&content[..prefix]);
+        let mut rest = &content[prefix..];
+        while let Some(c) = rest.chars().next() {
+            let next = c.len_utf8();
+            let end = next + plain_prefix(&rest.as_bytes()[next..]);
+            let start = if c.is_whitespace() { next } else { 0 };
+            normalized.push_str(&rest[start..end]);
+            rest = &rest[end..];
+        }
+        compact = Cow::Owned(normalized);
     }
-    general_purpose::STANDARD
-        .decode(&padded)
-        .or_else(|_| general_purpose::URL_SAFE.decode(&padded))
-        .map_err(|error| {
-            AppError::invalid_argument(format!(
-                "subscription response must be base64 encoded: {error}"
-            ))
-        })
+
+    // The estimate rounds up to whole quads, so the buffer also fits a retry
+    // with explicit padding. Both alphabets can write into the same buffer.
+    let mut output = vec![0; base64::decoded_len_estimate(compact.len())];
+    let remainder = compact.len() % 4;
+    if remainder != 0 {
+        // A successful decode with optional padding is unchanged by appending
+        // the missing '=' bytes. On failure, replay the original strict decode
+        // with those bytes to preserve the exact error and its offset.
+        // A one-symbol final quad is never valid, even with optional padding.
+        if remainder != 1 {
+            if let Ok(len) = decode_into(
+                &compact,
+                &mut output,
+                &STANDARD_OPTIONAL,
+                &URL_SAFE_OPTIONAL,
+            ) {
+                output.truncate(len);
+                return Ok(output);
+            }
+        }
+        compact.to_mut().push_str(&"==="[..4 - remainder]);
+    }
+    let len = decode_into(
+        &compact,
+        &mut output,
+        &general_purpose::STANDARD,
+        &general_purpose::URL_SAFE,
+    )
+    .map_err(|error| {
+        AppError::invalid_argument(format!(
+            "subscription response must be base64 encoded: {error}"
+        ))
+    })?;
+    output.truncate(len);
+    Ok(output)
+}
+
+#[cfg(test)]
+mod base64_tests {
+    use super::*;
+
+    #[test]
+    fn decode_base64_preserves_alphabet_padding_and_unicode_errors() {
+        // Reference the original padding and decoder order as the error oracle.
+        fn expected(content: &str) -> Result<Vec<u8>, String> {
+            let mut padded = content.split_whitespace().collect::<String>();
+            if padded.is_empty() {
+                return Err("subscription response must not be empty".into());
+            }
+            padded.extend(std::iter::repeat_n('=', (4 - padded.len() % 4) % 4));
+            general_purpose::STANDARD
+                .decode(&padded)
+                .or_else(|_| general_purpose::URL_SAFE.decode(&padded))
+                .map_err(|error| format!("subscription response must be base64 encoded: {error}"))
+        }
+
+        fn check(content: &str) {
+            let actual = decode_base64(content).map_err(|error| {
+                assert_eq!(error.code, "invalid_argument");
+                assert!(error.details.is_none());
+                error.message
+            });
+            assert_eq!(actual, expected(content), "input: {content:?}");
+        }
+
+        // Local suffix enumeration covers valid and invalid tail bits, partial
+        // padding, mixed alphabets, Unicode whitespace and non-whitespace.
+        let symbols = [
+            "A", "D", "/", "_", "=", "\r\n", "\u{000b}", "\u{2003}", "\u{200b}",
+        ];
+        for len in 0..=4 {
+            for mut n in 0..symbols.len().pow(len) {
+                let mut suffix = String::new();
+                for _ in 0..len {
+                    suffix.push_str(symbols[n % symbols.len()]);
+                    n /= symbols.len();
+                }
+                check(&suffix);
+                check(&format!("QUJDQUJD\u{202f}QUJDQUJDQUJDQUJDQUJDQUJD{suffix}"));
+            }
+        }
+        for content in [
+            "Y Q=",
+            "-\u{85}w",
+            "+\u{3000}w==",
+            "A?AAAAAAAA?",
+            "AAAA=AAAAA",
+        ] {
+            check(content);
+        }
+    }
 }

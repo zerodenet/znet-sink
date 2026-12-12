@@ -1,5 +1,60 @@
 use gui_lib::models::proxy_config::SubscriptionFormat;
-use gui_lib::services::subscription_parser::parse_subscription_content;
+use gui_lib::services::subscription_parser::{decode_base64, parse_subscription_content};
+
+#[test]
+fn subscription_base64_accepts_both_alphabets_and_partial_padding() {
+    for input in ["+/8=", "+/8", "-_8=", "-_8", "\r\n-\u{2003}_\t8\u{a0}"] {
+        assert_eq!(decode_base64(input).unwrap(), [0xfb, 0xff], "{input:?}");
+    }
+    assert_eq!(decode_base64("Zg=").unwrap(), b"f");
+}
+
+#[test]
+fn subscription_base64_errors_use_normalized_offsets_and_final_alphabet() {
+    for (input, expected) in [
+        ("\t\u{2002}", "subscription response must not be empty"),
+        (
+            "A",
+            "subscription response must be base64 encoded: Invalid symbol 61, offset 1.",
+        ),
+        (
+            "Z\u{85}h",
+            "subscription response must be base64 encoded: Invalid last symbol 104, offset 1.",
+        ),
+        (
+            "+\n_8=",
+            "subscription response must be base64 encoded: Invalid symbol 43, offset 0.",
+        ),
+        (
+            "Zg\u{200b}",
+            "subscription response must be base64 encoded: Invalid symbol 226, offset 2.",
+        ),
+    ] {
+        let error = decode_base64(input).unwrap_err();
+        assert_eq!(error.code, "invalid_argument");
+        assert_eq!(error.message, expected, "{input:?}");
+    }
+}
+
+#[test]
+fn subscription_base64_preserves_late_error_offset_in_large_folded_payload() {
+    use base64::{engine::general_purpose, Engine as _};
+
+    let mut compact = general_purpose::STANDARD.encode(vec![0; 64 * 1024]);
+    compact.replace_range(8192..8193, "%");
+    let mut folded = String::new();
+    for line in compact.as_bytes().chunks(76) {
+        folded.push_str(std::str::from_utf8(line).unwrap());
+        folded.push_str("\r\n\u{2003}");
+    }
+
+    let error = decode_base64(&folded).unwrap_err();
+    assert_eq!(error.code, "invalid_argument");
+    assert_eq!(
+        error.message,
+        "subscription response must be base64 encoded: Invalid symbol 37, offset 8192."
+    );
+}
 
 #[test]
 fn subscription_parser_accepts_zero_base64_json() {
