@@ -230,6 +230,19 @@ export interface NodeGroupSnapshot {
   reason?: string;
 }
 
+/** Explicit first-screen allowlist; never a persisted ProxyConfig or subscription row. */
+export interface MobileBootstrapProfile {
+  id: string;
+  name: string;
+  kind: 'local' | 'subscription';
+  nodeCount: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+  active: boolean;
+  hasContent: boolean;
+  hasDecryptPassword: boolean;
+}
+
 export interface NodeScreenSnapshot {
   revision: number;
   scope: ClientScope;

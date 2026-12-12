@@ -85,7 +85,7 @@ export interface MobileBootstrapSnapshot {
   generation: number;
   platform: import('$lib/features/mobile/runtime').MobilePlatformSnapshot;
   activeProfileId: string | null;
-  profiles: (import('$lib/types/domain').ProxyConfig & { nodeCount: number })[];
+  profiles: import('$lib/types/gui-api').MobileBootstrapProfile[];
   appConfig: AppConfig;
   configNodes: ConfigProxyNode[];
   configPolicyGroups: PolicyGroup[];

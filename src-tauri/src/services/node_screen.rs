@@ -18,9 +18,36 @@ use crate::state::app_state::AppState;
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MobileBootstrapProfile {
-    #[serde(flatten)]
-    config: crate::models::proxy_config::ProxyConfig,
+    id: String,
+    name: String,
+    kind: &'static str,
     node_count: usize,
+    created_at_ms: u64,
+    updated_at_ms: u64,
+    active: bool,
+    has_content: bool,
+    #[serde(rename = "hasDecryptPassword")]
+    has_decrypt_secret: bool,
+}
+
+fn bootstrap_profile(
+    config: &crate::models::proxy_config::ProxyConfig,
+    active_id: Option<&str>,
+    node_count: usize,
+) -> MobileBootstrapProfile {
+    MobileBootstrapProfile {
+        id: config.id.clone(),
+        name: config.name.clone(),
+        kind: if config.subscription.is_some() { "subscription" } else { "local" },
+        node_count,
+        created_at_ms: config.created_at_unix_ms,
+        updated_at_ms: config.updated_at_unix_ms,
+        active: active_id == Some(config.id.as_str()),
+        has_content: config.content.is_some(),
+        has_decrypt_secret: config.subscription.as_ref().is_some_and(|sub| {
+            sub.has_decrypt_secret || sub.decrypt_secret.is_some()
+        }),
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -55,13 +82,12 @@ pub async fn mobile_bootstrap_snapshot(
     let active_profile_id = app_config.active_proxy_config_id.clone();
     let adapter = ZeroAdapter::new();
     let mut profiles = Vec::new();
-    for mut config in state.get_proxy_configs()? {
+    for config in state.get_proxy_configs()? {
         let node_count = config.content.as_ref()
             .map(|content| adapter.proxy_nodes_from_config(content))
             .transpose()?.map_or(0, |nodes| nodes.len());
-        // The first-screen list needs metadata, never the full configuration body.
-        config.content = None;
-        profiles.push(MobileBootstrapProfile { config, node_count });
+        // Only explicit first-screen fields cross IPC; persisted private material stays in the host.
+        profiles.push(bootstrap_profile(&config, active_profile_id.as_deref(), node_count));
     }
     let active_content = crate::configuration::user_endpoints::active_source(state)?;
     let config_nodes = active_content.as_ref()
@@ -1035,3 +1061,7 @@ mod diagnostic_tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "node_screen_bootstrap_tests.rs"]
+mod bootstrap_tests;

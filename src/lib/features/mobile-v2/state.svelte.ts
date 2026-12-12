@@ -3821,10 +3821,7 @@ class MobileV2AppStore {
       // probe history in a single synchronous pass.
       this.commitPlatformSnapshot(snap.platform, epoch, platformSeq);
       this.syncFromAppConfig(snap.appConfig);
-      this.profiles = snap.profiles.map(profile => ({
-        ...projectMobileProfile(profile, snap.activeProfileId),
-        nodeCount: profile.nodeCount,
-      }));
+      this.profiles = snap.profiles;
 
       guiState.configNodes = snap.configNodes;
       guiState.configPolicyGroups = snap.configPolicyGroups;
