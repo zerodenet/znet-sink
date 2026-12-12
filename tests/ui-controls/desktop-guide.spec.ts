@@ -75,13 +75,12 @@ test('local file stays a draft until saved and enabled', async ({page}) => {
   await page.getByRole('button', {name:'添加配置',exact:true}).click();
   await page.getByRole('button', {name:'本地文件或 JSON'}).click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', {name:'选择配置文件'}).click();
+  await dialog.getByLabel('配置 JSON 原文').fill('{"route":{"final":{"type":"direct"}},"runtime":{"udp_upstream_idle_timeout_seconds":18446744073709551615}}');
   await expect(dialog.getByLabel('配置 JSON 原文')).toHaveValue(/18446744073709551615/);
   await expect(guide).toBeHidden();
   await dialog.getByLabel('配置名称', {exact:true}).fill('测试文件');
-  await dialog.getByRole('button', {name:'仅保存本地配置'}).click();
-  await expect(dialog.getByRole('status')).toContainText('已保存');
-  await dialog.getByRole('button', {name:'关闭',exact:true}).filter({hasText:'关闭'}).click();
+  await dialog.getByRole('button', {name:'保存配置'}).click();
+  await expect(dialog).toBeHidden();
   await expect(guide.getByRole('heading')).toHaveText('启用一份配置');
   await page.getByRole('button', {name:'启用配置',exact:true}).click();
   await expect(guide.getByRole('heading')).toHaveText('准备内核');

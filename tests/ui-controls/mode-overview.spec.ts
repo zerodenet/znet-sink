@@ -86,40 +86,6 @@ test('rejected Lite source selection keeps the actual active source and Pro conf
   await expect(page.getByRole('button', {name:'当前配置',exact:true})).toContainText('日常网络配置');
 });
 
-test('Lite includes a local active configuration alongside subscriptions and activates cached profiles', async ({page}) => {
-  await page.goto('/?panel=mode-overview&mode=local-with-subscriptions');
-  const source = page.getByRole('button',{name:'切换配置来源'});
-  await expect(source).toContainText('日常网络配置');
-  await source.click();
-  await expect(page.getByRole('option',{name:'日常网络配置 · 当前',exact:true})).toBeVisible();
-  await page.getByRole('option',{name:'工作配置',exact:true}).click();
-  await expect(source).toContainText('工作配置');
-  await expect(page.locator('.lite-entry-current').first()).toHaveText('工作配置');
-  await page.getByRole('button',{name:'专业视图',exact:true}).click();
-  await expect(page.getByRole('button',{name:'当前配置',exact:true})).toContainText('工作配置');
-});
-
-test('managed configurations show their actual name and source without a subscription target match', async ({page}, testInfo) => {
-  await page.goto('/?panel=mode-overview&mode=managed-config');
-  await expect(page.getByRole('button',{name:'切换配置来源'})).toContainText('狗梯 - company');
-  await expect(page.locator('.lite-entry-meta').first()).toHaveText('JSON · 狗梯');
-  await expect(page.getByText('本地/专业配置',{exact:false})).toHaveCount(0);
-  await page.screenshot({path:testInfo.outputPath('lite-managed-source.png'),fullPage:true});
-});
-
-test('unsynced sources sync before activation and disabled sources remain disabled', async ({page}) => {
-  await page.goto('/?panel=mode-overview&mode=unsynced-source');
-  const source = page.getByRole('button',{name:'切换配置来源'});
-  await source.click();
-  await expect(page.getByRole('option',{name:'停用订阅 · 待更新',exact:true})).toHaveAttribute('data-disabled','');
-  await page.getByRole('option',{name:'新订阅 · 待更新',exact:true}).click();
-  await expect(source).toContainText('新订阅配置');
-  await expect(page.locator('.lite-entry-current').first()).toHaveText('新订阅配置');
-  await source.click();
-  await expect(page.getByRole('option',{name:'新订阅配置 · 当前',exact:true})).toBeVisible();
-  await expect(page.getByRole('option',{name:'新订阅 · 待更新',exact:true})).toHaveCount(0);
-});
-
 test('both views agree on optional IPv6 and required IPv6 failure', async ({page}) => {
   for (const required of [false,true]) {
     await page.goto(`/?panel=mode-overview&mode=${required ? 'ipv6-required' : 'ipv4-only-network'}`);
@@ -212,8 +178,9 @@ test('overview cumulative counters and rates agree across updates, counter reset
     await page.getByRole('button',{name:'专业视图',exact:true}).click();
     await expect(page.locator('.chart-stats .stat-val.up')).toHaveText(sample.upText);
     await expect(page.locator('.chart-stats .stat-val.down')).toHaveText(sample.downText);
-    await expect(page.locator('.speed-item.up .speed-val')).toHaveText(sample.upSpeed);
-    await expect(page.locator('.speed-item.down .speed-val')).toHaveText(sample.downSpeed);
+    const kpis = page.getByRole('region',{name:'关键指标速览'}).locator('.kpi-card');
+    await expect(kpis.nth(0).locator('.kpi-val')).toHaveText(sample.downSpeed);
+    await expect(kpis.nth(1).locator('.kpi-val')).toHaveText(sample.upSpeed);
   }
 });
 

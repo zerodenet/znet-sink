@@ -105,8 +105,10 @@
 {:else if selectedPanel === 'plugins-shell'}
   <div class="h-dvh overflow-hidden"><PluginsWorkspaceFixture /></div>
 {:else if selectedPanel === 'endpoints-shell'}
-  <div class="h-dvh overflow-hidden"><EndpointsWorkspaceFixture /></div>
-  <output class="sr-only" aria-label="保存结果">{saved}</output>
+  <div class="relative h-dvh overflow-hidden">
+    <EndpointsWorkspaceFixture />
+    <output class="sr-only" aria-label="保存结果">{saved}</output>
+  </div>
 {:else}
 <main class="flex min-h-screen flex-col gap-4 p-4">
   <section class="flex flex-wrap items-center gap-3" aria-label="基础控件">

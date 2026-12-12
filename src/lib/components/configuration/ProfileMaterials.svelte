@@ -207,10 +207,16 @@
     editorMessage = '';
     try {
       if (nativeHost) {
+        const snapshotJson = draftJson;
         const receipt = await pickNativeDocument('configuration');
+        if (!alive || !showEditor) return;
         if (receipt.status === 'cancelled') return;
         if (receipt.status !== 'read' || receipt.content === null) {
           editorError = '读取系统文件失败';
+          return;
+        }
+        if (draftJson !== snapshotJson) {
+          editorMessage = '草稿已变化，文件结果未写入；请保留修改后重新选择文件。';
           return;
         }
         draftJson = receipt.content;

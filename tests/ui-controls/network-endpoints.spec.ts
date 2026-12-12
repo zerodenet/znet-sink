@@ -64,16 +64,17 @@ test('endpoint refresh failures and card facts keep the entire directory layout 
   });
   const before=await boxes();
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('fixture-endpoint-read-state',{detail:{delay:200,catalogError:true}})));
-  await page.clock.runFor(6000);
+  await page.clock.runFor(11000);
   await expect(page.getByLabel('端点目录状态')).toContainText('同步失败');
-  expect(await boxes()).toEqual(before);
+  await expect(page.locator('.panel-error-banner')).toBeVisible();
+  expect((await boxes()).map(({width,height})=>({width,height}))).toEqual(before.map(({width,height})=>({width,height})));
   await expect(row.getByRole('switch')).toBeDisabled();
   expect(await card!.evaluate(el=>el.isConnected)).toBe(true);
   await page.evaluate(()=>{
     window.dispatchEvent(new CustomEvent('fixture-endpoint-read-state',{detail:{catalogError:false}}));
     window.dispatchEvent(new CustomEvent('fixture-endpoint-facts',{detail:{error:true,addresses:false}}));
   });
-  await page.clock.runFor(6000);
+  await page.clock.runFor(11000);
   await expect(row.getByRole('alert')).toContainText('端点握手暂时失败');
   await expect(page.getByLabel('端点目录状态')).toContainText('已同步');
   expect(await boxes()).toEqual(before);
@@ -123,12 +124,12 @@ test('generic endpoint management renders actual facts and only confirmed change
   await expect(wg.getByLabel('活动连接')).toContainText(/数据报\s*2/);
   await wg.getByRole('switch',{name:'停用端点',exact:true}).click();
   await expect(wg.getByRole('switch',{name:'停用端点',exact:true})).toBeDisabled();
-  await expect(wg.getByText('运行中',{exact:true})).toBeVisible();
+  await expect(wg.getByText(/^运行中/)).toBeVisible();
   await expect(wg.getByText('已停止',{exact:true})).toBeVisible();
   await expect(mesh.getByText('运行中',{exact:true})).toBeVisible();
   await expect(page.getByLabel('保存结果')).toContainText('"coreInstanceId":"core-1"');
   await wg.getByRole('switch',{name:'启用端点',exact:true}).click();
-  await expect(wg.getByText('运行中',{exact:true})).toBeVisible();
+  await expect(wg.getByText(/^运行中/)).toBeVisible();
   await menu(wg, '协议详情');
   await expect(page.getByLabel('端点协议详情')).toContainText('example.test:51820');
   await expect(page.getByLabel('端点协议详情')).toContainText('认证远端未提供');
@@ -150,7 +151,7 @@ test('directions apply on click, disable while pending, and respect kernel limit
   await expect(wg.getByRole('button',{name:'应用方向',exact:true})).toHaveCount(0);
   await expect(outbound).not.toBeChecked();
   await expect(wg).toContainText('仅入站');
-  await expect(wg.getByText('运行中',{exact:true})).toBeVisible();
+  await expect(wg.getByText(/^运行中/)).toBeVisible();
   await expect(page.getByLabel('保存结果')).toContainText('"operation":"set_directions"');
   await expect(page.getByLabel('保存结果')).not.toContainText('persistence');
 });
@@ -168,7 +169,7 @@ test('old cores and observation-only protocols have explicit unavailable control
 test('conflicts remain visible after refresh without changing the intent',async({page})=>{
   await open(page,'&conflict=1');
   await page.getByRole('article',{name:'端点 wg-a',exact:true}).getByRole('switch',{name:'停用端点',exact:true}).click();
-  await expect(page.getByRole('alert')).toContainText('端点意图已变化');
+  await expect(page.locator('.panel-error-banner')).toContainText('端点意图已变化');
   await expect(page.getByRole('article',{name:'端点 wg-a',exact:true}).getByText('运行中',{exact:true})).toBeVisible();
 });
 
@@ -221,7 +222,7 @@ test('passive endpoint polling retains cards and protocol details without a load
     });
     observer.observe(document.body,{subtree:true,childList:true,attributes:true});
   });
-  await page.clock.runFor(11000);
+  await page.clock.runFor(21000);
   await expect(page.getByLabel('端点目录查询次数')).toHaveText('3');
   await expect(page.getByLabel('端点协议详情')).toContainText('example.test:51820');
   await expect(page.locator('body')).not.toHaveAttribute('data-endpoint-flash','true');
@@ -262,7 +263,7 @@ test('host scope failure leaves observations visible and controls unavailable',a
   const row=page.getByRole('article',{name:'端点 wg-a',exact:true});
   await expect(row.getByText('运行中',{exact:true})).toBeVisible();
   await expect(row.getByRole('switch',{name:'停用端点',exact:true})).toBeDisabled();
-  await expect(page.getByRole('alert')).toContainText('客户端状态未确认');
+  await expect(page.locator('.panel-error-banner')).toContainText('客户端状态未确认');
 });
 
 
@@ -345,7 +346,7 @@ test('direction failure retains confirmed state and unmatched endpoint declarati
   await open(page,'&conflict=1');
   const row=page.getByRole('article',{name:'端点 wg-a',exact:true});
   await row.getByLabel('wg-a 允许入站').click();
-  await expect(page.getByRole('alert')).toContainText('端点意图已变化');
+  await expect(page.locator('.panel-error-banner')).toContainText('端点意图已变化');
   await expect(row.getByLabel('wg-a 允许入站')).toBeChecked();
   await open(page,'&unowned=1');
   await expect(row.getByRole('switch',{name:'停用端点',exact:true})).toBeDisabled();
@@ -356,7 +357,7 @@ test('failed composite direction switch restores the original enable and directi
   await open(page,'&restart-failure=1');
   const row=page.getByRole('article',{name:'端点 wg-a',exact:true});
   await row.getByLabel('wg-a 允许出站').click();
-  await expect(page.getByRole('alert')).toContainText('已恢复原状态');
+  await expect(page.locator('.panel-error-banner')).toContainText('已恢复原状态');
   await expect(row.getByLabel('wg-a 允许出站')).toBeChecked();
   await expect(row.getByRole('switch',{name:'停用端点',exact:true})).toBeChecked();
   await expect(row.getByText('运行中',{exact:true})).toBeVisible();

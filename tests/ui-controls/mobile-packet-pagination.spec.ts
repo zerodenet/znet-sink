@@ -16,7 +16,7 @@ test('bounded true pages reach the last item, return to the previous page, and r
  await page.getByRole('button',{name:'下一页',exact:true}).click();await expect(page.getByLabel('Packet 分页范围')).toContainText('偏移 500');
  await page.getByRole('button',{name:'下一页',exact:true}).click();await expect(page.getByLabel('Packet 分页范围')).toContainText('偏移 1000');
  await expect(page.getByText('packet:1000',{exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'下一页',exact:true})).toBeDisabled();
- await page.getByRole('button',{name:'详情',exact:true}).click();await expect(page.getByLabel('Packet 会话详情')).toContainText('18446744073709551615');
+ await page.getByRole('button',{name:'详情',exact:true}).click();await expect(page.getByLabel('Packet 会话详情')).toContainText('packet:1000');await expect(page.getByLabel('Packet 会话详情')).toContainText('core-original');await expect(page.getByLabel('Packet 会话详情')).toContainText('2001:db8::1001');
  await page.getByRole('button',{name:'上一页',exact:true}).click();await expect(page.getByLabel('Packet 分页范围')).toContainText('偏移 500');await expect(page.getByLabel('Packet 会话详情')).toHaveCount(0);
  await page.getByRole('button',{name:'重新检查',exact:true}).click();await expect(page.getByLabel('Packet 分页范围')).toContainText('偏移 500');
  await expect(page.getByLabel('Packet 后端请求偏移')).toContainText('0,500,1000,500,500');

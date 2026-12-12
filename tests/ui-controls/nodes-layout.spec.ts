@@ -113,7 +113,7 @@ test('node card labels and probe results use independent full-width rows', async
     const cards = page.locator('.grid-card-wrap');
     await expect(cards).toHaveCount(6);
     await expect(cards.first().locator('.grid-card')).toBeEnabled();
-    await expect(cards.getByText('离线', {exact:true}).first()).toBeVisible();
+    await expect(cards.locator('[title="上次测速失败"]').first()).toBeVisible();
     await expect(cards.getByText('TLS', {exact:true})).toBeVisible();
     await expect(cards.getByText('QUIC', {exact:true})).toBeVisible();
 

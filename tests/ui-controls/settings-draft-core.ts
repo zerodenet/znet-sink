@@ -44,7 +44,11 @@ export async function updateAppConfigWithOutcome(
 ): Promise<[AppConfig, ApplyOutcome | null]> {
   if (!enabled()) {
     const updated = (await base.updateAppConfig(patch)) as AppConfig;
-    return [updated, null];
+    const panel = new URLSearchParams(location.search).get('panel');
+    const outcome = ['tun', 'endpoint', 'url-test'].includes(panel ?? '')
+      ? ({ status: 'succeeded' } as unknown as ApplyOutcome)
+      : null;
+    return [updated, outcome];
   }
   controls.writes++;
   if (controls.holdWrites) await new Promise<void>((resolve) => { finishWrite = resolve; });

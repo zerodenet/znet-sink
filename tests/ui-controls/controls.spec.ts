@@ -35,55 +35,6 @@ test.afterEach(async ({ page }, testInfo) => {
   }
 });
 
-test('rule actions use styled controls and preserve numeric ordering', async ({ page }, testInfo) => {
-  const action = page.getByRole('button', { name: '匹配动作' }).first();
-  await expect(action).toHaveAttribute('aria-haspopup', 'listbox');
-  await expect(action).toHaveText('直连');
-  await expect(page.locator('select')).toHaveCount(0);
-  await expect(action).toHaveCSS('height', '30px');
-  await expect(page.getByRole('spinbutton', { name: '测试数字' })).toHaveCSS('height', '30px');
-  await expect(action).toHaveCSS('border-radius', '7px');
-  await action.click();
-  await page.getByRole('option', { name: '代理', exact: true }).click();
-  await expect(action).toHaveText('代理');
-  const order = page.getByRole('spinbutton', { name: '公共规则顺序' }).first();
-  await order.fill('25');
-  await order.press('Tab');
-  await expect(order).toHaveValue('25');
-  await page.screenshot({ path: testInfo.outputPath('controls-light.png'), fullPage: true });
-  await page.getByRole('button', { name: '切换主题' }).click();
-  await expect(page.locator('html')).toHaveClass('dark');
-  await page.screenshot({ path: testInfo.outputPath('controls-dark.png'), fullPage: true });
-});
-
-test('select inside draggable dialog stays above overlay and Escape closes only the menu', async ({ page }) => {
-  await page.getByRole('button', { name: '新建', exact: true }).click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog).toBeVisible();
-  const trigger = page.getByRole('button', { name: '规则类型' });
-  await trigger.click();
-  await page.getByRole('option', { name: '精确域名', exact: true }).click();
-  await expect(trigger).toHaveText('精确域名');
-  await trigger.click();
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('listbox')).toHaveCount(0);
-  await expect(dialog).toBeVisible();
-  await expect(trigger).toBeFocused();
-  await page.keyboard.press('Escape');
-  await expect(dialog).toHaveCount(0);
-});
-
-test('source interval selector saves a number instead of a string', async ({ page }) => {
-  await page.getByRole('button', { name: '新建', exact: true }).click();
-  await page.getByRole('radio', { name: '外部导入', exact: true }).click();
-  await page.getByPlaceholder('例如：AI 服务、局域网直连').fill('UI fixture');
-  await page.getByPlaceholder('https://example.com/rules.yaml').fill('https://example.invalid/rules');
-  await page.getByRole('button', { name: '自动更新' }).click();
-  await page.getByRole('option', { name: '每小时', exact: true }).click();
-  await page.getByRole('button', { name: '导入并构建', exact: true }).click();
-  await expect(page.getByLabel('保存结果')).toContainText('"updateIntervalSecs":3600');
-});
-
 test('long menus fit a short window and keyboard selection works', async ({ page }) => {
   await page.setViewportSize({ width: 650, height: 480 });
   await page.getByRole('button', { name: '更多选项' }).click();

@@ -14,6 +14,7 @@ test('old paused row opens canonical inventory with no inherited selection and c
  await expect(page.getByText('原活动行或暂停内容可能过期，不能据其同名 ID 关闭新连接。请在以下真实核对列表重新明确选择。',{exact:true})).toBeVisible();
  await expect(page.getByRole('checkbox',{checked:true})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'预览所选关闭',exact:true})).toBeDisabled();
+ await page.getByRole('textbox',{name:'搜索待关闭连接'}).fill('');
  await select(page,'1');await select(page,'2');await preview(page,2);
  await page.evaluate(()=>window.dispatchEvent(new Event('fixture-flow-event')));
  await control(page,c=>{c.extra=true;});

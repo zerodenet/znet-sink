@@ -9,8 +9,9 @@ for (const theme of ['light', 'dark']) {
   test(`endpoint errors are readable on hover and keyboard focus in ${theme}`, async ({page}) => {
     await page.setViewportSize(theme === 'light' ? {width:1200,height:800} : {width:600,height:650});
     await page.goto(`/?panel=endpoints-shell&tab=endpoints&theme=${theme}`);
-    await setFacts(page, {error:true});
     const row = page.getByRole('article', {name:'端点 wg-a',exact:true});
+    await expect(row).toBeVisible();
+    await setFacts(page, {error:true});
     const trigger = row.getByRole('button', {name:'wg-a 端点告警',exact:true});
     await trigger.hover();
     const tooltip = page.getByRole('tooltip');

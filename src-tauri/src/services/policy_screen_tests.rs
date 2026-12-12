@@ -106,7 +106,7 @@ fn group_probe_cannot_certify_a_leaf_after_selection_changes() {
 
 #[tokio::test]
 async fn unavailable_runtime_is_an_error_not_a_successful_static_snapshot() {
-    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tempfile::tempdir().unwrap();
     let mut config = crate::models::app_config::AppConfig::default();
     config.core.socket = Some(
         dir.path()

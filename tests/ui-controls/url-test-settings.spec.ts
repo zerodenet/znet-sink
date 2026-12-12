@@ -11,6 +11,6 @@ test('public latency URL is validated and saved with client-owned tolerance', as
   await url.fill('https://probe.example/204');
   await page.getByRole('spinbutton', {name:'URLTest 延迟容差'}).fill('0');
   await page.getByRole('button', {name:'应用', exact:true}).click();
-  await expect(page.getByLabel('保存结果')).toContainText('"urlTest.url":"https://probe.example/204","urlTest.toleranceMs":0');
+  await expect(page.getByLabel('保存结果')).toContainText('"urlTest":{"url":"https://probe.example/204","toleranceMs":0}');
   await expect(page.getByRole('button', {name:'已应用', exact:true})).toBeVisible();
 });
