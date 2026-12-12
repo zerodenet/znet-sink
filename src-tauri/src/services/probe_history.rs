@@ -16,10 +16,15 @@ pub struct ProbeHistorySnapshot {
 
 pub(crate) fn snapshot(state: &AppState) -> ProbeHistorySnapshot {
     let (snapshot, diagnostics) = collect_snapshot(state);
-    crate::services::file_logger::emit("debug", "probe", "probe.history.hydrate", Some(serde_json::json!({
-        "source": "observation", "config_revision": snapshot.scope.config_revision,
-        "hits": snapshot.observations.len(), "other_profile": diagnostics.0, "other_revision": diagnostics.1,
-    })));
+    crate::services::file_logger::emit(
+        "debug",
+        "probe",
+        "probe.history.hydrate",
+        Some(serde_json::json!({
+            "source": "observation", "config_revision": snapshot.scope.config_revision,
+            "hits": snapshot.observations.len(), "other_profile": diagnostics.0, "other_revision": diagnostics.1,
+        })),
+    );
     snapshot
 }
 
@@ -33,7 +38,10 @@ fn collect_snapshot(state: &AppState) -> (ProbeHistorySnapshot, (usize, usize)) 
     let (scope, observations, diagnostics) = state.current_client_probe_history();
     let mut latest = std::collections::HashMap::new();
     for mut observation in observations {
-        if observation.policy_tag.as_ref().is_some_and(|tag| tag != &observation.target_tag)
+        if observation
+            .policy_tag
+            .as_ref()
+            .is_some_and(|tag| tag != &observation.target_tag)
             && observation.selected_tag.is_some()
         {
             // Legacy member records can carry their parent's selection. It
@@ -173,32 +181,22 @@ mod tests {
 
     #[test]
     fn legacy_file_hydrates_24_current_rows_among_2048_other_profile_rows() {
-        use crate::models::proxy_config::ProxyConfigProfile;
+        use crate::models::proxy_config::ProxyConfig;
         use crate::state::app_state::AppState;
 
         let dir = tempfile::tempdir().unwrap();
-        let profile = ProxyConfigProfile {
-            id: "current".into(),
-            name: "G11 fixture".into(),
-            kernel: "zero".into(),
-            format: "json".into(),
-            path: None,
-            content: Some(serde_json::json!({"route": {"final": {"type": "direct"}}})),
-            active: true,
-            policy_selections: Default::default(),
-            preserve_rules: None,
-            prefer_profile_dns: None,
-            created_at_unix_ms: 1,
-            updated_at_unix_ms: 1,
-            capabilities: Default::default(),
-        };
-        let state = AppState::with_domain_data(
-            Default::default(),
-            vec![profile],
-            vec![],
-            vec![],
-            vec![],
-        );
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let mut profile: ProxyConfig = serde_json::from_value(serde_json::json!({
+            "id": "current", "name": "G11 fixture",
+            "content": {"route": {"final": {"type": "direct"}}},
+            "createdAtUnixMs": 1, "updatedAtUnixMs": 1
+        }))
+        .unwrap();
+        state
+            .db()
+            .upsert_proxy_config(&mut profile, None, true)
+            .unwrap();
+        state.sync_memory_from_db().unwrap();
         let scope = state.client_core_snapshot().scope;
         let revision = scope.config_revision.0;
         let mut old_rows: Vec<_> = (0..2_048)

@@ -105,7 +105,7 @@ async fn cancelling_queued_work_wakes_waiters_without_releasing_submitted_capaci
 #[test]
 fn queue_admission_is_bounded_deduplicated_and_refilled_after_cancel() {
     let runtime = ProbeRuntime::default();
-    let tags: Vec<_> = (0..MAX_PENDING_TARGETS)
+    let tags: Vec<_> = (0..MAX_TARGETS_PER_JOB)
         .map(|n| format!("node-{n}"))
         .collect();
     let first = runtime.start(&scope(), request(tags.clone()), 1).unwrap();
@@ -117,6 +117,25 @@ fn queue_admission_is_bounded_deduplicated_and_refilled_after_cancel() {
             .unwrap()
             .created
     );
+    // The current owner bounds targets per job and active jobs independently.
+    let too_many = (0..=MAX_TARGETS_PER_JOB)
+        .map(|n| format!("large-{n}"))
+        .collect();
+    assert_eq!(
+        runtime
+            .start(&scope(), request(too_many), 2)
+            .unwrap_err()
+            .code,
+        "probe_job_too_large"
+    );
+    for n in 1..MAX_ACTIVE_JOBS {
+        assert!(
+            runtime
+                .start(&scope(), request(vec![format!("other-{n}")]), 2)
+                .unwrap()
+                .created
+        );
+    }
     let error = runtime
         .start(&scope(), request(vec!["extra".into()]), 2)
         .unwrap_err();
@@ -129,7 +148,7 @@ fn queue_admission_is_bounded_deduplicated_and_refilled_after_cancel() {
             .unwrap()
             .created
     );
-    assert_eq!(runtime.snapshot().queued, 1);
+    assert_eq!(runtime.snapshot().queued, MAX_ACTIVE_JOBS);
 }
 
 #[tokio::test]
@@ -237,6 +256,7 @@ async fn host_lifecycle_invalidates_owned_jobs_and_does_not_reuse_old_scope() {
         message: None,
         source: crate::client_core::ProbeObservationSource::ManualOutbound,
         observed_at_unix_ms: crate::services::common::now_unix_ms(),
+        diagnostics: Default::default(),
     };
     assert!(state
         .record_client_probe_result(first.id, &first.scope, late)
@@ -298,12 +318,17 @@ fn delayed_acknowledgement_cannot_resurrect_completed_or_disconnected_policy_wor
     assert_eq!(runtime.expected(id, "auto"), None);
 }
 
-
 #[test]
 fn host_probe_cursor_returns_only_new_results_and_current_history() {
     let (_dir, state) = host();
-    let job = state.start_client_probe(request(vec!["a".into(), "b".into()])).unwrap().job;
-    assert_eq!(state.client_probe_job_state(job.id), Some(ProbeJobState::Running));
+    let job = state
+        .start_client_probe(request(vec!["a".into(), "b".into()]))
+        .unwrap()
+        .job;
+    assert_eq!(
+        state.client_probe_job_state(job.id),
+        Some(ProbeJobState::Running)
+    );
     for (index, target) in ["a", "b"].into_iter().enumerate() {
         let result = crate::client_core::ProbeTargetResult {
             target_tag: target.into(),
@@ -314,14 +339,24 @@ fn host_probe_cursor_returns_only_new_results_and_current_history() {
             observed_at_unix_ms: crate::services::common::now_unix_ms(),
             diagnostics: Default::default(),
         };
-        assert!(state.record_client_probe_result_in_memory(job.id, &job.scope, result).is_some());
+        assert!(state
+            .record_client_probe_result_in_memory(job.id, &job.scope, result)
+            .is_some());
         let delta = state.get_client_probe_job_since(job.id, index).unwrap();
         assert_eq!(delta.results.len(), 1);
         assert_eq!(delta.results[0].target_tag, target);
         assert_eq!(delta.completed, index + 1);
-        assert!(state.get_client_probe_job_since(job.id, index + 1).unwrap().results.is_empty());
+        assert!(state
+            .get_client_probe_job_since(job.id, index + 1)
+            .unwrap()
+            .results
+            .is_empty());
     }
-    assert!(state.get_client_probe_job_since(job.id, usize::MAX).unwrap().results.is_empty());
+    assert!(state
+        .get_client_probe_job_since(job.id, usize::MAX)
+        .unwrap()
+        .results
+        .is_empty());
     assert_eq!(state.get_client_probe_job(job.id).unwrap().results.len(), 2);
     let (scope, history, misses) = state.current_client_probe_history();
     assert_eq!(scope, job.scope);

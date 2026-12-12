@@ -5,13 +5,13 @@
 //! are gated behind `#[cfg(target_os = "android")]`.
 
 use serde_json::{json, Value};
+#[cfg(any(target_os = "android", test))]
+use tauri_plugin_znet_native_io::VpnFetchStartReceipt;
 #[cfg(target_os = "android")]
 use tauri_plugin_znet_native_io::{
     VpnFetchStartRequest, DEFAULT_ANDROID_FETCH_TTL_SECONDS, MAX_ANDROID_FETCH_TTL_SECONDS,
     MIN_ANDROID_FETCH_TTL_SECONDS,
 };
-#[cfg(any(target_os = "android", test))]
-use tauri_plugin_znet_native_io::VpnFetchStartReceipt;
 use tauri_plugin_znet_native_io::{
     VpnNativeSnapshot, VpnProbeStartRequest, VpnStartRequest, VpnStopReceipt,
     DEFAULT_ANDROID_TUN_IPV4, DEFAULT_ANDROID_TUN_IPV6, DEFAULT_ANDROID_TUN_MTU,
@@ -21,11 +21,11 @@ use znet_client_core::mobile::{
     reconcile, PlatformEvidence, RuntimeEvidence, RuntimeIdentity, VpnState,
 };
 
-use crate::configuration::preferences::resolve_android_dns_hijack;
+use crate::configuration::compose;
 use crate::errors::{AppError, AppResult};
 use crate::models::dns_config::ClientDnsConfig;
 use crate::models::zero_runtime::{GuiTunFamilyEgress, GuiTunStatus};
-use crate::services::{common::lock, core_config, rule_overlay};
+use crate::services::common::lock;
 use crate::state::app_state::AppState;
 
 use super::{unsupported_capabilities, MobilePlatformSnapshot, MOBILE_RUNTIME_REASON};
@@ -595,7 +595,7 @@ mod platform {
             previous.owned.proxy_alive.store(false, Ordering::Release);
             previous.owned.dial_gate.close_and_drain();
         }
-        let endpoint = crate::configuration::preferences::LocalHttpProxyEndpoint::Http {
+        let endpoint = crate::runtime_host::LocalHttpProxyEndpoint::Http {
             host: "127.0.0.1".to_string(),
             port,
         };
@@ -982,17 +982,8 @@ mod platform {
         let platform = reconcile_native_snapshot(&native);
         let (connected, stage) = super::derive_android_connection_state(&native, &platform);
 
-        let active_proxy_config_id = lock(state.proxy_configs(), "proxy_config")?
-            .iter()
-            .find(|profile| profile.active)
-            .map(|profile| profile.id.clone());
-        let (configured_host, configured_port) =
-            crate::configuration::preferences::current_for_read(state)
-                .ok()
-                .and_then(|(app, source)| {
-                    crate::configuration::preferences::endpoint_for(&app, &source).ok()
-                })
-                .unwrap_or_else(|| ("127.0.0.1".to_string(), 7890));
+        let active_proxy_config_id = state.get_active_proxy_config()?.map(|profile| profile.id);
+        let (configured_host, configured_port) = super::android_local_proxy_endpoint(state)?;
         let local_proxy_port = native.managed_http_proxy_port.unwrap_or(configured_port);
 
         let adapter = ZeroAdapter::new();
@@ -1325,13 +1316,7 @@ mod platform {
             .await
             .map_err(|error| AppError::internal(format!("vpn snapshot task failed: {error}")))??;
         let _ = sync_owned_proxy_slot(&native);
-        let configured_port = crate::configuration::preferences::current_for_read(state)
-            .ok()
-            .and_then(|(app, source)| {
-                crate::configuration::preferences::endpoint_for(&app, &source).ok()
-            })
-            .map(|(_, port)| port)
-            .unwrap_or(7890);
+        let configured_port = super::android_local_proxy_endpoint(state)?.1;
         let fallback_port = native.managed_http_proxy_port.unwrap_or(configured_port);
         Ok(super::build_android_system_proxy_status(
             &native,
@@ -1443,6 +1428,31 @@ mod platform {
         }
     }
 
+    pub(crate) async fn owned_profile_for_policy_select() -> AppResult<Option<String>> {
+        let snapshot = tauri::async_runtime::spawn_blocking(native_snapshot)
+            .await
+            .map_err(|_| AppError::internal("未能读取 Android 运行配置身份"))??;
+        if snapshot.proxy_running {
+            return snapshot
+                .profile_id
+                .filter(|id| !id.trim().is_empty())
+                .map(Some)
+                .ok_or_else(|| AppError::internal("Android 正在连接，但未确认运行配置身份"));
+        }
+        if snapshot.tunnel_established
+            || snapshot.system_proxy_attached
+            || matches!(
+                snapshot.phase.as_str(),
+                "starting" | "stopping" | "recovering"
+            )
+        {
+            return Err(AppError::internal(
+                "Android 运行状态仍在变化，未保存节点选择",
+            ));
+        }
+        Ok(None)
+    }
+
     pub(crate) async fn is_proxy_running() -> bool {
         match tauri::async_runtime::spawn_blocking(native_snapshot).await {
             Ok(Ok(native)) => native.proxy_running,
@@ -1457,7 +1467,7 @@ mod platform {
     pub(crate) async fn apply_profile_if_running_under_locks(
         app_handle: AppHandle,
         state: &AppState,
-        target: &crate::models::proxy_config::ProxyConfigProfile,
+        target: &crate::models::proxy_config::ProxyConfig,
     ) -> AppResult<bool> {
         let native = tauri::async_runtime::spawn_blocking(native_snapshot)
             .await
@@ -1504,20 +1514,12 @@ mod platform {
                 ));
             }
         } else if sys_proxy_active {
+            let fallback_port = super::android_local_proxy_endpoint(state)?.1;
             let configured_port = native
                 .http_proxy_port
                 .or(native.managed_http_proxy_port)
                 .filter(|port| *port > 0)
-                .unwrap_or_else(|| {
-                    crate::configuration::preferences::current_for_read(state)
-                        .ok()
-                        .and_then(|(app, source)| {
-                            crate::configuration::preferences::endpoint_for(&app, &source).ok()
-                        })
-                        .map(|(_, port)| port)
-                        .filter(|port| *port > 0)
-                        .unwrap_or(7890)
-                });
+                .unwrap_or(fallback_port);
             let start_request = super::prepare_android_start_request_for_profile(
                 state,
                 target,
@@ -1587,10 +1589,10 @@ pub(crate) use platform::{
     apply_profile_if_running_under_locks, begin_managed_proxy_dial, connect, connection_status,
     core_overview, detect_kernel_version, disconnect, dispatch_ipc_frame, is_proxy_running,
     is_tun_running, launch_trace_snapshot, lock_vpn_lifecycle, native_snapshot,
-    owned_managed_http_proxy, probe_outbound_via_probe_session, reapply_tun_if_running,
-    register_app_handle, runtime_status_for_policy_select, snapshot, start_fetch_session,
-    start_probe_session, system_proxy_disable, system_proxy_enable, system_proxy_status,
-    tun_disable, tun_enable, tun_status, FetchSessionLease,
+    owned_managed_http_proxy, owned_profile_for_policy_select, probe_outbound_via_probe_session,
+    reapply_tun_if_running, register_app_handle, runtime_status_for_policy_select, snapshot,
+    start_fetch_session, start_probe_session, system_proxy_disable, system_proxy_enable,
+    system_proxy_status, tun_disable, tun_enable, tun_status, FetchSessionLease,
 };
 
 pub(crate) fn strip_v1_revision_fields_from_query(query: &mut Value) {
@@ -1849,15 +1851,19 @@ pub(crate) struct ResolvedAndroidTunParams {
     pub(crate) ipv6: Option<String>,
 }
 
-/// Resolve effective Android TUN parameters via the authoritative
-/// `crate::configuration::preferences::tun_params` pipeline so `client_edits`
-/// (e.g. `tun.mtu`, `tun.dualStack`, `tun.addr`, `tun.secondaryAddr`) are
-/// merged consistently with desktop and profile settings.
+/// Resolve effective TUN parameters through the current configuration owner.
 pub(crate) fn resolve_effective_android_tun_params(
     state: &AppState,
 ) -> AppResult<ResolvedAndroidTunParams> {
-    let tun_defaults = lock(state.app_config(), "app_config")?.tun.clone();
-    let params = crate::configuration::preferences::tun_params(state, tun_defaults.clone())?;
+    let (app, active) = state.snapshot_app_and_active()?;
+    let params = compose::build_tun_params_for_profile(&app, active.as_ref())?;
+    Ok(resolve_android_tun_plan(&params, &app.system_proxy.tun))
+}
+
+fn resolve_android_tun_plan(
+    params: &Value,
+    tun_defaults: &crate::models::app_config::AppTunConfig,
+) -> ResolvedAndroidTunParams {
     let raw_mtu = params
         .get("mtu")
         .and_then(Value::as_u64)
@@ -1879,12 +1885,12 @@ pub(crate) fn resolve_effective_android_tun_params(
     let mtu = clamp_android_mtu(raw_mtu);
     let ipv4 = resolve_android_tun_ipv4(raw_addr);
     let ipv6 = resolve_android_tun_ipv6(dual_stack, secondary_addr);
-    Ok(ResolvedAndroidTunParams {
+    ResolvedAndroidTunParams {
         mtu,
         ipv4,
         dual_stack,
         ipv6,
-    })
+    }
 }
 
 pub(crate) fn build_fallback_tun_status(
@@ -2157,11 +2163,8 @@ pub(crate) fn prepare_android_probe_start_request(
     state: &AppState,
     target_tags: &[String],
 ) -> AppResult<VpnProbeStartRequest> {
-    let active = lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|profile| profile.active)
-        .cloned()
-        .ok_or_else(|| AppError::invalid_argument("请先导入配置文件后再测速"))?;
+    let (app, active) = state.snapshot_app_and_active()?;
+    let active = active.ok_or_else(|| AppError::invalid_argument("请先导入配置文件后再测速"))?;
     let content = active
         .content
         .as_ref()
@@ -2169,26 +2172,13 @@ pub(crate) fn prepare_android_probe_start_request(
     if !content.is_object() {
         return Err(AppError::invalid_argument("活动配置必须是 JSON 对象"));
     }
-    use crate::configuration::{composition, dns};
-
-    let app = lock(state.app_config(), "app_config")?.clone();
-    let prefer_profile_dns =
-        composition::resolve_prefer_profile_dns(state, Some(&active.id), Some(content))?;
-    let (app, edited) =
-        crate::configuration::local_edits::resolve(&app, Some(&active.id), content)?;
-    let mut candidate = core_config::strip_gui_only_fields(&edited);
+    let mut candidate = compose::strip_gui_only_fields(content);
     // "Follow route.final" must refer to this temporary runtime, not the live proxy.
     candidate["route"] = json!({"final": {"type": "direct"}});
-    composition::apply_profile_dns_preference(&mut candidate, content, &app, prefer_profile_dns)?;
-    crate::services::url_test::apply_url_with_preference(
-        &mut candidate,
-        &app.url_test.url,
-        app.overrides.url_test,
-    )?;
+    compose::apply_selections(&mut candidate, &active.selections)?;
+    compose_temporary_android_dns(&app, &active, &mut candidate)?;
+    crate::services::url_test::apply_url(&mut candidate, &app.core.url_test.url)?;
     sanitize_android_candidate_config(&mut candidate)?;
-    let mut probe_dns = candidate["runtime"]["dns"].take();
-    dns::resolve_dns_detours(&candidate, &mut probe_dns)?;
-    candidate["runtime"]["dns"] = probe_dns;
     prune_android_probe_groups(&mut candidate, target_tags);
     apply_android_probe_observability_bounds(&mut candidate);
     let config_json = serde_json::to_string(&candidate).map_err(|error| {
@@ -2202,6 +2192,32 @@ pub(crate) fn prepare_android_probe_start_request(
         return Err(AppError::invalid_argument("临时测速配置超出允许范围"));
     }
     Ok(request)
+}
+
+/// Temporary runtimes retain profile selections and DNS ownership without adding capture.
+fn compose_temporary_android_dns(
+    app: &crate::models::app_config::AppConfig,
+    profile: &crate::models::proxy_config::ProxyConfig,
+    candidate: &mut Value,
+) -> AppResult<()> {
+    if app.dns_disabled && !compose::profile_dns_wins(app, Some(profile)) {
+        if let Some(runtime) = candidate.get_mut("runtime").and_then(Value::as_object_mut) {
+            runtime.remove("dns");
+        }
+        return Ok(());
+    }
+    let mut source = profile.clone();
+    source.content = Some(candidate.clone());
+    let dns = compose::compose_effective_dns(app, Some(&source))?;
+    let root = candidate
+        .as_object_mut()
+        .ok_or_else(|| AppError::invalid_argument("临时运行配置必须是 JSON 对象"))?;
+    let runtime = root.entry("runtime").or_insert_with(|| json!({}));
+    runtime
+        .as_object_mut()
+        .ok_or_else(|| AppError::invalid_argument("runtime 必须是 JSON 对象"))?
+        .insert("dns".into(), dns);
+    Ok(())
 }
 
 /// Temporary offline probe sessions have no event-log or device-load subscribers.
@@ -2357,7 +2373,10 @@ pub(crate) fn ensure_fetch_route_final_outbound(candidate: &mut Value) -> AppRes
                         .unwrap_or_default()
                         .trim()
                         .to_ascii_lowercase();
-                    if !matches!(kind.as_str(), "load_balance" | "load-balance" | "loadbalance") {
+                    if !matches!(
+                        kind.as_str(),
+                        "load_balance" | "load-balance" | "loadbalance"
+                    ) {
                         return None;
                     }
                     group
@@ -2425,34 +2444,24 @@ pub(crate) fn prepare_android_fetch_start_request(
     state: &AppState,
     ttl_seconds: u32,
 ) -> AppResult<VpnFetchStartRequest> {
-    let profiles = lock(state.proxy_configs(), "proxy_config")?.clone();
-    let selected = profiles
-        .iter()
-        .find(|profile| profile.active && profile.content.as_ref().is_some_and(Value::is_object))
-        .or_else(|| {
-            profiles
-                .iter()
-                .find(|profile| profile.content.as_ref().is_some_and(Value::is_object))
-        })
-        .cloned()
+    let (app, active) = state.snapshot_app_and_active()?;
+    let selected =
+        match active.filter(|profile| profile.content.as_ref().is_some_and(Value::is_object)) {
+            Some(profile) => Some(profile),
+            None => state
+                .get_proxy_configs()?
+                .into_iter()
+                .find(|profile| profile.content.as_ref().is_some_and(Value::is_object)),
+        }
         .ok_or_else(|| AppError::invalid_argument("当前没有可用于拉取订阅的已导入配置"))?;
     let content = selected
         .content
         .as_ref()
         .ok_or_else(|| AppError::invalid_argument("已导入配置缺少内容"))?;
-    use crate::configuration::{composition, dns};
-
-    let app = lock(state.app_config(), "app_config")?.clone();
-    let prefer_profile_dns =
-        composition::resolve_prefer_profile_dns(state, Some(&selected.id), Some(content))?;
-    let (app, edited) =
-        crate::configuration::local_edits::resolve(&app, Some(&selected.id), content)?;
-    let mut candidate = core_config::strip_gui_only_fields(&edited);
-    composition::apply_profile_dns_preference(&mut candidate, content, &app, prefer_profile_dns)?;
+    let mut candidate = compose::strip_gui_only_fields(content);
+    compose::apply_selections(&mut candidate, &selected.selections)?;
+    compose_temporary_android_dns(&app, &selected, &mut candidate)?;
     sanitize_android_candidate_config(&mut candidate)?;
-    let mut fetch_dns = candidate["runtime"]["dns"].take();
-    dns::resolve_dns_detours(&candidate, &mut fetch_dns)?;
-    candidate["runtime"]["dns"] = fetch_dns;
     ensure_fetch_route_final_outbound(&mut candidate)?;
     let config_json = serde_json::to_string(&candidate).map_err(|error| {
         AppError::internal(format!("failed to serialize Android fetch config: {error}"))
@@ -2582,13 +2591,9 @@ fn prepare_android_start_request_inner(
     state: &AppState,
     include_tun_app_bypass: bool,
 ) -> AppResult<(String, VpnStartRequest)> {
-    let active = lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|profile| profile.active)
-        .cloned()
-        .ok_or_else(|| {
-            AppError::invalid_argument("当前没有可用的活动配置；请先导入或激活配置后再连接")
-        })?;
+    let active = state.get_active_proxy_config()?.ok_or_else(|| {
+        AppError::invalid_argument("当前没有可用的活动配置；请先导入或激活配置后再连接")
+    })?;
     let request =
         prepare_android_start_request_for_profile(state, &active, include_tun_app_bypass, None)?;
     Ok((active.id, request))
@@ -2596,7 +2601,7 @@ fn prepare_android_start_request_inner(
 
 pub(crate) fn prepare_android_start_request_for_profile(
     state: &AppState,
-    profile: &crate::models::proxy_config::ProxyConfigProfile,
+    profile: &crate::models::proxy_config::ProxyConfig,
     include_tun_app_bypass: bool,
     http_proxy_port: Option<u16>,
 ) -> AppResult<VpnStartRequest> {
@@ -2608,12 +2613,16 @@ pub(crate) fn prepare_android_start_request_for_profile(
         return Err(AppError::invalid_argument("活动配置必须是 JSON 对象"));
     }
 
-    let effective = rule_overlay::compose_effective_config_for(state, content, Some(&profile.id))?;
-    let mut candidate = core_config::strip_gui_only_fields(&effective);
+    let app_config = state.get_app_config()?;
+    let bundle = compose::build_runtime_config(&app_config, profile, state.db().data_dir(), None)?;
+    compose::validate_kernel_candidate(&bundle)?;
+    let resolved_tun = resolve_android_tun_plan(&bundle.tun_params, &app_config.system_proxy.tun);
+    let tun_dns_hijack = bundle.tun_params["dns_hijack"].as_bool().unwrap_or(false);
+    let mut candidate = bundle.kernel_config;
     let has_effective_dns = candidate
         .pointer("/runtime/dns")
         .is_some_and(Value::is_object);
-    let candidate_dns_hijack = sanitize_android_candidate_config(&mut candidate)?;
+    sanitize_android_candidate_config(&mut candidate)?;
     // Main Android instances serve live traffic/flow snapshots, not event-log history.
     // Apply these defaults only to the generated candidate; explicit profile values win.
     if let Some(runtime) = candidate.get_mut("runtime").and_then(Value::as_object_mut) {
@@ -2626,32 +2635,19 @@ pub(crate) fn prepare_android_start_request_for_profile(
         }
     }
 
-    let app_config = lock(state.app_config(), "app_config")?.clone();
     // The Android sanitizer adds a protected internal resolver even when DNS
     // mode was explicitly disabled. Do not advertise it as the VPN DNS then.
-    let explicitly_disabled = !has_effective_dns
-        && app_config
-            .client_edits
-            .as_ref()
-            .and_then(|edits| edits.get("dns"))
-            .and_then(|dns| dns.get("enabled").and_then(Value::as_bool))
-            == Some(false);
-    let dns_hijack = if explicitly_disabled {
-        Some(false)
-    } else {
-        resolve_android_dns_hijack(candidate_dns_hijack, content, &app_config)
-    };
-    let resolved_tun = resolve_effective_android_tun_params(state)?;
+    let dns_hijack = Some(has_effective_dns && tun_dns_hijack);
     let tun_mtu = resolved_tun.mtu;
     let tun_ipv4 = resolved_tun.ipv4;
     let tun_ipv6 = resolved_tun.ipv6;
-    let dns_servers = if dns_hijack == Some(false) {
+    let dns_servers = if has_effective_dns && dns_hijack == Some(false) {
         extract_android_tun_dns_servers(&candidate, tun_ipv6.is_some())
     } else {
         Vec::new()
     };
     let (bypass_mode, bypass_packages) = if include_tun_app_bypass {
-        resolve_android_app_bypass(&app_config.tun)?
+        resolve_android_app_bypass(&app_config.system_proxy.tun)?
     } else {
         ("all".to_string(), Vec::new())
     };
@@ -2718,14 +2714,7 @@ pub(crate) fn prepare_android_system_proxy_start_request(
     state: &AppState,
 ) -> AppResult<(String, VpnStartRequest)> {
     let (profile_id, mut request) = prepare_android_start_request(state)?;
-    let configured_port = crate::configuration::preferences::current_for_read(state)
-        .ok()
-        .and_then(|(app, source)| {
-            crate::configuration::preferences::endpoint_for(&app, &source).ok()
-        })
-        .map(|(_, port)| port)
-        .filter(|port| *port > 0)
-        .unwrap_or(7890);
+    let configured_port = android_local_proxy_endpoint(state)?.1;
     request.http_proxy_port = Some(configured_port);
     if !request.valid() {
         return Err(AppError::invalid_argument(
@@ -2733,6 +2722,17 @@ pub(crate) fn prepare_android_system_proxy_start_request(
         ));
     }
     Ok((profile_id, request))
+}
+
+fn android_local_proxy_endpoint(state: &AppState) -> AppResult<(String, u16)> {
+    let (app, active) = state.snapshot_app_and_active()?;
+    match active.as_ref().filter(|profile| profile.content.is_some()) {
+        Some(profile) => compose::effective_local_proxy(&app, profile),
+        None => Ok((
+            app.system_proxy.local_proxy.host,
+            app.system_proxy.local_proxy.port,
+        )),
+    }
 }
 
 /// Remove desktop `runtime.tun` (external TUN is handed off via `start_tun_with_fd`),
@@ -2819,6 +2819,21 @@ pub(crate) fn sanitize_android_candidate_config(candidate: &mut Value) -> AppRes
 mod tests {
     use super::*;
     use znet_client_core::mobile::KernelState;
+
+    fn test_state(
+        app: crate::models::app_config::AppConfig,
+        configs: Vec<crate::models::proxy_config::ProxyConfig>,
+    ) -> AppState {
+        let state = AppState::new(app);
+        for mut config in configs {
+            state
+                .db()
+                .upsert_proxy_config(&mut config, None, true)
+                .unwrap();
+        }
+        state.sync_memory_from_db().unwrap();
+        state
+    }
 
     #[test]
     fn offline_probe_lease_cannot_stop_a_peer_or_a_newer_instance() {
@@ -2978,37 +2993,30 @@ mod tests {
         assert!(config["runtime"].get("tun").is_none());
         let servers = config["runtime"]["dns"]["servers"].as_object().unwrap();
         assert!(!servers.is_empty());
-
-        let mut app_cfg = crate::models::app_config::AppConfig::default();
-        assert_eq!(
-            resolve_android_dns_hijack(extracted, &json!({}), &app_cfg),
-            Some(false)
-        );
-        app_cfg.dns.enabled = true;
-        app_cfg.dns.dns_hijack = false;
-        assert_eq!(
-            resolve_android_dns_hijack(None, &json!({}), &app_cfg),
-            Some(false)
-        );
-        app_cfg.dns.dns_hijack = true;
-        assert_eq!(
-            resolve_android_dns_hijack(None, &json!({}), &app_cfg),
-            Some(true)
-        );
     }
 
     #[test]
     fn android_request_keeps_explicit_tun_dns_capture_separate_from_dns_mode() {
-        use crate::models::{app_config::AppConfig, proxy_config::ProxyConfigProfile};
-        let profile = ProxyConfigProfile {
+        use crate::models::{app_config::AppConfig, proxy_config::ProxyConfig};
+        let profile = ProxyConfig {
             id: "p1".into(),
             name: "DNS capture test".into(),
-            kernel: "zero".into(),
-            format: "json".into(),
-            path: None,
+
             content: Some(json!({"route": {"final": {"type": "direct"}}})),
-            active: true,
-            policy_selections: Default::default(),
+
+            selections: Default::default(),
+
+            position: 0,
+
+            revision: 1,
+
+            subscription: None,
+
+            rule_sets: Vec::new(),
+
+            endpoint_preferences: Default::default(),
+
+            managed_source: None,
             preserve_rules: None,
             prefer_profile_dns: None,
             updated_at_unix_ms: 0,
@@ -3017,13 +3025,9 @@ mod tests {
         };
         let request = |dns_enabled, capture| {
             let mut cfg = AppConfig::default();
-            let mut dns = cfg.dns.clone();
-            dns.enabled = dns_enabled;
-            dns.dns_hijack = dns_enabled;
-            let edits = cfg.client_edits.as_mut().unwrap();
-            edits.insert("dns".into(), json!(dns));
-            edits.insert("tun.dnsHijack".into(), json!(capture));
-            let state = AppState::with_domain_data(cfg, vec![profile.clone()], vec![], vec![], vec![]);
+            cfg.dns_disabled = !dns_enabled;
+            cfg.system_proxy.tun.dns_hijack = capture;
+            let state = test_state(cfg, vec![profile.clone()]);
             prepare_android_start_request(&state).unwrap().1
         };
         let off = request(true, false);
@@ -3034,12 +3038,15 @@ mod tests {
         assert!(on.dns_servers.is_empty());
         let disabled = request(false, true);
         assert_eq!(disabled.dns_hijack, Some(false));
-        assert_eq!(off.config_json, on.config_json, "capture must not change the DNS profile");
+        assert_eq!(
+            off.config_json, on.config_json,
+            "capture must not change the DNS profile"
+        );
     }
 
     #[test]
     fn offline_android_probe_request_keeps_explicit_dns_and_uses_a_direct_default_detour() {
-        use crate::models::proxy_config::ProxyConfigProfile;
+        use crate::models::proxy_config::ProxyConfig;
         let source = json!({
             "outbounds": [{"tag": "target", "protocol": {"type": "direct"}}],
             "route": {"final": {"type": "route", "outbound": "target"}},
@@ -3048,15 +3055,25 @@ mod tests {
                 "default_server": "selected"
             }}
         });
-        let mut profile = ProxyConfigProfile {
+        let mut profile = ProxyConfig {
             id: "probe".to_string(),
             name: "Probe".to_string(),
-            kernel: "zero".to_string(),
-            format: "json".to_string(),
-            path: None,
+
             content: Some(source.clone()),
-            active: true,
-            policy_selections: Default::default(),
+
+            selections: Default::default(),
+
+            position: 0,
+
+            revision: 1,
+
+            subscription: None,
+
+            rule_sets: Vec::new(),
+
+            endpoint_preferences: Default::default(),
+
+            managed_source: None,
             preserve_rules: None,
             prefer_profile_dns: Some(true),
             updated_at_unix_ms: 0,
@@ -3064,13 +3081,7 @@ mod tests {
             capabilities: Default::default(),
         };
         let prepare = |profile| -> Value {
-            let state = AppState::with_domain_data(
-                Default::default(),
-                vec![profile],
-                vec![],
-                vec![],
-                vec![],
-            );
+            let state = test_state(Default::default(), vec![profile]);
             serde_json::from_str(
                 &prepare_android_probe_start_request(&state, &[])
                     .unwrap()
@@ -3090,6 +3101,50 @@ mod tests {
         let dns = &fallback["runtime"]["dns"];
         assert!(dns["servers"][dns["default_server"].as_str().unwrap()]["detour"].is_null());
         assert!(dns["policy"]["node_server"].is_string());
+    }
+
+    #[test]
+    fn offline_probe_and_reconnect_keep_saved_selector_without_enabling_dns_capture() {
+        let mut profile: crate::models::proxy_config::ProxyConfig = serde_json::from_value(json!({
+            "id": "synthetic-selection", "name": "Synthetic selection", "revision": 1,
+            "createdAtUnixMs": 1, "updatedAtUnixMs": 1,
+            "selections": {"selector": "node-b"},
+            "content": {
+                "outbounds": [
+                    {"tag": "node-a", "protocol": {"type": "direct"}},
+                    {"tag": "node-b", "protocol": {"type": "direct"}}
+                ],
+                "outbound_groups": [{"tag": "selector", "type": "select", "outbounds": ["node-a", "node-b"]}],
+                "route": {"final": {"type": "route", "outbound": "selector"}}
+            }
+        })).unwrap();
+        let mut app = crate::models::app_config::AppConfig::default();
+        app.dns_disabled = true;
+        app.dns_prefer_client = true;
+        app.system_proxy.tun.dns_hijack = true;
+        let state = test_state(app, vec![profile.clone()]);
+        let probe = prepare_android_probe_start_request(&state, &["node-b".into()]).unwrap();
+        let probe_config: Value = serde_json::from_str(&probe.config_json).unwrap();
+        assert_eq!(probe_config["outbound_groups"][0]["selected"], "node-b");
+        let request = prepare_android_start_request(&state).unwrap().1;
+        assert_eq!(request.dns_hijack, Some(false));
+        assert!(request.dns_servers.is_empty());
+        let online: Value = serde_json::from_str(&request.config_json).unwrap();
+        assert_eq!(online["outbound_groups"][0]["selected"], "node-b");
+        // Recreate the host from the same persisted owner; no live core is involved.
+        let reopened = AppState::open_in_dir(state.db().data_dir()).unwrap();
+        let restarted = prepare_android_start_request(&reopened).unwrap().1;
+        let config: Value = serde_json::from_str(&restarted.config_json).unwrap();
+        assert_eq!(config["outbound_groups"][0]["selected"], "node-b");
+        assert_eq!(restarted.dns_hijack, Some(false));
+        assert!(restarted.dns_servers.is_empty());
+        profile
+            .selections
+            .insert("selector".into(), "node-a".into());
+        let switched =
+            prepare_android_start_request_for_profile(&state, &profile, false, None).unwrap();
+        let config: Value = serde_json::from_str(&switched.config_json).unwrap();
+        assert_eq!(config["outbound_groups"][0]["selected"], "node-a");
     }
 
     #[test]
@@ -3284,21 +3339,15 @@ mod tests {
     }
 
     #[test]
-    fn prepare_start_request_and_fallback_tun_status_apply_client_edits_tun_params() {
+    fn prepare_start_request_and_fallback_tun_status_apply_owned_tun_params() {
         let mut app = crate::models::app_config::AppConfig::default();
-        app.tun.mtu = 1500;
-        app.tun.dual_stack = true;
-        let mut edits = std::collections::BTreeMap::new();
-        edits.insert("tun.mtu".to_string(), json!(1400));
-        edits.insert("tun.dualStack".to_string(), json!(false));
-        app.client_edits = Some(edits);
+        app.system_proxy.tun.mtu = 1400;
+        app.system_proxy.tun.dual_stack = false;
 
-        let profile = crate::models::proxy_config::ProxyConfigProfile {
+        let profile = crate::models::proxy_config::ProxyConfig {
             id: "prof-tun-edits".to_string(),
             name: "TUN Edits Test".to_string(),
-            kernel: "zero".to_string(),
-            format: "json".to_string(),
-            path: None,
+
             content: Some(json!({
                 "inbounds": [{
                     "tag": "mixed-in",
@@ -3308,15 +3357,27 @@ mod tests {
                 "outbounds": [{ "tag": "direct", "protocol": { "type": "direct" } }],
                 "route": { "rules": [], "final": { "type": "direct" } }
             })),
-            active: true,
-            policy_selections: std::collections::BTreeMap::new(),
+
+            selections: std::collections::BTreeMap::new(),
+
+            position: 0,
+
+            revision: 1,
+
+            subscription: None,
+
+            rule_sets: Vec::new(),
+
+            endpoint_preferences: Default::default(),
+
+            managed_source: None,
             preserve_rules: None,
             prefer_profile_dns: None,
             updated_at_unix_ms: 0,
             created_at_unix_ms: 0,
             capabilities: crate::models::proxy_config::ProxyConfigCapabilities::default(),
         };
-        let state = AppState::with_domain_data(app, vec![profile], vec![], vec![], vec![]);
+        let state = test_state(app, vec![profile]);
 
         let (profile_id, req) = prepare_android_start_request(&state).unwrap();
         assert_eq!(profile_id, "prof-tun-edits");
@@ -3495,13 +3556,7 @@ mod tests {
             (true, "connected")
         );
 
-        let state = AppState::with_domain_data(
-            crate::models::app_config::AppConfig::default(),
-            vec![],
-            vec![],
-            vec![],
-            vec![],
-        );
+        let state = test_state(crate::models::app_config::AppConfig::default(), vec![]);
         let tun = build_fallback_tun_status(&state, &proxy_only).unwrap();
         assert!(!tun.enabled);
         assert_eq!(tun.state, "stopped");
@@ -3532,30 +3587,41 @@ mod tests {
 
     #[test]
     fn prepare_android_start_request_reads_persisted_app_bypass_and_enforces_whitelist() {
-        use crate::models::proxy_config::ProxyConfigProfile;
+        use crate::models::proxy_config::ProxyConfig;
 
         let make_state = |mode: &str, packages: Vec<&str>| {
             let mut cfg = crate::models::app_config::AppConfig::default();
-            cfg.tun.app_bypass_mode = mode.to_string();
-            cfg.tun.app_bypass_packages = packages.into_iter().map(str::to_string).collect();
-            let profile = ProxyConfigProfile {
+            cfg.system_proxy.tun.app_bypass_mode = mode.to_string();
+            cfg.system_proxy.tun.app_bypass_packages =
+                packages.into_iter().map(str::to_string).collect();
+            let profile = ProxyConfig {
                 id: "prof-bypass".to_string(),
                 name: "Test".to_string(),
-                kernel: "zero".to_string(),
-                format: "json".to_string(),
-                path: None,
+
                 content: Some(json!({
                     "route": { "final": { "type": "direct" } }
                 })),
-                active: true,
-                policy_selections: Default::default(),
+
+                selections: Default::default(),
+
+                position: 0,
+
+                revision: 1,
+
+                subscription: None,
+
+                rule_sets: Vec::new(),
+
+                endpoint_preferences: Default::default(),
+
+                managed_source: None,
                 preserve_rules: None,
                 prefer_profile_dns: None,
                 updated_at_unix_ms: 0,
                 created_at_unix_ms: 0,
                 capabilities: Default::default(),
             };
-            AppState::with_domain_data(cfg, vec![profile], vec![], vec![], vec![])
+            test_state(cfg, vec![profile])
         };
 
         // 1. "all" mode clears packages even if stale packages exist in config.
@@ -3599,7 +3665,7 @@ mod tests {
 
     #[test]
     fn online_vpn_and_proxy_default_only_missing_observability_settings() {
-        use crate::models::proxy_config::ProxyConfigProfile;
+        use crate::models::proxy_config::ProxyConfig;
 
         for (runtime, expected) in [
             (None, (64, 262_144, 0)),
@@ -3620,28 +3686,32 @@ mod tests {
             if let Some(runtime) = runtime {
                 content["runtime"] = runtime;
             }
-            let profile = ProxyConfigProfile {
+            let profile = ProxyConfig {
                 id: "prof-observability".into(),
                 name: "Observability".into(),
-                kernel: "zero".into(),
-                format: "json".into(),
-                path: None,
+
                 content: Some(content.clone()),
-                active: true,
-                policy_selections: Default::default(),
+
+                selections: Default::default(),
+
+                position: 0,
+
+                revision: 1,
+
+                subscription: None,
+
+                rule_sets: Vec::new(),
+
+                endpoint_preferences: Default::default(),
+
+                managed_source: None,
                 preserve_rules: None,
                 prefer_profile_dns: None,
                 updated_at_unix_ms: 0,
                 created_at_unix_ms: 0,
                 capabilities: Default::default(),
             };
-            let state = AppState::with_domain_data(
-                Default::default(),
-                vec![profile],
-                vec![],
-                vec![],
-                vec![],
-            );
+            let state = test_state(Default::default(), vec![profile]);
 
             for request in [
                 prepare_android_start_request(&state).unwrap().1,
@@ -3654,10 +3724,7 @@ mod tests {
                 assert_eq!(runtime["device_load_sample_interval_seconds"], expected.2);
             }
 
-            assert_eq!(
-                lock(state.proxy_configs(), "proxy_config").unwrap()[0].content,
-                Some(content)
-            );
+            assert_eq!(state.get_proxy_configs().unwrap()[0].content, Some(content));
         }
     }
 
@@ -3724,27 +3791,31 @@ mod tests {
     fn prepare_android_system_proxy_start_request_populates_valid_http_proxy_port_and_preserves_app_bypass(
     ) {
         let mut app = crate::models::app_config::AppConfig::default();
-        app.tun.app_bypass_mode = "blacklist".into();
-        app.tun.app_bypass_packages = vec!["com.example.bank".into()];
-        let profile = crate::models::proxy_config::ProxyConfigProfile {
+        app.system_proxy.tun.app_bypass_mode = "blacklist".into();
+        app.system_proxy.tun.app_bypass_packages = vec!["com.example.bank".into()];
+        let profile = crate::models::proxy_config::ProxyConfig {
             id: "prof-sysproxy".into(),
             name: "SysProxy".into(),
-            kernel: "zero".into(),
-            format: "json".into(),
-            path: None,
+
             content: Some(json!({
                 "outbounds": [{ "tag": "direct", "protocol": { "type": "direct" } }],
                 "route": { "final": { "type": "direct" } }
             })),
-            active: true,
+
             preserve_rules: None,
             prefer_profile_dns: None,
-            policy_selections: Default::default(),
+            selections: Default::default(),
+            position: 0,
+            revision: 1,
+            subscription: None,
+            rule_sets: Vec::new(),
+            endpoint_preferences: Default::default(),
+            managed_source: None,
             updated_at_unix_ms: 1,
             created_at_unix_ms: 1,
             capabilities: Default::default(),
         };
-        let state = AppState::with_domain_data(app, vec![profile], vec![], vec![], vec![]);
+        let state = test_state(app, vec![profile]);
         let (profile_id, req) = prepare_android_system_proxy_start_request(&state).unwrap();
         assert_eq!(profile_id, "prof-sysproxy");
         assert!(req.http_proxy_port.is_some_and(|port| port > 0));
@@ -3918,8 +3989,14 @@ mod tests {
         });
         apply_android_probe_observability_bounds(&mut candidate);
         assert_eq!(candidate["runtime"]["event_log_capacity"], json!(16));
-        assert_eq!(candidate["runtime"]["event_log_stats_max_bytes"], json!(65_536));
-        assert_eq!(candidate["runtime"]["device_load_sample_interval_seconds"], json!(0));
+        assert_eq!(
+            candidate["runtime"]["event_log_stats_max_bytes"],
+            json!(65_536)
+        );
+        assert_eq!(
+            candidate["runtime"]["device_load_sample_interval_seconds"],
+            json!(0)
+        );
         assert_eq!(candidate["runtime"]["latency_test_timeout_ms"], json!(5000));
     }
 }

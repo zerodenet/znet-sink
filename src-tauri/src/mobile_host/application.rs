@@ -17,19 +17,11 @@ fn initialize_mobile_app(app: &tauri::App) -> Result<(), Box<dyn std::error::Err
     // exactly once and hands the validated snapshot directly to AppState.
     // Non-first-screen maintenance (file logger init, ZRS re-verification, log/debug
     // rotation, job store recovery) runs asynchronously after RunEvent::Ready.
-    let dir = crate::services::data_dir()
-        .map_err(|error| std::io::Error::other(error.message))?;
-    let startup = crate::lifecycle::phases::load_mobile_strict_startup(&dir)
+    let dir = crate::services::data_dir().map_err(|error| std::io::Error::other(error.message))?;
+    let state = crate::state::app_state::AppState::open_in_dir(&dir)
         .map_err(|error| std::io::Error::other(error.message))?;
     crate::services::launch_trace::mark("strict_load_done");
 
-    let state = crate::state::app_state::AppState::with_domain_data(
-        startup.app_config,
-        startup.domain_data.proxy_configs,
-        startup.domain_data.subscriptions,
-        startup.domain_data.rule_sets,
-        startup.logs,
-    );
     crate::application::restore_persisted_probe_observations_only(&state);
     crate::services::launch_trace::mark("probe_history_restored");
     app.manage(state);
@@ -68,11 +60,20 @@ pub(crate) fn run() {
                 // Yield past the initial WebView bootstrap IPC so first-frame paint
                 // and 24/24 latency backfill never contend with background maintenance.
                 tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-                let _ = tauri::async_runtime::spawn_blocking(move || {
+                if tauri::async_runtime::spawn_blocking(move || {
                     let state = maintenance_app.state::<crate::state::app_state::AppState>();
-                    crate::lifecycle::phases::run_deferred_mobile_maintenance(state.inner());
+                    if let Err(error) = maintain_mobile_state(state.inner()) {
+                        crate::services::file_logger::line(&format!(
+                            "mobile maintenance failed: {}",
+                            error.code
+                        ));
+                    }
                 })
-                .await;
+                .await
+                .is_err()
+                {
+                    crate::services::file_logger::line("mobile maintenance task failed");
+                }
             });
         }
         #[cfg(target_os = "ios")]
@@ -112,22 +113,44 @@ pub(crate) fn run() {
             _ => {}
         }
         match event {
-            tauri::RunEvent::Ready
-            | tauri::RunEvent::WindowEvent {
+            tauri::RunEvent::Ready => crate::services::proxy_config::resume_foreground_sync(app),
+            tauri::RunEvent::WindowEvent {
+                label,
                 event: tauri::WindowEvent::Resumed,
                 ..
-            } => {
-                crate::services::mobile_subscription_scheduler::resume(app);
+            } if label == "main" => {
+                crate::services::proxy_config::resume_foreground_sync(app);
             }
             tauri::RunEvent::WindowEvent {
+                label,
                 event: tauri::WindowEvent::Suspended,
                 ..
-            }
-            | tauri::RunEvent::Exit
-            | tauri::RunEvent::ExitRequested { .. } => {
-                crate::services::mobile_subscription_scheduler::suspend(app);
+            } if label == "main" => crate::services::proxy_config::suspend_foreground_sync(app),
+            tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } => {
+                crate::services::proxy_config::suspend_foreground_sync(app);
             }
             _ => {}
         }
     });
+}
+
+/// Non-first-screen work runs after state is managed and the WebView can paint.
+fn maintain_mobile_state(
+    state: &crate::state::app_state::AppState,
+) -> crate::errors::AppResult<()> {
+    crate::services::file_logger::init();
+    crate::models::debug::initialize_capture_recovery(
+        &state.db().data_dir().join("capture-recovery.json"),
+    )?;
+    crate::application::restore_deferred_runtime_jobs(state);
+    let catalog = crate::services::builtin_rules::install_embedded_catalog(state.db())?;
+    *state
+        .builtin_rule_sets()
+        .write()
+        .map_err(|_| crate::errors::AppError::internal("builtin rule catalog lock poisoned"))? =
+        catalog;
+    let app = state.get_app_config()?;
+    crate::services::log_store::rotate(app.logs.max_entries)?;
+    crate::services::debug_store::rotate()?;
+    Ok(())
 }

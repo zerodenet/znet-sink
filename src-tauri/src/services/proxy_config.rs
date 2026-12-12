@@ -2120,6 +2120,47 @@ mod tests {
     use crate::models::route_editor::{RouteRuleRow, SaveRoutesInput};
     use serde_json::json;
 
+    #[tokio::test]
+    async fn two_hop_import_save_and_reopen_preserve_transit_before_landing() {
+        let clash = r#"
+proxies:
+  - { name: hop1, type: socks5, server: 192.0.2.10, port: 1080 }
+  - { name: hop2, type: socks5, server: 192.0.2.11, port: 1081, dialer-proxy: hop1 }
+proxy-groups:
+  - { name: selected, type: select, proxies: [hop2] }
+rules: ['MATCH,selected']
+"#;
+        let singbox = json!({"outbounds": [
+            {"tag": "hop1", "type": "socks", "server": "192.0.2.10", "server_port": 1080},
+            {"tag": "hop2", "type": "socks", "server": "192.0.2.11", "server_port": 1081, "detour": "hop1"}
+        ], "route": {"final": "hop2"}}).to_string();
+        for source in [clash, singbox.as_str()] {
+            let state = AppState::default();
+            let (saved, outcome) = import(&state, ImportProxyConfigInput {
+                name: "Synthetic two hop".into(), content: Some(source.into()), path: None,
+                preserve_rules: true, prefer_profile_dns: None, activate: false,
+            }).await.unwrap();
+            assert!(outcome.is_none(), "importing inactive material must not apply a runtime");
+            let content = saved.content.as_ref().unwrap();
+            let relay = content["outbound_groups"].as_array().unwrap().iter()
+                .find(|group| group["tag"] == "hop2").unwrap();
+            assert_eq!(relay["type"], "relay");
+            let chain = relay["proxies"].as_array().unwrap();
+            assert_eq!(chain.len(), 2);
+            assert_eq!(chain[0], "hop1");
+            let leaf = chain[1].as_str().unwrap();
+            assert_ne!(leaf, "hop1");
+            assert_ne!(leaf, "hop2");
+            let landing = content["outbounds"].as_array().unwrap().iter()
+                .find(|outbound| outbound["tag"] == leaf).unwrap();
+            assert_eq!(landing["protocol"]["server"], "192.0.2.11");
+            let reopened = AppState::open_in_dir(state.db().data_dir()).unwrap();
+            assert_eq!(get(&state, &saved.id).unwrap().content, saved.content);
+            assert_eq!(get(&reopened, &saved.id).unwrap().content, saved.content);
+            assert!(reopened.get_active_proxy_config().unwrap().is_none());
+        }
+    }
+
     fn sample_json(outbound_tag: &str) -> Value {
         json!({
             "outbounds": [

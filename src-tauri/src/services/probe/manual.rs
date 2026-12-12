@@ -32,7 +32,9 @@ const PROBE_PERSIST_INTERVAL: Duration = Duration::from_secs(2);
 
 async fn persist_client_probe_results_blocking(app_handle: AppHandle) {
     let _ = tokio::task::spawn_blocking(move || {
-        app_handle.state::<AppState>().persist_client_probe_results();
+        app_handle
+            .state::<AppState>()
+            .persist_client_probe_results();
     })
     .await;
 }
@@ -312,13 +314,9 @@ async fn probe_single_with_transport(
     // Persist the normalized Zero response at the Rust boundary. This remains
     // observable even when the node page is closed or misses a Tauri event.
     let remaining = state
-        .get_client_probe_job(job_id)
-        .map(|job| {
-            std::time::Duration::from_millis(
-                job.deadline_at_unix_ms
-                    .saturating_sub(common::now_unix_ms())
-                    .max(1),
-            )
+        .client_probe_job_deadline_at_unix_ms(job_id)
+        .map(|deadline| {
+            std::time::Duration::from_millis(deadline.saturating_sub(common::now_unix_ms()).max(1))
         })
         .unwrap_or_else(|| Duration::from_secs(30));
     let remaining = ready_deadline.map_or(remaining, |deadline| {
@@ -1060,31 +1058,32 @@ mod diagnostic_tests {
                     })
                 })
                 .collect();
-            let active_profile = crate::models::proxy_config::ProxyConfigProfile {
+            let mut active_profile = crate::models::proxy_config::ProxyConfig {
                 id: "cfg-115".into(),
                 name: "115-node test".into(),
-                kernel: "zero".into(),
-                format: "json".into(),
-                path: None,
+                position: 0,
+                revision: 1,
+                subscription: None,
+                rule_sets: Vec::new(),
+                endpoint_preferences: Default::default(),
+                managed_source: None,
                 content: Some(serde_json::json!({
                     "outbounds": outbounds,
                     "route": { "final": { "type": "route", "outbound": "node-000" } }
                 })),
-                active: true,
                 preserve_rules: None,
                 prefer_profile_dns: None,
-                policy_selections: Default::default(),
+                selections: Default::default(),
                 created_at_unix_ms: 1,
                 updated_at_unix_ms: 1,
                 capabilities: Default::default(),
             };
-            let state = AppState::with_domain_data(
-                Default::default(),
-                vec![active_profile],
-                vec![],
-                vec![],
-                vec![],
-            );
+            let state = AppState::open_in_dir(dir.path()).unwrap();
+            state
+                .db()
+                .upsert_proxy_config(&mut active_profile, None, true)
+                .unwrap();
+            state.sync_memory_from_db().unwrap();
             let scope = state.client_core_snapshot().scope;
             let created_at = crate::services::common::now_unix_ms();
             let job_update = state
@@ -1096,9 +1095,9 @@ mod diagnostic_tests {
                 .expect("create 115-node probe job");
             let job_id = job_update.job.id;
 
-            let checkpoint_every_ticks =
-                (PROBE_PERSIST_INTERVAL.as_millis() / PROBE_PROGRESS_INTERVAL.as_millis())
-                    .max(1) as usize;
+            let checkpoint_every_ticks = (PROBE_PERSIST_INTERVAL.as_millis()
+                / PROBE_PROGRESS_INTERVAL.as_millis())
+            .max(1) as usize;
             let mut persist_dirty = false;
             let mut ticks_since_persist = 0usize;
 
