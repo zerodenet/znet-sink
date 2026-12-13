@@ -56,13 +56,18 @@ echo '{}' > build/product-composition.json
         return p.stdout
 
     def test_receipt(self):
+        state = self.repo / 'node_modules/.pnpm-workspace-state-v1.json'
+        state.write_text('{"lastValidatedTimestamp":1,"settings":{}}')
         self.assertIn('miss', self.invoke('frontend'))
+        state.write_text('{"lastValidatedTimestamp":2,"settings":{}}')
         self.env['UNRELATED'] = 'ignored'
         (self.repo / 'node_modules/.vite-temp').mkdir()
         source = self.repo / 'src/page'
         source.touch()
         self.assertIn('hit', self.invoke('frontend'))
         self.assertEqual((self.root / 'calls').read_text(), 'build\n')
+        state.write_text('{"lastValidatedTimestamp":2,"settings":{"dev":true}}')
+        self.assertIn('miss', self.invoke('frontend'))
         timestamp = source.stat().st_mtime_ns
         source.write_text('two')
         os.utime(source, ns=(timestamp, timestamp))
@@ -246,6 +251,8 @@ esac''')
         self.assertEqual(flags.count('profile.release.codegen-units=1'), 1)
         for option in ('--icf', 'opt-level', 'lto='):
             self.assertNotIn(option, flags)
+        target = target / 'cargo'
+        self.assertTrue((target / 'aarch64-linux-android/release/libgui_lib.so').is_file())
         marker = target / 'dependency'
         marker.touch()
         inventory = self.cache / 'rust-license.json'
@@ -281,7 +288,8 @@ esac''')
         self.env['ZNET_PRODUCT_FEATURES'] = 'gui'
         for key in ('ZNET_MR_ARGS', 'ZNET_GUI_ARGS', 'CFLAGS'):
             self.env[key] = 'z' if key == 'CFLAGS' else ''
-            self.assertIn('fresh target', (release(False) / 'run.log').read_text())
+            with self.subTest(override=key):
+                self.assertIn('fresh target', (release(False) / 'run.log').read_text())
             del self.env[key]
         fail = put('../fail')
         page.write_text('bad')
