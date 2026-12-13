@@ -6630,9 +6630,9 @@ test('Audit-sol fixes #3-#8: focus ring, WCAG contrast tokens, disabled children
       assert.ok(contrast(ph, bg) >= 4.5, `${label} --m-placeholder (${ph}) on ${bgToken} (${bg}) must reach >= 4.5:1`);
     }
   }
-  assert.match(nodesViewSrc, /<ChevronDown size=\{16\} strokeWidth=\{2\} class="flex-none text-m-muted"/);
-  assert.match(nodesViewSrc, /<ChevronUp size=\{16\} strokeWidth=\{2\} class="flex-none text-m-muted"/);
-  assert.match(nodesViewSrc, /class="flex-none text-m-muted transition-transform duration-150 \{expanded \? 'rotate-180' : 'rotate-0'\}"/);
+  assert.doesNotMatch(nodesViewSrc, /<ChevronUp/);
+  assert.match(nodesViewSrc, /motion-safe:transition-transform \{activeTreeCollapsed .*rotate-180/);
+  assert.match(nodesViewSrc, /motion-safe:transition-transform \{expanded .*rotate-180/);
   assert.match(addSheetSrc, /<ChevronDown size=\{16\} strokeWidth=\{2\} class="flex-none text-m-muted" aria-hidden="true" \/>\s*<\/button>\s*<!-- Expanded Advanced Options Card -->/);
 
   // #5: Solid-disabled buttons propagate muted color to descendants and mute colored tiles
@@ -9542,14 +9542,15 @@ test('mobile-v2 node probe uses outbound kind, filters invalid tags, and reports
   assert.equal(latencyTone(453, false), 'bad');
 
   // 5. Offline direct node probing must NOT block, standalone NodeProbeView is removed, and in-place probe UX + 3-state button + Kubai progress toast are wired
-  const startNodeProbeStart = stateSrc.indexOf('startNodeProbe(groupName?: string, targetTags?: string[], progress:');
+  const startNodeProbeStart = stateSrc.indexOf('startNodeProbe(groupName?: string, targetTags?: string[])');
   const startNodeProbeEnd = stateSrc.indexOf('stopNodeProbe(notify = true, aborted?: boolean)', startNodeProbeStart);
   assert.ok(startNodeProbeStart > 0 && startNodeProbeEnd > startNodeProbeStart);
   const startNodeProbeBody = stateSrc.slice(startNodeProbeStart, startNodeProbeEnd);
   assert.doesNotMatch(startNodeProbeBody, /if\s*\(\s*!this\.demoMode\s*&&\s*!this\.isConnected\s*\)/);
   assert.doesNotMatch(startNodeProbeBody, /requiresConnection:\s*true/);
   assert.doesNotMatch(startNodeProbeBody, /请先开启代理连接后再测速/);
-  assert.match(startNodeProbeBody, /beginProgressToast\(/);
+  assert.doesNotMatch(startNodeProbeBody, /(?:begin|update)ProgressToast\(/);
+  assert.match(startNodeProbeBody, /cancelProgressToast\('node-probe'\)/);
   assert.match(stateSrc, /completeProgressToast\(/);
   assert.match(stateSrc, /isNodeProbing\(tag: string\)/);
   assert.match(stateSrc, /isGroupProbing\(groupName: string\)/);
@@ -9569,17 +9570,14 @@ test('mobile-v2 node probe uses outbound kind, filters invalid tags, and reports
   assert.doesNotMatch(groupDetailSrc, /'node-probe'/);
 
   // Separate actions for the group probe and the detail chevron.
-  assert.match(nodesViewSrc, /mobileApp\.startNodeProbe\(group\.name\)/);
+  assert.match(nodesViewSrc, /<NodeProbeButton \{group\} \/>/);
   assert.match(nodesViewSrc, /aria-label=\{`查看分组详情 \$\{group\.name\}`\}/);
   assert.match(nodesViewSrc, /mobileNav\.open\('group-detail', \{ group: group\.name \}\)/);
   assert.match(nodesViewSrc, /mobileApp\.isNodeProbing\(/);
   assert.match(nodesViewSrc, /mobileApp\.isGroupProbing\(/);
 
-  // GroupDetailView: 3-state probe button (测速 -> 测速中 -> 重测), recursive selected node, subgroup probing & latency
-  assert.match(groupDetailSrc, /data-group-probe-state=\{isProbingGroup \? 'probing' : hasProbeRecord \? 'reprobe' : 'idle'\}/);
-  assert.match(groupDetailSrc, /<span>测速中<\/span>/);
-  assert.match(groupDetailSrc, /<span>重测<\/span>/);
-  assert.match(groupDetailSrc, /<span>测速<\/span>/);
+  // Group detail and the node list share the same in-place probe control.
+  assert.match(groupDetailSrc, /<NodeProbeButton \{group\} variant="text" \/>/);
   assert.match(groupDetailSrc, /resolveGroupSelectedNode\(/);
   assert.match(groupDetailSrc, /mobileApp\.isGroupProbing\(member\.subGroup\.name\)/);
   assert.match(groupDetailSrc, /formatLatencyText\(member\.node\.delayMs,\s*member\.node\.alive,\s*member\.node\.probeErrorKind\)/);
@@ -10494,7 +10492,7 @@ test('Subscription auto-hide timed-out nodes: default off, per-profile pref, dis
   assert.match(stateSrc, /get autoHideTimeoutNodesActive\(\): boolean \{[\s\S]{0,180}profile\.kind !== 'subscription'\) return false;/);
 
   // 6. Probe paths must always resolve from the complete node/group state, never the visible subset.
-  const startNodeProbeStart = stateSrc.indexOf('startNodeProbe(groupName?: string, targetTags?: string[], progress:');
+  const startNodeProbeStart = stateSrc.indexOf('startNodeProbe(groupName?: string, targetTags?: string[])');
   const startNodeProbeEnd = stateSrc.indexOf('stopNodeProbe(notify = true, aborted?: boolean)', startNodeProbeStart);
   assert.ok(startNodeProbeStart > 0 && startNodeProbeEnd > startNodeProbeStart);
   const startNodeProbeBody = stateSrc.slice(startNodeProbeStart, startNodeProbeEnd);
@@ -10845,7 +10843,7 @@ test('Mobile v2 in-flight async action disable & gray-out guards (probe, refresh
   // 1. Reactive busy states and re-entry guards in state.svelte.ts
   assert.match(stateSrc, /private probeAdmissionPending = \$state\(false\);/);
   assert.match(stateSrc, /get isProbeBusy\(\): boolean \{\s*return this\.probe\.running \|\| this\.probeAdmissionPending;\s*\}/);
-  assert.match(stateSrc, /startNodeProbe\(groupName\?: string, targetTags\?: string\[\], progress: 'inline' \| 'toast' = 'inline'\) \{\s*if \(this\.isProbeBusy\) return;/);
+  assert.match(stateSrc, /startNodeProbe\(groupName\?: string, targetTags\?: string\[\]\) \{\s*if \(this\.isProbeBusy\) return;/);
   assert.match(stateSrc, /isUpdatingProfile\(profileId\?: string \| null\): boolean/);
   assert.match(stateSrc, /get isSwitchingProfile\(\): boolean/);
   assert.match(stateSrc, /get isSwitchingProxyMode\(\): boolean/);
@@ -10863,9 +10861,11 @@ test('Mobile v2 in-flight async action disable & gray-out guards (probe, refresh
   const nodeSearchSrc = readFileSync('src/lib/components/mobile-v2/nodes/NodeSearchView.svelte', 'utf8');
   const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
   const onboardingSrc = readFileSync('src/lib/components/mobile-v2/onboarding/OnboardingView.svelte', 'utf8');
-  assert.match(nodesSrc, /disabled=\{mobileApp\.isProbeBusy\}/);
-  assert.match(nodesSrc, /aria-busy=\{probingAll\}/);
-  assert.match(nodesSrc, /aria-busy=\{probingHere\}/);
+  const probeSrc = readFileSync('src/lib/components/mobile-v2/nodes/NodeProbeButton.svelte', 'utf8');
+  assert.match(probeSrc, /disabled=\{mobileApp\.isProbeBusy \|\| group\?\.members\.length === 0\}/);
+  assert.match(probeSrc, /aria-busy=\{probing\}/);
+  assert.match(probeSrc, /mobileApp\.startNodeProbe\(group\?\.name\)/);
+  assert.doesNotMatch(probeSrc, /stopNodeProbe\(/);
   assert.match(nodesSrc, /disabled:text-m-disabled-fg/);
   assert.doesNotMatch(nodesSrc, /stopNodeProbe\(/);
   assert.match(nodesSrc, /disabled=\{mobileApp\.isSwitchingProfile\}/);
@@ -10873,10 +10873,7 @@ test('Mobile v2 in-flight async action disable & gray-out guards (probe, refresh
   assert.match(nodesSrc, /mobileApp\.isUpdatingProfile\(activeProfile\.id\)/);
   assert.match(nodesSrc, /disabled:bg-m-disabled-bg disabled:text-m-disabled-fg/);
 
-  assert.match(groupDetailSrc, /const isProbeDisabled = mobileApp\.isProbeBusy/);
-  assert.match(groupDetailSrc, /disabled=\{isProbeDisabled\}/);
-  assert.match(groupDetailSrc, /aria-busy=\{isProbeDisabled\}/);
-  assert.match(groupDetailSrc, /disabled:text-m-disabled-fg/);
+  assert.match(groupDetailSrc, /<NodeProbeButton \{group\} variant="text" \/>/);
   assert.doesNotMatch(groupDetailSrc, /stopNodeProbe\(/);
   assert.match(groupDetailSrc, /disabled=\{mobileApp\.isSelectingNode\}/);
 

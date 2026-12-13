@@ -2,6 +2,7 @@
 	import { Check, Layers, LoaderCircle, Search, X } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { Input } from '$lib/components/ui/input';
+	import NodeProbeButton from './NodeProbeButton.svelte';
 	import MobileSubHeader from '$lib/components/mobile-v2/shared/MobileSubHeader.svelte';
 	import RegionBadge from '$lib/components/mobile-v2/shared/RegionBadge.svelte';
 	import type { MobileNodeItem, MobilePolicyGroup } from '$lib/features/mobile-v2/demo-data';
@@ -172,7 +173,6 @@
 	});
 
 	const isProbingGroup = $derived(group ? mobileApp.isGroupProbing(group.name) : false);
-	const hasProbeRecord = $derived(group ? group.lastProbeAtMs > 0 : false);
 	const selectedNode = $derived(resolveGroupSelectedNode(group));
 	const isSelectedNodeProbing = $derived(
 		selectedNode ? mobileApp.isNodeProbing(selectedNode.tag) : isProbingGroup,
@@ -252,29 +252,7 @@
 
 {#snippet probeBtn()}
 	{#if group}
-		{@const isProbeDisabled = mobileApp.isProbeBusy}
-		<button
-			data-slot="surface-button"
-			data-group-probe-state={isProbingGroup ? 'probing' : hasProbeRecord ? 'reprobe' : 'idle'}
-			type="button"
-			disabled={isProbeDisabled}
-			aria-busy={isProbeDisabled}
-			aria-label={isProbeDisabled ? '测速中' : hasProbeRecord ? `重新测速 ${group.name}` : `测速分组 ${group.name}`}
-			class="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-full px-2.5 text-[16px] leading-[22px] font-normal tracking-normal text-m-blue-text active:opacity-70 disabled:cursor-not-allowed disabled:text-m-disabled-fg disabled:opacity-65 disabled:active:opacity-65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-			onclick={() => {
-				if (isProbeDisabled) return;
-				mobileApp.startNodeProbe(group.name, undefined, 'toast');
-			}}
-		>
-			{#if isProbingGroup || isProbeDisabled}
-				<LoaderCircle size={14} strokeWidth={2.2} class="animate-spin" aria-hidden="true" />
-				<span>测速中</span>
-			{:else if hasProbeRecord}
-				<span>重测</span>
-			{:else}
-				<span>测速</span>
-			{/if}
-		</button>
+		<NodeProbeButton {group} variant="text" />
 	{/if}
 {/snippet}
 

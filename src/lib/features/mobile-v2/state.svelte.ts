@@ -6724,7 +6724,6 @@ class MobileV2AppStore {
     scopeGroupName: string | null,
     completedTags: Set<string>,
     hasNetworkFailure: boolean,
-    progress: 'inline' | 'toast',
   ) {
     if (this.probeRunSeq !== runSeq) return;
 
@@ -6804,10 +6803,6 @@ class MobileV2AppStore {
         pendingTags,
         statusByTag: nextStatus,
       };
-      if (progress === 'toast') {
-        const percent = Math.min(99, Math.round((done / members.length) * 100));
-        this.updateProgressToast('node-probe', `正在测速 ${done}/${members.length}`, percent, 'probing');
-      }
       return;
     }
 
@@ -6885,7 +6880,7 @@ class MobileV2AppStore {
       });
   }
 
-  startNodeProbe(groupName?: string, targetTags?: string[], progress: 'inline' | 'toast' = 'inline') {
+  startNodeProbe(groupName?: string, targetTags?: string[]) {
     if (this.isProbeBusy) return;
     this.inlineStatusHint = null;
     const scopeGroupName = groupName ?? null;
@@ -6903,7 +6898,7 @@ class MobileV2AppStore {
 
     this.stopNodeProbe(false, false);
     // The launch button owns progress until the result toast, including admission.
-    if (progress === 'inline') this.cancelProgressToast('node-probe');
+    this.cancelProgressToast('node-probe');
     const runSeq = ++this.probeRunSeq;
     const statusByTag: Record<string, 'waiting' | 'running' | 'done'> = {};
     for (let i = 0; i < members.length; i += 1) {
@@ -6923,9 +6918,6 @@ class MobileV2AppStore {
         pendingTags: [...members],
         statusByTag,
       };
-      if (progress === 'toast') {
-        this.beginProgressToast('node-probe', `正在测速 0/${members.length}`, 0, 'probing');
-      }
     };
 
     if (!this.demoMode) {
@@ -6949,7 +6941,7 @@ class MobileV2AppStore {
               completedTags.add(result.targetTag);
               hasNetworkFailure ||= !result.reachable && classifyProbeFailure(result.message) !== 'failed';
             }
-            this.applyRealProbeSnapshot(snapshot, members, runSeq, scopeGroupName, completedTags, hasNetworkFailure, progress);
+            this.applyRealProbeSnapshot(snapshot, members, runSeq, scopeGroupName, completedTags, hasNetworkFailure);
           };
           apply(job);
           if (job.state !== 'running') return;
@@ -7043,15 +7035,6 @@ class MobileV2AppStore {
           pendingTags: remainingPending,
           statusByTag: nextStatus,
         };
-        if (progress === 'toast' && cursor < members.length) {
-          const percent = Math.min(99, Math.round((cursor / Math.max(1, members.length)) * 100));
-          this.updateProgressToast(
-            'node-probe',
-            `正在测速 ${cursor}/${members.length}`,
-            percent,
-            'probing',
-          );
-        }
       }
       if (cursor >= members.length) {
         this.stopNodeProbe(false, false);

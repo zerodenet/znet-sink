@@ -3,14 +3,14 @@
 		Check,
 		ChevronDown,
 		ChevronRight,
-		ChevronUp,
 		Ellipsis,
 		EllipsisVertical,
 		Layers,
 		LoaderCircle,
 		Plus,
-		Zap,
 	} from '@lucide/svelte';
+	import NodeDisclosure from './NodeDisclosure.svelte';
+	import NodeProbeButton from './NodeProbeButton.svelte';
 	import NodesMoreMenu from '$lib/components/mobile-v2/nodes/NodesMoreMenu.svelte';
 	import { Card } from '$lib/components/ui/card';
 	import ProfileAvatar from '$lib/components/mobile-v2/shared/ProfileAvatar.svelte';
@@ -41,6 +41,8 @@
 		| { kind: 'subgroup'; tag: string; subGroup: MobilePolicyGroup; selectedNode?: MobileNodeItem }
 		| { kind: 'builtin'; tag: string };
 
+	const treeId = $props.id();
+	const instant = $derived(mobileOnboarding.activeTarget === 'node-select' || mobileApp.isSwitchingProfile);
 	let activeTreeCollapsed = $state(false);
 	let expandedGroups = $state<Record<string, boolean>>({});
 	const gridClass = $derived(mobileApp.nodeLayout === 'list' ? 'grid-cols-1' : 'grid-cols-2');
@@ -52,13 +54,6 @@
 	const tileSize = $derived(tileSizes[mobileApp.nodeSize]);
 	let scrolled = $state(false);
 	let moreMenuOpen = $state(false);
-	const probingAll = $derived(mobileApp.isProbeBusy && mobileApp.probe.scopeGroupName === null);
-	// Admission can still expose the previous job's final counters.
-	const probePercent = $derived(
-		mobileApp.probe.running && mobileApp.probe.total > 0
-			? Math.min(100, (mobileApp.probe.done / mobileApp.probe.total) * 100)
-			: 0,
-	);
 
 	$effect(() => {
 		if (moreMenuOpen && (mobileNav.activeTab !== 'nodes' || mobileNav.sheet !== null)) {
@@ -232,18 +227,6 @@
 	);
 </script>
 
-{#snippet probeRing(size: number)}
-	<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" aria-hidden="true">
-		<circle cx="12" cy="12" r="9.5" opacity="0.22" />
-		<circle
-			cx="12" cy="12" r="9.5" pathLength="100" transform="rotate(-90 12 12)"
-			stroke-dasharray="100" stroke-dashoffset={100 - probePercent}
-			stroke-linecap="round" opacity={probePercent > 0 ? 1 : 0}
-			class="motion-safe:transition-[stroke-dashoffset] motion-safe:duration-200"
-		/>
-	</svg>
-{/snippet}
-
 {#snippet nodeTile(member: Level3Member, groupName: string, selected: boolean)}
 	{@const subgroup = member.kind === 'subgroup' ? member.subGroup : null}
 	{@const node = member.kind === 'node' ? member.node : member.kind === 'subgroup' ? member.selectedNode : undefined}
@@ -313,27 +296,7 @@
 			<h1 class="pointer-events-none absolute left-1/2 -translate-x-1/2 truncate text-center text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">节点</h1>
 
 			<div class="-mt-[1.5px] -mr-[7px] flex h-[30px] shrink-0 items-center gap-[14px]">
-				<button
-					data-slot="surface-button"
-					data-mobile-compact=""
-					data-tour-target="node-probe"
-					type="button"
-					disabled={mobileApp.isProbeBusy}
-					aria-busy={probingAll}
-					aria-label={probingAll ? `测速中，已完成 ${Math.floor(probePercent)}%` : '全部测速'}
-					class="m-node-header-btn m-node-probe-btn relative z-10 grid size-[30px] place-items-center rounded-full"
-					onclick={() => {
-						if (mobileApp.isProbeBusy) return;
-						moreMenuOpen = false;
-						mobileApp.startNodeProbe();
-					}}
-				>
-					{#if probingAll}
-						{@render probeRing(21)}
-					{:else}
-						<Zap size={21} strokeWidth={1.75} aria-hidden="true" />
-					{/if}
-				</button>
+				<NodeProbeButton />
 
 				<button
 					data-slot="surface-button"
@@ -429,12 +392,13 @@
 						class="overflow-hidden rounded-[var(--m-r-card)] bg-m-card shadow-(--m-card-current-shadow)"
 					>
 						<!-- Level 1 Header (faint blue wash + slim rounded accent capsule beside the avatar) -->
-						<div class="m-current-head {activeTreeCollapsed ? '' : 'border-b-[0.5px] border-m-line'}">
+						<div class="m-current-head">
 							<div class="flex items-start gap-2 px-4 pt-3 {traffic ? 'pb-2' : 'pb-3'}">
 								<button
 									data-slot="surface-button"
 									type="button"
 									aria-expanded={!activeTreeCollapsed}
+									aria-controls={treeId}
 									aria-label={activeTreeCollapsed
 										? `展开 ${activeProfile.name}`
 										: `收起 ${activeProfile.name}`}
@@ -452,11 +416,8 @@
 											>
 												当前
 											</span>
-											{#if activeTreeCollapsed}
-												<ChevronDown size={16} strokeWidth={2} class="flex-none text-m-muted" aria-hidden="true" />
-											{:else}
-												<ChevronUp size={16} strokeWidth={2} class="flex-none text-m-muted" aria-hidden="true" />
-											{/if}
+											<ChevronDown size={16} strokeWidth={2} aria-hidden="true"
+												class="flex-none text-m-muted motion-safe:transition-transform {activeTreeCollapsed ? 'duration-[182ms] ease-in' : 'rotate-180 duration-[280ms] ease-out'}" />
 										</span>
 										<span class="font-num tnum mt-0.5 block truncate text-[12px] leading-[17px] font-normal text-m-muted">
 											{isSubscription ? '远程' : '本地'} · {totalNodes} 个节点 · {formatProfileTimestamp(activeProfile)}
@@ -517,17 +478,17 @@
 						</div>
 
 						<!-- Seamless Body Inside Same Card -->
-						{#if !activeTreeCollapsed}
+						<NodeDisclosure id={treeId} expanded={!activeTreeCollapsed} {instant} duration={280}>
+							<div class="border-t-[0.5px] border-m-line"></div>
 							{#if mobileApp.groups.length > 0}
 								<!-- Level 2: Policy Groups (Max 3 Levels Hard Cap) -->
 								<div class="m-divider-list m-divider-inset-text">
 									{#each mobileApp.groups as group, index (group.name)}
 										{@const expanded = isGroupExpanded(group.name, index)}
 										{@const selectedNode = resolveGroupSelectedNode(group)}
-										{@const probingHere = mobileApp.isProbeBusy && mobileApp.probe.scopeGroupName === group.name}
 										{@const groupProbing = mobileApp.isGroupProbing(group.name)}
 										{@const groupMemberCount = mobileApp.visibleGroupMemberTags(group).length}
-										{@const allMembers = expanded ? getLevel3Members(group) : []}
+										{@const panelId = treeId + '-group-' + index}
 										<div
 											class="m-divider-row"
 											data-tour-target={index === 0 ? 'node-select' : undefined}
@@ -537,6 +498,7 @@
 													data-slot="surface-button"
 													type="button"
 													aria-expanded={expanded}
+													aria-controls={panelId}
 													aria-label={expanded ? `收起分组 ${group.name}` : `展开分组 ${group.name}`}
 													class="flex min-h-[44px] min-w-0 flex-1 items-center gap-2.5 rounded-xl py-0.5 text-left active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 													onclick={() => toggleGroup(group.name, index)}
@@ -558,7 +520,7 @@
 															<ChevronDown
 																size={16}
 																strokeWidth={2}
-																class="flex-none text-m-muted transition-transform duration-150 {expanded ? 'rotate-180' : 'rotate-0'}"
+																class="flex-none text-m-muted motion-safe:transition-transform {expanded ? 'rotate-180 duration-[220ms] ease-out' : 'duration-[143ms] ease-in'}"
 																aria-hidden="true"
 															/>
 														</span>
@@ -583,21 +545,7 @@
 													</span>
 												</button>
 
-												<button
-													data-slot="surface-button"
-													type="button"
-													aria-label={probingHere ? `${group.name} 测速中，已完成 ${Math.floor(probePercent)}%` : `测速分组 ${group.name}`}
-													aria-busy={probingHere}
-													disabled={mobileApp.isProbeBusy || group.members.length === 0}
-													class="grid size-11 flex-none place-items-center rounded-full text-m-blue-text active:bg-m-fill disabled:aria-[busy=false]:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
-													onclick={() => mobileApp.startNodeProbe(group.name)}
-												>
-													{#if probingHere}
-														{@render probeRing(19)}
-													{:else}
-														<Zap size={18} strokeWidth={1.75} aria-hidden="true" />
-													{/if}
-												</button>
+												<NodeProbeButton {group} />
 
 												<button
 													data-slot="surface-button"
@@ -610,7 +558,8 @@
 												</button>
 											</div>
 
-											{#if expanded}
+											<NodeDisclosure id={panelId} {expanded} {instant} duration={220}>
+												{@const allMembers = getLevel3Members(group)}
 												<div class="px-2 pb-2">
 													{#if allMembers.length === 0}
 														<p class="px-4 py-3 text-center text-[12px] leading-[17px] font-normal text-m-muted">
@@ -624,7 +573,7 @@
 														</div>
 													{/if}
 												</div>
-											{/if}
+											</NodeDisclosure>
 										</div>
 									{/each}
 								</div>
@@ -645,7 +594,7 @@
 									当前配置暂无可用节点，可刷新订阅或添加新配置。
 								</p>
 							{/if}
-						{/if}
+						</NodeDisclosure>
 					</section>
 				{/if}
 

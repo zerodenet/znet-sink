@@ -48,7 +48,7 @@ async function openUiPolishFixture(
     tunEnabled?: boolean;
     appBypassMode?: 'all' | 'blacklist' | 'whitelist';
     appBypassPackages?: string[];
-    gridFixture?: 'group' | 'flat';
+    gridFixture?: 'group' | 'flat' | 'groups';
     subscriptionAvatars?: boolean;
     probeFixture?: boolean;
     forceGuide?: boolean;
@@ -73,7 +73,7 @@ async function openUiPolishFixture(
     tunEnabled?: boolean;
     appBypassMode?: 'all' | 'blacklist' | 'whitelist';
     appBypassPackages?: string[];
-    gridFixture?: 'group' | 'flat';
+    gridFixture?: 'group' | 'flat' | 'groups';
     subscriptionAvatars?: boolean;
     probeFixture?: boolean;
     dnsSettingsFixture?: boolean;
@@ -514,6 +514,12 @@ async function openUiPolishFixture(
           case 'gui_policy_groups':
           case 'gui_config_policy_groups':
             if (opts.gridFixture === 'flat') return [];
+            if (opts.gridFixture === 'groups') return [
+              { name: '节点选择', kind: 'selector', selected: gridNodes[0].tag, outbounds: gridNodes },
+              { name: '亚洲优选', kind: 'urltest', selected: gridNodes[1].tag, outbounds: gridNodes.slice(0, 8) },
+              { name: '流媒体', kind: 'selector', selected: gridNodes[4].tag, outbounds: gridNodes.slice(4, 10) },
+              { name: '欧美线路', kind: 'selector', selected: gridNodes[8].tag, outbounds: gridNodes.slice(8) },
+            ];
             if (opts.gridFixture === 'group') return [{
               name: '节点选择', kind: 'selector', selected: gridNodes[0].tag, outbounds: gridNodes,
             }];
@@ -1273,6 +1279,55 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     const calls = await page.evaluate(() => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls);
     expect(calls.filter(c => c.command === 'gui_probe_job_start').map(c => c.args?.request))
       .toEqual([expect.objectContaining({ targetTags: ['HK-01', 'SG-01'] })]);
+  });
+
+  test('Node disclosures reverse in place, preserve expanded groups and respect reduced motion', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await openUiPolishFixture(page, 'shell-toast', { probeFixture: true, gridFixture: 'groups' });
+    await page.getByRole('button', { name: '节点', exact: true }).click();
+    const first = page.getByRole('button', { name: /^(展开|收起)分组 节点选择$/ });
+    const profile = page.getByRole('button', { name: /^(展开|收起) 星河网络$/ });
+    const tiles = page.locator('[data-node-tile]');
+    await expect(tiles).toHaveCount(12);
+    const reversal = await first.evaluate(async (trigger: HTMLButtonElement) => {
+      const panel = document.getElementById(trigger.getAttribute('aria-controls')!)!;
+      const full = panel.offsetHeight;
+      const initial = panel.getAnimations().length;
+      trigger.click();
+      await new Promise(requestAnimationFrame);
+      const closing = panel.getAnimations()[0];
+      closing.pause();
+      closing.currentTime = Number(closing.effect!.getTiming().duration) / 2;
+      const middle = panel.offsetHeight;
+      const inert = panel.inert;
+      trigger.click();
+      await new Promise(requestAnimationFrame);
+      const opening = panel.getAnimations()[0];
+      opening.pause();
+      opening.currentTime = 0;
+      const restart = panel.offsetHeight;
+      opening.play();
+      return { full, initial, middle, inert, restart };
+    });
+    expect(reversal.initial).toBe(0);
+    expect(reversal.inert).toBe(true);
+    expect(reversal.middle).toBeGreaterThan(0);
+    expect(reversal.middle).toBeLessThan(reversal.full);
+    expect(Math.abs(reversal.middle - reversal.restart)).toBeLessThanOrEqual(1);
+    await expect(first).toHaveAttribute('aria-expanded', 'true');
+    await first.click();
+    await expect(tiles).toHaveCount(0);
+    await page.getByRole('button', { name: '展开分组 亚洲优选' }).click();
+    await expect(tiles).toHaveCount(8);
+    await profile.click();
+    await expect(tiles).toHaveCount(0);
+    await profile.click();
+    await expect(tiles).toHaveCount(8);
+    await expect(first).toHaveAttribute('aria-expanded', 'false');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await first.click();
+    await expect(tiles).toHaveCount(20);
+    expect(await first.evaluate(el => document.getElementById(el.getAttribute('aria-controls')!)!.getAnimations().length)).toBe(0);
   });
 
   for (const gridFixture of ['group', 'flat'] as const) {
@@ -3293,7 +3348,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(pill).toBeVisible();
   });
 
-  test('NodesView chevron opens GroupDetailView, in-place probe updates Kubai progress toast & row states, and button transitions 测速 -> 测速中 -> 重测', async ({ page }) => {
+  test('NodesView chevron opens GroupDetailView with inline probe progress and a single result toast', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await openUiPolishFixture(page, 'shell-toast', { connected: false, probeFixture: true });
 
@@ -3309,54 +3364,48 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     const fixtureRoot = page.locator('[data-fixture-ready="true"]');
     await expect(fixtureRoot).toHaveAttribute('data-active-route', 'group-detail');
 
-    // Initial state before probe: button displays 测速
     const groupProbeBtn = page.locator('[data-group-probe-state]');
-    await expect(groupProbeBtn).toHaveAttribute('data-group-probe-state', 'idle');
-    await expect(groupProbeBtn).toHaveText('测速');
-
-    // Click 测速 -> stays on group-detail, probes nested subgroups (3 unique leaf outbounds), shows Kubai progress toast & disabled 测速中
-    await groupProbeBtn.click();
-    await expect(fixtureRoot).toHaveAttribute('data-active-route', 'group-detail');
-
+    const arc = groupProbeBtn.locator('circle[stroke-dashoffset]');
     const toastRoot = page.locator('[data-slot="mobile-status-toast"]');
     const toastText = page.locator('[data-kubai-toast-text]');
-    await expect(toastRoot).toBeVisible();
-    await expect(toastText).toContainText('正在测速');
-    await expect(groupProbeBtn).toHaveAttribute('data-group-probe-state', 'probing');
-    await expect(groupProbeBtn).toContainText('测速中');
+    await expect(toastRoot).toHaveCount(0);
+    await expect(groupProbeBtn).toHaveAccessibleName('测速分组 节点选择');
+    await expect(groupProbeBtn).toHaveText('测速');
+    await groupProbeBtn.click();
+    await expect(fixtureRoot).toHaveAttribute('data-active-route', 'group-detail');
     await expect(groupProbeBtn).toBeDisabled();
+    await expect(groupProbeBtn).toHaveText('');
+    await expect(arc).toBeVisible();
+    await expect(arc).toHaveAttribute('stroke-dashoffset', '100');
     await expect(page.locator('[data-node-probing="true"]').first()).toBeVisible();
-
-    // Wait for completion -> Kubai checkmark + 3/3 可用 + button re-enables as 重测 + subgroup rows display resolved latencies
+    expect(await toastRoot.count()).toBe(0);
+    await expect(groupProbeBtn).toHaveAccessibleName('节点选择 测速中，已完成 33%');
+    expect(Number(await arc.getAttribute('stroke-dashoffset'))).toBeCloseTo(200 / 3);
+    expect(await toastRoot.count()).toBe(0);
     await expect(toastRoot).toHaveAttribute('data-toast-state', 'completed', { timeout: 10_000 });
     await expect(page.locator('[data-kubai-check-badge]')).toBeVisible();
     await expect(toastText).toHaveText('测速完成 · 3/3 可用');
-    await expect(groupProbeBtn).toHaveAttribute('data-group-probe-state', 'reprobe');
+    await expect(groupProbeBtn).toHaveAccessibleName('重新测速 节点选择');
     await expect(groupProbeBtn).toHaveText('重测');
+    await expect(arc).toHaveCount(0);
     await expect(groupProbeBtn).toBeEnabled();
     await expect(page.locator('[data-node-probing="true"]')).toHaveCount(0);
     await expect(page.getByText('42ms').first()).toBeVisible();
     await expect(page.getByText('88ms').first()).toBeVisible();
 
-    // Retest while the completed checkmark is still displayed. The new SVG
-    // starts almost empty, then grows with the second job's own counters.
+    // A quick retest starts at zero and continues on the same group after Back.
     await groupProbeBtn.click();
-    const arc = toastRoot.locator('[data-kubai-progress-ring] circle[stroke-dashoffset]');
-    await expect(toastRoot).toHaveAttribute('data-toast-state', 'progress');
-    await expect(page.locator('[data-kubai-check-badge]')).toHaveCount(0);
-    await expect(toastText).toHaveText('正在测速 0/3');
-    await expect(groupProbeBtn).toBeDisabled();
-    const startingOffset = Number(await arc.getAttribute('stroke-dashoffset'));
-    expect(startingOffset).toBeGreaterThan(50);
-    await expect(toastText).toHaveText('正在测速 1/3');
-    const advancedOffset = Number(await arc.getAttribute('stroke-dashoffset'));
-    expect(advancedOffset).toBeGreaterThan(0);
-    expect(advancedOffset).toBeLessThan(startingOffset);
-    await expect(toastRoot).toHaveAttribute('data-toast-state', 'completed');
-
-    // A full probe replaces the previous group result with inline feedback.
+    await expect(arc).toHaveAttribute('stroke-dashoffset', '100');
+    await expect(toastRoot).toHaveCount(0);
     await page.getByRole('button', { name: '返回' }).click();
     await expect(fixtureRoot).toHaveAttribute('data-active-route', 'root');
+    const rowProbe = page.getByRole('button', { name: /节点选择 测速中/ });
+    await expect(rowProbe.locator('circle[stroke-dashoffset]')).toBeVisible();
+    await expect(toastText).toHaveText('测速完成 · 3/3 可用');
+    const calls = await page.evaluate(() => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls);
+    expect(calls.filter(c => c.command === 'gui_probe_job_start')).toHaveLength(2);
+
+    // A full probe replaces the previous group result with inline feedback.
     const nodesProbeBtn = page.locator('[data-tour-target="node-probe"]');
     await expect(nodesProbeBtn).toBeEnabled();
     await nodesProbeBtn.click();
