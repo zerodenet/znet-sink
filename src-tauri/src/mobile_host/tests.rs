@@ -13,6 +13,56 @@ fn absent_native_runtime_never_serializes_a_confirmed_tunnel_or_instance() {
 }
 
 #[test]
+fn android_dispatch_excludes_desktop_commands_without_losing_admitted_handlers() {
+    // Check the actual macro input against the admission owner, not a second
+    // command list. Plugin registrations have independent platform conditions.
+    let registry = include_str!("../application/commands.rs")
+        .split_once("tauri::generate_handler![")
+        .unwrap()
+        .1
+        .split_once("];")
+        .unwrap()
+        .0;
+    let mut excluded = false;
+    let mut checked = Vec::new();
+    for line in registry.lines().map(str::trim) {
+        if line.starts_with("#[cfg(") {
+            excluded |= line.contains(r#"target_os = "android""#) && line.contains("not(");
+            continue;
+        }
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
+        let command = line.strip_suffix(',').unwrap().rsplit("::").next().unwrap();
+        if !command.starts_with("plugins_") {
+            assert_eq!(
+                excluded,
+                znet_client_core::mobile::requires_desktop_host_on_platform("android", command),
+                "Android handler and admission disagree for {command}"
+            );
+            checked.push(command);
+        }
+        excluded = false;
+    }
+    for command in [
+        "kernel_install_version",
+        "kernel_detect_version",
+        "core_validate_config",
+        "gui_validate_config",
+        "gui_validate_dns_config",
+        "gui_route_editor_save",
+        "gui_user_endpoints",
+        "gui_probe_job_start",
+        "proxy_config_import",
+    ] {
+        assert!(
+            checked.contains(&command),
+            "missing registration: {command}"
+        );
+    }
+}
+
+#[test]
 fn rejected_desktop_fallback_has_an_actionable_platform_error() {
     let error = unavailable("gui_tun_enable");
     assert_eq!(error.code, "unsupported");

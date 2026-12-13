@@ -18,6 +18,9 @@ SPEC.loader.exec_module(VERIFIER)
 UNSIGNED_SPEC = importlib.util.spec_from_file_location("unsigned_apk_verifier", pathlib.Path(__file__).with_name("verify-unsigned-android-apk.py"))
 UNSIGNED = importlib.util.module_from_spec(UNSIGNED_SPEC)
 UNSIGNED_SPEC.loader.exec_module(UNSIGNED)
+STAGE_SPEC = importlib.util.spec_from_file_location("stage", pathlib.Path(__file__).with_name("stage-android-release.py"))
+STAGE = importlib.util.module_from_spec(STAGE_SPEC)
+STAGE_SPEC.loader.exec_module(STAGE)
 SHA = "1" * 40
 CERT = "ab" * 32
 SIGNATURE = "\n".join(["Verifies", "Verified using v1 scheme (JAR signing): false", "Verified using v2 scheme (APK Signature Scheme v2): true", "Verified using v3 scheme (APK Signature Scheme v3): false", "Number of signers: 1", "Signer #1 certificate SHA-256 digest: " + CERT])
@@ -54,7 +57,7 @@ MANIFEST = "\n".join([
      '          A: android:name(0x01010003)="android.intent.action.MY_PACKAGE_REPLACED"'])
 
 
-def native(abi="arm64-v8a", jni_entries=None, loads=(0x4000, 0x4000), *, build_id=True, unwind=True):
+def native(abi="arm64-v8a", jni_entries=None, loads=(0x4000, 0x4000), *, build_id=True, unwind=True, symtab=False):
     jni_entries = VERIFIER.JNI_ENTRY_POINTS if jni_entries is None else jni_entries
     target = VERIFIER.target_for_abi(abi)
     header = bytearray(target["elfHeaderBytes"])
@@ -85,6 +88,8 @@ def native(abi="arm64-v8a", jni_entries=None, loads=(0x4000, 0x4000), *, build_i
     assets = b"/index.html\x00/_app/immutable/entry/app.hash.js\x00/_app/immutable/entry/start.hash.js\x00/_app/immutable/nodes/0.hash.js\x00/_app/immutable/nodes/2.hash.js"
     section_names = b"\0.dynsym\0.dynstr\0.text\0.shstrtab\0.eh_frame\0.note.gnu.build-id\0"
     names_offset = text_offset + len(text) + len(assets)
+    if symtab:
+        section_names += b".symtab\0"
     frame_offset = names_offset + len(section_names)
     frame = bytes(4) if unwind else b""
     note_offset = frame_offset + len(frame)
@@ -102,6 +107,9 @@ def native(abi="arm64-v8a", jni_entries=None, loads=(0x4000, 0x4000), *, build_i
     ):
         if fields[4]:
             sections.append(struct.pack(section_format, section_names.index(name), *fields))
+    if symtab:
+        sections.append(struct.pack(section_format, section_names.index(b".symtab"), 2, 0, 0,
+                                    symbol_offset, len(symbols), 2, 0, 4, struct.calcsize(symbol_format)))
     struct.pack_into("<HHH", header, 58 if elf64 else 46, struct.calcsize(section_format), len(sections), 4)
     return bytes(header) + programs + symbols + strings + text + assets + section_names + frame + note + b"".join(sections)
 
@@ -548,6 +556,45 @@ class DebugApkTests(unittest.TestCase):
         self.assertEqual(result["jniFunctionExports"], list(VERIFIER.JNI_ENTRY_POINTS))
         calls = [json.loads(line) for line in (self.root / "calls.jsonl").read_text().splitlines()]
         self.assertEqual(calls, [["aapt", "dump", "xmltree", str(self.apk), "AndroidManifest.xml"]])
+
+    def test_release_archives_only_selected_abis_and_matches_package(self):
+        self.unsigned_fixture()
+        symbols = self.root / 'symbols'
+        for abi in ('arm64-v8a', 'x86'):
+            directory = self.root / 'jniLibs' / abi
+            directory.mkdir(parents=True)
+            (directory / 'libgui_lib.so').write_bytes(native(abi, symtab=True))
+        runtime = 'libznet_mobile_runtime.so'
+        (directory.parent / 'arm64-v8a' / runtime).write_bytes(native(symtab=True))
+        STAGE.stage(self.root, symbols, ['arm64-v8a'])
+        self.assertFalse((symbols / 'x86').exists())
+        with self.assertRaises(FileNotFoundError):
+            STAGE.stage(self.root, symbols, ['arm64-v8a', 'x86'])
+        (directory / runtime).write_bytes(native('x86', symtab=True))
+        STAGE.stage(self.root, symbols, ['arm64-v8a', 'x86'])
+        self.assertTrue(list((symbols / 'x86').glob('*/' + runtime)))
+        history = symbols / 'arm64-v8a' / 'old'
+        history.mkdir()
+        (history / runtime).write_bytes(b'old')
+        UNSIGNED.verify_unsigned(self.apk, self.tools, symbols)
+        archive = next((symbols / 'arm64-v8a').glob('*/libgui_lib.so'))
+        archive.write_bytes(native())
+        with self.assertRaisesRegex(ValueError, 'Invalid symbol archive'):
+            UNSIGNED.verify_unsigned(self.apk, self.tools, symbols)
+        with self.assertRaisesRegex(ValueError, 'Conflicting archive'):
+            STAGE.stage(self.root, symbols, ['arm64-v8a'])
+        self.assertEqual((history / runtime).read_bytes(), b'old')
+
+    def test_unsigned_release_rejects_either_unstripped_library(self):
+        self.unsigned_fixture()
+        for name, exports in (("libgui_lib.so", VERIFIER.JNI_ENTRY_POINTS),
+                              ("libznet_mobile_runtime.so", VERIFIER.VPN_RUNTIME_JNI_ENTRY_POINTS)):
+            with self.subTest(name=name), patch.dict(self.entries, {
+                f"lib/arm64-v8a/{name}": native(jni_entries=exports, symtab=True)
+            }):
+                self.write_zip()
+                with self.assertRaisesRegex(ValueError, f"{name}: Release APK contains unstripped"):
+                    UNSIGNED.verify_unsigned(self.apk, self.tools)
 
     def test_unsigned_release_cannot_accept_debug_manifest_or_signed_sidecar_or_v1_signature(self):
         self.unsigned_fixture()
