@@ -476,7 +476,6 @@ test('F3/F5/F6/F9/F12/F13: settings views and state.svelte.ts honor data honesty
   assert.match(dnsView, /from '\$lib\/components\/ui\/select'/);
   assert.match(dnsView, /from '\$lib\/components\/ui\/textarea'/);
   assert.match(dnsView, /恢复推荐配置/);
-  assert.match(settingsView, /formatMobileDnsSummary\(/);
 
   // F5: BatteryView & SettingsView use real Android system integration (no fake placebo toasts)
   assert.doesNotMatch(batteryView, /showToast\(/);
@@ -836,8 +835,9 @@ test('PC Parity & Plan A Contracts: UrlTestView, MixedPortView, SettingsView, Tu
   assert.match(settingsView, /测速设置/);
   assert.match(settingsView, /测速源链接与自动选节点延迟容差/);
   assert.doesNotMatch(settingsView, /formatUrlTestHostSubtitle\(/);
-  assert.doesNotMatch(settingsView, /dnsSummary\.subtitle/);
-  assert.match(settingsView, /Fake-IP 模式、远程与直连上游服务器/);
+  assert.doesNotMatch(settingsView, /dnsSummary|mobileNav\.open\('dns'\)/);
+  assert.match(advancedView, /Fake-IP 模式、远程与直连上游服务器/);
+  assert.match(advancedView, /formatMobileDnsSummary\(/);
   assert.match(settingsView, /本机监听地址、端口与局域网代理共享/);
   assert.match(settingsView, /设置全部、直连绕过或指定应用代理/);
   assert.match(settingsView, /formatMixedEndpointSummary\(/);
@@ -852,7 +852,7 @@ test('PC Parity & Plan A Contracts: UrlTestView, MixedPortView, SettingsView, Tu
   assert.doesNotMatch(settingsView, /(?:^|[\s"'`])font-bold\b/m);
   assert.doesNotMatch(settingsView, /\btracking-tight\b/);
 
-  // TunDetailView 代理设置 header + 系统代理, TUN 模式, 绕过局域网, IPv6 switches (MTU & bypass moved to AdvancedSettingsView)
+  // TunDetailView keeps only the main proxy controls.
   assert.match(tunDetailView, /<MobileSubHeader title="代理设置" \/>/);
   assert.match(tunDetailView, /aria-label="系统代理"/);
   assert.match(tunDetailView, /mobileApp\.systemProxyEnabled/);
@@ -888,13 +888,7 @@ test('PC Parity & Plan A Contracts: UrlTestView, MixedPortView, SettingsView, Tu
       assert.doesNotMatch(text, /系统\s*VPN/, `${file} must not contain "系统 VPN" copy`);
     }
   }
-  assert.match(advancedView, /validateTunMtu\(/);
-  assert.match(advancedView, /mobileApp\.saveTunMtu\(/);
-  assert.match(advancedView, /自定义绕过规则/);
-  assert.match(advancedView, /from '\$lib\/components\/ui\/textarea'/);
-  assert.match(advancedView, /恢复绕过配置/);
-  assert.match(advancedView, /mobileApp\.restoreTunBypassSettings\(\)/);
-  assert.match(advancedView, /mobileApp\.saveTunBypassRules\(/);
+  assert.doesNotMatch(advancedView, /MTU|自定义绕过|saveTun|restoreTunBypassSettings|validateTunMtu/i);
 
   // Strict Plan A guard on all owned Svelte views
   const clientUpdateView = readFileSync('src/lib/components/mobile-v2/settings/ClientUpdateView.svelte', 'utf8');
@@ -6508,9 +6502,10 @@ test('UI Polish Blueprint, Settings Grouping & Zero Core Traffic Sniffing Contra
   assert.ok(advancedIdx > networkIdx && advancedIdx < toolsIdx, '高级设置 must reside at bottom of 网络 group');
   assert.doesNotMatch(settingsView, /暂未开放|待内核支持|认不出地区的节点，会显示默认小图标/);
   assert.match(settingsView, /字母或国旗，未识别显示默认图标/);
-  assert.match(settingsView, /流量嗅探、MTU 与自定义绕过网段/);
+  assert.match(settingsView, /DNS 设置/);
+  assert.doesNotMatch(settingsView, /嗅探|MTU|tunCustomBypassRules/);
 
-  // 5. AdvancedSettingsView route + real Zero Core sniffing controls + MTU & bypass
+  // 5. Advanced settings routes to DNS without changing TUN settings.
   assert.match(navSrc, /'settings-advanced'/);
   assert.match(historySyncSrc, /'settings-advanced'/);
   assert.match(shellSrc, /(?:import AdvancedSettingsView from '\.\/settings\/AdvancedSettingsView\.svelte'|const loadAdvancedSettingsView = \(\) =>\s*import\('\.\/settings\/AdvancedSettingsView\.svelte'\))/);
@@ -6535,10 +6530,9 @@ test('UI Polish Blueprint, Settings Grouping & Zero Core Traffic Sniffing Contra
     );
     assert.doesNotMatch(src, /text-\[22px\] leading-\[28px\]/, `${label} must not keep old large left-aligned title`);
   }
-  assert.match(advancedView, /aria-label="流量嗅探"/);
-  assert.match(advancedView, /aria-label="嗅探结果覆盖目标地址"/);
-  assert.match(advancedView, /mobileApp\.setTunSniffEnabled/);
-  assert.match(advancedView, /mobileApp\.setTunSniffOverrideDestination/);
+  assert.match(advancedView, /mobileNav\.open\('dns'\)/);
+  assert.match(advancedView, /dnsSummary\.modeLabel/);
+  assert.doesNotMatch(advancedView, /嗅探|Sniff|<Switch/);
   assert.doesNotMatch(advancedView, /(?:^|[\s"'`])dark:/m);
   assert.doesNotMatch(advancedView, /(?:^|[\s"'`])font-bold\b/m);
   assert.doesNotMatch(advancedView, /<style\b/);

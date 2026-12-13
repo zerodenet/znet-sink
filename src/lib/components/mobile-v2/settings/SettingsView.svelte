@@ -13,7 +13,6 @@
 		FileText,
 		Flag,
 		Gauge,
-		Globe,
 		Info,
 		LayoutGrid,
 		Palette,
@@ -30,7 +29,6 @@
 	import * as SegmentedControl from '$lib/components/AppSegmentedControl';
 	import {
 		formatMixedEndpointSummary,
-		formatMobileDnsSummary,
 		getConnectionDogLabel,
 		mobileApp,
 		type NodeIconStyle,
@@ -44,23 +42,9 @@
 	const totalSessionTraffic = $derived(
 		formatMobileBytes(mobileApp.sessionDownloadBytes + mobileApp.sessionUploadBytes),
 	);
-	const dnsSummary = $derived(
-		formatMobileDnsSummary(mobileApp.dnsMode, mobileApp.remoteDns, mobileApp.directDns),
-	);
 	const mixedEndpointLabel = $derived(
 		formatMixedEndpointSummary(mobileApp.localProxyHost, mobileApp.mixedPort),
 	);
-	const advancedNetworkSummary = $derived.by(() => {
-		const mtuCustomized = mobileApp.tunMtu !== 1500;
-		const bypassCount = mobileApp.tunCustomBypassRules.length;
-		const sniffCustomized = !mobileApp.tunSniffEnabled || !mobileApp.tunSniffOverrideDestination;
-		const customKinds = [mtuCustomized, bypassCount > 0, sniffCustomized].filter(Boolean).length;
-		if (customKinds > 1) return '已自定义';
-		if (mtuCustomized) return `MTU ${mobileApp.tunMtu}`;
-		if (bypassCount > 0) return `${bypassCount} 条绕过`;
-		if (sniffCustomized) return !mobileApp.tunSniffEnabled ? '嗅探关' : '仅分流';
-		return '默认';
-	});
 	const autoStartSupported = $derived(Boolean(mobileApp.autoStartSupported ?? false));
 	const autoStartBackgroundLaunchRestricted = $derived(
 		Boolean(mobileApp.autoStartBackgroundLaunchRestricted ?? false),
@@ -280,25 +264,6 @@
 			data-slot="surface-button"
 			type="button"
 			class="m-divider-row flex min-h-[60px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
-			onclick={() => mobileNav.open('dns')}
-		>
-			<span class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-cyan text-m-tile-fg" aria-hidden="true">
-				<Globe size={18} strokeWidth={1.75} />
-			</span>
-			<span class="min-w-0 flex-1">
-				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">DNS</span>
-				<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-					Fake-IP 模式、远程与直连上游服务器
-				</span>
-			</span>
-			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">{dnsSummary.modeLabel}</span>
-			<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
-		</button>
-
-		<button
-			data-slot="surface-button"
-			type="button"
-			class="m-divider-row flex min-h-[60px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 			onclick={() => mobileNav.open('app-bypass')}
 		>
 			<span class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-pink text-m-tile-fg" aria-hidden="true">
@@ -328,11 +293,8 @@
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">高级设置</span>
 				<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-					流量嗅探、MTU 与自定义绕过网段
+					DNS 设置
 				</span>
-			</span>
-			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
-				{advancedNetworkSummary}
 			</span>
 			<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
 		</button>

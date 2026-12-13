@@ -700,6 +700,7 @@ async function openUiPolishFixture(
 
 test('Android DNS advanced options preserve hidden ranges and capture choice; read back the saved exception', async ({ page }) => {
   await openUiPolishFixture(page, 'settings', { dnsSettingsFixture: true });
+  await page.getByRole('button', { name: /高级设置/ }).click();
   const openDns = () => page.getByRole('button', { name: /^DNS Fake-IP 模式/ }).click();
   await openDns();
   const advanced = page.getByRole('button', { name: /^高级选项/ });
@@ -730,7 +731,7 @@ test('Android proxy settings do not expose a separate DNS capture switch', async
   await expect(page.getByRole('switch', { name: /DNS/ })).toHaveCount(0);
 });
 
-test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () => {
+test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
   for (const { width, theme, desktopDark } of [
     { width: 360, theme: 'light', desktopDark: true },
     { width: 390, theme: 'dark', desktopDark: false },
@@ -1136,7 +1137,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     }
   });
 
-  test('SettingsView groups Logs under Tools, renders inline node-icon subtitle, and opens Advanced Settings with real sniffing', async ({ page }) => {
+  test('SettingsView groups Logs under Tools and opens DNS through Advanced Settings', async ({ page }) => {
     await openUiPolishFixture(page, 'settings');
 
     // "日志" resides inside "工具" section (not "关于")
@@ -1159,33 +1160,24 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(page.getByText('认不出地区的节点，会显示默认小图标')).toHaveCount(0);
     await expect(page.getByText('暂未开放')).toHaveCount(0);
 
-    // Open "高级设置" from SettingsView
+    const dns = page.getByRole('button', { name: /^DNS Fake-IP 模式/ });
+    await expect(dns).toHaveCount(0);
     await page.getByRole('button', { name: /高级设置/ }).click();
     await expect(page.getByRole('heading', { name: '高级设置' })).toBeVisible();
-    await expect(page.getByRole('switch', { name: '流量嗅探' })).toBeVisible();
-    await expect(page.getByRole('switch', { name: '嗅探结果覆盖目标地址' })).toBeVisible();
-    await expect(page.getByText('MTU 与绕过规则')).toBeVisible();
-
-    // Toggling "流量嗅探" off calls app_config_update with sniff: false and disables override toggle
-    const sniffSwitch = page.getByRole('switch', { name: '流量嗅探' });
-    const overrideSwitch = page.getByRole('switch', { name: '嗅探结果覆盖目标地址' });
-    await expect(sniffSwitch).toHaveAttribute('aria-checked', 'true');
-    await expect(overrideSwitch).toHaveAttribute('aria-checked', 'true');
-    await expect(overrideSwitch).toBeEnabled();
-
-    await sniffSwitch.click();
-    await expect(sniffSwitch).toHaveAttribute('aria-checked', 'false');
-    await expect(overrideSwitch).toBeDisabled();
+    await expect(page.getByRole('switch')).toHaveCount(0);
+    await expect(page.getByText(/MTU|自定义绕过|嗅探/)).toHaveCount(0);
+    await dns.click();
+    await expect(page.getByRole('heading', { name: 'DNS', exact: true })).toBeVisible();
+    const back = page.getByRole('button', { name: '返回', exact: true });
+    await back.click();
+    await expect(dns).toBeVisible();
+    await back.click();
+    await expect(page.getByRole('button', { name: /高级设置/ })).toBeVisible();
 
     const calls = await page.evaluate(
       () => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls,
     );
-    const sniffApply = calls.find(
-      (entry) =>
-        entry.command === 'app_config_update' &&
-        (entry.args?.patch as { systemProxy?: { tun?: { sniff?: boolean } } })?.systemProxy?.tun?.sniff === false,
-    );
-    expect(sniffApply).toBeTruthy();
+    expect(calls.some(({ command }) => command === 'app_config_apply_tun')).toBe(false);
   });
 
   test('TunDetailView hides MTU/bypass, shows honest Android interface mode, and syncs clientEdits dualStack', async ({ page }) => {
