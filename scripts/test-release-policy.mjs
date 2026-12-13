@@ -125,4 +125,60 @@ assert.equal(selectPreviousReleaseTag('v0.0.17-rc.202608181036', ['v0.0.16', 'v0
 assert.equal(selectPreviousReleaseTag('v0.0.17', cleanupInput), 'v0.0.17-rc.202608181100');
 assert.equal(selectPreviousReleaseTag('v0.0.17-rc.10', ['v0.0.16', 'v0.0.17-rc.8', 'v0.0.17-rc.10']), 'v0.0.17-rc.8');
 
+// Parallel next-minor dev line on develop while main stabilizes an earlier RC line.
+const parallelTags = ['v0.0.1', 'v0.0.2-rc.202611170914', 'v0.0.3-dev.202610131010'];
+const nextDev = resolveReleasePlan({
+  branch: 'develop',
+  input: '0.0.3',
+  tags: parallelTags,
+  now: new Date('2026-12-13T03:50:00Z'),
+  buildNumber: 200,
+});
+assert.equal(nextDev.releaseVersion, '0.0.3-dev.202612130350');
+assert.equal(nextDev.channel, 'dev');
+assert.equal(
+  validatePublishedRelease({
+    branch: 'develop',
+    tag: nextDev.tag,
+    tags: [...parallelTags, nextDev.tag],
+  }).channel,
+  'dev',
+);
+assert.throws(
+  () => resolveReleasePlan({ branch: 'develop', input: '0.0.2', tags: parallelTags, now, buildNumber: 201 }),
+  /cannot return to dev/,
+);
+assert.throws(
+  () => resolveReleasePlan({ branch: 'develop', input: '0.0.4', tags: parallelTags, now, buildNumber: 201 }),
+  /active release line is 0.0.3/,
+);
+assert.throws(
+  () => resolveReleasePlan({ branch: 'main', input: '0.0.3-rc', tags: parallelTags, now, buildNumber: 201 }),
+  /active release line is 0.0.2/,
+);
+assert.throws(
+  () => validatePublishedRelease({ branch: 'main', tag: 'v0.0.3-rc.202612130350', tags: [...parallelTags, 'v0.0.3-rc.202612130350'] }),
+  /active release line is 0.0.2/,
+);
+assert.equal(
+  resolveReleasePlan({
+    branch: 'main',
+    input: '0.0.2-rc',
+    tags: parallelTags,
+    now: new Date('2026-12-13T03:51:00Z'),
+    buildNumber: 202,
+  }).channel,
+  'rc',
+);
+assert.equal(
+  resolveReleasePlan({
+    branch: 'main',
+    input: '0.0.2',
+    tags: parallelTags,
+    now: new Date('2026-12-13T03:52:00Z'),
+    buildNumber: 203,
+  }).channel,
+  'stable',
+);
+
 console.log('release policy tests passed');
