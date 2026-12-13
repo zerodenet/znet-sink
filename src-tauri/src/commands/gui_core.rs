@@ -1224,15 +1224,23 @@ async fn wait_for_core_ready(state: &AppState) -> AppResult<()> {
     Err(last_error.unwrap_or_else(|| AppError::internal("core readiness check timed out")))
 }
 
-/// Detect the host machine's current public IP and geo information.
-/// This GUI-side request does not call the kernel; it follows the host's
-/// current system network and proxy configuration.
+/// Existing diagnostics sample the system network. The home indicator must
+/// instead use the running managed listener and never retry on the host route.
 #[tauri::command]
 pub async fn gui_network_probe(
     state: State<'_, AppState>,
+    managed_exit: Option<bool>,
 ) -> AppResult<crate::services::network_probe::NetworkProbeResult> {
-    let probe_urls = state.get_app_config()?.core.network_probe_urls;
     let capabilities = state.capabilities().clone();
+    if managed_exit == Some(true) {
+        let route = crate::services::proxy_config::managed_http_route(state.inner())?;
+        return tauri::async_runtime::spawn_blocking(move || {
+            crate::services::network_probe::probe_managed_exit(&capabilities, route)
+        })
+        .await
+        .map_err(|e| AppError::internal(format!("exit probe task failed: {e}")))?;
+    }
+    let probe_urls = state.get_app_config()?.core.network_probe_urls;
 
     tauri::async_runtime::spawn_blocking(move || {
         crate::services::network_probe::probe_local_network(&capabilities, &probe_urls)

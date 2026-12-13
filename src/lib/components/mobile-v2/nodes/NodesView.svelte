@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import {
 		Check,
 		ChevronDown,
@@ -71,8 +72,24 @@
 		mobileApp.profiles.filter((profile) => profile.id !== activeProfile?.id),
 	);
 
+	// A home shortcut can point through a nested selector. Reveal the group
+	// containing the leaf, without changing the selected policy or node.
+	const target = mobileNav.takeNodeTarget();
+	const targetGroup = target && target.profileId === mobileApp.explicitActiveProfile?.id
+		? mobileApp.groups.find(g => g.name === mobileApp.activeGroupName && g.members.includes(target.tag))
+			?? mobileApp.groups.find(g => g.selected === target.tag)
+			?? mobileApp.groups.find(g => g.members.includes(target.tag))
+		: undefined;
+
+	onMount(() => {
+		if (target) {
+			document.getElementById(treeId)?.querySelector('[data-node-target]')
+				?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+		}
+	});
+
 	function isGroupExpanded(name: string, index: number): boolean {
-		return expandedGroups[name] ?? index === 0;
+		return expandedGroups[name] ?? (targetGroup ? name === targetGroup.name : index === 0);
 	}
 
 	function toggleGroup(name: string, index: number) {
@@ -239,6 +256,7 @@
 	<button
 		data-slot="surface-button"
 		data-node-tile=""
+		data-node-target={target?.tag === member.tag && (!targetGroup || groupName === targetGroup.name) ? '' : undefined}
 		type="button"
 		disabled={mobileApp.isSelectingNode}
 		aria-pressed={selected}

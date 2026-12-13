@@ -36,8 +36,7 @@ pub(crate) type RouteResolver = std::sync::Arc<
 >;
 
 fn subscription_route(state: &AppState, use_proxy: Option<bool>) -> AppResult<RouteResolver> {
-    use crate::runtime_host::LocalHttpProxyEndpoint;
-    use znet_client_capabilities::network::{DialAcquire, DialLease, DialVerify, HopRoute, Route};
+    use znet_client_capabilities::network::{HopRoute, Route};
     if use_proxy != Some(true) {
         let route = if use_proxy == Some(false) || cfg!(target_os = "android") {
             Route::Direct
@@ -48,6 +47,13 @@ fn subscription_route(state: &AppState, use_proxy: Option<bool>) -> AppResult<Ro
             Ok(HopRoute::Static(route.clone()))
         }));
     }
+    managed_http_route(state)
+}
+
+/// Pin requests to the live listener and reject a change of owner during transfer.
+pub(crate) fn managed_http_route(state: &AppState) -> AppResult<RouteResolver> {
+    use crate::runtime_host::LocalHttpProxyEndpoint;
+    use znet_client_capabilities::network::{DialAcquire, DialLease, DialVerify, HopRoute};
     #[cfg(target_os = "android")]
     let owned = crate::mobile_host::android_vpn::owned_managed_http_proxy;
     #[cfg(not(target_os = "android"))]

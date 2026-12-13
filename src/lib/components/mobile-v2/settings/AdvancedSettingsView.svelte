@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { ChevronRight, Globe, Waypoints } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
+	import { Switch } from '$lib/components/ui/switch';
+	import { homeExit } from '$lib/features/mobile-v2/home-exit.svelte';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import { formatMobileDnsSummary, mobileApp } from '$lib/features/mobile-v2/state.svelte';
 	import { staticExitDraftStore } from '$lib/features/mobile-v2/static-exit-draft.svelte';
@@ -53,5 +55,16 @@
 			</span>
 			<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
 		</button>
+	</Card>
+	<Card variant="mobile" class="mx-4 mt-3 flex-none">
+		<div class="flex min-h-[60px] items-center gap-3 px-4 py-3">
+			<div class="min-w-0 flex-1">
+				<div class="text-[16px] leading-[22px] text-m-text">首页出口 IP 检测</div>
+				<p class="mt-0.5 text-[13px] leading-[18px] text-m-sub">
+					连接后通过当前规则访问 ident.me。仅显示本次请求的出口，不代表所有应用。
+				</p>
+			</div>
+			<Switch size="ios" aria-label="首页出口 IP 检测" bind:checked={() => homeExit.enabled, value => homeExit.setEnabled(value)} />
+		</div>
 	</Card>
 </div>

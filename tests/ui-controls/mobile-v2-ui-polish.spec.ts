@@ -48,6 +48,7 @@ async function openUiPolishFixture(
     tunEnabled?: boolean;
     appBypassMode?: 'all' | 'blacklist' | 'whitelist';
     appBypassPackages?: string[];
+    exitSample?: { ip: string; country: string; org: string; networkType?: string };
     gridFixture?: 'group' | 'flat' | 'groups';
     subscriptionAvatars?: boolean;
     probeFixture?: boolean;
@@ -73,6 +74,7 @@ async function openUiPolishFixture(
     tunEnabled?: boolean;
     appBypassMode?: 'all' | 'blacklist' | 'whitelist';
     appBypassPackages?: string[];
+    exitSample?: { ip: string; country: string; org: string; networkType?: string };
     gridFixture?: 'group' | 'flat' | 'groups';
     subscriptionAvatars?: boolean;
     probeFixture?: boolean;
@@ -391,6 +393,9 @@ async function openUiPolishFixture(
             }
             return result;
           }
+          case 'gui_network_probe':
+            if (!args?.managedExit || !opts.exitSample) throw new Error('Exit unavailable');
+            return opts.exitSample;
           case 'gui_mobile_platform_snapshot':
             return {
               platform: 'android',
@@ -740,6 +745,64 @@ async function openUiPolishFixture(
   await page.goto(`/mobile-v2-ui-polish.html?view=${view}${options?.forceGuide ? '&onboarding=1' : ''}`);
   await expect(page.locator('[data-fixture-ready="true"]')).toBeVisible();
 }
+
+test('Home shows the managed exit in a frameless row and jumps to the selected nested node', async ({ page }) => {
+  await openUiPolishFixture(page, 'shell-toast', { connected: true, probeFixture: true,
+    exitSample: { ip: '203.0.113.42', country: 'HK', org: 'Example Network', networkType: 'hosting' },
+  });
+  const exit = page.locator('[data-home-exit]');
+  const power = page.locator('[data-tour-target="power"] button');
+  await expect(exit).toContainText('203.0.113.42');
+  await expect(exit).toContainText('中国香港 · Example Network');
+  await expect(exit).toContainText('机房');
+  await expect(exit).toContainText('IPv4');
+  await expect(power).toHaveAccessibleName('断开代理连接');
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    const orb = (await power.boundingBox())!;
+    const data = (await exit.boundingBox())!;
+    expect(orb.x).toBeGreaterThan(data.x + data.width);
+    expect(orb.x + orb.width).toBeLessThanOrEqual(width - 32);
+    expect(await exit.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+  await exit.getByRole('button', { name: '隐藏出口 IP' }).click();
+  await expect(exit).not.toContainText('203.0.113.42');
+  const card = page.locator('[data-tour-target="profile"]');
+  await expect(card.getByRole('button')).toHaveCount(1);
+  await card.getByRole('button').click();
+  await expect(page.getByRole('button', { name: '收起分组 亚太自动' })).toBeVisible();
+  await expect(page.locator('[data-node-target]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-node-target]')).toBeInViewport();
+  const calls = await page.evaluate(() => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls);
+  expect(calls.filter(c => c.command === 'gui_network_probe').map(c => c.args)).toEqual([{ managedExit: true }]);
+  expect(calls.some(c => ['gui_select_policy', 'gui_connect', 'gui_disconnect'].includes(c.command))).toBe(false);
+});
+
+test('Home flat profile jumps to its node without an offline probe', async ({ page }) => {
+  await openUiPolishFixture(page, 'shell-toast', { probeFixture: true, gridFixture: 'flat' });
+  await expect(page.locator('[data-slot="mobile-status-toast"]')).toHaveCount(0);
+  await expect(page.locator('[data-home-exit]')).toHaveCount(0);
+  await page.locator('[data-home-profile-jump]').click();
+  await expect(page.locator('[data-node-target]')).toBeInViewport();
+  const calls = await page.evaluate(() => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls);
+  expect(calls.some(c => c.command === 'gui_network_probe')).toBe(false);
+});
+
+test('Home respects the disabled lookup preference even when connected', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('zero.mobile.homeExit.enabled', 'false'));
+  await openUiPolishFixture(page, 'shell-toast', { connected: true, probeFixture: true });
+  await expect(page.getByText('出口 IP 检测已关闭')).toBeVisible();
+  await expect(page.locator('[data-slot="mobile-status-toast"]')).toHaveCount(0);
+  const calls = await page.evaluate(() => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls);
+  expect(calls.some(c => c.command === 'gui_network_probe')).toBe(false);
+});
+
+test('Home probe failure does not imply a failed connection', async ({ page }) => {
+  await openUiPolishFixture(page, 'shell-toast', { connected: true, probeFixture: true });
+  await expect(page.getByText('出口信息暂不可用')).toBeVisible();
+  await expect(page.getByRole('button', { name: '断开代理连接' })).toBeEnabled();
+  await expect(page.locator('[data-home-exit]')).toHaveCount(0);
+});
 
 test('Android DNS advanced options preserve hidden ranges and capture choice; read back the saved exception', async ({ page }) => {
   await openUiPolishFixture(page, 'settings', { dnsSettingsFixture: true });
@@ -1227,7 +1290,11 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(dns).toHaveCount(0);
     await page.getByRole('button', { name: /高级设置/ }).click();
     await expect(page.getByRole('heading', { name: '高级设置' })).toBeVisible();
-    await expect(page.getByRole('switch')).toHaveCount(0);
+    await expect(page.getByRole('switch')).toHaveCount(1);
+    const lookup = page.getByRole('switch', { name: '首页出口 IP 检测' });
+    await expect(lookup).toBeChecked();
+    await lookup.click();
+    await expect(lookup).not.toBeChecked();
     await expect(page.getByText(/MTU|自定义绕过|嗅探/)).toHaveCount(0);
     await dns.click();
     await expect(page.getByRole('heading', { name: 'DNS', exact: true })).toBeVisible();

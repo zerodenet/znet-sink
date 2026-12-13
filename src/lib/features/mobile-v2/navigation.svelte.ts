@@ -105,6 +105,7 @@ class MobileV2NavigationStore {
 	private seq = 0;
 	private historySeq = 0;
 	private lastSheetClosedAt = 0;
+	private nodeTarget: { profileId: string; tag: string } | null = null;
 	private backGuard: (() => boolean) | null = null;
 
 	registerBackGuard(guard: () => boolean): () => void {
@@ -249,6 +250,17 @@ class MobileV2NavigationStore {
 			{ key: ++this.seq, page, params },
 		];
 		this.syncHistory(prevDepth);
+	}
+
+	openCurrentNode(profileId: string, tag?: string) {
+		this.nodeTarget = tag ? { profileId, tag } : null;
+		this.openProfiles();
+	}
+
+	takeNodeTarget() {
+		const target = this.nodeTarget;
+		this.nodeTarget = null;
+		return target;
 	}
 
 	openProfiles(options?: { openAdd?: boolean; tab?: 'remote' | 'local' }) {

@@ -130,6 +130,91 @@ pub struct NetworkProbeResult {
     pub city: Option<String>,
     pub org: Option<String>,
     pub isp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_type: Option<String>,
+}
+
+// The provider observes the request's address. No IP, profile, subscription
+// or device identifier is sent in the request, even when changing nodes.
+const EXIT_URL: &str = "https://ident.me/json";
+
+pub(crate) fn probe_managed_exit(
+    manager: &znet_client_core::capability::Manager,
+    route: super::proxy_config::RouteResolver,
+) -> AppResult<NetworkProbeResult> {
+    use znet_client_capabilities::network::{self, TargetAddressPolicy, Validators};
+    let lease = znet_client_capabilities::host::network(
+        manager,
+        "builtin.network-probe",
+        "network.get",
+        1,
+        32 * 1024,
+        std::time::Duration::from_secs(8),
+    )
+    .map_err(|_| AppError::internal("出口检测不可用"))?;
+    let response = network::get_conditional_in_batch_with_route_resolver_and_policy(
+        &lease,
+        EXIT_URL,
+        "znet-sink-network-probe",
+        32 * 1024,
+        &[],
+        &Validators::default(),
+        TargetAddressPolicy::PublicDomainsAllowProxied,
+        None,
+        |url| {
+            if url != EXIT_URL {
+                return Err(AppError::internal("出口检测不允许重定向"));
+            }
+            match route(url)? {
+                guarded @ network::HopRoute::GuardedProxy { .. } => Ok(guarded),
+                network::HopRoute::Static(_) => Err(AppError::internal("出口检测需要受管代理")),
+            }
+        },
+    )
+    .map_err(|_| AppError::internal("出口检测请求失败"))?
+    .take(&lease)
+    .map_err(|_| AppError::internal("出口检测结果已失效"))?;
+    if response.status != 200 {
+        return Err(AppError::internal("出口检测服务不可用"));
+    }
+    parse_managed_exit(&response.body)
+}
+
+fn parse_managed_exit(body: &[u8]) -> AppResult<NetworkProbeResult> {
+    let invalid = || AppError::internal("出口检测结果无效");
+    let data: Value = serde_json::from_slice(body).map_err(|_| invalid())?;
+    let ip = data["ip"]
+        .as_str()
+        .and_then(|s| s.parse::<std::net::IpAddr>().ok())
+        .filter(|ip| znet_client_capabilities::network::is_public_ip(*ip))
+        .ok_or_else(invalid)?;
+    let text = |key: &str| {
+        data[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
+            .map(str::to_owned)
+    };
+    // An ISP registration alone does not prove residential service.
+    let network_type = match data["type"].as_str() {
+        Some("hosting" | "datacenter") => "hosting",
+        Some("residential") => "residential",
+        Some("mobile" | "wireless") => "mobile",
+        Some("business" | "enterprise") => "business",
+        Some("isp") => "isp",
+        Some("education") => "education",
+        Some("government") => "government",
+        _ => "unknown",
+    };
+    Ok(NetworkProbeResult {
+        ip: ip.to_string(),
+        country: text("cc").filter(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_alphabetic())),
+        city: text("city"),
+        region: None,
+        org: text("aso"),
+        isp: text("isp"),
+        network_type: Some(network_type.to_owned()),
+    })
 }
 
 /// Detect the host machine's current public network environment.
@@ -226,6 +311,7 @@ fn parse_probe_response(body: &str) -> AppResult<NetworkProbeResult> {
         city: first_string(object, &["city"]),
         org,
         isp,
+        network_type: None,
     })
 }
 
@@ -256,7 +342,40 @@ fn normalize_ip(value: String) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_probe_response;
+    use super::{parse_managed_exit, parse_probe_response};
+
+    #[test]
+    fn managed_exit_rejects_unconfirmed_routes_before_sending() {
+        use std::sync::Arc;
+        use znet_client_capabilities::network::{HopRoute, Route};
+        let manager = znet_client_core::capability::Manager::default();
+        let route = Arc::new(|url: &str| {
+            assert_eq!(url, super::EXIT_URL);
+            Ok(HopRoute::Static(Route::Direct))
+        });
+        assert!(super::probe_managed_exit(&manager, route).is_err());
+    }
+
+    #[test]
+    fn managed_exit_only_reports_declared_attributes_and_valid_public_ips() {
+        let sample = parse_managed_exit(
+            br#"{"ip":"2606:4700:4700::1111","cc":"US","aso":"Example","type":"hosting"}"#,
+        )
+        .unwrap();
+        assert_eq!(sample.org.as_deref(), Some("Example"));
+        assert_eq!(sample.network_type.as_deref(), Some("hosting"));
+        for kind in ["isp", "residential", "mobile", "business", "unknown"] {
+            let body = serde_json::json!({"ip":"1.1.1.1", "type": kind}).to_string();
+            let sample = parse_managed_exit(body.as_bytes()).unwrap();
+            assert_eq!(sample.network_type.as_deref(), Some(kind));
+        }
+        let missing = parse_managed_exit(br#"{"ip":"1.1.1.1"}"#).unwrap();
+        assert_eq!(missing.network_type.as_deref(), Some("unknown"));
+        for ip in ["127.0.0.1", "198.18.0.1", "::1", "not an IP"] {
+            let body = serde_json::json!({"ip": ip}).to_string();
+            assert!(parse_managed_exit(body.as_bytes()).is_err());
+        }
+    }
 
     #[test]
     fn parse_ip_api_shape() {

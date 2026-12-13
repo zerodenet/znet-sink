@@ -12,16 +12,13 @@
 	import { Switch } from '$lib/components/ui/switch';
 	import * as SegmentedControl from '$lib/components/AppSegmentedControl';
 	import type { ProxyMode } from '$lib/types/gui-api';
-	import type { MobileProfileItem } from '$lib/features/mobile-v2/demo-data';
 	import { mobileApp, resolvePowerOrbTapAction } from '$lib/features/mobile-v2/state.svelte';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import {
 		buildSmoothChartPaths,
-		canRefreshProfileSubscription,
 		cleanNodeDisplayName,
 		formatLatencyText,
 		formatMobileBytes,
-		formatProfileTimestamp,
 		formatProtocolSummary,
 		formatSubscriptionTraffic,
 		latencyTone,
@@ -30,15 +27,11 @@
 	} from '$lib/features/mobile-v2/helpers';
 	import PowerOrb from '../shared/PowerOrb.svelte';
 	import ProfileAvatar from '../shared/ProfileAvatar.svelte';
-	import RegionBadge from '../shared/RegionBadge.svelte';
+	import HomeExitInfo from './HomeExitInfo.svelte';
 	import NodesNetIcon from '../shared/NodesNetIcon.svelte';
 
 	const activeProfile = $derived(mobileApp.activeProfile ?? null);
 	const hasProfile = $derived(mobileApp.profiles.length > 0 && activeProfile !== null);
-	const canRefreshActiveProfile = $derived(canRefreshProfileSubscription(activeProfile));
-	const isUpdatingActiveProfile = $derived(
-		Boolean(activeProfile && mobileApp.isUpdatingProfile(activeProfile.id)),
-	);
 	const activeProfileNodeCount = $derived(
 		activeProfile
 			? mobileApp.autoHideTimeoutNodesActive
@@ -49,24 +42,6 @@
 	const activeProfileTraffic = $derived(
 		activeProfile ? formatSubscriptionTraffic(activeProfile) : null,
 	);
-	const activeProfileSourceLabel = $derived(
-		activeProfile
-			? activeProfile.kind === 'subscription'
-				? '远程'
-				: '本地'
-			: '',
-	);
-	const activeProfileMetaLine = $derived(
-		activeProfile
-			? `${activeProfileSourceLabel} · ${activeProfileNodeCount} 个节点 · ${formatProfileTimestamp(activeProfile)}`
-			: '',
-	);
-
-	async function handleUpdateActiveProfile(profile: MobileProfileItem) {
-		if (!canRefreshProfileSubscription(profile) || mobileApp.isUpdatingProfile(profile.id)) return;
-		await mobileApp.updateProfileSubscription(profile.id);
-	}
-
 	const modeSegActiveTextClass = 'data-[state=on]:text-m-blue-text';
 
 	const vpnUnsupported = $derived(
@@ -163,171 +138,70 @@
 <div class="flex min-h-0 flex-1 flex-col overflow-y-auto pb-6 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
 	<h1 class="sr-only">ZNet Sink 首页</h1>
 
-	<div data-tour-target="power" class="flex-none">
-		<PowerOrb
-			state={mobileApp.connectionState}
-			mode={mobileApp.proxyMode}
-			uptimeSeconds={mobileApp.uptimeSeconds}
-			statusHint={mobileApp.inlineStatusHint}
-			onToggle={handlePowerToggle}
-		/>
-	</div>
+	<PowerOrb
+		state={mobileApp.connectionState}
+		mode={mobileApp.proxyMode}
+		uptimeSeconds={mobileApp.uptimeSeconds}
+		statusHint={mobileApp.inlineStatusHint}
+		onToggle={handlePowerToggle}
+	>
+		<HomeExitInfo />
+	</PowerOrb>
 
-	{#if hasProfile}
-		<div data-home-node-summary="" class="mx-4 -mt-0.5 mb-2.5 flex flex-none justify-center">
+	<Card variant="mobile" data-tour-target="profile" class="mx-4 mb-3 flex-none">
+		{#if hasProfile && activeProfile}
 			<button
 				data-slot="surface-button"
+				data-home-profile-jump=""
 				type="button"
-				onclick={() => mobileNav.selectTab('nodes')}
-				aria-label={currentNode
-					? `当前节点 ${currentNodeName}，点按切换节点`
-					: '暂无节点，点按前往节点页'}
-				class="inline-flex max-w-full min-w-0 items-center gap-2 rounded-full px-2.5 py-1 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted transition-colors active:bg-m-fill/80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+				onclick={() => mobileNav.openCurrentNode(activeProfile.id, currentNode?.tag)}
+				aria-label={`${activeProfile.name}，当前节点 ${currentNodeName}，前往节点页`}
+				class="block w-full rounded-[var(--m-r-card)] px-4 py-3.5 text-left transition-colors active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 			>
-				{#if currentNode}
-					<RegionBadge name={currentNode.tag} size="xs" />
-					<span class="flex min-w-0 items-center gap-1">
-						<span class="min-w-0 truncate">
-							{currentNodeName} · {currentNodeProto}
+				<span class="flex items-center gap-2.5">
+					<ProfileAvatar profile={activeProfile} size="lg" />
+					<span class="min-w-0 flex-1">
+						<span class="flex items-baseline gap-2">
+							<span class="truncate text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">{activeProfile.name}</span>
+							<span class="tnum flex-none text-[12px] text-m-muted">{activeProfileNodeCount} 个节点</span>
 						</span>
-						{#if hasValidLatency && currentNode.delayMs}
-							<span class="flex-none text-m-muted" aria-hidden="true">·</span>
-							{#if !mobileApp.isConnected}
-								<span data-home-node-last-latency="" class="flex-none text-[12px] leading-[16px] text-m-muted">
-									上次延迟
+						<span data-home-node-summary="" class="mt-1 flex items-center gap-1.5 text-[13px] leading-[18px] text-m-sub">
+							<span class="min-w-0 truncate">{currentNodeName}{#if currentNode} · {currentNodeProto}{/if}</span>
+							{#if currentNode && (hasValidLatency || isTimedOut)}
+								{#if !mobileApp.isConnected}
+									<span data-home-node-last-latency="" class="flex-none text-[12px] text-m-muted">上次延迟</span>
+								{/if}
+								<span class="font-num tnum flex-none {latencyColorClass}">
+									{#if hasValidLatency && currentNode.delayMs}
+										{Math.round(currentNode.delayMs)} ms
+									{:else}
+										<span class="text-m-red-text">{formatLatencyText(currentNode.delayMs, currentNode.alive, currentNode.probeErrorKind)}</span>
+									{/if}
 								</span>
 							{/if}
-							<span class="font-num tnum flex-none {latencyColorClass}">
-								{Math.round(currentNode.delayMs)} ms
-							</span>
-						{:else if isTimedOut}
-							<span class="flex-none text-m-muted" aria-hidden="true">·</span>
-							{#if !mobileApp.isConnected}
-								<span data-home-node-last-latency="" class="flex-none text-[12px] leading-[16px] text-m-muted">
-									上次
-								</span>
+						</span>
+					</span>
+					<ChevronRight size={18} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
+				</span>
+				{#if activeProfileTraffic}
+					<span class="mt-3 block">
+						<span class="font-num tnum mb-1.5 flex items-baseline justify-between gap-2 text-[12px] leading-[16px] font-normal text-m-muted">
+							<span class="truncate">{activeProfileTraffic.usageLabel}</span>
+							{#if activeProfileTraffic.expireLabel}
+								<span class="flex-none text-m-muted">{activeProfileTraffic.expireLabel}</span>
 							{/if}
-							<span class="flex-none text-m-red-text">
-								{formatLatencyText(currentNode.delayMs, currentNode.alive, currentNode.probeErrorKind)}
+						</span>
+						{#if activeProfileTraffic.clampedPercent !== null}
+							<span class="block h-[5px] w-full overflow-hidden rounded-full bg-m-fill">
+								<span
+									class="block h-full rounded-full transition-[width] duration-200 {activeProfileTraffic.barColorClass}"
+									style="width: {activeProfileTraffic.clampedPercent}%"
+								></span>
 							</span>
 						{/if}
 					</span>
-				{:else}
-					<span class="truncate">暂无节点 · 前往节点页</span>
 				{/if}
 			</button>
-		</div>
-	{/if}
-
-	<!-- Active Profile Info Card (tap card -> Nodes/Profiles tab; inline refresh updates subscription only) -->
-	<Card variant="mobile" data-tour-target="profile" class="mx-4 mb-3 flex-none">
-		{#if hasProfile && activeProfile}
-			<div class="relative px-4 py-3.5">
-				<button
-					data-slot="surface-button"
-					data-home-profile-jump=""
-					type="button"
-					onclick={() => mobileNav.openProfiles()}
-					aria-label={`查看并切换配置：${activeProfile.name}`}
-					class="absolute inset-0 z-0 h-full w-full rounded-[var(--m-r-card)] transition-colors active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
-				></button>
-
-				<div class="pointer-events-none relative z-10">
-					<div class="flex items-center gap-2.5">
-						<ProfileAvatar profile={activeProfile} size="lg" />
-						<div class="min-w-0 flex-1">
-							<div class="flex min-w-0 items-center gap-1">
-								<span class="min-w-0 truncate text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">
-									{activeProfile.name}
-								</span>
-								{#if canRefreshActiveProfile}
-									<button
-										data-slot="surface-button"
-										data-mobile-compact=""
-										data-home-profile-refresh=""
-										type="button"
-										disabled={isUpdatingActiveProfile}
-										aria-busy={isUpdatingActiveProfile}
-										aria-label={`更新节点：${activeProfile.name}`}
-										onclick={(e) => {
-											e.stopPropagation();
-											void handleUpdateActiveProfile(activeProfile);
-										}}
-										class="pointer-events-auto relative -my-0.5 inline-grid size-6 flex-none place-items-center rounded-full text-m-blue transition-colors duration-150 after:absolute after:-inset-y-2.5 after:-left-1 after:-right-3 after:content-[''] active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg disabled:grayscale disabled:opacity-55 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-									>
-										<svg
-											viewBox="0 0 24 24"
-											fill="none"
-											width="22"
-											height="22"
-											class="size-[22px] transition-opacity duration-150 {isUpdatingActiveProfile
-												? 'opacity-55'
-												: ''}"
-											aria-hidden="true"
-										>
-											<path
-												d="M5.2 2.8h8.4L19.2 8.2v11.3c0 1.6-1.2 2.7-2.8 2.7H5.2c-1.6 0-2.8-1.1-2.8-2.7V5.5c0-1.6 1.2-2.7 2.8-2.7Z"
-												fill="#D7E6FF"
-											/>
-											<path d="M13.6 3v3.4c0 1 .8 1.8 1.8 1.8h3.5" fill="#B7D0FF" />
-											<path
-												d="M13.6 2.9v3.3c0 1.05.75 1.8 1.8 1.8h3.4"
-												stroke="#8FB4FF"
-												stroke-width="1.25"
-												stroke-linejoin="round"
-											/>
-											<rect x="5.1" y="8.3" width="5.6" height="1.7" rx="0.85" fill="#8FB4FF" />
-											<rect x="5.1" y="11.6" width="7.1" height="1.7" rx="0.85" fill="#8FB4FF" />
-											<rect x="5.1" y="14.9" width="4.6" height="1.7" rx="0.85" fill="#8FB4FF" />
-											<path
-												d="M16.3 10.2v6.1"
-												stroke="#0A66FF"
-												stroke-width="2"
-												stroke-linecap="round"
-											/>
-											<path
-												d="M13.7 13.7 16.3 16.4 18.9 13.7"
-												stroke="#0A66FF"
-												stroke-width="2"
-												stroke-linecap="round"
-												stroke-linejoin="round"
-											/>
-										</svg>
-									</button>
-								{/if}
-							</div>
-							<div class="font-num tnum mt-0.5 truncate text-[12px] leading-[17px] font-normal text-m-muted">
-								{activeProfileMetaLine}
-							</div>
-						</div>
-						<ChevronRight
-							size={18}
-							strokeWidth={2}
-							class="ml-1 flex-none text-m-dim"
-							aria-hidden="true"
-						/>
-					</div>
-
-					{#if activeProfileTraffic}
-						<div class="mt-3">
-							<div class="font-num tnum mb-1.5 flex items-baseline justify-between gap-2 text-[12px] leading-[16px] font-normal text-m-muted">
-								<span class="truncate">{activeProfileTraffic.usageLabel}</span>
-								{#if activeProfileTraffic.expireLabel}
-									<span class="flex-none text-m-muted">{activeProfileTraffic.expireLabel}</span>
-								{/if}
-							</div>
-							{#if activeProfileTraffic.clampedPercent !== null}
-								<div class="h-[5px] w-full overflow-hidden rounded-full bg-m-fill">
-									<div
-										class="h-full rounded-full transition-[width] duration-200 {activeProfileTraffic.barColorClass}"
-										style="width: {activeProfileTraffic.clampedPercent}%"
-									></div>
-								</div>
-							{/if}
-						</div>
-					{/if}
-				</div>
-			</div>
 		{:else}
 			<div class="px-4 py-3.5">
 				<div class="flex items-center gap-2.5">

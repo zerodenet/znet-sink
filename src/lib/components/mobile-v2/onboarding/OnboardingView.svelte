@@ -245,7 +245,7 @@
 		switch (currentStep.target) {
 			case 'profile':
 				return hasProfiles
-					? '支持订阅链接、YAML 与 Zero JSON，轻点上方配置卡片可随时添加或切换配置。'
+					? '轻点订阅卡片可定位当前节点。在节点页点加号，可导入订阅或本地配置。'
 					: '轻点上方「导入配置」添加订阅或本地文件，导入后将自动带你完成测速与连接；也可先点下一步预览。';
 			case 'mode':
 				return isPreviewMode
@@ -290,14 +290,16 @@
 		h: number,
 	): { x: number; y: number; w: number; h: number } {
 		if (target === 'power') {
-			return { x: w / 2 - 50, y: 44, w: 100, h: 100 };
+			return w < 360
+				? { x: w - 124, y: 37, w: 84, h: 84 }
+				: { x: w - 145, y: 38, w: 100, h: 100 };
 		}
 		if (target === 'mode') {
-			const top = hasProfiles ? 338 : 396;
+			const top = hasProfiles ? 260 : 328;
 			return { x: 16, y: top, w: Math.max(200, w - 32), h: 41 };
 		}
 		if (target === 'system-proxy') {
-			const top = hasProfiles ? 392 : 450;
+			const top = hasProfiles ? 314 : 382;
 			return { x: 16, y: top, w: Math.max(120, Math.floor((w - 42) / 2)), h: 74 };
 		}
 		if (target === 'node-probe') {
@@ -309,7 +311,7 @@
 		if (target === 'connections') {
 			return { x: 12, y: 66, w: Math.max(200, w - 24), h: Math.min(240, Math.round(h * 0.32)) };
 		}
-		return { x: 16, y: 214, w: Math.max(200, w - 32), h: hasProfiles ? 114 : 172 };
+		return { x: 16, y: w < 360 ? 158 : 176, w: Math.max(200, w - 32), h: hasProfiles ? 72 : 140 };
 	}
 
 	function queryTargetElement(target: TourTargetId): HTMLElement | null {

@@ -630,6 +630,7 @@ export async function trayUpdateStatus(
 
 export interface NetworkProbeResult {
   ip: string;
+  networkType?: 'hosting' | 'residential' | 'mobile' | 'business' | 'isp' | 'education' | 'government' | 'unknown';
   country?: string;
   region?: string;
   city?: string;
@@ -644,6 +645,11 @@ export interface NetworkProbeResult {
  */
 export async function guiNetworkProbe(): Promise<NetworkProbeResult> {
   return invoke('gui_network_probe');
+}
+
+/** Sample only the managed listener's route to the HTTPS lookup service. */
+export function guiManagedExitProbe(): Promise<NetworkProbeResult> {
+  return invoke('gui_network_probe', { managedExit: true });
 }
 
 // Log paths

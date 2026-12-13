@@ -6968,7 +6968,7 @@ test('Kubai top status toast: tone inference, 3s lifecycle, top-center visual co
   assert.match(stateSrc, /MOBILE_TOAST_DURATION_MS/);
 });
 
-test('HomeView profile info card, inline refresh beside name, conditional traffic bar, and under-power compact node summary', () => {
+test('HomeView combines subscription and current node in one target below the frameless exit and power header', () => {
   const homeSrc = readFileSync('src/lib/components/mobile-v2/home/HomeView.svelte', 'utf8');
   const helpersSrc = readFileSync('src/lib/features/mobile-v2/helpers.ts', 'utf8');
   const regionBadgeSrc = readFileSync('src/lib/components/mobile-v2/shared/RegionBadge.svelte', 'utf8');
@@ -7034,36 +7034,23 @@ test('HomeView profile info card, inline refresh beside name, conditional traffi
   assert.equal(canRefreshProfileSubscription(null), false);
   assert.doesNotMatch(helpersSrc, /managedSource|isManagedProfileSource/);
 
-  // 2. Compact node basic info sits under PowerOrb and ABOVE the profile card, with old node row removed from profile card
+  // Home: a single profile shortcut includes the node and its latency.
   const powerIdx = homeSrc.indexOf('<PowerOrb');
   const nodeSummaryIdx = homeSrc.indexOf('data-home-node-summary');
   const profileCardIdx = homeSrc.indexOf('data-tour-target="profile"');
   const modeIdx = homeSrc.indexOf('data-tour-target="mode"');
-  assert.ok(
-    powerIdx > 0 && nodeSummaryIdx > powerIdx && profileCardIdx > nodeSummaryIdx && modeIdx > profileCardIdx,
-    'HomeView order must be PowerOrb -> compact node summary -> profile info card -> proxy mode',
-  );
-  const nodeSummarySection = homeSrc.slice(nodeSummaryIdx, profileCardIdx);
+  assert.ok(powerIdx > 0 && profileCardIdx > powerIdx && nodeSummaryIdx > profileCardIdx && modeIdx > nodeSummaryIdx);
+  const nodeSummarySection = homeSrc.slice(nodeSummaryIdx, modeIdx);
   const profileCardSection = homeSrc.slice(profileCardIdx, modeIdx);
 
-  assert.match(nodeSummarySection, /<RegionBadge\s+name=\{currentNode\.tag\}\s+size="xs"\s*\/>/);
-  assert.match(nodeSummarySection, /\{currentNodeName\} · \{currentNodeProto\}/);
+  assert.match(nodeSummarySection, /\{currentNodeName\}.*\{currentNodeProto\}/);
   assert.match(nodeSummarySection, /\{Math\.round\(currentNode\.delayMs\)\} ms/);
   assert.doesNotMatch(nodeSummarySection, /\b(server|host|port|address)\b/i, 'node summary must not show server address or port');
 
-  assert.doesNotMatch(profileCardSection, /<RegionBadge\b/, 'profile card must not keep the old node row below config');
-  assert.doesNotMatch(profileCardSection, /上次延迟/, 'profile card must not keep old latency row');
-
-  // 3. Profile info card: avatar, name + fusion subscription-list download icon beside name (remote subscriptions only), only ChevronRight on right
+  assert.match(homeSrc, /<HomeExitInfo \/>/);
   assert.match(profileCardSection, /<ProfileAvatar profile=\{activeProfile\} size="lg"/);
-  assert.match(
-    profileCardSection,
-    /\{activeProfile\.name\}[\s\S]*?\{#if canRefreshActiveProfile\}[\s\S]*?data-home-profile-refresh[\s\S]*?<svg[\s\S]*?viewBox="0 0 24 24"[\s\S]*?#D7E6FF[\s\S]*?#B7D0FF[\s\S]*?#8FB4FF[\s\S]*?#0A66FF/,
-    'fusion subscription-update SVG icon must sit right beside activeProfile.name and only render for remote subscriptions',
-  );
-  assert.match(homeSrc, /canRefreshProfileSubscription\(activeProfile\)/);
+  assert.match(profileCardSection, /\{activeProfile\.name\}[\s\S]*?\{activeProfileNodeCount\}/);
   assert.doesNotMatch(homeSrc, /isManagedProfileSource|插件托管/);
-  assert.match(homeSrc, /formatProfileTimestamp\(activeProfile\)/);
   assert.match(profileCardSection, /<ChevronRight\b/);
   assert.doesNotMatch(
     homeSrc,
@@ -7071,11 +7058,8 @@ test('HomeView profile info card, inline refresh beside name, conditional traffi
     'HomeView must not render dropdown chevrons, three-dot menus, RefreshCw, or RotateCw',
   );
 
-  // 4. Separate click targets: card jump opens profiles/nodes; refresh button stops propagation and guards against local configs
-  assert.match(profileCardSection, /data-home-profile-jump[\s\S]*?onclick=\{\(\) => mobileNav\.openProfiles\(\)\}/);
-  assert.match(profileCardSection, /e\.stopPropagation\(\);\s*void handleUpdateActiveProfile\(activeProfile\);/);
-  assert.match(homeSrc, /if \(!canRefreshProfileSubscription\(profile\) \|\| mobileApp\.isUpdatingProfile\(profile\.id\)\) return;/);
-  assert.match(homeSrc, /await mobileApp\.updateProfileSubscription\(profile\.id\);/);
+  assert.match(profileCardSection, /data-home-profile-jump[\s\S]*?mobileNav\.openCurrentNode\(activeProfile\.id, currentNode\?\.tag\)/);
+  assert.doesNotMatch(homeSrc, /data-home-profile-refresh|updateProfileSubscription/);
 
   // 5. Traffic usage / expiry / progress bar strictly conditional on activeProfileTraffic (hidden when no traffic info)
   assert.match(homeSrc, /formatSubscriptionTraffic\(activeProfile\)/);
@@ -9148,8 +9132,8 @@ test('Re-push audit fixes #1-#3 & #5: Android TUN follow-up override, partial tr
   // Re-audit #5: HomeView compact node summary restores disconnected last-latency marker
   const nodeSummaryIdx = homeSrc.indexOf('data-home-node-summary');
   const profileCardIdx = homeSrc.indexOf('data-tour-target="profile"');
-  assert.ok(nodeSummaryIdx > 0 && profileCardIdx > nodeSummaryIdx);
-  const nodeSummarySection = homeSrc.slice(nodeSummaryIdx, profileCardIdx);
+  assert.ok(profileCardIdx > 0 && nodeSummaryIdx > profileCardIdx);
+  const nodeSummarySection = homeSrc.slice(nodeSummaryIdx, homeSrc.indexOf('data-tour-target="mode"'));
   assert.match(
     nodeSummarySection,
     /\{#if !mobileApp\.isConnected\}[\s\S]*?data-home-node-last-latency=""[\s\S]*?上次延迟[\s\S]*?\{\/if\}/,
@@ -9896,9 +9880,7 @@ test('Remote subscription auto-activation, inactive profile self-healing, Kubai 
     appCss,
     /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.m-kubai-check-draw\s*\{[\s\S]*?animation-duration:\s*380ms\s*!important;/,
   );
-  assert.match(homeSrc, /data-home-profile-refresh=""/);
-  assert.match(homeSrc, /isUpdatingActiveProfile[\s\S]*opacity-55/);
-  assert.match(homeSrc, /disabled:bg-m-disabled-bg disabled:text-m-disabled-fg/);
+  assert.doesNotMatch(homeSrc, /data-home-profile-refresh/);
   assert.match(nodesSrc, /m-progress-spin/);
   assert.match(nodesSrc, /disabled:bg-m-disabled-bg disabled:text-m-disabled-fg/);
   assert.match(detailSrc, /m-progress-spin/);

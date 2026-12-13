@@ -381,7 +381,7 @@
 </script>
 
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, type Snippet } from 'svelte';
 	import { Power } from '@lucide/svelte';
 	import type { ConnectionVisualState } from '$lib/features/mobile-v2/state.svelte';
 	import { mobileTheme } from '$lib/features/mobile-v2/theme.svelte';
@@ -393,6 +393,7 @@
 		disabled = false,
 		uptimeSeconds = 0,
 		statusHint = null,
+		children,
 		onToggle,
 	}: {
 		state: ConnectionVisualState;
@@ -400,6 +401,7 @@
 		disabled?: boolean;
 		uptimeSeconds?: number;
 		statusHint?: string | null;
+		children?: Snippet;
 		onToggle: () => void;
 	} = $props();
 
@@ -573,11 +575,44 @@
 </script>
 
 <section
-	class="relative flex flex-none flex-col items-center pt-2.5 pb-2.5"
+	class="relative isolate mx-4 flex min-h-[176px] flex-none items-center gap-2 pl-3 max-[360px]:min-h-[158px] max-[360px]:pl-1"
 	data-power-phase={visualPhase}
 	data-power-pulse={isConnected && bloomLaunch ? 'active' : 'idle'}
 >
-	<div class="relative z-10 grid h-[164px] w-[196px] place-items-center">
+	<div class="relative z-10 min-w-0 flex-1 py-5">
+		<div class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[19px] leading-[25px] font-semibold tracking-tight text-m-text">
+			<span aria-hidden="true" class="relative inline-flex flex-none size-2 items-center justify-center">
+				<span
+					class="relative size-2 rounded-full transition-all duration-300 {isSpinning
+						? 'animate-pulse motion-reduce:animate-none'
+						: ''}"
+					style="background: {palette.dot}; box-shadow: {palette.dotHalo};"
+				></span>
+			</span>
+			<span role="status" aria-live="polite">
+				{#if visualPhase === 'connected'}
+					已连接
+				{:else if visualPhase === 'connecting'}
+					正在连接…
+				{:else}
+					未连接
+				{/if}
+			</span>
+			{#if visualPhase === 'connected'}
+				<span class="font-num tnum text-[13px] leading-5 font-normal text-m-sub">
+					{formatUptime(uptimeSeconds)}
+				</span>
+			{/if}
+		</div>
+		{@render children?.()}
+		{#if statusHint && visualPhase === 'disconnected'}
+			<p data-power-status-hint="" class="mt-1.5 text-[12px] leading-[17px] break-words text-m-muted">
+				{statusHint}
+			</p>
+		{/if}
+	</div>
+
+	<div data-tour-target="power" class="relative grid size-[100px] flex-none place-items-center mr-[29px] max-[360px]:mr-4 max-[360px]:scale-[0.84]">
 		<!-- Theme-colored mist and track rings stay lit without motion once connected. -->
 		<div
 			aria-hidden="true"
@@ -746,42 +781,4 @@
 			/>
 		</button>
 	</div>
-
-	<div
-		class="relative z-10 mt-0.5 flex items-center gap-2 text-[16px] leading-[1.3] tracking-[-0.015em] transition-colors duration-300 {isActive
-			? 'font-semibold text-m-text'
-			: 'font-medium text-m-muted'}"
-	>
-		<span aria-hidden="true" class="relative inline-flex size-2 items-center justify-center">
-			<span
-				class="relative size-2 rounded-full transition-all duration-300 {isSpinning
-					? 'animate-pulse motion-reduce:animate-none'
-					: ''}"
-				style="background: {palette.dot}; box-shadow: {palette.dotHalo};"
-			></span>
-		</span>
-		<span role="status" aria-live="polite">
-			{#if visualPhase === 'connected'}
-				已连接
-			{:else if visualPhase === 'connecting'}
-				正在连接…
-			{:else}
-				未连接
-			{/if}
-		</span>
-		{#if visualPhase === 'connected'}
-			<span class="font-num tnum text-[14px] leading-[1.35] font-medium text-m-muted">
-				{formatUptime(uptimeSeconds)}
-			</span>
-		{/if}
-	</div>
-
-	{#if statusHint && visualPhase === 'disconnected'}
-		<p
-			data-power-status-hint=""
-			class="relative z-10 mt-1.5 max-w-[320px] px-4 text-center text-[12px] leading-[1.45] font-normal text-m-muted"
-		>
-			{statusHint}
-		</p>
-	{/if}
 </section>
