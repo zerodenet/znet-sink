@@ -1,3 +1,4 @@
+import { mobileAppConfig } from './mobile-app-config';
 import { expect, type Page } from '@playwright/test';
 
 /** Mobile themes applied through `data-mobile-theme`, independent from the desktop `dark` class. */
@@ -42,7 +43,11 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
   const opts = { theme: 'light' as MobileMenuTheme, desktopDark: false, width: 390, height: 800, ...options };
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: opts.width, height: opts.height });
-  await page.addInitScript(({ longName, theme, ruleSets }) => {
+  await page.addInitScript(({ longName, theme, ruleSets, app }) => {
+    const routes = ruleSets.flatMap(({ id, commonBinding }) => commonBinding ? [{
+      enabled: true, id, placement: 'before_profile',
+      rule: { condition: { type: 'rule_set', tag: id }, action: { type: commonBinding.action } },
+    }] : []);
     try {
       window.localStorage.setItem('zero_mobile_v2_onboarding_enabled', 'false');
       window.localStorage.setItem('zero.mobile.theme', theme);
@@ -51,7 +56,7 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
     }
     const now = Date.now();
     const profiles = [
-      { id: 'prof-1', name: '日常订阅', format: 'zero', active: true, updatedAtUnixMs: now, createdAtUnixMs: now, content: { outbounds: [] } },
+      { id: 'prof-1', name: '日常订阅', format: 'zero', active: true, updatedAtUnixMs: now, createdAtUnixMs: now, content: { outbounds: [], route: { rules: routes.map(row => row.rule) } } },
       { id: 'prof-2', name: longName, format: 'zero', active: false, updatedAtUnixMs: now, createdAtUnixMs: now, content: { outbounds: [] } },
       { id: 'prof-3', name: '备用本地配置', format: 'zero', active: false, updatedAtUnixMs: now, createdAtUnixMs: now, content: { outbounds: [] } },
     ];
@@ -90,23 +95,19 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
           case 'logs_list':
             return { items: [], hasMore: false };
           case 'app_config_get':
-          case 'client_settings_get':
-            return {
-              version: 1, activeProxyConfigId: 'prof-1',
-              tun: { enabled: false, mtu: 1500, dualStack: true, dnsHijack: true, bypassLan: true, sniff: true,
-                sniffOverrideDestination: true, strictRoute: true, bypassCidrs: [], bypassDomains: [],
-                excludePackages: [], appBypassMode: 'all', appBypassPackages: [] },
-              clientEdits: {},
-              dns: { enabled: false, listen: '127.0.0.1:5353', fakeIpEnabled: false, servers: [] },
-              localProxy: { host: '127.0.0.1', port: 7890 },
-            };
-          case 'proxy_configs_list':
+            return structuredClone({ ...app, userRouteRules: routes });
+          case 'gui_user_rule_sets_list':
+            return { revision: '1', ruleSets: ruleSets.map(({ id, name }) => ({ tag: id, name, source: { kind: 'local', rulesText: 'example.test' } })) };
+          case 'builtin_rule_set_list':
+            return [];
+          case 'proxy_config_get':
+            return profiles.find(profile => profile.id === args?.id);
           case 'proxy_config_list':
             return profiles;
           case 'gui_probe_settings_get':
             return { url: 'https://www.gstatic.com/generate_204', timeoutMs: 5000 };
-          case 'mobile_get_effective_dns_snapshot':
-            return { dns: { enabled: false, dnsHijack: true, config: null }, digest: 'fixture-dns-digest' };
+          case 'gui_dns_edit_snapshot':
+            return { config: app.dns, disabled: true, dnsHijack: true, digest: 'fixture-dns-digest' };
           case 'mobile_list_installed_apps':
             return [];
           case 'mobile_get_app_bypass_config':
@@ -122,18 +123,6 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
               checkedAtUnixMs: '1788697000000', catalogLimit: 30, requestId: 'req-menus', responseStatus: 200,
               reusedValidatedCache: false, targetStatus: 'bundled-via-client', targetReason: '', releases: [],
             };
-          case 'profile_removal_preview': {
-            const target = profiles.find((item) => item.id === args?.id) ?? profiles[0];
-            return {
-              targetId: target.id, targetName: target.name, targetVersion: '1', active: target.active,
-              sourceType: 'local', guard: `guard:${target.id}`, subscriptions: [],
-              replacements: profiles
-                .filter((item) => item.id !== target.id)
-                .map((item, index) => ({ id: item.id, name: item.name, reason: index === 1 ? '配置校验未通过' : null })),
-              runtime: { state: 'offline', coreInstanceId: null, configRevision: null, managedPid: null },
-              blockedReason: null, pending: false, overrideCount: 0,
-            };
-          }
           case 'subscriptions_list':
           case 'subscription_list':
           case 'plugins_list':
@@ -143,14 +132,12 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
           case 'gui_config_policy_groups':
           case 'gui_proxy_nodes':
             return [];
-          case 'rule_set_list':
-            return ruleSets;
           default:
             return null;
         }
       },
     };
-  }, { longName: LONG_PROFILE_NAME, theme: opts.theme, ruleSets: opts.ruleSets ?? [] });
+  }, { app: mobileAppConfig, longName: LONG_PROFILE_NAME, theme: opts.theme, ruleSets: opts.ruleSets ?? [] });
 
   await page.goto('/mobile-v2-ui-polish.html?view=shell-toast');
   await expect(page.locator('[data-fixture-ready="true"]')).toBeVisible();

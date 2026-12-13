@@ -1,3 +1,4 @@
+import { mobileAppConfig } from './mobile-app-config';
 import { test, expect, type Page } from '@playwright/test';
 import {
   LONG_RELEASE_NOTES,
@@ -55,6 +56,7 @@ async function openUiPolishFixture(
 ) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript((opts: {
+    app: typeof mobileAppConfig;
     dualStackOverride?: boolean;
     sniff?: boolean;
     sniffOverrideDestination?: boolean;
@@ -100,6 +102,7 @@ async function openUiPolishFixture(
     };
     let dns = initialDns;
     let dnsVersion = 0;
+    const probeScope = { profileId: 'prof-1', configRevision: '1', coreInstanceId: 1 };
     const connected = Boolean(opts.connected);
     let liveConnections: Array<Record<string, unknown>> = Array.isArray(opts.initialConnections)
       ? opts.initialConnections.map((item) => ({ ...item }))
@@ -139,10 +142,8 @@ async function openUiPolishFixture(
         iconDataUrl: null,
       },
     ];
-    const clientEdits: Record<string, unknown> = {};
-    if (typeof opts.dualStackOverride === 'boolean') {
-      clientEdits['tun.dualStack'] = opts.dualStackOverride;
-    }
+    Object.assign(opts.app.systemProxy.tun, tunState);
+    if (!opts.probeFixture) opts.app.activeProxyConfigId = null;
 
     (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls = calls;
     (
@@ -440,46 +441,17 @@ async function openUiPolishFixture(
               limit: 80,
             };
           case 'app_config_get':
-          case 'client_settings_get':
-            return {
-              version: 1,
-              activeProxyConfigId: 'prof-1',
-              tun: { ...tunState },
-              clientEdits: { ...clientEdits },
-              dns: {
-                enabled: false,
-                listen: '127.0.0.1:5353',
-                fakeIpEnabled: false,
-                servers: [],
-              },
-              localProxy: { host: '127.0.0.1', port: 7890 },
-            };
-          case 'app_config_apply_tun': {
-            const patch = (args?.tun ?? {}) as Record<string, unknown>;
-            if (typeof patch.sniff === 'boolean') {
-              tunState.sniff = patch.sniff;
-              clientEdits['tun.sniff'] = patch.sniff;
-            }
-            if (typeof patch.sniffOverrideDestination === 'boolean') {
-              tunState.sniffOverrideDestination = patch.sniffOverrideDestination;
-              clientEdits['tun.sniffOverrideDestination'] = patch.sniffOverrideDestination;
-            }
-            if (typeof patch.dualStack === 'boolean') {
-              tunState.dualStack = patch.dualStack;
-              clientEdits['tun.dualStack'] = patch.dualStack;
-            }
-            if (typeof patch.mtu === 'number') {
-              tunState.mtu = patch.mtu;
-              clientEdits['tun.mtu'] = patch.mtu;
-            }
-            return {
-              version: 1,
-              activeProxyConfigId: 'prof-1',
-              tun: { ...tunState },
-              clientEdits: { ...clientEdits },
-            };
+            return structuredClone(opts.app);
+          case 'gui_user_rule_sets_list':
+            return { revision: '1', ruleSets: [] };
+          case 'builtin_rule_set_list':
+            return [];
+          case 'app_config_update': {
+            const patch = args?.patch as { systemProxy: { tun: Partial<typeof tunState> } };
+            Object.assign(tunState, patch.systemProxy.tun);
+            Object.assign(opts.app.systemProxy.tun, patch.systemProxy.tun);
+            return [structuredClone(opts.app), null];
           }
-          case 'proxy_configs_list':
           case 'proxy_config_list':
             if (opts.probeFixture) {
               return [
@@ -503,7 +475,6 @@ async function openUiPolishFixture(
             return [];
           case 'subscriptions_list':
           case 'subscription_list':
-          case 'rule_set_list':
           case 'plugins_list':
           case 'gui_list_rules':
             return [];
@@ -552,17 +523,21 @@ async function openUiPolishFixture(
             return await new Promise((resolve) => {
               (window as any).__finishFixturePaste = resolve;
             });
-          case 'subscription_upsert':
+          case 'proxy_config_add_subscription':
             throw { code: 'permission_denied', message: '测试拒绝添加配置' };
+          case 'gui_probe_history':
+            return { scope: probeScope, observations: [] };
           case 'gui_probe_job_start': {
             const req = (args?.request ?? {}) as { targetTags?: string[] };
             const tags = Array.isArray(req.targetTags) ? req.targetTags : [];
             const nextId = (((window as any).__probeJobSeq ?? 0) as number) + 1;
             (window as any).__probeJobSeq = nextId;
             (window as any).__probeJobs = (window as any).__probeJobs ?? {};
-            (window as any).__probeJobs[nextId] = { tags, polls: 0, cancelled: false };
+            const startedAtUnixMs = Date.now();
+            const job = { scope: probeScope, startedAtUnixMs, deadlineAtUnixMs: startedAtUnixMs + 60000 };
+            (window as any).__probeJobs[nextId] = { tags, polls: 0, cancelled: false, job };
             return {
-              id: nextId,
+              ...job, updatedAtUnixMs: startedAtUnixMs, id: nextId,
               kind: 'outbound',
               state: 'running',
               targetTags: tags,
@@ -579,7 +554,7 @@ async function openUiPolishFixture(
             rec.polls += 1;
             if (rec.cancelled) {
               return {
-                id,
+                ...rec.job, updatedAtUnixMs: Date.now(), id,
                 kind: 'outbound',
                 state: 'cancelled',
                 targetTags: rec.tags,
@@ -587,13 +562,13 @@ async function openUiPolishFixture(
                 succeeded: 1,
                 failed: 0,
                 results: [
-                  { targetTag: rec.tags[0], reachable: true, latencyMs: 42 },
+                  { targetTag: rec.tags[0], reachable: true, latencyMs: 42, source: 'manual_outbound', observedAtUnixMs: Date.now() },
                 ],
               };
             }
             if (rec.polls === 1) {
               return {
-                id,
+                ...rec.job, updatedAtUnixMs: Date.now(), id,
                 kind: 'outbound',
                 state: 'running',
                 targetTags: rec.tags,
@@ -601,12 +576,12 @@ async function openUiPolishFixture(
                 succeeded: 1,
                 failed: 0,
                 results: [
-                  { targetTag: rec.tags[0], reachable: true, latencyMs: 42 },
+                  { targetTag: rec.tags[0], reachable: true, latencyMs: 42, source: 'manual_outbound', observedAtUnixMs: Date.now() },
                 ],
               };
             }
             return {
-              id,
+              ...rec.job, updatedAtUnixMs: Date.now(), id,
               kind: 'outbound',
               state: 'completed',
               targetTags: rec.tags,
@@ -614,10 +589,10 @@ async function openUiPolishFixture(
               succeeded: rec.tags.length,
               failed: 0,
               results: rec.tags.map((tag: string, idx: number) => ({
-                targetTag: tag,
+                targetTag: tag, source: 'manual_outbound', observedAtUnixMs: Date.now(),
                 reachable: true,
                 latencyMs: 42 + idx * 23,
-              })),
+              })).slice(Number(args?.since ?? 0)),
             };
           }
           case 'gui_probe_job_cancel': {
@@ -661,9 +636,14 @@ async function openUiPolishFixture(
               : [];
             tunState.appBypassMode = nextMode;
             tunState.appBypassPackages = [...nextPackages];
+            Object.assign(opts.app.systemProxy.tun, { appBypassMode: nextMode, appBypassPackages: nextPackages });
             const requiresSelection = nextMode === 'whitelist' && nextPackages.length === 0;
+            const config = { mode: nextMode, packages: nextPackages };
+            if (!requiresSelection && tunState.enabled && args?.applyIfRunning === true) {
+              return { config, applied: true, tunRunning: true, status: 'applied', message: '已应用分应用规则' };
+            }
             return {
-              config: { mode: tunState.appBypassMode, packages: [...tunState.appBypassPackages] },
+              config,
               applied: false,
               tunRunning: tunState.enabled,
               status: requiresSelection
@@ -678,37 +658,17 @@ async function openUiPolishFixture(
                   : '已保存，开启 TUN 后生效',
             };
           }
-          case 'mobile_apply_app_bypass_rules': {
-            const requiresSelection =
-              tunState.appBypassMode === 'whitelist' && tunState.appBypassPackages.length === 0;
-            if (requiresSelection) {
-              return {
-                applied: false,
-                tunRunning: tunState.enabled,
-                status: 'requires_selection',
-                message: '「经过代理」模式至少需要选择 1 个应用',
-              };
-            }
-            return {
-              applied: tunState.enabled,
-              tunRunning: tunState.enabled,
-              status: tunState.enabled ? 'applied' : 'saved_pending_tun',
-              message: tunState.enabled ? '已应用分应用规则' : '已保存，开启 TUN 后生效',
-            };
-          }
           case 'gui_probe_settings_get':
             return { url: 'https://www.gstatic.com/generate_204', timeoutMs: 5000 };
-          case 'mobile_get_effective_dns_snapshot':
-            if (opts.dnsSettingsFixture) return { dns, digest: `dns-${dnsVersion}` };
-            return {
-              dns: { enabled: false, dnsHijack: true, config: null },
-              digest: 'fixture-dns-digest',
-            };
-          case 'mobile_save_effective_dns_cas': {
-            const input = args as { expectedDigest: string; dns: typeof initialDns };
+          case 'gui_dns_edit_snapshot':
+            if (opts.dnsSettingsFixture) return { config: dns.config, disabled: !dns.enabled, dnsHijack: dns.dnsHijack, digest: `dns-${dnsVersion}` };
+            return { config: opts.app.dns, disabled: true, dnsHijack: true, digest: 'fixture-dns-digest' };
+          case 'gui_apply_dns_config': {
+            const input = args?.input as { expectedDigest: string; config: typeof dns.config; disabled: boolean; dnsHijack: boolean };
             if (input.expectedDigest !== `dns-${dnsVersion}`) throw new Error('DNS_CONFLICT: fixture');
-            dns = input.dns;
-            return { dns, digest: `dns-${++dnsVersion}` };
+            dns = { config: input.config, enabled: !input.disabled, dnsHijack: input.dnsHijack };
+            dnsVersion++;
+            return null;
           }
           case 'profile_settings_get':
           case 'gui_get_active_profile_settings':
@@ -732,7 +692,7 @@ async function openUiPolishFixture(
         }
       },
     };
-  }, options ?? {});
+  }, { ...options, app: mobileAppConfig });
 
   await page.goto(`/mobile-v2-ui-polish.html?view=${view}${options?.forceGuide ? '&onboarding=1' : ''}`);
   await expect(page.locator('[data-fixture-ready="true"]')).toBeVisible();
@@ -756,12 +716,12 @@ test('Android DNS advanced options preserve hidden ranges and capture choice; re
   await page.getByRole('radio', { name: '真实 IP' }).click();
   await expect(page.getByRole('textbox', { name: 'Fake-IP 排除域名' })).toHaveCount(0);
   const save = await page.evaluate(() => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] })
-    .__uiPolishCalls.find(({ command }) => command === 'mobile_save_effective_dns_cas'));
-  expect(save?.args).toMatchObject({ expectedDigest: 'dns-0', dns: {
+    .__uiPolishCalls.find(({ command }) => command === 'gui_apply_dns_config'));
+  expect(save?.args).toMatchObject({ input: { expectedDigest: 'dns-0', disabled: false,
     dnsHijack: false, config: { answer: { cidr: '198.19.0.0/16', exclude_domains: ['printer.example.test'] },
       dispatch: [{ server: 'cf' }] },
   } });
-  expect((save?.args?.dns as { config: { answer: unknown } })?.config.answer).not.toHaveProperty('ipv6_cidr');
+  expect((save?.args?.input as { config: { answer: unknown } })?.config.answer).not.toHaveProperty('ipv6_cidr');
 });
 
 test('Android proxy settings do not expose a separate DNS capture switch', async ({ page }) => {
@@ -934,8 +894,10 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
             id: 'clipboard-fixture-profile', name: input.name, format: 'zero', active: true,
             createdAtUnixMs: 0, updatedAtUnixMs: 0, content: JSON.parse(input.content),
           };
-          return saved;
+          return [saved, null];
         }
+        if (command === 'app_config_get' && saved) return { ...await invoke(command, args) as object, activeProxyConfigId: saved.id };
+        if (command === 'proxy_config_get' && saved && args?.id === saved.id) return saved;
         if (command === 'proxy_config_list' && saved) return [saved];
         return invoke(command, args);
       };
@@ -996,7 +958,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(read).toHaveCount(0);
     expect((await calls()).filter(({ command }) => command === 'proxy_config_import')).toEqual([
       { command: 'proxy_config_import', args: { input: {
-        name: '剪贴板配置', content, active: true, preserveRules: true, preferProfileDns: false,
+        name: '剪贴板配置', content, activate: true, preserveRules: true, preferProfileDns: false,
       } } },
     ]);
   });
@@ -1204,7 +1166,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(page.getByRole('switch', { name: '嗅探结果覆盖目标地址' })).toBeVisible();
     await expect(page.getByText('MTU 与绕过规则')).toBeVisible();
 
-    // Toggling "流量嗅探" off calls app_config_apply_tun with sniff: false and disables override toggle
+    // Toggling "流量嗅探" off calls app_config_update with sniff: false and disables override toggle
     const sniffSwitch = page.getByRole('switch', { name: '流量嗅探' });
     const overrideSwitch = page.getByRole('switch', { name: '嗅探结果覆盖目标地址' });
     await expect(sniffSwitch).toHaveAttribute('aria-checked', 'true');
@@ -1220,8 +1182,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     );
     const sniffApply = calls.find(
       (entry) =>
-        entry.command === 'app_config_apply_tun' &&
-        (entry.args?.tun as Record<string, unknown> | undefined)?.sniff === false,
+        entry.command === 'app_config_update' &&
+        (entry.args?.patch as { systemProxy?: { tun?: { sniff?: boolean } } })?.systemProxy?.tun?.sniff === false,
     );
     expect(sniffApply).toBeTruthy();
   });
@@ -2984,12 +2946,14 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       callsAfterDirect.some(
         (c) =>
           c.command === 'mobile_save_app_bypass_config' &&
-          c.args?.mode === 'blacklist' &&
+          c.args?.applyIfRunning === true && c.args.mode === 'blacklist' &&
           Array.isArray(c.args?.packages) &&
           (c.args.packages as string[]).includes('com.android.chrome'),
       ),
     ).toBe(true);
-    expect(callsAfterDirect.some((c) => c.command === 'mobile_apply_app_bypass_rules')).toBe(true);
+    await expect(applyBtn).toHaveCount(0);
+    await expect(chromeSwitch).toHaveAttribute('aria-checked', 'true');
+    expect(callsAfterDirect.filter(c => c.command === 'mobile_save_app_bypass_config' && c.args?.applyIfRunning)).toHaveLength(1);
 
     // Clear selection and switch to "经过代理" -> empty whitelist warning banner MUST appear
     await page.getByRole('button', { name: '清空已选' }).click();

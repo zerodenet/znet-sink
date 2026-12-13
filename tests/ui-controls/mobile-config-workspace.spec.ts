@@ -31,9 +31,13 @@ test('unknown apply retains original operation and user recheck never plans or a
 
 test('one route-bound dirty guard retains input on return and discards only after explicit tab or return confirmation',async({page})=>{
  await page.goto(url);
- const editor=page.getByRole('textbox',{name:'来源配置 JSON'});
- await expect(editor).toHaveValue(/18446744073709551615/);
- const draft=(await editor.inputValue())+'\n ';
+ const editor=page.getByRole('textbox',{name:'当前配置 JSON'});
+ await expect(editor).toHaveValue(/"route"/);
+ const writes:string[][]=[];
+ await page.exposeFunction('recordCardCommand',(command:string[])=>writes.push(command));
+ await page.evaluate(()=>window.addEventListener('fixture-card-command',event=>
+   (window as any).recordCardCommand((event as CustomEvent).detail)));
+ const draft='{"runtime":{"udp_upstream_idle_timeout_seconds":18446744073709551615}}\n ';
  await editor.fill(draft);
  await page.getByRole('button',{name:'返回上级',exact:true}).click();
  const dialog=page.getByRole('dialog');
@@ -53,6 +57,7 @@ test('one route-bound dirty guard retains input on return and discards only afte
  await page.getByRole('button',{name:'返回上级',exact:true}).click();
  await dialog.getByRole('button',{name:'放弃修改',exact:true}).click();
  await expect(page.getByLabel('导航位置')).toHaveText('more:root');
+ expect(writes).toEqual([]);
  expect(await page.evaluate(()=>(window as any).workspaceFixture.calls.filter((c:any)=>['save','apply'].includes(c.kind)))).toHaveLength(0);
 });
 

@@ -1,3 +1,4 @@
+import { mobileAppConfig } from './mobile-app-config';
 import { test, expect, type Page } from '@playwright/test';
 
 interface FixtureOptions {
@@ -21,7 +22,8 @@ interface HomeFixtureController {
 
 async function openMobileV2Home(page: Page, options: FixtureOptions) {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.addInitScript((opts: FixtureOptions) => {
+  await page.addInitScript((opts: FixtureOptions & { app: typeof mobileAppConfig }) => {
+    opts.app.systemProxy.tun.enabled = true;
     const calls: { command: string; args?: Record<string, unknown> }[] = [];
     let connectResolvers: { resolve: () => void; reject: (err: unknown) => void }[] = [];
     let disconnectResolvers: { resolve: () => void; reject: (err: unknown) => void }[] = [];
@@ -164,37 +166,13 @@ async function openMobileV2Home(page: Page, options: FixtureOptions) {
               },
             ];
           case 'subscription_list':
-          case 'rule_set_list':
             return [];
           case 'app_config_get':
-          case 'client_settings_get':
-            return {
-              tun: { enabled: true, mtu: 1500, dualStack: true, dnsHijack: true },
-              dns: { enabled: false, dnsHijack: true, config: null },
-              localProxy: { host: '127.0.0.1', port: 7890, bypass: [] },
-              bypass: { localNetworks: true, rules: [] },
-              urlTest: { url: 'https://cp.cloudflare.com/generate_204', toleranceMs: 50 },
-              core: { kernel: 'zero' },
-            };
-          case 'profile_settings_get':
-            return {
-              profileId: 'prof-1',
-              editedFields: [],
-              applied: false,
-              settings: {
-                tun: { enabled: true, mtu: 1500, dualStack: true, dnsHijack: true },
-                dns: { enabled: false, dnsHijack: true, config: null },
-                localProxy: { host: '127.0.0.1', port: 7890, bypass: [] },
-                bypass: { localNetworks: true, rules: [] },
-                urlTest: { url: 'https://cp.cloudflare.com/generate_204', toleranceMs: 50 },
-                core: { kernel: 'zero' },
-              },
-            };
-          case 'mobile_get_effective_dns_snapshot':
-            return {
-              dns: { enabled: false, dnsHijack: true, config: null },
-              digest: 'fixture-dns-digest',
-            };
+            return structuredClone(opts.app);
+          case 'gui_user_rule_sets_list':
+            return { revision: '1', ruleSets: [] };
+          case 'builtin_rule_set_list':
+            return [];
           case 'gui_connect':
             if (opts.holdConnect) {
               return new Promise((resolve, reject) => {
@@ -234,7 +212,7 @@ async function openMobileV2Home(page: Page, options: FixtureOptions) {
         }
       },
     };
-  }, options);
+  }, { ...options, app: mobileAppConfig });
 
   await page.goto('/mobile-v2-home.html');
   await expect(page.locator('[data-fixture-ready="true"]')).toBeVisible();

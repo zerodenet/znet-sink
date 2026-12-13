@@ -190,9 +190,11 @@ test.describe('Mobile v2 menus', () => {
   });
 
   test('desktop select keeps the default popover grammar', async ({ page }) => {
-    await page.goto('/?panel=profile-removal&removal=replace');
-    await expect(page.getByRole('dialog', { name: '删除配置' })).toBeVisible();
-    await page.getByRole('radio', { name: '明确选择替代配置', exact: true }).check();
+    await page.goto('/?panel=profiles&mode=unified');
+    const active = page.getByRole('article', { name: '配置 日常网络配置' });
+    await active.getByRole('button', { name: '更多配置操作' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: '删除配置' }).click();
+    await expect(page.getByRole('dialog', { name: '删除配置「日常网络配置」' })).toBeVisible();
     await page.getByRole('button', { name: '替代配置', exact: true }).click();
     const menu = page.getByRole('listbox');
     await expect(menu).toHaveAttribute('data-variant', 'default');

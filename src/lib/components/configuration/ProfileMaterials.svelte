@@ -81,6 +81,15 @@
   let locationConfirmed = $state(false);
   let locationError = $state<string | null>(null);
   let alive = true;
+  let editorSequence = 0;
+  let draftRevision = 0;
+
+  function beginEditorRequest() {
+    editorValidating = false;
+    const sequence = ++editorSequence;
+    return () => alive && showEditor && sequence === editorSequence;
+  }
+
   let readSequence = 0;
 
   const nativeHost = $derived(mobilePlatform.runtimePlatform !== 'desktop');
@@ -158,6 +167,7 @@
   }
 
   async function openEditorFor(id: string | null) {
+    const current = beginEditorRequest();
     showEditor = true;
     editorLoading = true;
     editorMessage = '';
@@ -166,7 +176,7 @@
     try {
       if (id) {
         const detail = await getProxyConfig(id);
-        if (!alive) return;
+        if (!current()) return;
         editingConfig = detail;
         editorTitle = detail.managedSource?.sealed ? '插件托管配置（只读）' : '编辑代理配置';
         draftName = detail.name;
@@ -180,9 +190,9 @@
       originalName = draftName;
       originalJson = draftJson;
     } catch (error) {
-      editorError = getAppErrorMessage(error, '读取配置内容失败');
+      if (current()) editorError = getAppErrorMessage(error, '读取配置内容失败');
     } finally {
-      if (alive) editorLoading = false;
+      if (current()) editorLoading = false;
     }
   }
 
@@ -203,22 +213,31 @@
   }
 
   async function chooseSourceFile() {
+    const current = beginEditorRequest();
+    const revision = draftRevision;
+    function canImport() {
+      if (!current()) return false;
+      if (revision === draftRevision) return true;
+      editorError = '草稿已变化，文件结果未写入；请保留修改后重新选择文件。';
+      return false;
+    }
     editorError = '';
     editorMessage = '';
     try {
       if (nativeHost) {
         const receipt = await pickNativeDocument('configuration');
-        if (receipt.status === 'cancelled') return;
+        if (!current() || receipt.status === 'cancelled') return;
         if (receipt.status !== 'read' || receipt.content === null) {
           editorError = '读取系统文件失败';
           return;
         }
+        if (!canImport()) return;
         draftJson = receipt.content;
         editorMessage = '已读取文件内容，保存后生效';
         return;
       }
       const selected = await openFile({ title: '选择代理配置文件', multiple: false, directory: false });
-      if (typeof selected !== 'string') return;
+      if (typeof selected !== 'string' || !canImport()) return;
       if (!editingConfig) {
         const name = draftName.trim() || selected.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '导入配置';
         editorSaving = true;
@@ -236,26 +255,30 @@
         editorMessage = '编辑已有配置时请直接粘贴 JSON 内容。';
       }
     } catch (error) {
-      editorError = getAppErrorMessage(error, '读取配置文件失败');
+      if (current()) editorError = getAppErrorMessage(error, '读取配置文件失败');
     }
   }
 
   async function validateDraft(format = false) {
     if (editorValidating || readOnlyReason) return;
+    const current = beginEditorRequest();
+    const revision = draftRevision;
     editorValidating = true;
     editorError = '';
     editorMessage = '';
     try {
       const parsed = JSON.parse(draftJson);
       await guiValidateConfig(parsed);
+      if (!current() || revision !== draftRevision) return;
       if (format) {
         draftJson = JSON.stringify(parsed, null, 2);
       }
       editorMessage = format ? '校验通过并已格式化。' : '配置校验通过。';
     } catch (error) {
+      if (!current() || revision !== draftRevision) return;
       editorError = getAppErrorMessage(error, '配置 JSON 格式或字段校验失败');
     } finally {
-      editorValidating = false;
+      if (current()) editorValidating = false;
     }
   }
 
@@ -269,6 +292,7 @@
       editorError = '请输入或导入 JSON 配置内容';
       return;
     }
+    beginEditorRequest();
     editorSaving = true;
     editorError = '';
     editorMessage = '';
@@ -483,7 +507,7 @@
       <div class="form-item">
         <label class="form-label" for="profile-editor-name">名称 <span class="required">*</span></label>
         <div class="form-input-wrap">
-          <Input id="profile-editor-name" aria-label="配置名称" bind:value={draftName} placeholder="例如：香港节点、办公配置" disabled={editorSaving || !!readOnlyReason} />
+          <Input id="profile-editor-name" aria-label="配置名称" bind:value={draftName} oninput={() => draftRevision++} placeholder="例如：香港节点、办公配置" disabled={editorSaving || !!readOnlyReason} />
         </div>
       </div>
       {#if !readOnlyReason && !editingConfig}
@@ -506,6 +530,7 @@
               id="profile-editor-json"
               aria-label="配置 JSON 原文"
               bind:value={draftJson}
+              oninput={() => draftRevision++}
               class="font-mono min-h-80"
               placeholder="粘贴代理配置 JSON..."
               rows={16}

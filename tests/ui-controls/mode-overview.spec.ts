@@ -102,7 +102,7 @@ test('Lite includes a local active configuration alongside subscriptions and act
 test('managed configurations show their actual name and source without a subscription target match', async ({page}, testInfo) => {
   await page.goto('/?panel=mode-overview&mode=managed-config');
   await expect(page.getByRole('button',{name:'切换配置来源'})).toContainText('狗梯 - company');
-  await expect(page.locator('.lite-entry-meta').first()).toHaveText('JSON · 狗梯');
+  await expect(page.locator('.lite-entry-meta').first()).toHaveText('狗梯');
   await expect(page.getByText('本地/专业配置',{exact:false})).toHaveCount(0);
   await page.screenshot({path:testInfo.outputPath('lite-managed-source.png'),fullPage:true});
 });
@@ -212,8 +212,8 @@ test('overview cumulative counters and rates agree across updates, counter reset
     await page.getByRole('button',{name:'专业视图',exact:true}).click();
     await expect(page.locator('.chart-stats .stat-val.up')).toHaveText(sample.upText);
     await expect(page.locator('.chart-stats .stat-val.down')).toHaveText(sample.downText);
-    await expect(page.locator('.speed-item.up .speed-val')).toHaveText(sample.upSpeed);
-    await expect(page.locator('.speed-item.down .speed-val')).toHaveText(sample.downSpeed);
+    await expect(page.locator('.kpi-card').filter({hasText:'上传'}).locator('.kpi-val')).toHaveText(sample.upSpeed);
+    await expect(page.locator('.kpi-card').filter({hasText:'下载'}).locator('.kpi-val')).toHaveText(sample.downSpeed);
   }
 });
 
