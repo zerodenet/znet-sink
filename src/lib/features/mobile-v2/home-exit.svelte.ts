@@ -1,5 +1,5 @@
 import { browser } from '$app/environment';
-import { guiManagedExitProbe, type NetworkProbeResult } from '$lib/services/core';
+import { guiManagedExitProbe } from '$lib/services/core';
 
 const ENABLED = 'zero.mobile.homeExit.enabled';
 const MASKED = 'zero.mobile.homeExit.masked';
@@ -19,7 +19,7 @@ function remember(key: string, value: boolean) {
 class HomeExit {
 	enabled = $state(readFlag(ENABLED, true));
 	masked = $state(readFlag(MASKED, false));
-	private sample?: { key: string; expires: number; request: Promise<NetworkProbeResult> };
+	private sample?: { key: string; expires: number; request: Promise<string> };
 
 	setEnabled(value: boolean) {
 		this.enabled = value;

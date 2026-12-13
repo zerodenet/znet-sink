@@ -48,7 +48,9 @@ async function openUiPolishFixture(
     tunEnabled?: boolean;
     appBypassMode?: 'all' | 'blacklist' | 'whitelist';
     appBypassPackages?: string[];
-    exitSample?: { ip: string; country: string; org: string; networkType?: string };
+    exitSample?: { ip: string };
+    systemProxyEnabled?: boolean;
+    mode?: 'rule' | 'direct' | 'global';
     gridFixture?: 'group' | 'flat' | 'groups';
     subscriptionAvatars?: boolean;
     probeFixture?: boolean;
@@ -74,7 +76,9 @@ async function openUiPolishFixture(
     tunEnabled?: boolean;
     appBypassMode?: 'all' | 'blacklist' | 'whitelist';
     appBypassPackages?: string[];
-    exitSample?: { ip: string; country: string; org: string; networkType?: string };
+    exitSample?: { ip: string };
+    systemProxyEnabled?: boolean;
+    mode?: 'rule' | 'direct' | 'global';
     gridFixture?: 'group' | 'flat' | 'groups';
     subscriptionAvatars?: boolean;
     probeFixture?: boolean;
@@ -424,7 +428,7 @@ async function openUiPolishFixture(
               autoStartSettingsAvailable: false,
             };
           case 'gui_proxy_mode_status':
-            return { currentMode: 'rule', requiresReconnect: false };
+            return { currentMode: opts.mode ?? 'rule', requiresReconnect: false };
           case 'gui_connection_status':
             return {
               connected,
@@ -432,8 +436,8 @@ async function openUiPolishFixture(
               stage: connected ? 'connected' : 'disconnected',
               core_available: true,
               process: { state: connected ? 'running' : 'not_started', kernel: 'zero' },
-              system_proxy: null,
-              system_proxy_owned: false,
+              system_proxy: opts.systemProxyEnabled ? { enabled: true } : null,
+              system_proxy_owned: opts.systemProxyEnabled ?? false,
               health: { healthy: connected, engine_version: coreVersion, outbound_devices: [] },
               stats: { upload_bps: 0, download_bps: 0, upload_total: 0, download_total: 0 },
               active_proxy_config_id: 'prof-1',
@@ -748,14 +752,13 @@ async function openUiPolishFixture(
 
 test('Home shows the managed exit in a frameless row and jumps to the selected nested node', async ({ page }) => {
   await openUiPolishFixture(page, 'shell-toast', { connected: true, probeFixture: true,
-    exitSample: { ip: '203.0.113.42', country: 'HK', org: 'Example Network', networkType: 'hosting' },
+    tunEnabled: true, exitSample: { ip: '203.0.113.42' },
   });
   const exit = page.locator('[data-home-exit]');
   const power = page.locator('[data-tour-target="power"] button');
   await expect(exit).toContainText('203.0.113.42');
-  await expect(exit).toContainText('中国香港 · Example Network');
-  await expect(exit).toContainText('机房');
-  await expect(exit).toContainText('IPv4');
+  await expect(exit).toHaveText('203.0.113.42');
+  await expect(page.locator('[data-home-capture]')).toHaveText('规则模式 · TUN 已开启');
   await expect(power).toHaveAccessibleName('断开代理连接');
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 });
@@ -778,8 +781,56 @@ test('Home shows the managed exit in a frameless row and jumps to the selected n
   expect(calls.some(c => ['gui_select_policy', 'gui_connect', 'gui_disconnect'].includes(c.command))).toBe(false);
 });
 
+for (const [mode, tunEnabled, systemProxyEnabled, expected] of [
+  ['global', false, true, '全局模式 · 系统代理'],
+  ['rule', true, true, '规则模式 · 系统代理 + TUN'],
+  ['direct', false, false, '直连模式 · 系统代理未开启'],
+] as const) {
+  test('Home capture label: ' + expected, async ({ page }) => {
+    await openUiPolishFixture(page, 'shell-toast', { connected: true, probeFixture: true,
+      tunEnabled, systemProxyEnabled, mode, exitSample: { ip: '203.0.113.42' } });
+    const label = page.locator('[data-home-capture]');
+    await expect(label).toHaveText(expected);
+    await expect(label.locator('.text-m-amber-text')).toHaveCount(!tunEnabled && !systemProxyEnabled ? 1 : 0);
+    await page.setViewportSize({ width: 320, height: 720 });
+    await expect(page.locator('[data-home-exit]')).toBeVisible();
+    expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.getByRole('button', { name: '隐藏出口 IP' }).click();
+    await expect(label).toHaveText(expected);
+  });
+}
+
+test('Home wraps long IPv6 addresses without squeezing the eye or power control', async ({ page }) => {
+  const ip = '2001:0db8:1234:5678:abcd:abcd:1234:5678';
+  await openUiPolishFixture(page, 'shell-toast', { connected: true, probeFixture: true,
+    gridFixture: 'group', exitSample: { ip } });
+  const address = page.locator('[data-exit-address]');
+  await expect(address).toHaveText(ip);
+  // Measure the resting control, not the transient 1.045x connection pulse.
+  await expect(page.locator('[data-power-phase="connected"][data-power-pulse="idle"]')).toBeVisible();
+  for (const width of [320, 360, 390, 430]) {
+    await page.setViewportSize({ width, height: 844 });
+    const text = (await address.boundingBox())!;
+    const eye = (await page.locator('[data-home-exit] svg').boundingBox())!;
+    const orb = (await page.locator('[data-tour-target="power"] button').boundingBox())!;
+    expect(text.height).toBeGreaterThanOrEqual(40);
+    expect(text.height).toBeLessThanOrEqual(60);
+    expect(await address.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(text.x + text.width).toBeLessThan(eye.x);
+    expect(eye.width).toBe(17);
+    expect(eye.x + eye.width).toBeLessThan(orb.x);
+    expect(orb.width).toBeCloseTo(width < 360 ? 84 : 100, 0);
+    expect(orb.height).toBeCloseTo(orb.width, 0);
+  }
+  await page.getByRole('button', { name: '隐藏出口 IP' }).click();
+  await expect(address).toHaveText('••••••••');
+  await page.getByRole('button', { name: '显示出口 IP' }).click();
+  await expect(address).toHaveText(ip);
+});
+
 test('Home flat profile jumps to its node without an offline probe', async ({ page }) => {
   await openUiPolishFixture(page, 'shell-toast', { probeFixture: true, gridFixture: 'flat' });
+  await expect(page.locator('[data-home-capture] .text-m-amber-text')).toHaveText('系统代理未开启');
   await expect(page.locator('[data-slot="mobile-status-toast"]')).toHaveCount(0);
   await expect(page.locator('[data-home-exit]')).toHaveCount(0);
   await page.locator('[data-home-profile-jump]').click();
