@@ -16,6 +16,7 @@ use super::app_database::storage::{self, Change};
 use crate::{
     errors::{AppError, AppResult},
     kernel::redaction,
+    state::app_state::AppState,
 };
 
 const KEY: &str = "history";
@@ -61,9 +62,9 @@ fn lease(manager: &Manager) -> AppResult<Lease> {
         .map_err(|_| failure())
 }
 
-pub(crate) fn load(manager: &Manager) -> AppResult<(Vec<ProbeJobSnapshot>, Option<i64>)> {
-    let lease = lease(manager)?;
-    let entry = storage::get(&super::data_dir()?, &lease, KEY)
+pub(crate) fn load(state: &AppState) -> AppResult<(Vec<ProbeJobSnapshot>, Option<i64>)> {
+    let lease = lease(state.capabilities())?;
+    let entry = storage::get_with(&lease, KEY, || Ok(state.db().as_ref()))
         .and_then(|value| value.take(&lease))
         .map_err(|_| failure())?;
     let Some(entry) = entry else {
@@ -77,7 +78,7 @@ pub(crate) fn load(manager: &Manager) -> AppResult<(Vec<ProbeJobSnapshot>, Optio
 }
 
 pub(crate) fn save(
-    manager: &Manager,
+    state: &AppState,
     snapshots: &[ProbeJobSnapshot],
     revision: &mut Option<i64>,
 ) -> AppResult<()> {
@@ -118,15 +119,15 @@ pub(crate) fn save(
             }
         }
     };
-    let lease = lease(manager)?;
-    let revisions = storage::change(
-        &super::data_dir()?,
+    let lease = lease(state.capabilities())?;
+    let revisions = storage::change_with(
         &lease,
         &[Change::Put {
             key: KEY.into(),
             expected: *revision,
             value,
         }],
+        || Ok(state.db().as_ref()),
     )
     .and_then(|value| value.take(&lease))
     .map_err(|_| failure())?;

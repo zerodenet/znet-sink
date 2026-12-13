@@ -1370,10 +1370,11 @@ pub fn decode_base64(content: &str) -> AppResult<Vec<u8>> {
         output: &mut [u8],
         standard: &GeneralPurpose,
         url_safe: &GeneralPurpose,
-    ) -> Result<usize, base64::DecodeError> {
-        standard
-            .decode_slice_unchecked(input, output)
-            .or_else(|_| url_safe.decode_slice_unchecked(input, output))
+    ) -> Result<usize, base64::DecodeSliceError> {
+        match standard.decode_slice(input, output) {
+            Err(base64::DecodeSliceError::DecodeError(_)) => url_safe.decode_slice(input, output),
+            result => result,
+        }
     }
 
     let content = content.trim();
@@ -1399,9 +1400,11 @@ pub fn decode_base64(content: &str) -> AppResult<Vec<u8>> {
         compact = Cow::Owned(normalized);
     }
 
-    // The estimate rounds up to whole quads, so the buffer also fits a retry
-    // with explicit padding. Both alphabets can write into the same buffer.
-    let mut output = vec![0; base64::decoded_len_estimate(compact.len())];
+    // The estimate rounds up to whole quads. Only the checked decoder knows
+    // whether a padded final quad fits the remaining output budget.
+    let capacity = base64::decoded_len_estimate(compact.len())
+        .min(znet_client_capabilities::network::MAX_BODY_BYTES);
+    let mut output = vec![0; capacity];
     let remainder = compact.len() % 4;
     if remainder != 0 {
         // A successful decode with optional padding is unchanged by appending
@@ -1409,14 +1412,20 @@ pub fn decode_base64(content: &str) -> AppResult<Vec<u8>> {
         // with those bytes to preserve the exact error and its offset.
         // A one-symbol final quad is never valid, even with optional padding.
         if remainder != 1 {
-            if let Ok(len) = decode_into(
+            match decode_into(
                 &compact,
                 &mut output,
                 &STANDARD_OPTIONAL,
                 &URL_SAFE_OPTIONAL,
             ) {
-                output.truncate(len);
-                return Ok(output);
+                Ok(len) => {
+                    output.truncate(len);
+                    return Ok(output);
+                }
+                Err(base64::DecodeSliceError::OutputSliceTooSmall) => {
+                    return Err(AppError::invalid_argument(BASE64_BUDGET_EXCEEDED_MESSAGE));
+                }
+                Err(base64::DecodeSliceError::DecodeError(_)) => {}
             }
         }
         compact.to_mut().push_str(&"==="[..4 - remainder]);
@@ -1427,10 +1436,13 @@ pub fn decode_base64(content: &str) -> AppResult<Vec<u8>> {
         &general_purpose::STANDARD,
         &general_purpose::URL_SAFE,
     )
-    .map_err(|error| {
-        AppError::invalid_argument(format!(
+    .map_err(|error| match error {
+        base64::DecodeSliceError::OutputSliceTooSmall => {
+            AppError::invalid_argument(BASE64_BUDGET_EXCEEDED_MESSAGE)
+        }
+        base64::DecodeSliceError::DecodeError(error) => AppError::invalid_argument(format!(
             "subscription response must be base64 encoded: {error}"
-        ))
+        )),
     })?;
     output.truncate(len);
     Ok(output)
@@ -1439,6 +1451,18 @@ pub fn decode_base64(content: &str) -> AppResult<Vec<u8>> {
 #[cfg(test)]
 mod base64_tests {
     use super::*;
+
+    #[test]
+    fn decoded_budget_counts_bytes_not_padded_quads() {
+        let mut bytes = vec![0xff; znet_client_capabilities::network::MAX_BODY_BYTES];
+        for engine in [general_purpose::STANDARD, general_purpose::URL_SAFE_NO_PAD] {
+            assert_eq!(decode_base64(&engine.encode(&bytes)).unwrap(), bytes);
+            bytes.push(0xff);
+            let error = decode_base64(&engine.encode(&bytes)).unwrap_err();
+            assert_eq!(error.message, BASE64_BUDGET_EXCEEDED_MESSAGE);
+            bytes.pop();
+        }
+    }
 
     #[test]
     fn decode_base64_preserves_alphabet_padding_and_unicode_errors() {

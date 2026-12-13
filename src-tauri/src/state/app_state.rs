@@ -595,7 +595,7 @@ impl AppState {
         expected_scope: Option<&ClientScope>,
     ) -> Result<StartProbeOutcome, ClientCoreError> {
         self.probe_runtime
-            .ensure_restored(self.capabilities())
+            .ensure_restored(self)
             .map_err(|error| ClientCoreError {
                 code: error.code.into(),
                 message: error.message,
@@ -869,7 +869,7 @@ impl AppState {
 
     #[cfg(feature = "tool-node-probe")]
     pub(crate) fn checkpoint_probe_jobs(&self) {
-        if let Err(error) = self.probe_runtime.checkpoint(&self.capabilities) {
+        if let Err(error) = self.probe_runtime.checkpoint(self) {
             crate::services::file_logger::line(&format!(
                 "probe jobs: failed to persist transition: {}",
                 error.message

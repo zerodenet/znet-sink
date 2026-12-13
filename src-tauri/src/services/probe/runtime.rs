@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use crate::client_core::ProbeJobId;
+use crate::state::app_state::AppState;
 
 #[cfg(target_os = "android")]
 pub const MAX_CONCURRENT_PROBES: usize = crate::mobile_host::android_vpn::ANDROID_PROBE_CONCURRENCY;
@@ -53,38 +54,29 @@ impl ProbeRuntime {
     }
 
     // First admission and maintenance share this store's revision barrier.
-    pub(crate) fn ensure_restored(
-        &self,
-        manager: &crate::client_core::capability::Manager,
-    ) -> crate::errors::AppResult<()> {
+    pub(crate) fn ensure_restored(&self, state: &AppState) -> crate::errors::AppResult<()> {
         self.restored
             .get_or_init(|| {
-                let (jobs, revision) = crate::services::probe_job_store::load(manager)?;
+                let (jobs, revision) = crate::services::probe_job_store::load(state)?;
                 let had_history = !jobs.is_empty();
                 self.restore(jobs, revision, crate::services::common::now_unix_ms());
                 if had_history {
-                    self.persist(manager)?;
+                    self.persist(state)?;
                 }
                 Ok(())
             })
             .clone()
     }
 
-    pub(crate) fn checkpoint(
-        &self,
-        manager: &crate::client_core::capability::Manager,
-    ) -> crate::errors::AppResult<()> {
+    pub(crate) fn checkpoint(&self, state: &AppState) -> crate::errors::AppResult<()> {
         self.restored
             .get()
             .ok_or_else(|| crate::errors::AppError::internal("任务历史尚未恢复"))?
             .clone()?;
-        self.persist(manager)
+        self.persist(state)
     }
 
-    fn persist(
-        &self,
-        manager: &crate::client_core::capability::Manager,
-    ) -> crate::errors::AppResult<()> {
+    fn persist(&self, state: &AppState) -> crate::errors::AppResult<()> {
         let mut revision = self
             .storage_revision
             .lock()
@@ -94,7 +86,7 @@ impl ProbeRuntime {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .list_probe_jobs(None);
-        crate::services::probe_job_store::save(manager, &jobs, &mut revision)
+        crate::services::probe_job_store::save(state, &jobs, &mut revision)
     }
 
     #[cfg(test)]

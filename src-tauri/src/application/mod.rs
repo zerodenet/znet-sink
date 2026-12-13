@@ -321,10 +321,7 @@ pub(crate) fn restore_persisted_probe_observations_only(app_state: &AppState) {
 
 pub(crate) fn restore_deferred_runtime_jobs(app_state: &AppState) {
     #[cfg(feature = "tool-node-probe")]
-    if let Err(error) = app_state
-        .probe_runtime()
-        .ensure_restored(app_state.capabilities())
-    {
+    if let Err(error) = app_state.probe_runtime().ensure_restored(app_state) {
         crate::services::file_logger::line(&format!("probe jobs restore failed: {}", error.code));
     }
     #[cfg(any(feature = "tool-dns", feature = "tool-route"))]

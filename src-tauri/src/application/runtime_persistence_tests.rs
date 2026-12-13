@@ -32,6 +32,10 @@ fn first_probe_admission_restores_ids_before_delayed_maintenance_and_is_not_eras
             .unwrap()
             .job;
         initial.persist_client_probe_results();
+        // A second client must not load or rewrite this client's job revision.
+        let other = AppState::default();
+        other.probe_runtime().ensure_restored(&other).unwrap();
+        assert!(other.list_client_probe_jobs(None).is_empty());
         let restarted = AppState::open_in_dir(dir.path()).unwrap();
         // Deterministically place the user's click before the deferred Ready task.
         let current = restarted
@@ -90,10 +94,7 @@ fn corrupt_job_history_blocks_only_its_owner_and_cannot_be_overwritten() {
             assert_eq!(probe.is_err(), broken == "builtin.probe-jobs");
             assert_eq!(tool.is_err(), broken == "builtin.tool-jobs");
             assert_eq!(
-                state
-                    .probe_runtime()
-                    .checkpoint(state.capabilities())
-                    .is_err(),
+                state.probe_runtime().checkpoint(&state).is_err(),
                 probe.is_err()
             );
             assert_eq!(
@@ -183,10 +184,10 @@ fn cold_restart_restores_runtime_history_and_checkpoint_revisions() {
         };
         let (mut probe_revision, mut tool_revision) = (None, None);
         {
-            let initial = AppState::new(Default::default());
+            let initial = AppState::open_in_dir(dir.path()).unwrap();
             probe_history::save_to_dir(initial.db().data_dir(), std::slice::from_ref(&observation))
                 .unwrap();
-            probe_job_store::save(initial.capabilities(), &[probe], &mut probe_revision).unwrap();
+            probe_job_store::save(&initial, &[probe], &mut probe_revision).unwrap();
             tool_job_store::save(
                 initial.capabilities(),
                 std::slice::from_ref(&tool),
@@ -213,7 +214,7 @@ fn cold_restart_restores_runtime_history_and_checkpoint_revisions() {
         let tool_revision = tool_revision.unwrap();
 
         // A fresh runtime has no checkpoint revision and cannot overwrite the existing row.
-        let restarted = AppState::new(Default::default());
+        let restarted = AppState::open_in_dir(dir.path()).unwrap();
         assert!(restarted
             .tool_runtime()
             .checkpoint(restarted.capabilities())
@@ -233,8 +234,7 @@ fn cold_restart_restores_runtime_history_and_checkpoint_revisions() {
         assert!((400..probe.completed).contains(&probe.results.len()));
         assert_eq!(probe.results[0].latency_ms, Some(42));
         assert_eq!(probe.results[0].message, None);
-        let (persisted, recovered_probe_revision) =
-            probe_job_store::load(restarted.capabilities()).unwrap();
+        let (persisted, recovered_probe_revision) = probe_job_store::load(&restarted).unwrap();
         assert_eq!(persisted.len(), 1);
         assert_eq!(persisted[0].id, probe.id);
         assert_eq!(persisted[0].state, probe.state);

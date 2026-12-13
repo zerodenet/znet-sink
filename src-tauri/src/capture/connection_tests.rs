@@ -1,24 +1,5 @@
 use super::*;
 
-fn test_state(
-    app: crate::models::app_config::AppConfig,
-    configs: Vec<crate::models::proxy_config::ProxyConfig>,
-    active: Option<&str>,
-) -> AppState {
-    let state = AppState::new(app);
-    for mut config in configs {
-        state
-            .db()
-            .upsert_proxy_config(&mut config, None, false)
-            .unwrap();
-    }
-    let mut app = state.get_app_config().unwrap();
-    app.active_proxy_config_id = active.map(str::to_owned);
-    state.db().save_app_config(&app).unwrap();
-    state.sync_memory_from_db().unwrap();
-    state
-}
-
 #[test]
 fn status_poll_does_not_restore_proxy_during_a_configuration_operation() {
     let state = AppState::default();
@@ -62,12 +43,12 @@ fn connect_requires_active_proxy_config_with_object_content() {
         (None, Some("profile")),
         (Some(json!([])), Some("profile")),
     ] {
-        let state = test_state(Default::default(), vec![fixture(content)], active);
+        let state = AppState::with_test_configs(Default::default(), vec![fixture(content)], active);
         let error = ensure_active_proxy_config(&state).unwrap_err();
         assert_eq!(error.code, "invalid_argument");
         assert!(error.message.contains("no active proxy config"));
     }
-    let state = test_state(
+    let state = AppState::with_test_configs(
         Default::default(),
         vec![fixture(Some(json!({"outbounds":[]})))],
         Some("profile"),
@@ -99,7 +80,7 @@ fn fixture(content: Option<serde_json::Value>) -> crate::models::proxy_config::P
 fn local_proxy_endpoint_projects_selected_listener_and_has_no_idle_phantom_endpoint() {
     use serde_json::json;
     let with_content = |content| {
-        test_state(
+        AppState::with_test_configs(
             Default::default(),
             vec![fixture(Some(content))],
             Some("profile"),

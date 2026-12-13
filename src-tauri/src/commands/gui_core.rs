@@ -144,7 +144,7 @@ pub async fn gui_probe_job_start(
         .start_client_probe_scoped(request, expected_scope.as_ref())
         .map_err(AppError::client_core)?;
     if outcome.created {
-        if let Err(error) = state.probe_runtime().checkpoint(state.capabilities()) {
+        if let Err(error) = state.probe_runtime().checkpoint(state.inner()) {
             let _ = state.cancel_client_probe(outcome.job.id);
             return Err(error);
         }

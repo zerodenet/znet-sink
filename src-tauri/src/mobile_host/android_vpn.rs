@@ -3631,7 +3631,7 @@ mod tests {
                     {"tag": "node-a", "protocol": {"type": "direct"}},
                     {"tag": "node-b", "protocol": {"type": "direct"}}
                 ],
-                "outbound_groups": [{"tag": "selector", "type": "select", "outbounds": ["node-a", "node-b"]}],
+                "outbound_groups": [{"tag": "selector", "type": "selector", "outbounds": ["node-a", "node-b"]}],
                 "route": {"final": {"type": "route", "outbound": "selector"}}
             }
         })).unwrap();

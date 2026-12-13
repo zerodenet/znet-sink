@@ -57,12 +57,24 @@ fn db_for<T>(dir: &Path, result: rusqlite::Result<T>) -> Result<T, Error> {
 }
 /// Host chooses the database directory; adapters never accept it from guests.
 pub(crate) fn get(dir: &Path, lease: &Lease, key: &str) -> Result<Resource<Option<Entry>>, Error> {
+    get_with(lease, key, || AppDatabase::open_in(dir))
+}
+
+// Resolve the host's connection inside the lease, whether it is already open or not.
+pub(crate) fn get_with<D: std::borrow::Borrow<AppDatabase>>(
+    lease: &Lease,
+    key: &str,
+    database: impl FnOnce() -> AppResult<D>,
+) -> Result<Resource<Option<Entry>>, Error> {
     let permission = Permission::new("storage.read", "self");
     lease.execute(&permission, || {
         if !valid_key(key) {
             return Err(Error::InvalidRequest);
         }
-        let connection = open(dir).map_err(|_| Error::Transport)?;
+        let database = database().map_err(|_| Error::Transport)?;
+        let db = database.borrow();
+        let dir = db.data_dir();
+        let connection = db.lock_conn().map_err(|_| Error::Transport)?;
         lease.check(Some(&permission))?;
         let entry = db_for(
             dir,
@@ -90,11 +102,22 @@ pub(crate) fn change(
     lease: &Lease,
     changes: &[Change],
 ) -> Result<Resource<Vec<i64>>, Error> {
+    change_with(lease, changes, || AppDatabase::open_in(dir))
+}
+
+pub(crate) fn change_with<D: std::borrow::Borrow<AppDatabase>>(
+    lease: &Lease,
+    changes: &[Change],
+    database: impl FnOnce() -> AppResult<D>,
+) -> Result<Resource<Vec<i64>>, Error> {
     let permission = Permission::new("storage.write", "self");
     lease.execute(&permission, || {
         if changes.is_empty() || changes.len() > 32 { return Err(Error::BudgetExceeded); }
         let namespace = owner(lease)?;
-        let mut connection = open(dir).map_err(|_| Error::Transport)?;
+        let database = database().map_err(|_| Error::Transport)?;
+        let db = database.borrow();
+        let dir = db.data_dir();
+        let mut connection = db.lock_conn().map_err(|_| Error::Transport)?;
         let tx = db_for(dir, connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
         let mut seen = HashSet::new();
         let mut revisions = Vec::new();

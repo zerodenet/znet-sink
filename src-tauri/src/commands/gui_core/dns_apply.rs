@@ -114,6 +114,7 @@ mod tests {
                 "createdAtUnixMs": 1, "updatedAtUnixMs": 1,
                 "content": {
                     "runtime": {"dns": app.dns},
+                    "route": {"final": {"type": "route", "outbound": "direct"}},
                     "outbounds": [{"tag": "direct", "protocol": {"type": "direct"}}]
                 }
             }))
