@@ -52,8 +52,8 @@ fn write_canonical_json(value: &serde_json::Value, out: &mut Vec<u8>) -> Result<
             Ok(())
         }
         other => {
-            let encoded =
-                serde_json::to_vec(other).map_err(|_| "license-canonical-value-serialize-failed")?;
+            let encoded = serde_json::to_vec(other)
+                .map_err(|_| "license-canonical-value-serialize-failed")?;
             out.extend_from_slice(&encoded);
             Ok(())
         }
@@ -95,7 +95,11 @@ pub(crate) fn derive_rust_snapshot_from_native(
         return Err("rust-inventory-build-digest-invalid");
     }
 
-    if native.get("schemaVersion").and_then(serde_json::Value::as_u64) != Some(1) {
+    if native
+        .get("schemaVersion")
+        .and_then(serde_json::Value::as_u64)
+        != Some(1)
+    {
         return Err("native-inventory-schema-invalid");
     }
     let target = native
@@ -163,9 +167,7 @@ pub(crate) fn derive_rust_snapshot_from_native(
                 .and_then(serde_json::Value::as_array)
                 .ok_or("rust-entry-material-refs-missing")?;
             for id in ids {
-                let id_str = id
-                    .as_str()
-                    .ok_or("rust-entry-material-ref-invalid")?;
+                let id_str = id.as_str().ok_or("rust-entry-material-ref-invalid")?;
                 referenced_text_ids.insert(id_str.to_owned());
             }
         }

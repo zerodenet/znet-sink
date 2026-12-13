@@ -518,9 +518,15 @@ impl<R: Runtime> NativeIo<R> {
         }
         #[cfg(target_os = "android")]
         {
-            self.handle.run_mobile_plugin("vpnStop", std::collections::BTreeMap::from([
-                ("expectedCoreInstanceId", instance), ("expectedConfigRevision", revision),
-            ])).map_err(|_| Error::BridgeResultUnknown)
+            self.handle
+                .run_mobile_plugin(
+                    "vpnStop",
+                    std::collections::BTreeMap::from([
+                        ("expectedCoreInstanceId", instance),
+                        ("expectedConfigRevision", revision),
+                    ]),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)
         }
         #[cfg(not(target_os = "android"))]
         Err(Error::Unavailable)

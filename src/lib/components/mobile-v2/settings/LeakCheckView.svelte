@@ -13,7 +13,7 @@
 		SlidersHorizontal,
 	} from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
-	import { guiDnsLookup } from '$lib/features/dns/client';
+	import { guiDnsLookup } from 'virtual:znet-mobile-tools';
 	import {
 		getGuiDiagnostics,
 		guiNetworkProbe,

@@ -159,7 +159,9 @@ pub(crate) fn check_job_size(tags: &[String]) -> Result<(), crate::client_core::
         if seen.insert(tag) && seen.len() > MAX_TARGETS_PER_JOB {
             return Err(crate::client_core::ClientCoreError {
                 code: "probe_job_too_large".into(),
-                message: format!("单次最多测速 {MAX_TARGETS_PER_JOB} 个节点；请选择较小的分组分批测速"),
+                message: format!(
+                    "单次最多测速 {MAX_TARGETS_PER_JOB} 个节点；请选择较小的分组分批测速"
+                ),
             });
         }
     }
@@ -200,9 +202,7 @@ impl ProbeRuntime {
             .map(|s| s.trim())
             .filter(|s| !s.is_empty() && seen.insert(*s))
             .collect();
-        if controls.len() >= MAX_ACTIVE_JOBS
-            && !jobs.has_active_probe(scope, request.kind, &tags)
-        {
+        if controls.len() >= MAX_ACTIVE_JOBS && !jobs.has_active_probe(scope, request.kind, &tags) {
             return Err(crate::client_core::ClientCoreError {
                 code: "probe_queue_full".into(),
                 message: "测速队列已满；请等待或取消排队任务".into(),
@@ -264,7 +264,8 @@ impl ProbeRuntime {
             .map(|v| v.cancelled.subscribe())
     }
     pub(crate) async fn acquire(&self, id: ProbeJobId, target: &str) -> Option<Lease<'_>> {
-        self.acquire_limited(id, target, MAX_CONCURRENT_PROBES).await
+        self.acquire_limited(id, target, MAX_CONCURRENT_PROBES)
+            .await
     }
 
     pub(crate) async fn acquire_limited(
@@ -280,7 +281,14 @@ impl ProbeRuntime {
         let mut turn = Turn::register(self, id);
         loop {
             let changed = self.turn_changed.notified();
-            if self.turns.lock().unwrap_or_else(|e| e.into_inner()).front()?.0 == id {
+            if self
+                .turns
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .front()?
+                .0
+                == id
+            {
                 break;
             }
             tokio::select! {
@@ -373,7 +381,11 @@ impl<'a> Turn<'a> {
             Some(turn) => turn.1 += 1,
             None => turns.push_back((id, 1)),
         }
-        Self { owner, id, waiting: true }
+        Self {
+            owner,
+            id,
+            waiting: true,
+        }
     }
 
     fn take(&mut self) -> bool {
@@ -405,7 +417,11 @@ impl Drop for Turn<'_> {
         }
         self.owner.turn_changed.notify_waiters();
         drop(turns);
-        let mut controls = self.owner.controls.lock().unwrap_or_else(|e| e.into_inner());
+        let mut controls = self
+            .owner
+            .controls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(control) = controls.get_mut(&self.id) {
             control.remaining = control.remaining.saturating_sub(1);
             if control.remaining == 0 && control.targets.is_empty() {

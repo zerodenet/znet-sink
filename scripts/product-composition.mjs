@@ -18,12 +18,25 @@ export function productComposition() {
   const metadata = 'virtual:znet-product-metadata';
   const panels = 'virtual:znet-product';
   const probes = 'virtual:znet-node-probes';
+  const mobileTools = 'virtual:znet-mobile-tools';
   const diagnostics = 'virtual:znet-tool-diagnostics';
   const panelTools = product.tools.filter(tool => tool.panel);
   return {
     name: 'znet-product-composition',
-    resolveId(id) { if ([metadata, panels, probes, diagnostics].includes(id)) return '\0' + id; },
+    resolveId(id) { if ([metadata, panels, probes, diagnostics, mobileTools].includes(id)) return '\0' + id; },
     load(id) {
+      if (id === '\0' + mobileTools) {
+        // Narrow desktop windows also mount the mobile presentation. Never
+        // send a command for a tool omitted from the native product.
+        /** @param {string} feature @param {string} directory @param {string[]} names */
+        const client = (feature, directory, names) => product.features.includes(feature)
+          ? `export { ${names.join(', ')} } from '$lib/features/${directory}/client';`
+          : names.map(name => `export async function ${name}() { throw new Error('${feature} unavailable in this product'); }`).join('\n');
+        return [
+          client('tool-dns', 'dns', ['guiDnsLookup']),
+          client('tool-node-probe', 'node-probes', ['cancelProbeJob', 'getProbeHistory', 'getProbeJob', 'startProbeJob']),
+        ].join('\n');
+      }
       if (id === '\0' + metadata) return `export const productName = ${JSON.stringify(product.name)}; export const diagnosticCatalog = ${JSON.stringify(panelTools.map(({id, title}) => ({id, title})))}; export const moduleCatalog = ${JSON.stringify(product.tools.map(({id, title}) => ({id, title})))};`;
       if (id === '\0' + probes) return product.features.includes('tool-node-probe') ? `import { ProbeJobsState } from '$lib/features/node-probes/jobs.svelte'; import { startProbeJob, cancelProbeJob, getProbeRuntimeSnapshot } from '$lib/features/node-probes/client'; export const createProbeJobs = (query) => new ProbeJobsState(query, startProbeJob, cancelProbeJob, getProbeRuntimeSnapshot);` : 'export const createProbeJobs = null;';
       if (id === '\0' + diagnostics) {

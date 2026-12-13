@@ -163,6 +163,13 @@ pub fn is_desktop_only_command(command: &str) -> bool {
                 | "gui_close_connection"
                 | "core_validate_config"
                 | "gui_close_packet_route"
+                | "gui_packet_ledger_inspect"
+                | "gui_config_workspace_snapshot"
+                | "gui_workspace_storage_inspect"
+                | "gui_route_editor_snapshot"
+                | "gui_dns_migration_snapshot"
+                | "gui_rule_migration_snapshot"
+                | "gui_runtime_network_snapshot"
                 | "gui_config_workspace_plan"
                 | "gui_config_workspace_apply"
                 | "gui_tun_recover"
@@ -173,6 +180,7 @@ pub fn is_desktop_only_command(command: &str) -> bool {
                 | "platform_reveal_path"
                 // Mobile guests use reviewed document channels, not raw
                 // component IDs, desktop paths or unscoped storage commands.
+                | "plugins_supported"
                 | "plugins_invoke"
                 | "plugins_sdk_call"
                 | "plugins_protected_load"

@@ -594,10 +594,12 @@ impl AppState {
         request: StartProbeRequest,
         expected_scope: Option<&ClientScope>,
     ) -> Result<StartProbeOutcome, ClientCoreError> {
-        self.probe_runtime.ensure_restored(self.capabilities()).map_err(|error| ClientCoreError {
-            code: error.code.into(),
-            message: error.message,
-        })?;
+        self.probe_runtime
+            .ensure_restored(self.capabilities())
+            .map_err(|error| ClientCoreError {
+                code: error.code.into(),
+                message: error.message,
+            })?;
         let mut core = self.client_core.lock().unwrap_or_else(|e| e.into_inner());
         let scope = core.snapshot().scope;
         if expected_scope.is_some_and(|expected| expected != &scope) {
@@ -668,9 +670,13 @@ impl AppState {
         &self,
         save: impl FnOnce(&[ProbeObservation]) -> AppResult<()>,
     ) -> AppResult<()> {
-        let _writer = self.probe_history_write.lock()
+        let _writer = self
+            .probe_history_write
+            .lock()
             .map_err(|_| AppError::internal("probe history writer lock poisoned"))?;
-        let observations = self.client_core.lock()
+        let observations = self
+            .client_core
+            .lock()
             .map_err(|_| AppError::internal("probe history state lock poisoned"))?
             .observations(None);
         save(&observations)
@@ -681,7 +687,10 @@ impl AppState {
             crate::services::probe_history::save_to_dir(self.db.data_dir(), observations)
         }) {
             // Report only the error category; history and local paths are private.
-            crate::services::file_logger::line(&format!("probe history save failed: {}", error.code));
+            crate::services::file_logger::line(&format!(
+                "probe history save failed: {}",
+                error.code
+            ));
         }
     }
 
@@ -742,13 +751,22 @@ impl AppState {
         id: ProbeJobId,
         since: usize,
     ) -> Option<ProbeJobSnapshot> {
-        self.probe_runtime.jobs.lock().unwrap_or_else(|e| e.into_inner())
+        self.probe_runtime
+            .jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .get_probe_job_since(id, since)
     }
 
     #[cfg(feature = "tool-node-probe")]
-    pub(crate) fn client_probe_job_state(&self, id: ProbeJobId) -> Option<crate::client_core::ProbeJobState> {
-        self.probe_runtime.jobs.lock().unwrap_or_else(|e| e.into_inner())
+    pub(crate) fn client_probe_job_state(
+        &self,
+        id: ProbeJobId,
+    ) -> Option<crate::client_core::ProbeJobState> {
+        self.probe_runtime
+            .jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .probe_job_state(id)
     }
 

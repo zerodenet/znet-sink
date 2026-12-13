@@ -7,12 +7,12 @@ mod tests;
 use super::*;
 use crate::{
     client_core::ClientScope,
-    configuration::workspace,
     models::plugin_uninstall::{Item, Preview, Resource, Status},
     services::common::now_unix_ms,
     state::app_state::AppState,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     sync::MutexGuard,
@@ -186,7 +186,8 @@ fn id(v: &str) -> AppResult<()> {
     }
 }
 fn digest(v: &impl Serialize) -> AppResult<String> {
-    workspace::digest(v).map_err(|_| storage::error())
+    let bytes = serde_json::to_vec(v).map_err(|_| storage::error())?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 fn ledger_path(root: &Path) -> PathBuf {
     root.join("uninstall-records.json")
@@ -771,21 +772,32 @@ impl Host {
                 let component_items = items_of(&record, &["component"]);
                 self.perform(&root, &root_guard, &mut record, &component_items, || {
                     for component in &prepared.authorities {
-                        if !state.capabilities().remove_component(&format!("{plugin_id}/{component}")) {
+                        if !state
+                            .capabilities()
+                            .remove_component(&format!("{plugin_id}/{component}"))
+                        {
                             return Err(preflight());
                         }
                     }
                     self.callbacks.cancel_plugin(plugin_id);
                     self.sensitive.clear_plugin(plugin_id);
-                    if state.capabilities().component_snapshots().iter().any(|snapshot| {
-                        snapshot.running && prepared.components.iter().any(|component| {
-                            snapshot.key == format!("{plugin_id}/{component}")
+                    if state
+                        .capabilities()
+                        .component_snapshots()
+                        .iter()
+                        .any(|snapshot| {
+                            snapshot.running
+                                && prepared.components.iter().any(|component| {
+                                    snapshot.key == format!("{plugin_id}/{component}")
+                                })
                         })
-                    }) {
+                    {
                         return Err(preflight());
                     }
                     let mut loaded = self.state.lock().map_err(|_| storage::error())?;
-                    loaded.loaded.retain(|_, item| item.component.manifest().plugin_id != *plugin_id);
+                    loaded
+                        .loaded
+                        .retain(|_, item| item.component.manifest().plugin_id != *plugin_id);
                     loaded.pages.remove(plugin_id);
                     Ok(serde_json::json!({
                         "retiredComponents": component_items,
@@ -803,7 +815,9 @@ impl Host {
                     self.callbacks.cancel_plugin(plugin_id);
                     self.sensitive.clear_plugin(plugin_id);
                     let mut loaded = self.state.lock().map_err(|_| storage::error())?;
-                    loaded.loaded.retain(|_, item| item.component.manifest().plugin_id != *plugin_id);
+                    loaded
+                        .loaded
+                        .retain(|_, item| item.component.manifest().plugin_id != *plugin_id);
                     loaded.pages.remove(plugin_id);
                     serde_json::to_value(receipt).map_err(|_| storage::error())
                 })?;
@@ -813,12 +827,18 @@ impl Host {
                         files::apply(&root, file)
                     })?;
                 }
-                if record.status.items.iter().any(|item| item.state != "completed") {
+                if record
+                    .status
+                    .items
+                    .iter()
+                    .any(|item| item.state != "completed")
+                {
                     return Err(storage::error());
                 }
                 record.status.state = "completed".into();
                 record.status.finished_at_unix_ms = Some(now_unix_ms().to_string());
-                record.status.reason = Some("本次固定项目均取得本地回执；运行接管状态未更改，保留项见说明".into());
+                record.status.reason =
+                    Some("本次固定项目均取得本地回执；运行接管状态未更改，保留项见说明".into());
                 record_write(&root, &record)
             },
         );

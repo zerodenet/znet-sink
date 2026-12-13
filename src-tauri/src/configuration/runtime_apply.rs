@@ -422,8 +422,12 @@ async fn replacement_delete_requires_confirmed_android_idle() {
             "id":id, "name":id, "createdAtUnixMs":1, "updatedAtUnixMs":1,
             "content":{"outbounds":[{"tag":"direct", "protocol":{"type":"direct"}}],
                        "route":{"final":{"type":"direct"}}}
-        })).unwrap();
-        state.db().upsert_proxy_config(&mut profile, None, id == "old").unwrap();
+        }))
+        .unwrap();
+        state
+            .db()
+            .upsert_proxy_config(&mut profile, None, id == "old")
+            .unwrap();
     }
     state.sync_memory_from_db().unwrap();
     for (snapshot, allowed) in [
@@ -441,9 +445,18 @@ async fn replacement_delete_requires_confirmed_android_idle() {
         assert_eq!(result.is_ok(), allowed);
         let saved = state.db().load_all().unwrap();
         let selected = if allowed { "next" } else { "old" };
-        assert_eq!(saved.app_config.active_proxy_config_id.as_deref(), Some(selected));
-        assert_eq!(saved.proxy_configs.iter().any(|row| row.id == "old"), !allowed);
-        assert_eq!(state.get_active_proxy_config().unwrap().unwrap().id, selected);
+        assert_eq!(
+            saved.app_config.active_proxy_config_id.as_deref(),
+            Some(selected)
+        );
+        assert_eq!(
+            saved.proxy_configs.iter().any(|row| row.id == "old"),
+            !allowed
+        );
+        assert_eq!(
+            state.get_active_proxy_config().unwrap().unwrap().id,
+            selected
+        );
     }
 }
 

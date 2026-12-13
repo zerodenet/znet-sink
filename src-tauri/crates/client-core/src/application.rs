@@ -131,7 +131,10 @@ impl ClientCore {
             .revisions
             .get(&scope.config_revision)
             .map_or(0, Vec::len);
-        (self.observations.len() - profile.count, profile.count - hits)
+        (
+            self.observations.len() - profile.count,
+            profile.count - hits,
+        )
     }
 
     pub fn restore_observations(&mut self, observations: Vec<ProbeObservation>) {
@@ -145,7 +148,8 @@ impl ClientCore {
         self.prune_observations();
         // Build once at restore, so even the first scoped hydration only reads
         // its own bucket. The JSON load and retention pass remain one-time work.
-        self.observations.profile_index(&self.snapshot.scope.profile_id);
+        self.observations
+            .profile_index(&self.snapshot.scope.profile_id);
     }
 
     /// Records at most one result for each requested target. Results from an
@@ -165,22 +169,27 @@ impl ClientCore {
             {
                 continue;
             }
-            if existing.scope == observation.scope && existing.source == observation.source
+            if existing.scope == observation.scope
+                && existing.source == observation.source
                 && existing.observed_at_unix_ms == observation.observed_at_unix_ms
-                && existing.latency_ms == observation.latency_ms && existing.reachable == observation.reachable
+                && existing.latency_ms == observation.latency_ms
+                && existing.reachable == observation.reachable
             {
                 return false;
             }
             matches += 1;
             oldest.get_or_insert(index);
         }
-        let index = self.observations.partition_point(|prior| prior.observed_at_unix_ms <= observation.observed_at_unix_ms);
+        let index = self
+            .observations
+            .partition_point(|prior| prior.observed_at_unix_ms <= observation.observed_at_unix_ms);
         self.observations.insert(index, observation);
         // The store was already bounded before this insertion. At most one
         // per-target and one global eviction are needed, without re-sorting or
         // re-allocating a map of every retained target on every completion.
         if matches >= MAX_OBSERVATIONS_PER_TARGET {
-            self.observations.remove(oldest.expect("target already at capacity").min(index));
+            self.observations
+                .remove(oldest.expect("target already at capacity").min(index));
         }
         if self.observations.len() > MAX_RETAINED_OBSERVATIONS {
             self.observations.remove(0);
@@ -309,7 +318,10 @@ mod tests {
     }
 
     // Pre-index implementation, including the separate diagnostic scan.
-    fn scan(rows: &[ProbeObservation], scope: &ClientScope) -> (Vec<ProbeObservation>, (usize, usize)) {
+    fn scan(
+        rows: &[ProbeObservation],
+        scope: &ClientScope,
+    ) -> (Vec<ProbeObservation>, (usize, usize)) {
         let matches = rows
             .iter()
             .filter(|row| {

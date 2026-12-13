@@ -12,18 +12,45 @@ fn bootstrap_profiles_allow_only_first_screen_fields_and_secret_presence() {
             "decryptPassword": "synthetic-decryption-input",
             "etag": "synthetic-etag", "nodeFilter": "synthetic-filter"
         }
-    })).unwrap();
+    }))
+    .unwrap();
     let value = serde_json::to_value(bootstrap_profile(&config, Some(&config.id), 7)).unwrap();
-    let keys = value.as_object().unwrap().keys().map(String::as_str).collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(keys, std::collections::BTreeSet::from([
-        "id", "name", "kind", "nodeCount", "createdAtMs", "updatedAtMs",
-        "active", "hasContent", "hasDecryptPassword",
-    ]));
+    let keys = value
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        keys,
+        std::collections::BTreeSet::from([
+            "id",
+            "name",
+            "kind",
+            "nodeCount",
+            "createdAtMs",
+            "updatedAtMs",
+            "active",
+            "hasContent",
+            "hasDecryptPassword",
+        ])
+    );
     assert_eq!(value["hasDecryptPassword"], true);
     assert_eq!(value["hasContent"], true);
     assert_eq!(value["active"], true);
-    for forbidden in ["content", "subscription", "decryptPassword", "url", "etag", "nodeFilter", "managedSource"] {
-        assert!(value.get(forbidden).is_none(), "private field must be absent: {forbidden}");
+    for forbidden in [
+        "content",
+        "subscription",
+        "decryptPassword",
+        "url",
+        "etag",
+        "nodeFilter",
+        "managedSource",
+    ] {
+        assert!(
+            value.get(forbidden).is_none(),
+            "private field must be absent: {forbidden}"
+        );
     }
     let serialized = value.to_string();
     assert!(!serialized.contains("synthetic-decryption-input"));

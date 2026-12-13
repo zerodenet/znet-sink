@@ -12,9 +12,9 @@ pub use application::ClientCore;
 pub use domain::{
     classify_probe_failure, ClientCoreError, ClientCoreSnapshot, ClientScope, ConfigRevision,
     CoreInstanceId, NodeGroupSnapshot, NodeId, NodeObservationSource, NodeScreenSnapshot,
-    NodeSnapshot, PolicyId, ProbeDialDiagnostics, ProbeFailureKind, ProbeJobId, ProbeJobKind, ProbeJobSnapshot,
-    ProbeJobState, ProbeObservation, ProbeObservationSource, ProbeTargetResult, ProfileId,
-    SnapshotRevision, SourceStatus, StartProbeOutcome, StartProbeRequest,
+    NodeSnapshot, PolicyId, ProbeDialDiagnostics, ProbeFailureKind, ProbeJobId, ProbeJobKind,
+    ProbeJobSnapshot, ProbeJobState, ProbeObservation, ProbeObservationSource, ProbeTargetResult,
+    ProfileId, SnapshotRevision, SourceStatus, StartProbeOutcome, StartProbeRequest,
 };
 pub use kernel::{
     ClientKernel, KernelNodeSnapshot, KernelProbeKind, KernelProbeRequest, KernelProbeResult,

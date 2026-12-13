@@ -106,7 +106,9 @@ pub fn store_verified_zrs(
     if verify_cached_artifact(data_dir, &digest).is_err() {
         let target = files::Publication::from_host_path(artifact_path(data_dir, &digest));
         let failure = |error| {
-            AppError::internal(format!("failed to publish ZRS artifact '{digest}': {error}"))
+            AppError::internal(format!(
+                "failed to publish ZRS artifact '{digest}': {error}"
+            ))
         };
         let lease = host::operation(
             capabilities,
@@ -578,20 +580,30 @@ mod tests {
     fn same_bytes_cannot_reuse_text_validation_for_zrs_or_a_new_url() {
         let raw = sample_clash_yaml();
         let mut remote = RemoteRuleSetRef {
-            tag: "ads".into(), url: "https://example.invalid/rules".into(),
-            format: "clash-classical-yaml".into(), update_interval_secs: None,
+            tag: "ads".into(),
+            url: "https://example.invalid/rules".into(),
+            format: "clash-classical-yaml".into(),
+            update_interval_secs: None,
         };
         let zrs = compile_rule_payload(raw, &remote.format, "ads", true).unwrap();
         let cached = ProxyRuleSet {
-            tag: remote.tag.clone(), name: remote.tag.clone(),
+            tag: remote.tag.clone(),
+            name: remote.tag.clone(),
             source: ProxyRuleSetSource::Remote {
-                url: remote.url.clone(), format: remote.format.clone(),
-                update_interval_secs: None, user_agent: None,
+                url: remote.url.clone(),
+                format: remote.format.clone(),
+                update_interval_secs: None,
+                user_agent: None,
             },
-            read_only: true, etag: Some("old".into()), last_modified: None,
-            raw_sha256: Some(sha256_hex(raw)), artifact_sha256: Some(sha256_hex(&zrs)),
-            entry_count: None, last_checked_at_unix_ms: None,
-            last_updated_at_unix_ms: None, last_error: None,
+            read_only: true,
+            etag: Some("old".into()),
+            last_modified: None,
+            raw_sha256: Some(sha256_hex(raw)),
+            artifact_sha256: Some(sha256_hex(&zrs)),
+            entry_count: None,
+            last_checked_at_unix_ms: None,
+            last_updated_at_unix_ms: None,
+            last_error: None,
         };
         remote.update_interval_secs = Some(3600);
         assert!(same_remote_source(&cached, &remote));

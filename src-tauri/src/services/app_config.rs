@@ -611,7 +611,35 @@ fn validate_cidr(value: &str, field: &str) -> AppResult<()> {
 }
 
 #[cfg(test)]
-mod f1_config_tests;
+mod f1_config_tests {
+    use super::*;
+
+    #[test]
+    fn dns_flags_require_apply_and_preserve_unpatched_preferences() {
+        let base = AppConfig::default();
+        let next = prepare_update(
+            &base,
+            AppConfigPatch {
+                dns_disabled: Some(!base.dns_disabled),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_ne!(next.dns_disabled, base.dns_disabled);
+        assert_eq!(next.dns_prefer_client, base.dns_prefer_client);
+        assert!(requires_runtime_apply(&base, &next));
+        let preferred = prepare_update(
+            &next,
+            AppConfigPatch {
+                dns_prefer_client: Some(!next.dns_prefer_client),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(preferred.dns_disabled, next.dns_disabled);
+        assert!(requires_runtime_apply(&next, &preferred));
+    }
+}
 
 #[cfg(test)]
 mod tests {

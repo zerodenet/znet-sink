@@ -56,7 +56,7 @@ import {
   syncSubscriptionConfig, updateProxyConfig, type SubscriptionProgress,
 } from '$lib/services/config';
 import { checkApply, isUnknownConfigApply } from '$lib/services/apply-outcome';
-import { cancelProbeJob, getProbeHistory, getProbeJob, startProbeJob } from '$lib/features/node-probes/client';
+import { cancelProbeJob, getProbeHistory, getProbeJob, startProbeJob } from 'virtual:znet-mobile-tools';
 import { flowClosePorts } from '$lib/features/flow-close/client';
 import type {
   FlowCloseInventory,

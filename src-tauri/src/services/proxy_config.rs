@@ -2135,14 +2135,30 @@ rules: ['MATCH,selected']
         ], "route": {"final": "hop2"}}).to_string();
         for source in [clash, singbox.as_str()] {
             let state = AppState::default();
-            let (saved, outcome) = import(&state, ImportProxyConfigInput {
-                name: "Synthetic two hop".into(), content: Some(source.into()), path: None,
-                preserve_rules: true, prefer_profile_dns: None, activate: false,
-            }).await.unwrap();
-            assert!(outcome.is_none(), "importing inactive material must not apply a runtime");
+            let (saved, outcome) = import(
+                &state,
+                ImportProxyConfigInput {
+                    name: "Synthetic two hop".into(),
+                    content: Some(source.into()),
+                    path: None,
+                    preserve_rules: true,
+                    prefer_profile_dns: None,
+                    activate: false,
+                },
+            )
+            .await
+            .unwrap();
+            assert!(
+                outcome.is_none(),
+                "importing inactive material must not apply a runtime"
+            );
             let content = saved.content.as_ref().unwrap();
-            let relay = content["outbound_groups"].as_array().unwrap().iter()
-                .find(|group| group["tag"] == "hop2").unwrap();
+            let relay = content["outbound_groups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|group| group["tag"] == "hop2")
+                .unwrap();
             assert_eq!(relay["type"], "relay");
             let chain = relay["proxies"].as_array().unwrap();
             assert_eq!(chain.len(), 2);
@@ -2150,8 +2166,12 @@ rules: ['MATCH,selected']
             let leaf = chain[1].as_str().unwrap();
             assert_ne!(leaf, "hop1");
             assert_ne!(leaf, "hop2");
-            let landing = content["outbounds"].as_array().unwrap().iter()
-                .find(|outbound| outbound["tag"] == leaf).unwrap();
+            let landing = content["outbounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|outbound| outbound["tag"] == leaf)
+                .unwrap();
             assert_eq!(landing["protocol"]["server"], "192.0.2.11");
             let reopened = AppState::open_in_dir(state.db().data_dir()).unwrap();
             assert_eq!(get(&state, &saved.id).unwrap().content, saved.content);

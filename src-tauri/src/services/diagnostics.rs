@@ -826,7 +826,7 @@ mod tests {
                 Event::NodeProbe(ProbeEvent::Unreachable),
                 Event::PreviousConnectionCleanupIncomplete,
                 Event::Plugin {
-                    action: PluginAction::ManagedSubscriptionApply,
+                    action: PluginAction::ComponentAction,
                     outcome: HostOutcome::Failed,
                 },
             ] {

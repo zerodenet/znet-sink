@@ -1,3 +1,11 @@
+declare module 'virtual:znet-mobile-tools' {
+  export const guiDnsLookup: typeof import('$lib/features/dns/client').guiDnsLookup;
+  export const cancelProbeJob: typeof import('$lib/features/node-probes/client').cancelProbeJob;
+  export const getProbeHistory: typeof import('$lib/features/node-probes/client').getProbeHistory;
+  export const getProbeJob: typeof import('$lib/features/node-probes/client').getProbeJob;
+  export const startProbeJob: typeof import('$lib/features/node-probes/client').startProbeJob;
+}
+
 declare module 'virtual:znet-product' {
   import type { Component } from 'svelte';
   export const diagnosticTools: readonly { id: string; panel: Component }[];

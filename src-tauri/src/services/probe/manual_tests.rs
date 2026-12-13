@@ -167,7 +167,11 @@ fn outbound_timeout_scales_by_waves_with_separate_startup_budget() {
         true,
     )
     .unwrap();
-    let ready = if cfg!(target_os = "android") { 45_000 } else { 25_000 };
+    let ready = if cfg!(target_os = "android") {
+        45_000
+    } else {
+        25_000
+    };
     assert_eq!(normalized.timeout_ms, Some(ready + 30_000));
     assert_eq!(budget.unwrap().ready_timeout_ms, ready);
 

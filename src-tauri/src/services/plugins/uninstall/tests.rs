@@ -19,21 +19,36 @@ fn uninstall_preview_and_execution_preserve_configurations_and_subscriptions_on_
                 "managedSource": if managed { json!({"pluginId":PLUGIN,"providerId":"identity",
                     "remoteSubscriptionId":"synthetic-source"}) } else { json!(null) }
             })).unwrap();
-            state.db().upsert_proxy_config(&mut config, None, active && managed).unwrap();
+            state
+                .db()
+                .upsert_proxy_config(&mut config, None, active && managed)
+                .unwrap();
         }
         state.sync_memory_from_db().unwrap();
         let before = state.get_proxy_configs().unwrap();
         let selection = state.get_app_config().unwrap().active_proxy_config_id;
-        host.rescan(state.capabilities(), &host.store().unwrap()).unwrap();
+        host.rescan(state.capabilities(), &host.store().unwrap())
+            .unwrap();
         let preview = host.uninstall_preview(&state, PLUGIN).unwrap();
         assert!(preview.can_execute, "{:?}", preview.blocked_reasons);
-        assert!(preview.resources.iter().all(|r| !matches!(r.kind.as_str(), "profile" | "subscription" | "rule_set")));
-        let outcome = host.uninstall_execute(&state, &preview.plan_id, OP, true).unwrap();
+        assert!(preview
+            .resources
+            .iter()
+            .all(|r| !matches!(r.kind.as_str(), "profile" | "subscription" | "rule_set")));
+        let outcome = host
+            .uninstall_execute(&state, &preview.plan_id, OP, true)
+            .unwrap();
         assert_eq!(outcome.state, "completed");
         assert!(outcome.items.iter().all(|item| item.state == "completed"));
         let reopened = AppState::open_in_dir(dir.path()).unwrap();
-        assert_eq!(serde_json::to_value(reopened.get_proxy_configs().unwrap()).unwrap(), serde_json::to_value(before).unwrap());
-        assert_eq!(reopened.get_app_config().unwrap().active_proxy_config_id, selection);
+        assert_eq!(
+            serde_json::to_value(reopened.get_proxy_configs().unwrap()).unwrap(),
+            serde_json::to_value(before).unwrap()
+        );
+        assert_eq!(
+            reopened.get_app_config().unwrap().active_proxy_config_id,
+            selection
+        );
         assert_eq!(host.uninstall_status(OP).unwrap().state, "completed");
     }
 }
@@ -42,10 +57,29 @@ fn uninstall_preview_and_execution_preserve_configurations_and_subscriptions_on_
 fn uninstall_execution_requires_confirmation_and_original_fixed_plan() {
     let (dir, host, _) = super::super::tests::setup(false);
     let state = AppState::open_in_dir(dir.path()).unwrap();
-    host.rescan(state.capabilities(), &host.store().unwrap()).unwrap();
+    host.rescan(state.capabilities(), &host.store().unwrap())
+        .unwrap();
     let preview = host.uninstall_preview(&state, PLUGIN).unwrap();
-    assert!(host.uninstall_execute(&state, &preview.plan_id, OP, false).is_err());
-    assert!(host.store().unwrap().current(&host.state.lock().unwrap().directory.as_ref().unwrap().find(PLUGIN).unwrap()).is_ok());
+    assert!(host
+        .uninstall_execute(&state, &preview.plan_id, OP, false)
+        .is_err());
+    assert!(host
+        .store()
+        .unwrap()
+        .current(
+            &host
+                .state
+                .lock()
+                .unwrap()
+                .directory
+                .as_ref()
+                .unwrap()
+                .find(PLUGIN)
+                .unwrap()
+        )
+        .is_ok());
     host.uninstall_discard(&preview.plan_id).unwrap();
-    assert!(host.uninstall_execute(&state, &preview.plan_id, OP, true).is_err());
+    assert!(host
+        .uninstall_execute(&state, &preview.plan_id, OP, true)
+        .is_err());
 }

@@ -1173,6 +1173,8 @@ mod tests {
             rule_sets: Vec::new(),
             endpoint_preferences: BTreeMap::new(),
             managed_source: None,
+            preserve_rules: None,
+            prefer_profile_dns: None,
             revision: 1,
             created_at_unix_ms: 1,
             updated_at_unix_ms: 1,

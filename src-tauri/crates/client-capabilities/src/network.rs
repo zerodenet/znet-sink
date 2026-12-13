@@ -19,9 +19,7 @@ const MULTI_ADDR_FIRST_CONNECT_TIMEOUT: Duration = Duration::from_millis(1500);
 /// RFC 8305 style dual-stack address interleaving: alternates IPv6 and IPv4
 /// candidates while preserving relative order within each address family and
 /// deduplicating identical socket addresses.
-pub fn interleave_dual_stack_addrs(
-    addrs: &[std::net::SocketAddr],
-) -> Vec<std::net::SocketAddr> {
+pub fn interleave_dual_stack_addrs(addrs: &[std::net::SocketAddr]) -> Vec<std::net::SocketAddr> {
     let mut v6 = Vec::new();
     let mut v4 = Vec::new();
     for &addr in addrs {
@@ -50,9 +48,20 @@ pub fn interleave_dual_stack_addrs(
 }
 
 fn has_any_proxy_env() -> bool {
-    ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
-        .iter()
-        .any(|key| std::env::var(key).ok().is_some_and(|v| !v.trim().is_empty()))
+    [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ]
+    .iter()
+    .any(|key| {
+        std::env::var(key)
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+    })
 }
 
 #[cfg(feature = "acceptance-test-utils")]
@@ -1472,7 +1481,9 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
             }
             let read_timeout = request_timeout
                 .or(timeout)
-                .map_or(DEFAULT_READ_TIMEOUT, |limit| DEFAULT_READ_TIMEOUT.min(limit));
+                .map_or(DEFAULT_READ_TIMEOUT, |limit| {
+                    DEFAULT_READ_TIMEOUT.min(limit)
+                });
             if pinned_addrs.is_none() && connect_cap.is_none() {
                 if let Some(cached) = batch.and_then(|batch| batch.get_cached(ua, &effective)) {
                     return Ok(cached);
@@ -1489,7 +1500,13 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
         let mut current_user_agent = user_agent;
         let mut static_client =
             if hop_resolver.is_none() && target_policy == TargetAddressPolicy::Any {
-                Some(resolve_client(&route, current_user_agent, None, None, None)?)
+                Some(resolve_client(
+                    &route,
+                    current_user_agent,
+                    None,
+                    None,
+                    None,
+                )?)
             } else {
                 None
             };
@@ -1687,13 +1704,17 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
                     }
                 } else {
                     (
-                        resolve_client(&route, current_user_agent, None, Some(request_timeout), None)?,
+                        resolve_client(
+                            &route,
+                            current_user_agent,
+                            None,
+                            Some(request_timeout),
+                            None,
+                        )?,
                         None,
                     )
                 }
-            } else if let Some((host, addrs)) =
-                resolve_interleaved_direct_addrs_any(&url, &route)
-            {
+            } else if let Some((host, addrs)) = resolve_interleaved_direct_addrs_any(&url, &route) {
                 let wave1_len = if addrs[0].is_ipv6() != addrs[1].is_ipv6() {
                     2
                 } else {
@@ -1739,8 +1760,9 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
                         {
                             let mut remaining_timeout = lease.remaining().unwrap_or(Duration::ZERO);
                             if let Some(deadline) = request_deadline {
-                                remaining_timeout = remaining_timeout
-                                    .min(deadline.saturating_duration_since(std::time::Instant::now()));
+                                remaining_timeout = remaining_timeout.min(
+                                    deadline.saturating_duration_since(std::time::Instant::now()),
+                                );
                             }
                             if remaining_timeout > Duration::from_millis(50) {
                                 if let Ok(fb_client) = resolve_client(

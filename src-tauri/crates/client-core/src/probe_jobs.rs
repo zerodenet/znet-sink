@@ -78,8 +78,14 @@ impl ProbeJobs {
 
     pub fn has_active_probe(&self, scope: &ClientScope, kind: ProbeJobKind, tags: &[&str]) -> bool {
         self.probe_jobs.values().any(|job| {
-            !job.state.is_terminal() && &job.scope == scope && job.kind == kind
-                && job.target_tags.iter().map(String::as_str).eq(tags.iter().copied())
+            !job.state.is_terminal()
+                && &job.scope == scope
+                && job.kind == kind
+                && job
+                    .target_tags
+                    .iter()
+                    .map(String::as_str)
+                    .eq(tags.iter().copied())
         })
     }
 

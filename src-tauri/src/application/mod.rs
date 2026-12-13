@@ -313,18 +313,25 @@ pub(crate) fn restore_persisted_probe_observations_only(app_state: &AppState) {
     match crate::services::probe_history::load_from_dir(app_state.db().data_dir()) {
         Ok(observations) => app_state.restore_client_probe_observations(observations),
         Err(error) => crate::services::file_logger::line(&format!(
-            "probe history restore failed: {}", error.code
+            "probe history restore failed: {}",
+            error.code
         )),
     }
 }
 
 pub(crate) fn restore_deferred_runtime_jobs(app_state: &AppState) {
     #[cfg(feature = "tool-node-probe")]
-    if let Err(error) = app_state.probe_runtime().ensure_restored(app_state.capabilities()) {
+    if let Err(error) = app_state
+        .probe_runtime()
+        .ensure_restored(app_state.capabilities())
+    {
         crate::services::file_logger::line(&format!("probe jobs restore failed: {}", error.code));
     }
     #[cfg(any(feature = "tool-dns", feature = "tool-route"))]
-    if let Err(error) = app_state.tool_runtime().ensure_restored(app_state.capabilities()) {
+    if let Err(error) = app_state
+        .tool_runtime()
+        .ensure_restored(app_state.capabilities())
+    {
         crate::services::file_logger::line(&format!("tool jobs restore failed: {}", error.code));
     }
 }
@@ -332,10 +339,8 @@ pub(crate) fn restore_deferred_runtime_jobs(app_state: &AppState) {
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 pub(crate) fn restore_mobile_jobs_and_catalog(state: &AppState) -> crate::errors::AppResult<()> {
     restore_deferred_runtime_jobs(state);
-    let catalog = crate::services::builtin_rules::install_embedded_catalog(
-        state.db(),
-        state.capabilities(),
-    )?;
+    let catalog =
+        crate::services::builtin_rules::install_embedded_catalog(state.db(), state.capabilities())?;
     *state
         .builtin_rule_sets()
         .write()

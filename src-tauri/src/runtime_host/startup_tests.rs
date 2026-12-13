@@ -32,6 +32,8 @@ async fn create(state: &AppState, name: &str, mode: &str) -> String {
                 "route":{"rules":[],"final":{"type":"direct"}}
             }),
             activate: false,
+            preserve_rules: None,
+            prefer_profile_dns: None,
         },
     )
     .await
@@ -99,17 +101,24 @@ async fn real_kernel_startup_switch_and_rejected_replacement() {
                 .unwrap(),
         );
         // The real host probes synchronously on a blocking worker.
-        std::thread::scope(|scope| {
+        let instance_id = std::thread::scope(|scope| {
             scope
-                .spawn(|| readiness::wait_for_ready(&mut child.0, &snapshot.endpoint))
+                .spawn(|| {
+                    readiness::wait_for_ready_with_instance_id(&mut child.0, &snapshot.endpoint)
+                })
                 .join()
                 .unwrap()
-                .unwrap();
+                .unwrap()
         });
         crate::kernel::connection::reset_endpoint(&snapshot.endpoint);
-        core_config::apply_active_runtime(&state, options.clone())
-            .await
-            .unwrap();
+        crate::configuration::runtime_apply::apply_ready_child(
+            &state,
+            options.clone(),
+            instance_id.as_deref(),
+        )
+        .await
+        .unwrap()
+        .expect("active profile must be applied to the ready child");
         let control = BoundControl::connect(options.clone()).await.unwrap();
         // Optional read-only contract check. Validation always targets this
         // isolated child, never the socket or executable stored in the database.
@@ -145,7 +154,9 @@ async fn real_kernel_startup_switch_and_rejected_replacement() {
                 &state,
                 RemoveProxyConfigInput {
                     id: one.clone(),
-                    replacement_id: Some(rejected.clone())
+                    expected_revision: None,
+                    expected_active: Some(true),
+                    replacement_id: Some(rejected.clone()),
                 }
             )
             .await
@@ -156,6 +167,8 @@ async fn real_kernel_startup_switch_and_rejected_replacement() {
                 &state,
                 RemoveProxyConfigInput {
                     id: one.clone(),
+                    expected_revision: None,
+                    expected_active: Some(true),
                     replacement_id: Some(two.clone()),
                 },
             )

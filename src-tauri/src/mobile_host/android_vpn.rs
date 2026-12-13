@@ -624,7 +624,10 @@ mod platform {
         let generation = PROFILE_OPERATION_GENERATION.load(Ordering::Acquire);
         let snapshot = match native_snapshot() {
             Ok(snapshot) => snapshot,
-            Err(_) => { clear_owned_proxy_slot(); return None; }
+            Err(_) => {
+                clear_owned_proxy_slot();
+                return None;
+            }
         };
         let mut guard = owned_proxy_mutex()
             .lock()
@@ -632,15 +635,16 @@ mod platform {
         if generation != PROFILE_OPERATION_GENERATION.load(Ordering::Acquire) {
             return None;
         }
-        let desired = if snapshot.proxy_running && !PROFILE_APPLY_IN_PROGRESS.load(Ordering::Acquire) {
-            snapshot
-                .core_instance_id
-                .as_deref()
-                .filter(|id| !id.is_empty())
-                .zip(snapshot.managed_http_proxy_port.filter(|port| *port > 0))
-        } else {
-            None
-        };
+        let desired =
+            if snapshot.proxy_running && !PROFILE_APPLY_IN_PROGRESS.load(Ordering::Acquire) {
+                snapshot
+                    .core_instance_id
+                    .as_deref()
+                    .filter(|id| !id.is_empty())
+                    .zip(snapshot.managed_http_proxy_port.filter(|port| *port > 0))
+            } else {
+                None
+            };
         let Some((instance_id, port)) = desired else {
             if let Some(previous) = guard.take() {
                 previous.owned.proxy_alive.store(false, Ordering::Release);
@@ -1166,7 +1170,8 @@ mod platform {
             .as_ref()
             .filter(|profile| profile.content.is_some())
             .map(|profile| {
-                let bundle = compose::build_runtime_config(&app, profile, state.db().data_dir(), None)?;
+                let bundle =
+                    compose::build_runtime_config(&app, profile, state.db().data_dir(), None)?;
                 ZeroAdapter::new().policy_groups_from_config(&bundle.kernel_config)
             })
             .transpose()?
@@ -1508,7 +1513,9 @@ mod platform {
     struct ProfileApplyGate;
     impl ProfileApplyGate {
         fn enter() -> Self {
-            let _slot = owned_proxy_mutex().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _slot = owned_proxy_mutex()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             PROFILE_OPERATION_GENERATION.fetch_add(1, Ordering::AcqRel);
             PROFILE_APPLY_IN_PROGRESS.store(true, Ordering::Release);
             Self
@@ -1525,7 +1532,8 @@ mod platform {
         // Own the lifecycle guard until the dispatched native action completes,
         // even if the IPC caller stops waiting.
         tauri::async_runtime::spawn(async move { stop_profile_owned(&profile).await })
-            .await.map_err(|_| super::profile_stop_uncertain())?
+            .await
+            .map_err(|_| super::profile_stop_uncertain())?
     }
 
     async fn stop_profile_owned(profile: &str) -> AppResult<bool> {
@@ -1537,9 +1545,15 @@ mod platform {
             message: "未确认 Android 已停止原配置；没有删除或重试".into(),
             details: None,
         };
-        let not_submitted = || AppError { code: "config_apply_not_submitted", message: "运行身份未确认，尚未派发停机或删除，请重新核对".into(), details: None };
+        let not_submitted = || AppError {
+            code: "config_apply_not_submitted",
+            message: "运行身份未确认，尚未派发停机或删除，请重新核对".into(),
+            details: None,
+        };
         let before = tauri::async_runtime::spawn_blocking(native_snapshot)
-            .await.map_err(|_| not_submitted())?.map_err(|_| not_submitted())?;
+            .await
+            .map_err(|_| not_submitted())?
+            .map_err(|_| not_submitted())?;
         if !before.proxy_running {
             if !super::confirmed_idle(&before) {
                 return Err(not_submitted());
@@ -1558,12 +1572,18 @@ mod platform {
         let native = app.clone();
         let instance = before.core_instance_id.clone().ok_or_else(not_submitted)?;
         let revision = before.config_revision.clone().ok_or_else(not_submitted)?;
-        let receipt = tauri::async_runtime::spawn_blocking(move || native.native_io().vpn_stop_expected(&instance, &revision))
-            .await
-            .map_err(|_| uncertain())?
-            .map_err(|_| uncertain())?;
+        let receipt = tauri::async_runtime::spawn_blocking(move || {
+            native.native_io().vpn_stop_expected(&instance, &revision)
+        })
+        .await
+        .map_err(|_| uncertain())?
+        .map_err(|_| uncertain())?;
         if receipt.error.as_deref() == Some("stale_identity") {
-            return Err(AppError::conflict("android_vpn", "identity", "运行实例已变化，未执行停机或删除"));
+            return Err(AppError::conflict(
+                "android_vpn",
+                "identity",
+                "运行实例已变化，未执行停机或删除",
+            ));
         }
         let after = tauri::async_runtime::spawn_blocking(native_snapshot)
             .await
@@ -1585,7 +1605,8 @@ mod platform {
         let state = state.clone();
         let target = target.clone();
         tauri::async_runtime::spawn(async move { apply_profile_owned(&state, &target).await })
-            .await.map_err(|_| super::profile_stop_uncertain())?
+            .await
+            .map_err(|_| super::profile_stop_uncertain())?
     }
 
     async fn apply_profile_owned(
@@ -1670,12 +1691,12 @@ mod platform {
 
 #[cfg(target_os = "android")]
 pub(crate) use platform::{
-    apply_profile_if_running, stop_profile_for_removal, begin_managed_proxy_dial, connect, connection_status,
-    core_overview, detect_kernel_version, disconnect, dispatch_ipc_frame, is_proxy_running,
-    is_tun_running, launch_trace_snapshot, lock_vpn_lifecycle, native_snapshot,
-    owned_managed_http_proxy, owned_profile_for_policy_select, probe_outbound_via_probe_session,
-    reapply_tun_if_running, register_app_handle, runtime_status_for_policy_select, snapshot,
-    start_fetch_session, start_probe_session, system_proxy_disable, system_proxy_enable,
+    apply_profile_if_running, begin_managed_proxy_dial, connect, connection_status, core_overview,
+    detect_kernel_version, disconnect, dispatch_ipc_frame, is_proxy_running, is_tun_running,
+    launch_trace_snapshot, lock_vpn_lifecycle, native_snapshot, owned_managed_http_proxy,
+    owned_profile_for_policy_select, probe_outbound_via_probe_session, reapply_tun_if_running,
+    register_app_handle, runtime_status_for_policy_select, snapshot, start_fetch_session,
+    start_probe_session, stop_profile_for_removal, system_proxy_disable, system_proxy_enable,
     system_proxy_status, tun_disable, tun_enable, tun_status, FetchSessionLease,
 };
 
@@ -1718,10 +1739,16 @@ pub(crate) fn inject_host_config_revision_if_missing(result: &mut Value, revisio
 }
 
 fn profile_stop_uncertain() -> AppError {
-    AppError { code: "config_apply_uncertain", message: "Android 操作结果未确认，请核对运行状态，勿重复执行".into(), details: None }
+    AppError {
+        code: "config_apply_uncertain",
+        message: "Android 操作结果未确认，请核对运行状态，勿重复执行".into(),
+        details: None,
+    }
 }
 
-pub(crate) fn owned_profile_from_snapshot(snapshot: VpnNativeSnapshot) -> AppResult<Option<String>> {
+pub(crate) fn owned_profile_from_snapshot(
+    snapshot: VpnNativeSnapshot,
+) -> AppResult<Option<String>> {
     if snapshot.proxy_running {
         return snapshot
             .profile_id
@@ -1752,8 +1779,14 @@ fn confirmed_profile_stop(
     receipt.ok
         && receipt.stopped
         && receipt.was_running
-        && before.core_instance_id.as_ref().is_some_and(|id| !id.trim().is_empty())
-        && before.config_revision.as_ref().is_some_and(|id| !id.trim().is_empty())
+        && before
+            .core_instance_id
+            .as_ref()
+            .is_some_and(|id| !id.trim().is_empty())
+        && before
+            .config_revision
+            .as_ref()
+            .is_some_and(|id| !id.trim().is_empty())
         && receipt.core_instance_id == before.core_instance_id
         && receipt.config_revision == before.config_revision
         && confirmed_idle(after)
@@ -1764,11 +1797,13 @@ fn profile_removal_requires_matching_stop_identity_and_idle_capture() {
     let before: VpnNativeSnapshot = serde_json::from_value(json!({
         "proxyRunning": true, "profileId": "fixture", "coreInstanceId": "instance",
         "configRevision": "7"
-    })).unwrap();
+    }))
+    .unwrap();
     let mut receipt: VpnStopReceipt = serde_json::from_value(json!({
         "ok": true, "stopped": true, "wasRunning": true,
         "coreInstanceId": "instance", "configRevision": "7"
-    })).unwrap();
+    }))
+    .unwrap();
     let mut after: VpnNativeSnapshot = serde_json::from_value(json!({"phase":"stopped"})).unwrap();
     assert!(confirmed_profile_stop(&before, &receipt, &after));
     receipt.config_revision = Some("6".into());
@@ -1779,8 +1814,12 @@ fn profile_removal_requires_matching_stop_identity_and_idle_capture() {
     after.external_tun_attached = false;
     after.phase = "recovering".into();
     assert!(!confirmed_profile_stop(&before, &receipt, &after));
-    for value in [json!({}), json!({"phase":"failed"}), json!({"phase":"fenced"}),
-                  json!({"phase":"stopped","externalTunAttached":true})] {
+    for value in [
+        json!({}),
+        json!({"phase":"failed"}),
+        json!({"phase":"fenced"}),
+        json!({"phase":"stopped","externalTunAttached":true}),
+    ] {
         let unknown = serde_json::from_value(value).unwrap();
         assert!(!confirmed_idle(&unknown));
         assert!(!confirmed_profile_stop(&before, &receipt, &unknown));
@@ -2731,7 +2770,9 @@ pub(crate) fn android_probe_limits(
 ) -> AppResult<(u64, usize)> {
     // Timeouts belong to the host caller, never to Core's RuntimeOptions.
     if runtime.is_some_and(|r| r.contains_key("latency_test_timeout_ms")) {
-        return Err(AppError::invalid_argument("不支持 runtime.latency_test_timeout_ms"));
+        return Err(AppError::invalid_argument(
+            "不支持 runtime.latency_test_timeout_ms",
+        ));
     }
     let concurrency = match runtime.and_then(|r| r.get("diagnostic_max_operations")) {
         // Core deserializes both an omitted field and JSON null as None.
@@ -2739,8 +2780,9 @@ pub(crate) fn android_probe_limits(
         Some(value) => value
             .as_u64()
             .filter(|n| (1..=ANDROID_PROBE_CONCURRENCY as u64).contains(n))
-            .ok_or_else(|| AppError::invalid_argument("runtime.diagnostic_max_operations 必须为 1–8"))?
-            as usize,
+            .ok_or_else(|| {
+                AppError::invalid_argument("runtime.diagnostic_max_operations 必须为 1–8")
+            })? as usize,
     };
     Ok((ANDROID_PROBE_TIMEOUT_MS, concurrency))
 }
@@ -2835,8 +2877,12 @@ fn prepare_android_start_request_inner(
     let active = state.get_active_proxy_config()?.ok_or_else(|| {
         AppError::invalid_argument("当前没有可用的活动配置；请先导入或激活配置后再连接")
     })?;
-    let request =
-        prepare_android_start_request_for_profile(state, &active, include_tun_app_bypass, system_proxy)?;
+    let request = prepare_android_start_request_for_profile(
+        state,
+        &active,
+        include_tun_app_bypass,
+        system_proxy,
+    )?;
     Ok((active.id, request))
 }
 
@@ -2898,9 +2944,11 @@ pub(crate) fn prepare_android_start_request_for_profile(
         .is_some_and(Value::is_object);
     sanitize_android_candidate_config(&mut candidate)?;
     let http_proxy_port = if system_proxy {
-        Some(managed_http::detect_managed_http_proxy_port(&candidate).ok_or_else(|| {
-            AppError::invalid_argument("Android 系统代理需要本地 HTTP 或 mixed 入站")
-        })?)
+        Some(
+            managed_http::detect_managed_http_proxy_port(&candidate).ok_or_else(|| {
+                AppError::invalid_argument("Android 系统代理需要本地 HTTP 或 mixed 入站")
+            })?,
+        )
     } else {
         None
     };
@@ -3242,17 +3290,24 @@ mod tests {
             let profile = serde_json::from_value(json!({
                 "id":"synthetic-probe", "name":"Synthetic probe", "revision":1,
                 "createdAtUnixMs":1, "updatedAtUnixMs":1, "content":content
-            })).unwrap();
+            }))
+            .unwrap();
             test_state(Default::default(), vec![profile])
         };
-        let defaults = [(None, 8), (Some(json!({"diagnostic_max_operations":null})), 8)];
+        let defaults = [
+            (None, 8),
+            (Some(json!({"diagnostic_max_operations":null})), 8),
+        ];
         let explicit = (1..=8).map(|n| (Some(json!({"diagnostic_max_operations":n})), n));
         for (runtime, expected) in defaults.into_iter().chain(explicit) {
             let state = make_state(runtime.clone());
             let before = state.get_active_proxy_config().unwrap().unwrap().content;
             let stored = before.as_ref().unwrap().get("runtime");
             assert_eq!(stored, runtime.as_ref());
-            assert_eq!(android_probe_limits(stored.and_then(Value::as_object)).unwrap(), (5000, expected));
+            assert_eq!(
+                android_probe_limits(stored.and_then(Value::as_object)).unwrap(),
+                (5000, expected)
+            );
             let main = prepare_android_start_request(&state).unwrap().1;
             let probe = prepare_android_probe_start_request(&state, &["node-a".into()]).unwrap();
             let fetch = prepare_android_fetch_start_request(&state, 0).unwrap();
@@ -3261,8 +3316,16 @@ mod tests {
                 assert!(config["runtime"].get("latency_test_timeout_ms").is_none());
                 assert_eq!(config["runtime"]["diagnostic_max_operations"], expected);
             }
-            assert_eq!(state.get_active_proxy_config().unwrap().unwrap().content, before);
-            cases.push((main.config_json, main.dns_hijack, probe.config_json, fetch.config_json));
+            assert_eq!(
+                state.get_active_proxy_config().unwrap().unwrap().content,
+                before
+            );
+            cases.push((
+                main.config_json,
+                main.dns_hijack,
+                probe.config_json,
+                fetch.config_json,
+            ));
         }
         for runtime in [
             json!({"diagnostic_max_operations":0}),
@@ -3280,7 +3343,10 @@ mod tests {
             assert!(prepare_android_start_request(&state).is_err());
             assert!(prepare_android_probe_start_request(&state, &["node-a".into()]).is_err());
             assert!(prepare_android_fetch_start_request(&state, 0).is_err());
-            assert_eq!(state.get_active_proxy_config().unwrap().unwrap().content, before);
+            assert_eq!(
+                state.get_active_proxy_config().unwrap().unwrap().content,
+                before
+            );
         }
         if let Some(path) = std::env::var_os("ZNET_TEST_ANDROID_REQUESTS") {
             let file = std::fs::File::create_new(path).unwrap();
@@ -3369,7 +3435,9 @@ mod tests {
             "ok": true, "profileId": "prof-1", "coreInstanceId": "inst-1", "configRevision": "12",
             "externalTunAttached": true, "protectedEgress": true, "dnsHijack": true, "dnsConfirmed": true
         })).unwrap();
-        let confirm = |receipt| confirmed_profile_apply("prof-1", receipt, &snap, true, false, None, true);
+        let confirm = |receipt: &tauri_plugin_znet_native_io::VpnStartReceipt| {
+            confirmed_profile_apply("prof-1", receipt, &snap, true, false, None, true)
+        };
         assert_eq!(confirm(&receipt).as_deref(), Some("inst-1"));
         receipt.protected_egress = false;
         assert!(confirm(&receipt).is_none());
@@ -3472,7 +3540,7 @@ mod tests {
             created_at_unix_ms: 0,
             capabilities: Default::default(),
         };
-        let request = |dns_enabled, capture| {
+        let request = |dns_enabled: bool, capture: bool| {
             let mut cfg = AppConfig::default();
             cfg.dns_disabled = !dns_enabled;
             cfg.system_proxy.tun.dns_hijack = capture;
@@ -4287,10 +4355,13 @@ mod tests {
         };
         assert!(prepare(&target, true).is_err());
         assert_eq!(prepare(&target, false).unwrap().http_proxy_port, None);
-        target.content.as_mut().unwrap()["inbounds"].as_array_mut().unwrap().push(json!({
-            "tag":"web", "protocol":{"type":"http"},
-            "listen":{"address":"127.0.0.1","port":8080}
-        }));
+        target.content.as_mut().unwrap()["inbounds"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "tag":"web", "protocol":{"type":"http"},
+                "listen":{"address":"127.0.0.1","port":8080}
+            }));
         assert_eq!(prepare(&target, true).unwrap().http_proxy_port, Some(8080));
 
         target.content.as_mut().unwrap()["inbounds"][0]["listen"]["port"] = json!(8080);

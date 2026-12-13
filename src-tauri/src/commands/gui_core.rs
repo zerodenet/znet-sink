@@ -80,7 +80,9 @@ pub fn gui_probe_job_get(
 }
 
 #[tauri::command]
-pub fn gui_probe_history(state: State<'_, AppState>) -> crate::services::probe_history::ProbeHistorySnapshot {
+pub fn gui_probe_history(
+    state: State<'_, AppState>,
+) -> crate::services::probe_history::ProbeHistorySnapshot {
     crate::services::probe_history::snapshot(state.inner())
 }
 

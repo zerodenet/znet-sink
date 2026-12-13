@@ -515,6 +515,7 @@ impl Host {
             payload,
             None,
             Arc::new(AtomicBool::new(false)),
+            None,
         )
     }
     pub fn invoke_reviewed(
@@ -734,12 +735,7 @@ impl Host {
             .state::<crate::state::app_state::AppState>()
             .inner()
             .clone();
-        self.invoke_scheduled_with_context(
-            state,
-            Some(app),
-            due,
-            Arc::new(AtomicBool::new(false)),
-        )
+        self.invoke_scheduled_with_context(state, Some(app), due, Arc::new(AtomicBool::new(false)))
     }
 
     /// Run the actual reviewed VM from a service-owned native execution window.
@@ -751,7 +747,7 @@ impl Host {
         app: Option<tauri::AppHandle>,
         due: &super::scheduler::DueTask,
         cancelled: Arc<AtomicBool>,
-        ) -> AppResult<serde_json::Value> {
+    ) -> AppResult<serde_json::Value> {
         let plugin_id = due.task.plugin_id.as_str();
         let component_id = due.task.component_id.as_str();
         check_execution_context(&state, &cancelled)?;

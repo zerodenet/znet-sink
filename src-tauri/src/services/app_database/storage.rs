@@ -64,18 +64,21 @@ pub(crate) fn get(dir: &Path, lease: &Lease, key: &str) -> Result<Resource<Optio
         }
         let connection = open(dir).map_err(|_| Error::Transport)?;
         lease.check(Some(&permission))?;
-        let entry = db_for(dir, connection
-            .query_row(
-                "SELECT revision, value FROM capability_values WHERE owner=?1 AND key=?2",
-                params![owner(lease)?, key],
-                |row| {
-                    Ok(Entry {
-                        revision: row.get(0)?,
-                        value: row.get(1)?,
-                    })
-                },
-            )
-            .optional())?;
+        let entry = db_for(
+            dir,
+            connection
+                .query_row(
+                    "SELECT revision, value FROM capability_values WHERE owner=?1 AND key=?2",
+                    params![owner(lease)?, key],
+                    |row| {
+                        Ok(Entry {
+                            revision: row.get(0)?,
+                            value: row.get(1)?,
+                        })
+                    },
+                )
+                .optional(),
+        )?;
         let bytes = entry.as_ref().map_or(0, |v| v.value.len() + 8);
         Ok((entry, bytes))
     })

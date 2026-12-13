@@ -7,7 +7,10 @@ fn test_state(
 ) -> AppState {
     let state = AppState::new(app);
     for mut config in configs {
-        state.db().upsert_proxy_config(&mut config, None, false).unwrap();
+        state
+            .db()
+            .upsert_proxy_config(&mut config, None, false)
+            .unwrap();
     }
     let mut app = state.get_app_config().unwrap();
     app.active_proxy_config_id = active.map(str::to_owned);
