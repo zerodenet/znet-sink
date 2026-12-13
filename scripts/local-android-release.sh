@@ -28,28 +28,18 @@ sha256sum pnpm-lock.yaml src-tauri/{Cargo.lock,tauri.android.conf.json,gen/andro
 node -v; pnpm -v; cargo -V; rustc -vV; java -version; llvm-strip --version
 printf 'features: %s / %s\n' "$ZNET_PRODUCT_FEATURES" "$ZNET_MOBILE_RUNTIME_FEATURES"
 
-# S2's reviewed helper is optional. No flags are enabled implicitly.
+# Explicit empty option lists select the baseline on a separate target.
+source scripts/android-release-args.sh
 args() {
   local -a options
   read -r -a options <<<"$2"
-  if [[ -f scripts/android-release-args.sh ]]; then
-    source scripts/android-release-args.sh
-    android_release_args "$1" "$triple" release "${options[@]}"
-  elif [[ -n $2 ]]; then
-    echo 'Experiments require android-release-args.sh' >&2
-    exit 2
-  elif [[ $1 == mr ]]; then
-    android_cargo_args=(--locked)
-    android_rustc_args=(-C link-arg=-Wl,--build-id=sha1 -C link-arg=-Wl,-z,max-page-size=16384)
-  else
-    android_cargo_args=(--locked --config 'target."cfg(target_os = \"android\")".rustflags=["-Clink-arg=-Wl,--build-id=sha1","-Clink-arg=-Wl,-z,max-page-size=16384"]')
-  fi
+  android_release_args "$1" "$triple" release "${options[@]}"
 }
-args mr "${ZNET_MR_ARGS:-}"
+args mr "${ZNET_MR_ARGS-aps2}"
 mr=(cargo rustc --lib --manifest-path src-tauri/crates/mobile-runtime/Cargo.toml
     --release --target "$triple" --target-dir "$CARGO_TARGET_DIR" --features "$ZNET_MOBILE_RUNTIME_FEATURES"
     "${android_cargo_args[@]}" -- "${android_rustc_args[@]}")
-args gui "${ZNET_GUI_ARGS:-}"
+args gui "${ZNET_GUI_ARGS-one aps2}"
 gui=("${entry[@]}" tauri "${android_cargo_args[@]}")
 declare -p mr gui
 

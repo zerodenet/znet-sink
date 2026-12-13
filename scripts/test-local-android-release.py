@@ -182,7 +182,6 @@ echo evidence > "$RUNNER_TEMP/run.log"
         target = self.root / 'target'
         self.env.update(ANDROID_HOME=str(self.root), ANDROID_NDK_HOME=str(self.root),
                         CARGO_TARGET_DIR=str(target), ZNET_PRODUCT_FEATURES='gui',
-                        ZNET_MR_ARGS='s', ZNET_GUI_ARGS='s',
                         ZNET_MOBILE_RUNTIME_FEATURES='mobile', PATH=self.env['PATH'] + ':/sbin')
         (self.root / 'python3').symlink_to(sys.executable)
         put('.gitignore', 'build/\nnode_modules/\njniLibs/\n')
@@ -205,10 +204,8 @@ exec /usr/bin/git "$@"''')
         put('src-tauri/gen/android/gradlew', '#!/bin/sh\nexit 0\n', True)
         put('scripts/android-build-targets.json', ENTRY.with_name('android-build-targets.json').read_text())
         put('scripts/license-gradle.init.gradle')
-        put('scripts/android-release-args.sh', '''android_release_args() {
-  android_cargo_args=(--locked --config "opt=$4")
-  android_rustc_args=(-C "opt-level=$4")
-}''')
+        helper = ENTRY.with_name('android-release-args.sh')
+        put('scripts/' + helper.name, helper.read_text())
         put('scripts/verify-unsigned-android-apk.py', '')
         put('scripts/audit-local-android-release.py', '')
         for path in (ENTRY, ENTRY.with_suffix('.sh')):
@@ -244,6 +241,11 @@ esac''')
             return out
 
         first = release()
+        flags = (first / 'native-inputs').read_text()
+        self.assertEqual(flags.count('--pack-dyn-relocs=android'), 2)
+        self.assertEqual(flags.count('profile.release.codegen-units=1'), 1)
+        for option in ('--icf', 'opt-level', 'lto='):
+            self.assertNotIn(option, flags)
         marker = target / 'dependency'
         marker.touch()
         release()
@@ -274,10 +276,9 @@ esac''')
         release(False)
         self.env['ZNET_PRODUCT_FEATURES'] = 'gui'
         for key in ('ZNET_MR_ARGS', 'ZNET_GUI_ARGS', 'CFLAGS'):
-            self.env[key] = 'z'
+            self.env[key] = 'z' if key == 'CFLAGS' else ''
             self.assertIn('fresh target', (release(False) / 'run.log').read_text())
-            self.env[key] = 's'
-        del self.env['CFLAGS']
+            del self.env[key]
         fail = put('../fail')
         page.write_text('bad')
         release(False)

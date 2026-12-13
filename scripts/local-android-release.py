@@ -117,7 +117,8 @@ def frontend(cache):
     allowed = {'HOME', 'PATH', 'LANG', 'TZ', 'ZNET_PRODUCT', 'ZNET_PRODUCT_FEATURES',
                'PNPM_HOME', 'COREPACK_HOME', 'npm_config_store_dir'}
     env = {k: v for k, v in os.environ.items() if k in allowed or k.startswith(('VITE_', 'PUBLIC_'))}
-    env.update(NODE_ENV='production', npm_config_offline='true')
+    env.update(NODE_ENV='production', npm_config_offline='true',
+               RAYON_NUM_THREADS='2', UV_THREADPOOL_SIZE='2')
     output = Path('build')
     receipt = cache / 'frontend.sha256'
     with (cache / 'frontend.lock').open('a') as lock:
