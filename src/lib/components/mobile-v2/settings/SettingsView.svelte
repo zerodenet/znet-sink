@@ -14,14 +14,12 @@
 		Flag,
 		Gauge,
 		Info,
-		LayoutGrid,
 		Palette,
 		Plug,
 		Power,
 		ScanSearch,
 		ShieldCheck,
 		SlidersHorizontal,
-		Waypoints,
 		Wrench,
 	} from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
@@ -35,7 +33,6 @@
 	} from '$lib/features/mobile-v2/state.svelte';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import { mobileOnboarding } from '$lib/features/mobile-v2/onboarding.svelte';
-	import { staticExitDraftStore } from '$lib/features/mobile-v2/static-exit-draft.svelte';
 	import { mobileTheme } from '$lib/features/mobile-v2/theme.svelte';
 	import { formatMobileBytes } from '$lib/features/mobile-v2/helpers';
 
@@ -201,27 +198,6 @@
 			data-slot="surface-button"
 			type="button"
 			class="m-divider-row flex min-h-[60px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
-			onclick={() => mobileNav.open('static-exit-proxy')}
-		>
-			<span class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-purple text-m-tile-fg" aria-hidden="true">
-				<Waypoints size={18} strokeWidth={1.75} />
-			</span>
-			<span class="min-w-0 flex-1">
-				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">静态出口代理</span>
-				<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-					链式或直连固定落地出口，适配 AI 场景
-				</span>
-			</span>
-			<span class="flex-none text-[15px] leading-[20px] font-normal text-m-sub">
-				{staticExitDraftStore.summary}
-			</span>
-			<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
-		</button>
-
-		<button
-			data-slot="surface-button"
-			type="button"
-			class="m-divider-row flex min-h-[60px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 			onclick={() => mobileNav.open('mixed-port')}
 		>
 			<span class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-indigo text-m-tile-fg" aria-hidden="true">
@@ -264,27 +240,6 @@
 			data-slot="surface-button"
 			type="button"
 			class="m-divider-row flex min-h-[60px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
-			onclick={() => mobileNav.open('app-bypass')}
-		>
-			<span class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-pink text-m-tile-fg" aria-hidden="true">
-				<LayoutGrid size={18} strokeWidth={1.75} />
-			</span>
-			<span class="min-w-0 flex-1">
-				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">分应用代理</span>
-				<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-					设置全部、直连绕过或指定应用代理
-				</span>
-			</span>
-			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
-				{mobileApp.appBypassSummary}
-			</span>
-			<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
-		</button>
-
-		<button
-			data-slot="surface-button"
-			type="button"
-			class="m-divider-row flex min-h-[60px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 			onclick={() => mobileNav.open('settings-advanced')}
 		>
 			<span class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-gray text-m-tile-fg" aria-hidden="true">
@@ -293,7 +248,7 @@
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">高级设置</span>
 				<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-					DNS 设置
+					DNS 设置、分应用代理、静态出口代理
 				</span>
 			</span>
 			<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />

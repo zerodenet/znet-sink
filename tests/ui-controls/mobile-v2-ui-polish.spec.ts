@@ -1161,6 +1161,10 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(page.getByText('暂未开放')).toHaveCount(0);
 
     const dns = page.getByRole('button', { name: /^DNS Fake-IP 模式/ });
+    const apps = page.getByRole('button', { name: /^分应用代理/ });
+    const exitProxy = page.getByRole('button', { name: /^静态出口代理/ });
+    await expect(exitProxy).toHaveCount(0);
+    await expect(apps).toHaveCount(0);
     await expect(dns).toHaveCount(0);
     await page.getByRole('button', { name: /高级设置/ }).click();
     await expect(page.getByRole('heading', { name: '高级设置' })).toBeVisible();
@@ -1171,6 +1175,14 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     const back = page.getByRole('button', { name: '返回', exact: true });
     await back.click();
     await expect(dns).toBeVisible();
+    await apps.click();
+    await expect(page.getByRole('heading', { name: '分应用代理' })).toBeVisible();
+    await back.click();
+    await expect(apps).toBeVisible();
+    await exitProxy.click();
+    await expect(page.getByRole('heading', { name: '静态出口代理' })).toBeVisible();
+    await back.click();
+    await expect(exitProxy).toBeVisible();
     await back.click();
     await expect(page.getByRole('button', { name: /高级设置/ })).toBeVisible();
 

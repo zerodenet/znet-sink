@@ -839,7 +839,9 @@ test('PC Parity & Plan A Contracts: UrlTestView, MixedPortView, SettingsView, Tu
   assert.match(advancedView, /Fake-IP 模式、远程与直连上游服务器/);
   assert.match(advancedView, /formatMobileDnsSummary\(/);
   assert.match(settingsView, /本机监听地址、端口与局域网代理共享/);
-  assert.match(settingsView, /设置全部、直连绕过或指定应用代理/);
+  assert.doesNotMatch(settingsView, /mobileNav\.open\('app-bypass'\)/);
+  assert.match(advancedView, /mobileNav\.open\('app-bypass'\)/);
+  assert.match(advancedView, /mobileApp\.appBypassSummary/);
   assert.match(settingsView, /formatMixedEndpointSummary\(/);
   assert.match(settingsView, /启动后自动连接/);
   assert.match(settingsView, /mobileApp\.autoConnectEnabled/);
@@ -3485,11 +3487,12 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   assert.match(shellSrc, /activeRoute\.page === 'leak-check'\}\s*(?:<LeakCheckView\b|<LazyMobileView\s+loader=\{loadLeakCheckView\})/);
   assert.match(shellSrc, /activeRoute\.page === 'static-exit-proxy'\}\s*(?:<StaticExitProxyView\b|<LazyMobileView\s+loader=\{loadStaticExitProxyView\})/);
 
-  // SettingsView entries
-  assert.match(settingsSrc, /静态出口代理/);
-  assert.match(settingsSrc, /链式或直连固定落地出口，适配 AI 场景/);
-  assert.match(settingsSrc, /mobileNav\.open\('static-exit-proxy'\)/);
-  assert.match(settingsSrc, /staticExitDraftStore\.summary/);
+  const advancedSrc = readFileSync('src/lib/components/mobile-v2/settings/AdvancedSettingsView.svelte', 'utf8');
+  assert.doesNotMatch(settingsSrc, /mobileNav\.open\('static-exit-proxy'\)/);
+  assert.match(advancedSrc, /静态出口代理/);
+  assert.match(advancedSrc, /链式或直连固定落地出口，适配 AI 场景/);
+  assert.match(advancedSrc, /mobileNav\.open\('static-exit-proxy'\)/);
+  assert.match(advancedSrc, /staticExitDraftStore\.summary/);
   assert.match(settingsSrc, /<!-- 工具 -->/);
   assert.match(settingsSrc, /DNS 泄漏检测/);
   assert.match(settingsSrc, /mobileNav\.open\('leak-check', \{ tab: 'dns' \}\)/);
@@ -6502,7 +6505,7 @@ test('UI Polish Blueprint, Settings Grouping & Zero Core Traffic Sniffing Contra
   assert.ok(advancedIdx > networkIdx && advancedIdx < toolsIdx, '高级设置 must reside at bottom of 网络 group');
   assert.doesNotMatch(settingsView, /暂未开放|待内核支持|认不出地区的节点，会显示默认小图标/);
   assert.match(settingsView, /字母或国旗，未识别显示默认图标/);
-  assert.match(settingsView, /DNS 设置/);
+  assert.match(settingsView, /DNS 设置、分应用代理/);
   assert.doesNotMatch(settingsView, /嗅探|MTU|tunCustomBypassRules/);
 
   // 5. Advanced settings routes to DNS without changing TUN settings.
@@ -10100,9 +10103,9 @@ test('Real-device QA B-01/B-04/B-07: Clash YAML preview counts only top-level pr
   );
 
   // B-04: shortened App Bypass subtitle avoids ellipsis at 480px
-  const settingsView = readFileSync('src/lib/components/mobile-v2/settings/SettingsView.svelte', 'utf8');
-  assert.match(settingsView, /设置全部、直连绕过或指定应用代理/);
-  assert.doesNotMatch(settingsView, /设置全部、直连绕过或仅指定应用经过代理/);
+  const advancedView = readFileSync('src/lib/components/mobile-v2/settings/AdvancedSettingsView.svelte', 'utf8');
+  assert.match(advancedView, /设置全部、直连绕过或指定应用代理/);
+  assert.doesNotMatch(advancedView, /设置全部、直连绕过或仅指定应用经过代理/);
 
   // B-07: QrScanSheet, ImportClipboardView, ImportQrView, ProfileAddSheet, and state.svelte.ts catch async rejections
   const qrSheetSrc = readFileSync('src/lib/components/mobile-v2/profiles/QrScanSheet.svelte', 'utf8');

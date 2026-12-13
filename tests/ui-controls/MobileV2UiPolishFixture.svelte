@@ -4,6 +4,7 @@
   import ImportLinkView from '$lib/components/mobile-v2/profiles/ImportLinkView.svelte';
   import NodesView from '$lib/components/mobile-v2/nodes/NodesView.svelte';
   import ConnectionsView from '$lib/components/mobile-v2/connections/ConnectionsView.svelte';
+  import StaticExitProxyView from '$lib/components/mobile-v2/settings/StaticExitProxyView.svelte';
   import SettingsView from '$lib/components/mobile-v2/settings/SettingsView.svelte';
   import DnsView from '$lib/components/mobile-v2/settings/DnsView.svelte';
   import TunDetailView from '$lib/components/mobile-v2/home/TunDetailView.svelte';
@@ -89,6 +90,8 @@
       <DnsView />
     {:else if mobileNav.currentRoute?.page === 'connection-animation-settings'}
       <ConnectionAnimationSettingsView />
+    {:else if mobileNav.currentRoute?.page === 'static-exit-proxy'}
+      <StaticExitProxyView />
     {:else if mobileNav.currentRoute?.page === 'app-bypass'}
       <AppBypassView />
     {:else}
