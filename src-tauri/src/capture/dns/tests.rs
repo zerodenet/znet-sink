@@ -186,7 +186,7 @@ fn preflight_merges_global_user_endpoints_and_enforces_directions_and_conflicts(
                 "default_server": "alidns",
                 "policy": { "node_server": "alidns" },
                 "dispatch": [{
-                    "condition": { "type": "domain_suffix", "values": ["corp.example.com"] },
+                    "condition": { "type": "domain", "values": ["corp.example.com"] },
                     "server": "office-internal"
                 }]
             }

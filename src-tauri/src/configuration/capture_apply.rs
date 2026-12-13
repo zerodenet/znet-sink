@@ -607,7 +607,7 @@ mod tests {
                     },
                     "default_server": "alidns",
                     "dispatch": [{
-                        "condition": {"type": "domain_suffix", "values": ["starmerx.com"]},
+                        "condition": {"type": "domain", "values": ["starmerx.com"]},
                         "server": "corp"
                     }]
                 }
