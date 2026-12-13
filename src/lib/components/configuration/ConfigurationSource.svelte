@@ -97,13 +97,16 @@
       {#if managed}
         <Button size="sm" variant="outline" disabled={!canOpenPlugin} onclick={onplugin}>前往来源插件</Button>
       {:else if sub}
-        <Button size="sm" variant="outline" disabled={busy || !canEdit} onclick={onupdate}>立即更新</Button>
+        <Button size="sm" variant="outline" disabled={busy || !canEdit || Boolean(sub.pendingApply)} onclick={onupdate}>立即更新</Button>
         <Button size="sm" variant="ghost" disabled={busy || !canEdit} onclick={onedit}>编辑订阅属性</Button>
         {#if config.content != null}
           <Button size="sm" variant="ghost" disabled={busy || !canEdit} onclick={ondetach}>取消订阅（保留配置）</Button>
         {/if}
       {/if}
     </div>
+    {#if sub?.pendingApply && !managed}
+      <p class="metadata">上一次订阅应用结果尚未确认，暂不能更新。可刷新配置列表查看最新状态。</p>
+    {/if}
   </section>
 {/if}
 

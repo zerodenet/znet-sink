@@ -373,8 +373,8 @@ if (['profiles', 'profiles-shell'].includes(catalogParams.get('panel') ?? '') &&
     } });
   }
 }
-function recordCardCommand(command: string, id: string) {
-  window.dispatchEvent(new CustomEvent('fixture-card-command', { detail: [command, id] }));
+function recordCardCommand(...detail: [string, string] | ['add', string, number]) {
+  window.dispatchEvent(new CustomEvent('fixture-card-command', { detail }));
 }
 export const listProxyConfigs = async (): Promise<ProxyConfig[]> => {
   void proxyConfigSignal.revision;
@@ -552,8 +552,9 @@ export const addSubscriptionConfig = async (input: AddSubscriptionInput): Promis
   const [created] = await createProxyConfig({ name: input.name, content: failed ? null : {}, activate: input.activate });
   created.subscription = { url: input.url, enabled: input.enabled ?? true, updateIntervalSecs: input.updateIntervalSecs ?? 3600, format: 'auto' };
   if (failed) created.subscription.lastError = '下载失败';
-  profiles.find(profile => profile.id === created.id)!.subscription = created.subscription;
-  recordCardCommand('add', created.id);
+  const saved = profiles.find(profile => profile.id === created.id)!;
+  saved.subscription = created.subscription;
+  recordCardCommand('add', saved.id, saved.subscription.updateIntervalSecs);
   return { config: created, contentUpdated: !failed, ruleSetsUpdated: 0, applyOutcome: null };
 };
 export const syncSubscriptionConfig = async (id: string): Promise<SyncProxyConfigOutcome> => {
@@ -566,12 +567,10 @@ export const syncSubscriptionConfig = async (id: string): Promise<SyncProxyConfi
   proxyConfigSignal.markChanged(id === activeProxyConfigId);
   return { config: structuredClone(config), contentUpdated: true, ruleSetsUpdated: 0, applyOutcome: null };
 };
-export const syncAllSubscriptionConfigs = async (): Promise<SyncAllOutcome> => ({
-  total: 0,
-  succeeded: 0,
-  failed: 0,
-  errors: [],
-});
+export const syncAllSubscriptionConfigs = async (): Promise<SyncAllOutcome> => {
+  recordCardCommand('sync-all', 'all');
+  return { total: 0, succeeded: 0, failed: 0, errors: [] };
+};
 export const detachSubscriptionConfig = async (id: string): Promise<ProxyConfig> => {
   const cfg = await getProxyConfig(id);
   cfg.subscription = null;

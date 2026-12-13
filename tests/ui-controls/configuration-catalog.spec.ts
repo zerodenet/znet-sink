@@ -165,8 +165,8 @@ test('pending subscription can be deleted from its card without removing another
 });
 
 test('failed initial update leaves one saved source and cannot create duplicates by resubmission',async({page})=>{
-  const commands: string[][] = [];
-  await page.exposeFunction('recordCardCommand', (command: string[]) => commands.push(command));
+  const commands: [string, string, number?][] = [];
+  await page.exposeFunction('recordCardCommand', (command: (typeof commands)[number]) => commands.push(command));
   await page.addInitScript(() => window.addEventListener('fixture-card-command', event =>
     (window as any).recordCardCommand((event as CustomEvent).detail)));
   await page.goto('/?panel=profiles&mode=unified&initial-update-failure');
@@ -185,15 +185,32 @@ test('failed initial update leaves one saved source and cannot create duplicates
   await expect(added).toContainText('待更新');
   expect(commands).toHaveLength(1);
   const id = commands[0][1];
+  // Retry writes the interval again, so a final read alone misses a first save of 3600.
+  expect(commands).toEqual([['add', id, 86400]]);
   await dialog.getByRole('button',{name:'保存并重试更新'}).click();
   await expect(dialog).toHaveCount(0);
   await expect(added).toHaveCount(1);
   await expect(added.getByRole('button',{name:'启用配置'})).toBeEnabled();
-  expect(commands).toEqual([['add',id],['update',id],['sync',id]]);
+  expect(commands).toEqual([['add',id,86400],['update',id],['sync',id]]);
   await added.getByRole('button',{name:'更多配置操作'}).click();
   await dialog.getByRole('button',{name:'编辑订阅属性'}).click();
   await expect(dialog.getByRole('spinbutton',{name:'更新间隔'})).toHaveValue('24');
   await expect(dialog.getByRole('button',{name:'更新间隔单位'})).toContainText('小时');
+});
+
+test('confirmed subscriptions allow detail and bulk updates', async ({page}) => {
+  const commands: string[][] = [];
+  await page.exposeFunction('recordCardCommand', (command: string[]) => commands.push(command));
+  await page.goto('/?panel=profiles&mode=unified');
+  await page.evaluate(() => window.addEventListener('fixture-card-command', event =>
+    (window as any).recordCardCommand((event as CustomEvent).detail)));
+  const work = page.getByRole('article', {name:'配置 工作配置', exact:true});
+  await work.getByRole('button', {name:'更多配置操作'}).click();
+  await page.getByRole('dialog').getByRole('button', {name:'立即更新'}).click();
+  await expect.poll(() => commands).toEqual([['sync','work']]);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', {name:'更新全部订阅'}).click();
+  await expect.poll(() => commands).toEqual([['sync','work'],['sync-all','all']]);
 });
 
 for (const [width, height, theme] of [[1200, 800, 'light'], [900, 650, 'dark']] as const) {
@@ -226,10 +243,17 @@ for (const [width, height, theme] of [[1200, 800, 'light'], [900, 650, 'dark']] 
     await expect(card('工作配置').getByText('使用中',{exact:true})).toBeVisible();
     const unknown = card('未知结果配置');
     await expect(unknown.getByRole('button',{name:'更新配置'})).toBeDisabled();
-    await expect(page.getByRole('button',{name:'更新全部来源'})).toBeDisabled();
-    await unknown.getByRole('button',{name:'结果待核对'}).click();
-    await expect(page.getByRole('button',{name:'同步订阅',exact:true})).toBeDisabled();
-    await expect(page.getByRole('button',{name:'核对未知结果'})).toBeVisible();
+    await expect(unknown.getByRole('button',{name:'更新订阅'})).toBeDisabled();
+    await expect(unknown.getByText('应用结果尚未确认')).toBeVisible();
+    await expect(page.getByRole('button',{name:'更新全部订阅'})).toBeDisabled();
+    await expect(refresh).toBeEnabled();
+    await unknown.getByRole('button',{name:'更多配置操作'}).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('button',{name:'立即更新'})).toBeDisabled();
+    await expect(dialog.getByText(/应用结果尚未确认.*刷新配置列表/)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.getByRole('button',{name:'刷新配置列表'}).click();
+    await expect(unknown.getByRole('button',{name:'更新订阅'})).toBeDisabled();
     expect(commands).toEqual([['sync','pending'],['sync','pending'],['activate','work']]);
   });
 }

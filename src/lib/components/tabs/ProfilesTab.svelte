@@ -76,6 +76,12 @@
   const busy = $derived(busyId !== null);
   const canOpenPlugin = $derived(store.isNavOperable('plugins'));
   const canEdit = $derived(store.isActionOperable('proxyConfig.upsert'));
+  // The host's bulk command includes every unmanaged subscription, even manual ones.
+  const subscriptions = $derived(entries.filter((entry) => entry.subscription && !entry.managedSource));
+  const canUpdateAll = $derived(
+    canEdit && subscriptions.some((entry) => entry.subscription?.enabled)
+      && !subscriptions.some((entry) => entry.subscription?.pendingApply),
+  );
   const canRemove = $derived(store.isActionOperable('proxyConfig.remove'));
   const replacementOptions = $derived(
     entries
@@ -153,7 +159,7 @@
   }
 
   function updateSubscription(entry: ProxyConfig) {
-    if (!canEdit || !entry.subscription || entry.managedSource) return;
+    if (!canEdit || !entry.subscription || entry.subscription.pendingApply || entry.managedSource) return;
     void run(entry.id, async () => {
       const outcome = await syncSubscriptionConfig(entry.id);
       if (outcome.applyOutcome) {
@@ -258,7 +264,7 @@
           variant="ghost"
           aria-label="更新全部订阅"
           title="更新全部订阅"
-          disabled={busy || !canEdit || !entries.some((entry) => entry.subscription?.enabled && !entry.managedSource)}
+          disabled={busy || !canUpdateAll}
           onclick={() =>
             run('all', async () => {
               const result = await syncAllSubscriptionConfigs();
@@ -311,6 +317,7 @@
             {@const entryKind = configurationKind(entry)}
             {@const isActive = entry.id === activeConfigId}
             {@const sub = entry.subscription ?? null}
+            {@const updateDisabled = busy || !canEdit || Boolean(sub?.pendingApply)}
             {@const usage = sub ? subscriptionUsage(sub) : null}
             {@const failure = subscriptionFailureSummary(sub?.lastError)}
             {@const isExpired = sub?.expireAtUnixMs != null && sub.expireAtUnixMs < Date.now()}
@@ -324,7 +331,9 @@
                     <p class="metadata">
                       {entryKind === 'local' ? '本地配置' : entryKind === 'managed' ? '插件托管' : 'URL 订阅'}
                     </p>
-                    {#if entry.content == null}
+                    {#if sub?.pendingApply}
+                      <span class="status-chip warn">应用结果尚未确认</span>
+                    {:else if entry.content == null}
                       <span class="status-chip pending">待更新</span>
                     {/if}
                     {#if isExpired}
@@ -414,7 +423,7 @@
                       variant="ghost"
                       aria-label="更新订阅"
                       title="更新订阅"
-                      disabled={busy || !canEdit}
+                      disabled={updateDisabled}
                       onclick={() => updateSubscription(entry)}
                     >
                       <RefreshCw class="size-4" />
@@ -432,7 +441,7 @@
                       启用配置
                     </Button>
                   {:else if sub && entryKind !== 'managed'}
-                    <Button size="xs" variant="outline" disabled={busy || !canEdit} onclick={() => updateSubscription(entry)}>
+                    <Button size="xs" variant="outline" disabled={updateDisabled} onclick={() => updateSubscription(entry)}>
                       更新配置
                     </Button>
                   {/if}
