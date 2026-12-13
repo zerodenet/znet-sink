@@ -61,6 +61,60 @@ test('one route-bound dirty guard retains input on return and discards only afte
  expect(await page.evaluate(()=>(window as any).workspaceFixture.calls.filter((c:any)=>['save','apply'].includes(c.kind)))).toHaveLength(0);
 });
 
+test('current editor keeps a dirty draft across a change notification and revision rejection', async ({ page }) => {
+  await page.goto(url + '&external-update');
+  const editor = page.getByLabel('当前配置 JSON');
+  await expect(editor).toHaveValue(/"route"/);
+  const draft = '{"route":{"final":{"type":"direct"}}}';
+  await editor.fill(draft);
+  await page.getByRole('button', { name: '外部同毫秒更新' }).click();
+  await expect(editor).toHaveValue(draft);
+  await page.getByRole('button', { name: '保存并应用' }).click();
+  await expect(page.getByRole('alert')).toContainText('配置版本冲突');
+  await expect(editor).toHaveValue(draft);
+  await page.getByRole('button', { name: '刷新配置', exact: true }).click();
+  await page.getByRole('button', { name: '继续编辑' }).click();
+  await expect(editor).toHaveValue(draft);
+});
+
+test('current editor blocks busy leave and does not replay an unconfirmed update', async ({ page }) => {
+  const commands: string[][] = [];
+  await page.exposeFunction('recordCommand', (command: string[]) => commands.push(command));
+  await page.goto(url);
+  const editor = page.getByLabel('当前配置 JSON');
+  await expect(editor).toHaveValue(/"route"/);
+  await page.evaluate(() => {
+    (window as any).workspaceFixture.holdSave = true;
+    window.addEventListener('fixture-card-command', event => (window as any).recordCommand((event as CustomEvent).detail));
+  });
+  const draft = '{"route":{"final":{"type":"direct"}}}';
+  await editor.fill(draft);
+  await page.getByRole('button', { name: '模拟回执丢失' }).click();
+  const save = page.getByRole('button', { name: '保存并应用' });
+  await save.click();
+  await expect(save).toBeDisabled();
+  const dialog = page.getByRole('dialog');
+  for (const name of ['返回上级', '切换节点']) {
+    await page.getByRole('button', { name }).click();
+    await expect(dialog.getByRole('heading')).toHaveText('设置正在提交');
+    await expect(dialog.getByRole('button', { name: '放弃修改' })).toHaveCount(0);
+    if (name === '返回上级') await dialog.getByRole('button', { name: '继续编辑' }).click();
+  }
+  await page.evaluate(() => (window as any).workspaceFixture.releaseSave());
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByLabel('导航位置')).toHaveText('more:workspace');
+  await expect(page.getByRole('alert')).toContainText('配置运行状态尚未确认');
+  await expect(editor).toHaveValue(draft);
+  await save.evaluate(button => (button as HTMLButtonElement).click());
+  expect(commands).toEqual([['update', 'main']]);
+  await expect(save).toBeDisabled();
+  await page.getByRole('button', { name: '刷新配置', exact: true }).click();
+  await page.getByRole('button', { name: '放弃修改并刷新' }).click();
+  await expect(page.getByText(/日常网络配置 · rev 2/)).toBeVisible();
+  await expect(page.getByText('已保存并应用到内核')).toHaveCount(0);
+  expect(commands).toEqual([['update', 'main']]);
+});
+
 test('busy local save blocks both return and tab leave without discard or queued navigation after the result',async({page})=>{
  await page.goto(url);
  const editor=page.getByRole('textbox',{name:'来源配置 JSON'});

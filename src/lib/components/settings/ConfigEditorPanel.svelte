@@ -8,6 +8,7 @@
   import { getAppConfig, getAppErrorMessage, guiValidateConfig } from '$lib/services/core';
   import { getProxyConfig, updateProxyConfig } from '$lib/services/config';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
+  import { isUnknownConfigApply } from '$lib/services/apply-outcome';
   import type { ProxyConfig } from '$lib/types/domain';
 
   let textareaRef: HTMLTextAreaElement | null = $state(null);
@@ -19,6 +20,7 @@
   let saving = $state(false);
   let statusMessage = $state('');
   let errorMessage = $state('');
+  let uncertainEdit = $state('');
   let confirmRefresh = $state(false);
 
   const readOnlyReason = $derived(
@@ -41,12 +43,15 @@
     try {
       const appConfig = await getAppConfig();
       if (!appConfig.activeProxyConfigId) {
+        uncertainEdit = '';
         activeConfig = null;
         originalJson = '';
         draftJson = '';
         return;
       }
       const config = await getProxyConfig(appConfig.activeProxyConfigId);
+      // A fresh draft permits a new edit, not a claim about the previous apply.
+      uncertainEdit = '';
       activeConfig = config;
       const formatted = config.content != null ? JSON.stringify(config.content, null, 2) : '';
       originalJson = formatted;
@@ -102,7 +107,7 @@
   }
 
   async function handleSaveAndApply() {
-    if (busy || !activeConfig || readOnlyReason) return;
+    if (busy || !activeConfig || readOnlyReason || uncertainEdit) return;
     saving = true;
     errorMessage = '';
     statusMessage = '';
@@ -123,6 +128,7 @@
           : '配置已保存，尚未应用到内核';
     } catch (error) {
       errorMessage = getAppErrorMessage(error, '保存或应用配置失败');
+      if (isUnknownConfigApply(error)) uncertainEdit = errorMessage;
     } finally {
       saving = false;
     }
@@ -135,7 +141,7 @@
   onMount(() => {
     void loadActive(true);
     return proxyConfigSignal.onActiveChanged(() => {
-      if (!dirty) void loadActive(true);
+      if (!dirty && !saving && !uncertainEdit) void loadActive(true);
     });
   });
 </script>
@@ -188,15 +194,15 @@
       <Button variant="ghost" size="sm" onclick={handleValidate} disabled={!activeConfig || busy || !!readOnlyReason}>
         {#if validating}<Loader2 class="h-3.5 w-3.5 animate-spin" />{:else}<Check class="h-3.5 w-3.5" />{/if}校验
       </Button>
-      <Button size="sm" onclick={handleSaveAndApply} disabled={!activeConfig || busy || !!readOnlyReason}>
+      <Button size="sm" onclick={handleSaveAndApply} disabled={!activeConfig || busy || !!readOnlyReason || !!uncertainEdit}>
         {#if saving}<Loader2 class="h-3.5 w-3.5 animate-spin" />{:else}<Send class="h-3.5 w-3.5" />{/if}保存并应用
       </Button>
     </div>
   </div>
 
-  {#if errorMessage}
+  {#if errorMessage || uncertainEdit}
     <div class="error-panel" role="alert">
-      <div class="error-title"><AlertTriangle class="h-3.5 w-3.5" /><span>{errorMessage}</span></div>
+      <div class="error-title"><AlertTriangle class="h-3.5 w-3.5" /><span>{errorMessage || uncertainEdit}</span></div>
     </div>
   {/if}
 

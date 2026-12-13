@@ -11,6 +11,7 @@
   import { store } from '$lib/services/store.svelte';
   import { guiState } from '$lib/services/gui-state.svelte';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
+  import { isUnknownConfigApply } from '$lib/services/apply-outcome';
   import { getAppConfig, getAppErrorMessage, guiValidateConfig, handleAppError } from '$lib/services/core';
   import {
     createProxyConfig,
@@ -69,6 +70,7 @@
   let editorSaving = $state(false);
   let editorMessage = $state('');
   let editorError = $state('');
+  let uncertainEdit = $state('');
   let discardEditor = $state(false);
 
   let deleteTarget = $state<ProxyConfig | null>(null);
@@ -178,11 +180,13 @@
         const detail = await getProxyConfig(id);
         if (!current()) return;
         editingConfig = detail;
+        uncertainEdit = '';
         editorTitle = detail.managedSource?.sealed ? '插件托管配置（只读）' : '编辑代理配置';
         draftName = detail.name;
         draftJson = detail.content != null ? JSON.stringify(detail.content, null, 2) : '';
       } else {
         editingConfig = null;
+        uncertainEdit = '';
         editorTitle = '新建代理配置';
         draftName = '';
         draftJson = '';
@@ -283,7 +287,7 @@
   }
 
   async function handleSave() {
-    if (editorSaving || readOnlyReason) return;
+    if (editorSaving || readOnlyReason || uncertainEdit) return;
     if (!draftName.trim()) {
       editorError = '请输入配置名称';
       return;
@@ -297,18 +301,19 @@
     editorError = '';
     editorMessage = '';
     try {
-      const parsed = JSON.parse(draftJson);
       if (editingConfig) {
+        // Sending content counts as an edit on the host, even for a rename.
+        const renameOnly = draftName !== originalName && draftJson === originalJson;
         await updateProxyConfig({
           id: editingConfig.id,
           expectedRevision: editingConfig.revision,
           name: draftName.trim(),
-          content: parsed,
+          ...(renameOnly ? {} : { content: JSON.parse(draftJson) }),
         });
       } else {
         await createProxyConfig({
           name: draftName.trim(),
-          content: parsed,
+          content: JSON.parse(draftJson),
         });
       }
       originalName = draftName;
@@ -320,6 +325,7 @@
       onclosed?.();
     } catch (error) {
       editorError = getAppErrorMessage(error, '保存代理配置失败');
+      if (isUnknownConfigApply(error)) uncertainEdit = editorError;
     } finally {
       editorSaving = false;
     }
@@ -540,7 +546,7 @@
         </div>
       {/if}
       {#if editorMessage}<p role="status" class="form-hint">{editorMessage}</p>{/if}
-      {#if editorError}<p role="alert" class="validation-row">{editorError}</p>{/if}
+      {#if editorError || uncertainEdit}<p role="alert" class="validation-row">{editorError || uncertainEdit}</p>{/if}
     {/if}
   </div>
   {#snippet footer()}
@@ -552,7 +558,7 @@
       {#if !readOnlyReason && !editorLoading}
         <Button variant="outline" disabled={editorValidating || editorSaving || !draftJson.trim()} onclick={() => validateDraft(false)}>校验</Button>
         <Button variant="outline" disabled={editorValidating || editorSaving || !draftJson.trim()} onclick={() => validateDraft(true)}>校验并格式化</Button>
-        <Button onclick={handleSave} disabled={editorSaving || !draftName.trim() || !draftJson.trim()}>
+        <Button onclick={handleSave} disabled={editorSaving || !!uncertainEdit || !draftName.trim() || !draftJson.trim()}>
           {editorSaving ? '保存中…' : '保存配置'}
         </Button>
       {/if}

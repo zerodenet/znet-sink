@@ -315,6 +315,46 @@ test('manual update sources keep source settings and omit the automatic overwrit
   await expect(page.getByLabel('订阅地址')).toHaveValue('https://example.test/sub');
 });
 
+test('renaming the active configuration does not resubmit its JSON or activate it', async ({ page }) => {
+  const fields: string[][] = [];
+  const commands: string[][] = [];
+  await page.exposeFunction('recordFields', (keys: string[]) => fields.push(keys));
+  await page.exposeFunction('recordCommand', (command: string[]) => commands.push(command));
+  await page.addInitScript(() => {
+    window.addEventListener('fixture-update-fields', event => (window as any).recordFields((event as CustomEvent).detail));
+    window.addEventListener('fixture-card-command', event => (window as any).recordCommand((event as CustomEvent).detail));
+  });
+  await page.goto('/?panel=profiles&mode=unified');
+  const active = page.getByRole('article', { name: '配置 日常网络配置' });
+  await expect(active).toContainText('使用中');
+  await active.getByRole('button', { name: '编辑配置' }).click();
+  await expect(page.getByLabel('配置 JSON 原文')).toHaveValue(/"route"/);
+  await page.getByLabel('配置名称', { exact: true }).fill('新配置名称');
+  await page.getByRole('button', { name: '保存配置', exact: true }).click();
+  await expect(page.getByRole('article', { name: '配置 新配置名称' })).toContainText('使用中');
+  expect(commands).toEqual([['update', 'main']]);
+  expect(fields).toEqual([['expectedRevision', 'id', 'name']]);
+});
+
+test('catalog keeps the draft and blocks replay after an unconfirmed active edit', async ({ page }) => {
+  const commands: string[][] = [];
+  await page.exposeFunction('recordCommand', (command: string[]) => commands.push(command));
+  await page.goto('/?panel=profiles&mode=unified&unknown-edit');
+  await page.evaluate(() => window.addEventListener('fixture-card-command', event =>
+    (window as any).recordCommand((event as CustomEvent).detail)));
+  await page.getByRole('article', { name: '配置 日常网络配置' }).getByRole('button', { name: '编辑配置' }).click();
+  const body = page.getByLabel('配置 JSON 原文');
+  const draft = '{"route":{"final":{"type":"direct"}}}';
+  await body.fill(draft);
+  const save = page.getByRole('button', { name: '保存配置', exact: true });
+  await save.click();
+  await expect(page.getByRole('alert')).toContainText('配置运行状态尚未确认');
+  await expect(body).toHaveValue(draft);
+  await save.evaluate(button => (button as HTMLButtonElement).click());
+  expect(commands).toEqual([['update', 'main']]);
+  await expect(save).toBeDisabled();
+});
+
 for (const conflict of [false, true]) {
   test(`editing an inactive profile keeps the active ID (revision conflict: ${conflict})`, async ({ page }) => {
     const commands: string[][] = [];

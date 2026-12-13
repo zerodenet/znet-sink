@@ -212,6 +212,7 @@ export const getRuntimePerformanceSnapshot = async () => ({ core: null });
 export const getGuiStackStatus = async () => ({ key: 'stack', supported: true, enabled: true });
 
 import { proxyConfigSignal } from '../../src/lib/services/proxy-config-signal.svelte';
+import { checkApply } from '../../src/lib/services/apply-outcome';
 let activeProxyConfigId: string | null = 'main';
 const profiles: ProxyConfig[] = ['main', 'work'].map((id, i) => ({
   id,
@@ -556,6 +557,7 @@ export const updateProxyConfig = async (input: UpdateProxyConfigInput): Promise<
   const existing = profiles.find((p) => p.id === input.id);
   if (!existing) throw new Error('未找到配置');
   recordCardCommand('update', input.id);
+  window.dispatchEvent(new CustomEvent('fixture-update-fields', { detail: Object.keys(input).sort() }));
   if (catalogParams.has('external-update')) existing.revision++;
   if (input.expectedRevision != null && input.expectedRevision !== existing.revision) {
     throw new Error('配置版本冲突，请重新读取');
@@ -570,8 +572,15 @@ export const updateProxyConfig = async (input: UpdateProxyConfigInput): Promise<
     if (useProxy !== undefined) sub.useProxy = useProxy;
   }
   if (input.name) existing.name = input.name;
+  const workspace = catalogParams.get('panel') === 'workspace' ? workspaceFixture : null;
+  if (workspace?.holdSave) await new Promise<void>(resolve => { workspace.releaseSave = resolve; });
   if (input.content !== undefined) existing.content = input.content;
   existing.revision += 1;
+  if (input.content !== undefined && existing.id === activeProxyConfigId &&
+      (workspace?.loseApply || catalogParams.has('unknown-edit'))) {
+    proxyConfigSignal.markChanged(false);
+    checkApply({ status: 'unknown', trigger: 'config-edited', profileId: existing.id });
+  }
   proxyConfigSignal.markChanged(existing.id === activeProxyConfigId);
   return [structuredClone(existing), null];
 };
@@ -899,7 +908,7 @@ export async function getGuiDebugFrames(query: import('../../src/lib/types/debug
 
 // The dedicated workspace panel owns the offline/u64 scenarios. Other settings
 // panels retain the source/override/effective baseline used by shared regressions.
-import { getConfigWorkspaceSnapshot as getDedicatedWorkspaceSnapshot } from './workspace-core';
+import { getConfigWorkspaceSnapshot as getDedicatedWorkspaceSnapshot, workspaceFixture } from './workspace-core';
 export async function getConfigWorkspaceSnapshot(): Promise<import('../../src/lib/types/gui-api').ConfigWorkspaceSnapshot> {
   if (new URLSearchParams(location.search).get('panel') === 'workspace') return getDedicatedWorkspaceSnapshot();
   return {
