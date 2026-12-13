@@ -18,6 +18,70 @@ const methods = between('async ensureSubscriptionsLoaded(', 'async ensureRulesLo
   + between('async updateProfileAutoUpdate(', 'async selectNodeInGroup(')
   + between('private acceptConfigReceipt(', 'private async selectImportedProfile(');
 
+function importSubject() {
+  const url = 'https://example.invalid/sub';
+  const saved = { id: 'pending', revision: 3, subscription: { url, lastError: 'invalid content' } };
+  const updates = [];
+  const bindings = {
+    DEV_DEMO_ALLOWED: false, mobileNav: { sheet: { kind: 'profile-add' } },
+    getAppConfig: async () => ({}), isUnknownConfigApply: () => false,
+    formatMobileErrorMessage: error => error.message,
+    addSubscriptionConfig: async input => {
+      if (input.url !== url) throw Error('rejected before save');
+      return { config: saved };
+    },
+    getProxyConfig: async id => { assert.equal(id, saved.id); return saved; },
+    updateProxyConfig: async input => { updates.push(input); },
+    syncSubscriptionConfig: async id => {
+      assert.equal(id, saved.id);
+      return { config: { ...saved, content: {}, subscription: { url, nodeCount: 2 } } };
+    },
+    projectMobileProfile: projection,
+  };
+  const code = between('export function validateSubscriptionHttpUrl(', 'export interface MobileFlowCloseResult')
+    .replaceAll('export function', 'function')
+    + between('function subscriptionProgressRequestId(', 'function launchProgressLabel(')
+    + `class Store {
+      profiles = []; selectionInFlight = true;
+      pendingImportSubscriptionByUrl = new Map(); uncertainImportUrls = new Set();
+      listenForImportProgress() {} cancelProgressToast() {} completeProgressToast() {}
+      ${between('private acceptConfigReceipt(', 'private async selectImportedProfile(')}
+      ${between('getPendingImportSubscriptionId(', 'async importLocalConfig(')}
+    }`;
+  const store = new Function(
+    ...Object.keys(bindings), stripTypeScriptTypes(code) + '\nreturn new Store();',
+  )(...Object.values(bindings));
+  return { store, updates, url };
+}
+
+test('a rejected link never inherits another pending subscription ID', async () => {
+  const { store, url } = importSubject();
+  assert.equal(await store.importSubscriptionLink(url), false);
+  assert.equal(await store.importSubscriptionLink(url + '/other'), false);
+  assert.equal(store.getPendingImportSubscriptionId(url + '/other'), undefined);
+  assert.equal(store.getPendingImportSubscriptionId(url), 'pending');
+});
+
+test('retry distinguishes cleared form fields from options absent at other entry points', async () => {
+  const changed = { userAgent: 'Custom', nodeFilter: 'first' };
+  for (const [options, expected] of [
+    [{ userAgent: undefined, nodeFilter: undefined, decryptPassword: undefined },
+      { userAgent: null, nodeFilter: '', clearDecryptPassword: true }],
+    [{}, {}],
+    [changed, changed],
+  ]) {
+    const { store, updates, url } = importSubject();
+    assert.equal(await store.importSubscriptionLink(url), false);
+    assert.equal(await store.importSubscriptionLink(url, 'Retry', options), true);
+    assert.deepEqual(JSON.parse(JSON.stringify(updates)), [{
+      id: 'pending', expectedRevision: 3, name: 'Retry',
+      subscription: { url, enabled: true, updateIntervalSecs: 0, ...expected },
+    }]);
+    assert.equal(store.getPendingImportSubscriptionId(url), undefined);
+    assert.equal(store.profiles[0].nodeCount, 2);
+  }
+});
+
 function setup({ kind = 'subscription', active = false, content = null, details = 'delayed', failure } = {}) {
   const config = {
     id: 'synthetic-profile', name: 'Synthetic', revision: 7, content,

@@ -3029,7 +3029,6 @@ class MobileV2AppStore {
   private realUptimeSec = $state(0);
   private pendingImportSubscriptionByUrl = new Map<string, string>();
   private uncertainImportUrls = new Set<string>();
-  private lastCreatedImportSubscriptionId: string | null = null;
   private selectedFlatNodeTag = $state<string | null>(null);
   private autoHideTimeoutNodesByProfile = $state<Record<string, boolean>>({});
   private onboardingPreviewMode = $state<ProxyMode | null>(null);
@@ -6216,12 +6215,8 @@ class MobileV2AppStore {
     }
   }
 
-  getPendingImportSubscriptionId(url?: string): string | undefined {
-    const cleanUrl = url?.trim();
-    if (cleanUrl && this.pendingImportSubscriptionByUrl.has(cleanUrl)) {
-      return this.pendingImportSubscriptionByUrl.get(cleanUrl);
-    }
-    return this.lastCreatedImportSubscriptionId ?? undefined;
+  getPendingImportSubscriptionId(url: string): string | undefined {
+    return this.pendingImportSubscriptionByUrl.get(url.trim());
   }
 
   clearPendingImportSubscription(url?: string) {
@@ -6229,7 +6224,6 @@ class MobileV2AppStore {
       this.pendingImportSubscriptionByUrl.delete(url.trim());
     } else {
       this.pendingImportSubscriptionByUrl.clear();
-      this.lastCreatedImportSubscriptionId = null;
     }
   }
 
@@ -6356,7 +6350,16 @@ class MobileV2AppStore {
             }
             await updateProxyConfig({
               id: pendingId, expectedRevision: current.revision, name: displayName,
-              subscription: { ...subscription, updateIntervalSecs: subscription.updateIntervalSecs ?? 0 },
+              subscription: {
+                ...subscription,
+                updateIntervalSecs: subscription.updateIntervalSecs ?? 0,
+                // A cleared form field must reset the saved option. Entry points
+                // without that field omit it and leave the host value untouched.
+                ...(options && 'userAgent' in options && !subscription.userAgent ? { userAgent: null } : {}),
+                ...(options && 'nodeFilter' in options && !subscription.nodeFilter ? { nodeFilter: '' } : {}),
+                ...(options && 'decryptPassword' in options && !subscription.decryptPassword
+                  ? { clearDecryptPassword: true } : {}),
+              },
               preserveRules, preferProfileDns,
             });
             return syncSubscriptionConfig(pendingId, requestId);
@@ -6367,7 +6370,6 @@ class MobileV2AppStore {
       const saved = result.config;
       createdSubscriptionId = saved.id;
       this.pendingImportSubscriptionByUrl.set(cleanUrl, saved.id);
-      this.lastCreatedImportSubscriptionId = saved.id;
       if (saved.content == null || saved.subscription?.lastError) {
         throw new Error(saved.subscription?.lastError || '订阅未返回可用配置');
       }
@@ -6384,7 +6386,6 @@ class MobileV2AppStore {
       this.acceptConfigReceipt(saved, chosen ? saved.id : undefined);
       if (chosen) await this.refreshAll();
       this.pendingImportSubscriptionByUrl.delete(cleanUrl);
-      if (this.lastCreatedImportSubscriptionId === saved.id) this.lastCreatedImportSubscriptionId = null;
       if (!inProfileAddSheet && this.isImportSubpage()) {
         mobileNav.back();
       }
@@ -6397,10 +6398,8 @@ class MobileV2AppStore {
       if (isUnknownConfigApply(err)) {
         this.uncertainImportUrls.add(cleanUrl);
         this.pendingImportSubscriptionByUrl.delete(cleanUrl);
-        this.lastCreatedImportSubscriptionId = null;
       } else if (createdSubscriptionId) {
         this.pendingImportSubscriptionByUrl.set(payload.url, createdSubscriptionId);
-        this.lastCreatedImportSubscriptionId = createdSubscriptionId;
       }
       const detail = formatMobileErrorMessage(err, '无法拉取或校验该订阅链接，请确认链接有效。');
       this.lastActionError = detail;
