@@ -20,6 +20,7 @@ android_release_args() {
     seen+="$option "
     case "$library:$option" in
       gui:z) config+=(--config 'profile.release.opt-level="z"') ;;
+      gui:fat) config+=(--config 'profile.release.lto="fat"') ;;
       *) echo 'Unsupported experiment for this library' >&2; return 2 ;;
     esac
   done
