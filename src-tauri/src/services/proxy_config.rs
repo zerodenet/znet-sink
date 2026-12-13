@@ -29,6 +29,9 @@ use crate::services::common::now_unix_ms;
 use crate::services::{core_process, rule_artifact, subscription_parser};
 use crate::state::app_state::AppState;
 
+mod subscription_body;
+#[cfg(test)]
+mod subscription_http_tests;
 pub(crate) mod subscription_options;
 
 pub(crate) type RouteResolver = std::sync::Arc<
@@ -521,6 +524,9 @@ pub(crate) async fn sync_subscription_observed(
         AppError::invalid_argument("this proxy configuration does not have a subscription")
     })?;
 
+    // Blocking workers must not keep a cancelled sync alive.
+    let token = std::sync::Arc::new(token);
+    let fetch_token = std::sync::Arc::downgrade(&token);
     let capabilities = state.capabilities().clone();
     let url = sub.url.clone();
     let route = match subscription_route(state, sub.use_proxy) {
@@ -579,13 +585,19 @@ pub(crate) async fn sync_subscription_observed(
                 &url,
                 ua,
                 MAX_SUBSCRIPTION_BYTES,
-                &["etag", "last-modified", "subscription-userinfo"],
+                &[
+                    "etag",
+                    "last-modified",
+                    "subscription-userinfo",
+                    "content-encoding",
+                ],
                 bound,
                 &headers,
                 Some(&batch),
                 |hop| route(hop),
             )?
             .take(&lease)
+            .map(|response| (response, lease))
             .map_err(RouteResolveError::Capability)
         };
         let mut chosen_route = fetch_route;
@@ -602,14 +614,25 @@ pub(crate) async fn sync_subscription_observed(
                     response = request(&ua, &chosen_route);
                 }
             }
-            let response = response.map_err(|error| match error {
+            let (mut response, lease) = response.map_err(|error| match error {
                 RouteResolveError::Route(error) => error,
+                RouteResolveError::Capability(CapabilityError::BudgetExceeded) => {
+                    AppError::invalid_argument("订阅响应超过大小上限，请精简订阅后重试")
+                }
                 _ => AppError::internal("订阅下载失败，未应用新配置"),
             })?;
             let retry = matches!(response.status, 204 | 400 | 403 | 406 | 415 | 422)
                 || (response.status == 200 && response.body.is_empty());
             if retry && i + 1 < count {
                 continue;
+            }
+            if response.status != 304 {
+                subscription_body::decode(
+                    &mut response,
+                    MAX_SUBSCRIPTION_BYTES,
+                    &lease,
+                    &fetch_token,
+                )?;
             }
             let site_icon = if fetch_site_icon && matches!(response.status, 200 | 304) {
                 subscription_options::fetch_site_icon_blocking(
@@ -764,16 +787,8 @@ pub(crate) async fn sync_subscription_observed(
         .map(|v| subscription_parser::parse_subscription_userinfo(v));
     notify_sync(observer, id, SubscriptionSyncStage::ParsingConfig);
     let body_sha256 = rule_artifact::sha256_hex(&response.body);
-    let text = match String::from_utf8(response.body) {
-        Ok(t) => t,
-        Err(error) => {
-            let msg = format!("subscription body is not valid UTF-8: {error}");
-            record_sync_error_if_valid(state, &token, &snapshot, &msg);
-            return Err(AppError::invalid_argument(msg));
-        }
-    };
-
     let (parsed, has_providers) = match async {
+        let text = subscription_body::text(response.body)?;
         let text = match sub.decrypt_secret.as_ref() {
             Some(secret) => subscription_options::decrypt_subscription_payload(&text, &secret.0)?,
             None => text,
@@ -787,6 +802,7 @@ pub(crate) async fn sync_subscription_observed(
                 .collect();
             let fetched = fetch_subscription_providers(
                 state,
+                std::sync::Arc::downgrade(&token),
                 dependencies,
                 &sub,
                 &fetched_user_agent,
@@ -939,6 +955,7 @@ pub(crate) async fn sync_subscription_observed(
 
 async fn fetch_subscription_providers(
     state: &AppState,
+    token: std::sync::Weak<crate::state::sync_registry::SyncToken>,
     dependencies: Vec<(String, String)>,
     sub: &SubscriptionOptions,
     user_agent: &str,
@@ -952,9 +969,10 @@ async fn fetch_subscription_providers(
     tokio::task::spawn_blocking(move || {
         let batch = ConditionalGetBatch::default();
         let mut remaining = MAX_SUBSCRIPTION_BYTES;
+        let mut decoded_remaining = MAX_SUBSCRIPTION_BYTES;
         let mut fetched = Vec::new();
         for (name, url) in dependencies {
-            if remaining == 0 {
+            if remaining == 0 || decoded_remaining == 0 {
                 return Err(AppError::invalid_argument("订阅代理提供者响应总量超过上限"));
             }
             let lease = znet_client_capabilities::subscription::web_read(
@@ -973,19 +991,28 @@ async fn fetch_subscription_providers(
                 &url,
                 ua,
                 remaining,
-                &[],
+                &["content-encoding"],
                 &Validators::default(),
                 TargetAddressPolicy::PublicDomainsAllowProxied,
                 Some(&batch),
                 |hop| route(hop),
-            )
-            .ok()
-            .and_then(|resource| resource.take(&lease).ok());
-            if let Some(response) = response.filter(|response| response.status == 200) {
-                remaining = remaining.saturating_sub(response.body.len());
-                if let Ok(body) = String::from_utf8(response.body) {
-                    fetched.push((name, body));
+            );
+            let mut response = match response {
+                Ok(resource) => resource
+                    .take(&lease)
+                    .map_err(|_| AppError::internal("代理提供者读取已取消或超时，请重试"))?,
+                Err(network::RouteResolveError::Capability(
+                    znet_client_core::capability::Error::BudgetExceeded,
+                )) => {
+                    return Err(AppError::invalid_argument("订阅代理提供者响应总量超过上限"));
                 }
+                Err(_) => continue,
+            };
+            remaining -= response.body.len();
+            if response.status == 200 {
+                subscription_body::decode(&mut response, decoded_remaining, &lease, &token)?;
+                decoded_remaining -= response.body.len();
+                fetched.push((name, subscription_body::text(response.body)?));
             }
         }
         Ok(fetched)

@@ -264,7 +264,7 @@ pub(super) fn parse_clash_proxy_provider_payload(
     }
 
     Err(AppError::invalid_argument(
-        "proxy-provider content did not match Clash YAML or URI list format",
+        "无法识别代理提供者格式，请检查提供者链接并使用 Clash YAML 或节点 URI 列表",
     ))
 }
 

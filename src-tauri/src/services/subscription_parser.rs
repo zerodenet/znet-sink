@@ -281,7 +281,7 @@ fn parse_auto(content: &str) -> AppResult<ParsedSubscriptionConfig> {
         return parsed.map(uri_subscription);
     }
     Err(AppError::invalid_argument(
-        "subscription content did not match any supported format (zero, clash, uri)",
+        "无法识别订阅格式，请检查订阅链接是否有效，或选择 Clash YAML、节点 URI 列表或 Base64 Zero JSON 格式",
     ))
 }
 

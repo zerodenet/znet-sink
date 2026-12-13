@@ -1850,6 +1850,7 @@ dependencies = [
  "block2",
  "dirs",
  "ed25519-dalek",
+ "flate2",
  "getrandom 0.3.4",
  "hpke",
  "jni 0.21.1",
