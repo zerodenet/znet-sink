@@ -234,11 +234,7 @@
 
 				<div class="pointer-events-none relative z-10">
 					<div class="flex items-center gap-2.5">
-						<ProfileAvatar
-							seed={activeProfile.id}
-							siteIconDataUrl={activeProfile.siteIconDataUrl}
-							size="lg"
-						/>
+						<ProfileAvatar profile={activeProfile} size="lg" />
 						<div class="min-w-0 flex-1">
 							<div class="flex min-w-0 items-center gap-1">
 								<span class="min-w-0 truncate text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">

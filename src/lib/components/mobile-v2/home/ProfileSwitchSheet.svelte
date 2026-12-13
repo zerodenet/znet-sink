@@ -4,6 +4,7 @@
 	import * as Sheet from '$lib/components/ui/sheet';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
+	import ProfileAvatar from '../shared/ProfileAvatar.svelte';
 	import { formatRelativeUpdated } from '$lib/features/mobile-v2/helpers';
 </script>
 
@@ -14,7 +15,7 @@
 	}}
 >
 	<Sheet.Content variant="mobile" title="切换配置">
-		<Card variant="mobile" class="m-divider-list m-divider-inset-text mb-3 rounded-[var(--m-r-card-sheet)]">
+		<Card variant="mobile" class="m-divider-list m-divider-inset-icon mb-3 rounded-[var(--m-r-card-sheet)]">
 			{#if mobileApp.profiles.length > 0}
 				{#each mobileApp.profiles as profile (profile.id)}
 					<button
@@ -26,6 +27,7 @@
 						onclick={() => void mobileApp.selectProfile(profile.id)}
 						class="m-divider-row flex min-h-[60px] w-full items-center gap-2.5 px-4 py-2.5 text-left transition-colors active:bg-m-bg/60 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 					>
+						<ProfileAvatar {profile} size="sm" />
 						<div class="min-w-0 flex-1">
 							<div class="truncate text-[16px] leading-[22px] font-medium text-m-text">
 								{profile.name}

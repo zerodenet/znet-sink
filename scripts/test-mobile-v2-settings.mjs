@@ -2533,12 +2533,12 @@ test('Profiles UX polish: URL auto-fills empty name intelligently (<=32 chars) &
   const {
     MAX_PROFILE_NAME_LENGTH,
     clampProfileName,
-    getProfileAvatarSpec,
+    profileInitial,
     formatSubscriptionTraffic,
     formatGroupKindLabel,
     deriveSubscriptionNameFromUrl,
   } = new Function(
-    `${js}\nreturn { MAX_PROFILE_NAME_LENGTH, clampProfileName, getProfileAvatarSpec, formatSubscriptionTraffic, formatGroupKindLabel, deriveSubscriptionNameFromUrl };`,
+    `${js}\nreturn { MAX_PROFILE_NAME_LENGTH, clampProfileName, profileInitial, formatSubscriptionTraffic, formatGroupKindLabel, deriveSubscriptionNameFromUrl };`,
   )();
 
   assert.equal(MAX_PROFILE_NAME_LENGTH, 32);
@@ -2561,12 +2561,11 @@ test('Profiles UX polish: URL auto-fills empty name intelligently (<=32 chars) &
   assert.equal(deriveSubscriptionNameFromUrl('not-a-url'), '');
   assert.equal(deriveSubscriptionNameFromUrl('ftp://example.com/file.yaml'), '');
 
-  // Deterministic profile avatar spec & zero dark:
-  const specA1 = getProfileAvatarSpec('profile-alpha');
-  const specA2 = getProfileAvatarSpec('profile-alpha');
-  assert.deepEqual(specA1, specA2);
-  assert.ok(['rocket', 'compass', 'globe', 'shield', 'zap', 'sparkles', 'cloud', 'radio'].includes(specA1.icon));
-  assert.doesNotMatch(`${specA1.bgClass} ${specA1.fgClass}`, /(?:^|\s)dark:/);
+  assert.equal(profileInitial('  星河网络'), '星');
+  assert.equal(profileInitial('Orbit'), 'O');
+  assert.equal(profileInitial('🇯🇵 东京'), '🇯🇵');
+  assert.equal(profileInitial('👩‍💻 Work'), '👩‍💻');
+  assert.equal(profileInitial('   '), '?');
 
   // formatSubscriptionTraffic: null when absent or local, exact thresholds (<70% blue, 70-90% amber, >90% red)
   assert.equal(formatSubscriptionTraffic(null), null);
@@ -2635,7 +2634,9 @@ test('Profiles UX polish: URL auto-fills empty name intelligently (<=32 chars) &
   assert.match(nodesView, /formatSubscriptionTraffic/);
   assert.match(nodesView, /formatGroupKindLabel/);
   assert.match(nodesView, /rounded-\[var\(--m-r-row\)\]/);
-  assert.match(nodesView, /查看全部 \{allMembers\.length\} 个/);
+  assert.doesNotMatch(nodesView, /查看全部|pickPreviewMembers|showAllFlatNodes/);
+  assert.match(nodesView, /#each allMembers as member/);
+  assert.match(nodesView, /#each fallbackNodes as node/);
   assert.match(nodesView, /handleSelectProfile\(profile\.id\)/);
   assert.match(nodesView, /mobileNav\.openProfileAddSheet\('remote'\)/);
   assert.doesNotMatch(nodesView, /RefreshCw/);
@@ -2998,7 +2999,7 @@ test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Fr
     ['ProfileDetailView', detailViewSrc],
   ]) {
     assert.match(src, /获取网站图标/, `${name} must include fetchSiteIcon switch`);
-    assert.match(src, /开启后自动获取订阅网站图标，失败时使用默认图标/, `${name} must show fetchSiteIcon helper copy`);
+    assert.match(src, /关闭或获取失败时，显示订阅名称的首字/, `${name} must show fetchSiteIcon helper copy`);
   }
   assert.match(detailViewSrc, /订阅流量/);
   assert.match(detailViewSrc, /formatSubscriptionTraffic\(profile\)/);
@@ -3094,7 +3095,7 @@ test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Fr
   for (const sheetCaller of [
     'src/lib/components/mobile-v2/home/ErrorSheet.svelte',
     'src/lib/components/mobile-v2/home/ProfileSwitchSheet.svelte',
-    'src/lib/components/mobile-v2/nodes/NodeSortSheet.svelte',
+    'src/lib/components/mobile-v2/nodes/NodeDisplaySheet.svelte',
     'src/lib/components/mobile-v2/connections/ConnectionFilterSheet.svelte',
     'src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte',
     'src/lib/components/mobile-v2/profiles/ProfileMoreSheet.svelte',
@@ -7054,7 +7055,7 @@ test('HomeView profile info card, inline refresh beside name, conditional traffi
   assert.doesNotMatch(profileCardSection, /上次延迟/, 'profile card must not keep old latency row');
 
   // 3. Profile info card: avatar, name + fusion subscription-list download icon beside name (remote subscriptions only), only ChevronRight on right
-  assert.match(profileCardSection, /<ProfileAvatar[\s\S]*?seed=\{activeProfile\.id\}[\s\S]*?size="lg"/);
+  assert.match(profileCardSection, /<ProfileAvatar profile=\{activeProfile\} size="lg"/);
   assert.match(
     profileCardSection,
     /\{activeProfile\.name\}[\s\S]*?\{#if canRefreshActiveProfile\}[\s\S]*?data-home-profile-refresh[\s\S]*?<svg[\s\S]*?viewBox="0 0 24 24"[\s\S]*?#D7E6FF[\s\S]*?#B7D0FF[\s\S]*?#8FB4FF[\s\S]*?#0A66FF/,
@@ -9541,7 +9542,7 @@ test('mobile-v2 node probe uses outbound kind, filters invalid tags, and reports
   assert.equal(latencyTone(453, false), 'bad');
 
   // 5. Offline direct node probing must NOT block, standalone NodeProbeView is removed, and in-place probe UX + 3-state button + Kubai progress toast are wired
-  const startNodeProbeStart = stateSrc.indexOf('startNodeProbe(groupName?: string, targetTags?: string[])');
+  const startNodeProbeStart = stateSrc.indexOf('startNodeProbe(groupName?: string, targetTags?: string[], progress:');
   const startNodeProbeEnd = stateSrc.indexOf('stopNodeProbe(notify = true, aborted?: boolean)', startNodeProbeStart);
   assert.ok(startNodeProbeStart > 0 && startNodeProbeEnd > startNodeProbeStart);
   const startNodeProbeBody = stateSrc.slice(startNodeProbeStart, startNodeProbeEnd);
@@ -9567,7 +9568,8 @@ test('mobile-v2 node probe uses outbound kind, filters invalid tags, and reports
   assert.doesNotMatch(nodesViewSrc, /'node-probe'/);
   assert.doesNotMatch(groupDetailSrc, /'node-probe'/);
 
-  // NodesView: group header right icon opens group-detail with ChevronRight (not Zap), top-right Zap probes in place
+  // Separate actions for the group probe and the detail chevron.
+  assert.match(nodesViewSrc, /mobileApp\.startNodeProbe\(group\.name\)/);
   assert.match(nodesViewSrc, /aria-label=\{`查看分组详情 \$\{group\.name\}`\}/);
   assert.match(nodesViewSrc, /mobileNav\.open\('group-detail', \{ group: group\.name \}\)/);
   assert.match(nodesViewSrc, /mobileApp\.isNodeProbing\(/);
@@ -10492,7 +10494,7 @@ test('Subscription auto-hide timed-out nodes: default off, per-profile pref, dis
   assert.match(stateSrc, /get autoHideTimeoutNodesActive\(\): boolean \{[\s\S]{0,180}profile\.kind !== 'subscription'\) return false;/);
 
   // 6. Probe paths must always resolve from the complete node/group state, never the visible subset.
-  const startNodeProbeStart = stateSrc.indexOf('startNodeProbe(groupName?: string, targetTags?: string[])');
+  const startNodeProbeStart = stateSrc.indexOf('startNodeProbe(groupName?: string, targetTags?: string[], progress:');
   const startNodeProbeEnd = stateSrc.indexOf('stopNodeProbe(notify = true, aborted?: boolean)', startNodeProbeStart);
   assert.ok(startNodeProbeStart > 0 && startNodeProbeEnd > startNodeProbeStart);
   const startNodeProbeBody = stateSrc.slice(startNodeProbeStart, startNodeProbeEnd);
@@ -10520,51 +10522,13 @@ test('Subscription auto-hide timed-out nodes: default off, per-profile pref, dis
   assert.match(homeViewSrc, /mobileApp\.autoHideTimeoutNodesActive[\s\S]{0,60}mobileApp\.visibleNodes\.length/);
   assert.match(homeViewSrc, /\{mobileApp\.visibleNodes\.length\}/);
 
-  // 8. Switch row lives in the subscription advanced options, defaults to off, saved with the draft.
+  // Only the node menu owns the immediate per-subscription filter.
   const detailSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDetailView.svelte', 'utf8');
-  assert.match(detailSrc, /let draftAutoHideTimeoutNodes = \$state\(false\);/);
-  assert.match(detailSrc, /aria-label="自动隐藏超时节点"/);
-  assert.match(detailSrc, />自动隐藏超时节点</);
-  assert.match(detailSrc, /测速超时或失败后不在列表显示，下次测速仍会参与/);
-  assert.match(detailSrc, /draftAutoHideTimeoutNodes = mobileApp\.isAutoHideTimeoutNodesEnabled\(profile\.id\);/);
-
-  // 8b. Regression: the save flow must capture the local switch value into a local
-  // constant BEFORE awaiting the backend save. The profile refresh inside
-  // updateSubscriptionOptions re-runs the sync $effect and would otherwise reset the
-  // draft to the stale stored value, persisting `false` again.
-  const saveStart = detailSrc.indexOf('async function handleSaveEdits()');
-  const saveEnd = detailSrc.indexOf('async function handleOpenWebsite(', saveStart);
-  assert.ok(saveStart > 0 && saveEnd > saveStart, 'handleSaveEdits must exist');
-  const saveBody = detailSrc.slice(saveStart, saveEnd);
-  const capturedAt = saveBody.indexOf('const autoHideNext = draftAutoHideTimeoutNodes;');
-  const firstAwaitAt = saveBody.indexOf('await mobileApp.updateSubscriptionOptions');
-  assert.ok(capturedAt > 0, 'save flow must capture draftAutoHideTimeoutNodes into a local constant');
-  assert.ok(
-    capturedAt < firstAwaitAt,
-    'auto-hide draft must be captured into a local constant BEFORE awaiting the backend save',
-  );
-  assert.match(
-    saveBody.slice(capturedAt),
-    /mobileApp\.setAutoHideTimeoutNodes\(profile\.id, autoHideNext\);/,
-    'save flow must persist the pre-await local constant, never the possibly-reset draft',
-  );
-  assert.doesNotMatch(
-    saveBody,
-    /setAutoHideTimeoutNodes\(profile\.id, draftAutoHideTimeoutNodes\)/,
-    'save flow must not read the draft after the backend await',
-  );
-
-  // 8c. Dirty tracking: the local switch counts as a draft change, but a switch-only
-  // edit persists the preference immediately and never calls the backend.
-  assert.match(detailSrc, /const hasServerDraftChanges = \$derived\.by\(\(\) => \{/);
-  assert.match(detailSrc, /const hasAutoHideDraftChange = \$derived\(/);
-  assert.match(detailSrc, /const hasDraftChanges = \$derived\(hasServerDraftChanges \|\| hasAutoHideDraftChange\);/);
-  assert.match(detailSrc, /hasDraftChanges &&/);
-  assert.match(
-    saveBody,
-    /if \(autoHideDirty && !hasServerDraftChanges\) \{[\s\S]{0,280}mobileApp\.setAutoHideTimeoutNodes\(profile\.id, autoHideNext\);[\s\S]{0,280}mobileApp\.showToast\('已保存配置修改', trimmedName\);[\s\S]{0,80}return;/,
-    'a switch-only edit must persist locally and toast success without a backend call',
-  );
+  const menuSrc = readFileSync('src/lib/components/mobile-v2/nodes/NodesMoreMenu.svelte', 'utf8');
+  assert.doesNotMatch(detailSrc, /AutoHideTimeoutNodes|autoHideDirty|隐藏超时节点/);
+  assert.match(menuSrc, /隐藏超时节点/);
+  assert.match(menuSrc, /mobileApp\.setAutoHideTimeoutNodes\(profile\.id, !mobileApp\.autoHideTimeoutNodesActive\)/);
+  assert.doesNotMatch(menuSrc, /updateSubscriptionOptions/);
 
   // 9. Demo data carries a few explicit timeout/failure nodes and simulated probes can recover them.
   const demoSrc = readFileSync('src/lib/features/mobile-v2/demo-data.ts', 'utf8');
@@ -10881,7 +10845,7 @@ test('Mobile v2 in-flight async action disable & gray-out guards (probe, refresh
   // 1. Reactive busy states and re-entry guards in state.svelte.ts
   assert.match(stateSrc, /private probeAdmissionPending = \$state\(false\);/);
   assert.match(stateSrc, /get isProbeBusy\(\): boolean \{\s*return this\.probe\.running \|\| this\.probeAdmissionPending;\s*\}/);
-  assert.match(stateSrc, /startNodeProbe\(groupName\?: string, targetTags\?: string\[\]\) \{\s*if \(this\.isProbeBusy\) return;/);
+  assert.match(stateSrc, /startNodeProbe\(groupName\?: string, targetTags\?: string\[\], progress: 'inline' \| 'toast' = 'inline'\) \{\s*if \(this\.isProbeBusy\) return;/);
   assert.match(stateSrc, /isUpdatingProfile\(profileId\?: string \| null\): boolean/);
   assert.match(stateSrc, /get isSwitchingProfile\(\): boolean/);
   assert.match(stateSrc, /get isSwitchingProxyMode\(\): boolean/);
@@ -10900,7 +10864,8 @@ test('Mobile v2 in-flight async action disable & gray-out guards (probe, refresh
   const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
   const onboardingSrc = readFileSync('src/lib/components/mobile-v2/onboarding/OnboardingView.svelte', 'utf8');
   assert.match(nodesSrc, /disabled=\{mobileApp\.isProbeBusy\}/);
-  assert.match(nodesSrc, /aria-busy=\{mobileApp\.isProbeBusy\}/);
+  assert.match(nodesSrc, /aria-busy=\{probingAll\}/);
+  assert.match(nodesSrc, /aria-busy=\{probingHere\}/);
   assert.match(nodesSrc, /disabled:text-m-disabled-fg/);
   assert.doesNotMatch(nodesSrc, /stopNodeProbe\(/);
   assert.match(nodesSrc, /disabled=\{mobileApp\.isSwitchingProfile\}/);

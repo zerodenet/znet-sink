@@ -153,6 +153,8 @@ import {
 } from './traffic-stats';
 
 const PREF_NODE_ICON_KEY = 'zero.mobile.nodeIconStyle';
+const PREF_NODE_LAYOUT_KEY = 'zero.mobile.nodeLayout';
+const PREF_NODE_SIZE_KEY = 'zero.mobile.nodeSize';
 const PREF_CONNECTION_DOG_KEY = 'zero.mobile.connectionDogStyle';
 
 const DEMO_BYPASS_PREF = 'zero.demo.appBypassSelection';
@@ -162,6 +164,8 @@ const PREF_AUTO_HIDE_TIMEOUT_NODES_KEY = 'zero.mobile.autoHideTimeoutNodes';
 export type DnsMode = KernelDnsMode | 'disabled';
 
 export type NodeIconStyle = 'letter' | 'flag';
+export type NodeLayout = 'list' | 'grid';
+export type NodeSize = 'compact' | 'standard' | 'large';
 export type ConnectionDogStyle = 'yellow' | 'black' | 'brown' | 'crab';
 export type NodeSortBy = 'latency' | 'name' | 'protocol';
 export type ConnProtocolFilter = 'all' | 'tcp' | 'udp' | 'dns';
@@ -2868,6 +2872,8 @@ class MobileV2AppStore {
   tunBypassLan = $state(true);
   autoStartEnabled = $state(false);
   nodeIconStyle = $state<NodeIconStyle>('letter');
+  nodeLayout = $state<NodeLayout>('grid');
+  nodeSize = $state<NodeSize>('standard');
   connectionDogStyle = $state<ConnectionDogStyle>('yellow');
   connectionsFilterMode = $state<'app' | 'rule' | 'request'>('app');
   connectionsSortMode = $state<ConnectionSortMode>('latest');
@@ -3053,6 +3059,10 @@ class MobileV2AppStore {
     try {
       const icon = localStorage.getItem(PREF_NODE_ICON_KEY);
       if (icon === 'letter' || icon === 'flag') this.nodeIconStyle = icon;
+      const layout = localStorage.getItem(PREF_NODE_LAYOUT_KEY);
+      if (layout === 'list' || layout === 'grid') this.nodeLayout = layout;
+      const size = localStorage.getItem(PREF_NODE_SIZE_KEY);
+      if (size === 'compact' || size === 'standard' || size === 'large') this.nodeSize = size;
       const dog = localStorage.getItem(PREF_CONNECTION_DOG_KEY);
       if (dog === 'yellow' || dog === 'black' || dog === 'brown' || dog === 'crab') this.connectionDogStyle = dog;
       const autoHideRaw = localStorage.getItem(PREF_AUTO_HIDE_TIMEOUT_NODES_KEY);
@@ -6714,6 +6724,7 @@ class MobileV2AppStore {
     scopeGroupName: string | null,
     completedTags: Set<string>,
     hasNetworkFailure: boolean,
+    progress: 'inline' | 'toast',
   ) {
     if (this.probeRunSeq !== runSeq) return;
 
@@ -6783,7 +6794,6 @@ class MobileV2AppStore {
     const done = Math.min(members.length, Math.max(job.completed ?? 0, completedTags.size));
 
     if (job.state === 'running') {
-      const percent = Math.min(99, Math.round((done / Math.max(1, members.length)) * 100));
       this.probe = {
         ...this.probe,
         running: true,
@@ -6794,12 +6804,10 @@ class MobileV2AppStore {
         pendingTags,
         statusByTag: nextStatus,
       };
-      this.updateProgressToast(
-        'node-probe',
-        `正在测速 ${done}/${members.length}`,
-        percent,
-        'probing',
-      );
+      if (progress === 'toast') {
+        const percent = Math.min(99, Math.round((done / members.length) * 100));
+        this.updateProgressToast('node-probe', `正在测速 ${done}/${members.length}`, percent, 'probing');
+      }
       return;
     }
 
@@ -6877,7 +6885,7 @@ class MobileV2AppStore {
       });
   }
 
-  startNodeProbe(groupName?: string, targetTags?: string[]) {
+  startNodeProbe(groupName?: string, targetTags?: string[], progress: 'inline' | 'toast' = 'inline') {
     if (this.isProbeBusy) return;
     this.inlineStatusHint = null;
     const scopeGroupName = groupName ?? null;
@@ -6894,6 +6902,8 @@ class MobileV2AppStore {
     }
 
     this.stopNodeProbe(false, false);
+    // The launch button owns progress until the result toast, including admission.
+    if (progress === 'inline') this.cancelProgressToast('node-probe');
     const runSeq = ++this.probeRunSeq;
     const statusByTag: Record<string, 'waiting' | 'running' | 'done'> = {};
     for (let i = 0; i < members.length; i += 1) {
@@ -6913,10 +6923,13 @@ class MobileV2AppStore {
         pendingTags: [...members],
         statusByTag,
       };
-      this.beginProgressToast('node-probe', `正在测速 0/${members.length}`, 0, 'probing');
+      if (progress === 'toast') {
+        this.beginProgressToast('node-probe', `正在测速 0/${members.length}`, 0, 'probing');
+      }
     };
 
     if (!this.demoMode) {
+      this.probe = { ...this.probe, scopeGroupName };
       this.probeAdmissionPending = true;
       void startProbeJob({ kind: 'outbound', targetTags: members })
         .then((job) => {
@@ -6936,7 +6949,7 @@ class MobileV2AppStore {
               completedTags.add(result.targetTag);
               hasNetworkFailure ||= !result.reachable && classifyProbeFailure(result.message) !== 'failed';
             }
-            this.applyRealProbeSnapshot(snapshot, members, runSeq, scopeGroupName, completedTags, hasNetworkFailure);
+            this.applyRealProbeSnapshot(snapshot, members, runSeq, scopeGroupName, completedTags, hasNetworkFailure, progress);
           };
           apply(job);
           if (job.state !== 'running') return;
@@ -7030,7 +7043,7 @@ class MobileV2AppStore {
           pendingTags: remainingPending,
           statusByTag: nextStatus,
         };
-        if (cursor < members.length) {
+        if (progress === 'toast' && cursor < members.length) {
           const percent = Math.min(99, Math.round((cursor / Math.max(1, members.length)) * 100));
           this.updateProgressToast(
             'node-probe',
@@ -8009,6 +8022,20 @@ class MobileV2AppStore {
     return requested.status;
   }
 
+  setNodeLayout(layout: NodeLayout) {
+    this.nodeLayout = layout;
+    if (browser) {
+      try { localStorage.setItem(PREF_NODE_LAYOUT_KEY, layout); } catch {}
+    }
+  }
+
+  setNodeSize(size: NodeSize) {
+    this.nodeSize = size;
+    if (browser) {
+      try { localStorage.setItem(PREF_NODE_SIZE_KEY, size); } catch {}
+    }
+  }
+
   setNodeIconStyle(style: NodeIconStyle) {
     this.nodeIconStyle = style;
     if (browser) {
@@ -8241,7 +8268,6 @@ class MobileV2AppStore {
 
   setNodeSort(sort: NodeSortBy) {
     this.nodeSort = sort;
-    mobileNav.closeSheet();
   }
 
   get devDemoEnabled(): boolean {

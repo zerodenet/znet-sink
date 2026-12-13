@@ -448,74 +448,10 @@ export function clampProfileName(raw: string): string {
     : trimmed;
 }
 
-export type ProfileAvatarIconName =
-  | 'rocket'
-  | 'compass'
-  | 'globe'
-  | 'shield'
-  | 'zap'
-  | 'sparkles'
-  | 'cloud'
-  | 'radio';
+const profileNameSegments = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
-export interface ProfileAvatarSpec {
-  icon: ProfileAvatarIconName;
-  bgClass: string;
-  fgClass: string;
-}
-
-const PROFILE_AVATAR_SPECS: readonly ProfileAvatarSpec[] = [
-  {
-    icon: 'rocket',
-    bgClass: 'bg-m-blue-soft',
-    fgClass: 'text-m-blue',
-  },
-  {
-    icon: 'compass',
-    bgClass: 'bg-[#E8F8EE] m-dark:bg-[#143020]',
-    fgClass: 'text-[#1D8A46] m-dark:text-[#4AE07A]',
-  },
-  {
-    icon: 'globe',
-    bgClass: 'bg-[#E6F7FA] m-dark:bg-[#102B33]',
-    fgClass: 'text-[#0D7E94] m-dark:text-[#4BD3E8]',
-  },
-  {
-    icon: 'shield',
-    bgClass: 'bg-[#EEF0FF] m-dark:bg-[#191E3D]',
-    fgClass: 'text-[#3E4FD6] m-dark:text-[#8A9BFF]',
-  },
-  {
-    icon: 'zap',
-    bgClass: 'bg-[#FFF3E0] m-dark:bg-[#332410]',
-    fgClass: 'text-[#C86B00] m-dark:text-[#FFB84D]',
-  },
-  {
-    icon: 'sparkles',
-    bgClass: 'bg-[#F3EAFF] m-dark:bg-[#27183B]',
-    fgClass: 'text-[#7B3FE4] m-dark:text-[#B98CFF]',
-  },
-  {
-    icon: 'cloud',
-    bgClass: 'bg-[#E8F6F1] m-dark:bg-[#112E28]',
-    fgClass: 'text-[#177E68] m-dark:text-[#4CD6B6]',
-  },
-  {
-    icon: 'radio',
-    bgClass: 'bg-[#FCEBF1] m-dark:bg-[#361623]',
-    fgClass: 'text-[#C42B64] m-dark:text-[#FF78A8]',
-  },
-];
-
-export function getProfileAvatarSpec(seed: string): ProfileAvatarSpec {
-  const input = (seed || 'profile').trim() || 'profile';
-  let hash = 2166136261;
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  const index = (hash >>> 0) % PROFILE_AVATAR_SPECS.length;
-  return PROFILE_AVATAR_SPECS[index];
+export function profileInitial(name: string): string {
+  return profileNameSegments.segment(name.trim()).containing(0)?.segment ?? '?';
 }
 
 export interface SubscriptionTrafficSource {

@@ -48,6 +48,8 @@ async function openUiPolishFixture(
     tunEnabled?: boolean;
     appBypassMode?: 'all' | 'blacklist' | 'whitelist';
     appBypassPackages?: string[];
+    gridFixture?: 'group' | 'flat';
+    subscriptionAvatars?: boolean;
     probeFixture?: boolean;
     forceGuide?: boolean;
     dnsSettingsFixture?: boolean;
@@ -71,6 +73,8 @@ async function openUiPolishFixture(
     tunEnabled?: boolean;
     appBypassMode?: 'all' | 'blacklist' | 'whitelist';
     appBypassPackages?: string[];
+    gridFixture?: 'group' | 'flat';
+    subscriptionAvatars?: boolean;
     probeFixture?: boolean;
     dnsSettingsFixture?: boolean;
     clientReleases?: FixtureClientRelease[];
@@ -102,6 +106,14 @@ async function openUiPolishFixture(
     };
     let dns = initialDns;
     let dnsVersion = 0;
+    const gridNodes = [
+      '香港 01', '香港 02', '台湾 01', '日本 东京 01', '日本 东京 高速流媒体专线 02',
+      '新加坡 01', '新加坡 家庭宽带低延迟专线 02', '韩国 首尔 01', '美国 洛杉矶 01',
+      '美国 洛杉矶 流媒体解锁 02', 'UnitedKingdomLondonPremiumLine-11', '德国 法兰克福 01',
+    ].map((tag, index) => ({
+      tag, type: ['vless', 'trojan', 'shadowsocks', 'hysteria2'][index % 4],
+      delayMs: [26, 32, 46, 51, 64, 73, 86, 105, 167, 192, 1204, -1][index],
+    }));
     const probeScope = { profileId: 'prof-1', configRevision: '1', coreInstanceId: 1 };
     const connected = Boolean(opts.connected);
     let liveConnections: Array<Record<string, unknown>> = Array.isArray(opts.initialConnections)
@@ -453,6 +465,26 @@ async function openUiPolishFixture(
             return [structuredClone(opts.app), null];
           }
           case 'proxy_config_list':
+            if (opts.gridFixture) return [{
+              id: 'prof-1', name: '星河网络', format: 'zero', active: true,
+              updatedAtUnixMs: Date.now(), createdAtUnixMs: Date.now(),
+              subscription: { url: 'https://example.test/feed', nodeCount: gridNodes.length },
+              content: { outbounds: gridNodes.map(({ tag, type }) => ({ tag, protocol: { type } })) },
+            }];
+            if (opts.subscriptionAvatars) {
+              const icon = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" fill="#086dcc"/><path fill="white" d="M3 24L13 7L20 18L24 12L30 24Z"/></svg>');
+              return [
+                { name: '星河网络', fetchSiteIcon: true, siteIconDataUrl: null },
+                { name: 'Orbit', fetchSiteIcon: true, siteIconDataUrl: 'data:image/png;base64,AAAA' },
+                { name: '山海云', fetchSiteIcon: true, siteIconDataUrl: icon },
+                { name: '北辰', fetchSiteIcon: false, siteIconDataUrl: icon },
+              ].map(({ name, ...source }, index) => ({
+                id: 'prof-' + (index + 1), name, format: 'zero', active: index === 0,
+                updatedAtUnixMs: Date.now(), createdAtUnixMs: Date.now(),
+                subscription: { ...source, url: 'https://example.test/feed/' + index, nodeCount: 3 },
+                content: { outbounds: [] },
+              }));
+            }
             if (opts.probeFixture) {
               return [
                 {
@@ -481,6 +513,10 @@ async function openUiPolishFixture(
           case 'gui_list_policy_groups':
           case 'gui_policy_groups':
           case 'gui_config_policy_groups':
+            if (opts.gridFixture === 'flat') return [];
+            if (opts.gridFixture === 'group') return [{
+              name: '节点选择', kind: 'selector', selected: gridNodes[0].tag, outbounds: gridNodes,
+            }];
             if (opts.probeFixture) {
               return [
                 {
@@ -511,6 +547,7 @@ async function openUiPolishFixture(
             }
             return [];
           case 'gui_proxy_nodes':
+            if (opts.gridFixture) return gridNodes.map(({tag, type}) => ({tag, protocol: type, network: 'tcp', tls: true}));
             if (opts.probeFixture) {
               return [
                 { tag: 'HK-01', protocol: 'vless', transport: 'TCP', security: 'TLS' },
@@ -1217,23 +1254,193 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(ipv6Switch).toHaveAttribute('aria-checked', 'false');
   });
 
-  test('Nodes header keeps sorting, search and add inside More', async ({ page }) => {
+  test('Group lightning probes only its members while collapsed and keeps the detail action separate', async ({ page }) => {
+    await openUiPolishFixture(page, 'shell-toast', { probeFixture: true });
+    await page.getByRole('button', { name: '节点', exact: true }).click();
+    const toast = page.locator('[data-slot="mobile-status-toast"]');
+    await expect(toast).toHaveCount(0);
+    const probe = page.getByRole('button', { name: '测速分组 亚太自动' });
+    await probe.click();
+    const running = page.getByRole('button', { name: /亚太自动 测速中/ });
+    await expect(running.locator('circle[stroke-dashoffset]')).toBeVisible();
+    await expect(page.getByRole('button', { name: '全部测速' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: '测速分组 美国优选' })).toBeDisabled();
+    await expect(running).toHaveAccessibleName('亚太自动 测速中，已完成 50%');
+    expect(await toast.count()).toBe(0);
+    await expect(toast).toContainText('测速完成 · 2/2 可用');
+    await expect(probe).toBeEnabled();
+    await expect(page.getByRole('button', { name: '展开分组 亚太自动' })).toBeVisible();
+    const calls = await page.evaluate(() => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls);
+    expect(calls.filter(c => c.command === 'gui_probe_job_start').map(c => c.args?.request))
+      .toEqual([expect.objectContaining({ targetTags: ['HK-01', 'SG-01'] })]);
+  });
+
+  for (const gridFixture of ['group', 'flat'] as const) {
+    test('Node grid shows all targets in two aligned columns: ' + gridFixture, async ({ page }) => {
+      await openUiPolishFixture(page, 'shell-toast', { probeFixture: true, gridFixture });
+      await page.getByRole('button', { name: '节点', exact: true }).click();
+      const tiles = page.locator('[data-node-tile]');
+      await expect(tiles).toHaveCount(12);
+      await expect(page.getByText(/^查看全部/)).toHaveCount(0);
+      for (const width of [320, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        const boxes = await tiles.evaluateAll(items => items.map(item => {
+          const { x, y, width, height } = item.getBoundingClientRect();
+          return { x, y, width, height, overflow: item.scrollWidth > item.clientWidth };
+        }));
+        expect(boxes[1].x).toBeGreaterThan(boxes[0].x + boxes[0].width);
+        boxes.forEach((box, i) => {
+          expect(box.x).toBe(boxes[i % 2].x);
+          expect(box.width).toBe(boxes[0].width);
+          expect(box.height).toBe(boxes[0].height);
+          expect(box.y).toBe(boxes[i - i % 2].y);
+          expect(box.overflow).toBe(false);
+        });
+        const longName = tiles.filter({ hasText: 'UnitedKingdomLondonPremiumLine' });
+        await expect(longName.getByText('-11', { exact: true })).toBeVisible();
+      }
+      if (gridFixture === 'group') {
+        await expect(tiles.first()).toHaveAttribute('aria-pressed', 'true');
+        await expect(tiles.last()).toContainText('超时');
+        await page.getByRole('button', { name: '收起分组 节点选择' }).click();
+        await expect(tiles).toHaveCount(0);
+        await page.getByRole('button', { name: '展开分组 节点选择' }).click();
+        await expect(tiles).toHaveCount(12);
+      } else {
+        await expect(page.getByRole('button', { name: /^测速分组/ })).toHaveCount(0);
+        await page.getByRole('button', { name: '全部测速' }).click();
+        await expect(page.getByText('测速完成 · 12/12 可用')).toBeVisible();
+      }
+    });
+  }
+
+  test('Subscription icons use the name initial when absent, broken or disabled', async ({ page }) => {
+    await openUiPolishFixture(page, 'shell-toast', { probeFixture: true, subscriptionAvatars: true });
+    const avatars = page.locator('[data-profile-avatar]');
+    await expect(avatars.first()).toHaveText('星');
+    await page.getByRole('button', { name: '节点', exact: true }).click();
+    await expect(avatars).toHaveText(['星', 'O', '', '北']);
+    await avatars.nth(2).locator('img').evaluate((img: HTMLImageElement) => img.decode());
+    await page.getByRole('button', { name: '收起 星河网络' }).click();
+    await page.getByRole('button', { name: '更多操作：星河网络' }).click();
+    await page.getByText('编辑名称或链接').click();
+    await page.getByRole('button', { name: /^高级选项/ }).click();
+    await expect(page.getByText('关闭或获取失败时，显示订阅名称的首字')).toBeVisible();
+  });
+
+  test('Subscription import describes the name initial fallback', async ({ page }) => {
+    await openUiPolishFixture(page, 'add-sheet');
+    await page.getByRole('button', { name: /^高级选项/ }).click();
+    await expect(page.getByText('关闭或获取失败时，显示订阅名称的首字')).toBeVisible();
+  });
+
+  test('Full node probe fills the header ring by completed targets and only toasts the result', async ({ page }) => {
+    await openUiPolishFixture(page, 'shell-toast', { probeFixture: true });
+    await page.getByRole('button', { name: '节点', exact: true }).click();
+    const button = page.locator('header [data-tour-target="node-probe"]');
+    const toast = page.locator('[data-slot="mobile-status-toast"]');
+    await expect(button).toHaveAccessibleName('全部测速');
+    // Let unrelated startup notifications finish before observing the probe.
+    await expect(toast).toHaveCount(0);
+    await button.click();
+    await expect(button).toBeDisabled();
+    await expect(button).toHaveAccessibleName('测速中，已完成 0%');
+    const arc = button.locator('circle[stroke-dashoffset]');
+    await expect(arc).toHaveAttribute('stroke-dashoffset', '100');
+    expect(await toast.count()).toBe(0);
+    await expect(button).toHaveAccessibleName('测速中，已完成 33%');
+    expect(Number(await arc.getAttribute('stroke-dashoffset'))).toBeCloseTo(200 / 3);
+    expect(await toast.count()).toBe(0);
+    await expect(toast).toHaveAttribute('data-toast-state', 'completed');
+    await expect(toast).toContainText('测速完成 · 3/3 可用');
+    await expect(button).toBeEnabled();
+    await expect(button).toHaveAccessibleName('全部测速');
+    await expect(arc).toHaveCount(0);
+  });
+
+  test('Nodes header keeps import beside More and offers display settings and search', async ({ page }) => {
     await openUiPolishFixture(page, 'shell-toast', { probeFixture: true });
     await page.getByRole('button', { name: '节点', exact: true }).click();
     const header = page.locator('header').first();
     const more = header.getByRole('button', { name: '更多', exact: true });
-    await expect(header.getByRole('button')).toHaveCount(2);
+    await page.setViewportSize({ width: 320, height: 720 });
+    await expect(header.getByRole('button')).toHaveCount(3);
+    const add = header.getByRole('button', { name: '导入订阅' });
+    await expect(add).toBeVisible();
     await expect(more).toHaveAttribute('aria-expanded', 'false');
     await more.click();
     const menu = page.getByRole('menu', { name: '更多操作' });
-    for (const name of ['节点排序', '搜索节点', '添加配置']) {
+    await expect(menu.getByRole('menuitem')).toHaveCount(5);
+    await expect(menu.getByRole('menuitem').first()).toHaveAccessibleName('搜索节点');
+    for (const name of ['节点排序', '节点布局', '节点尺寸', '节点图标样式', '搜索节点']) {
       await expect(menu.getByRole('menuitem', { name })).toBeVisible();
     }
     await page.keyboard.press('Escape');
     await expect(menu).toHaveCount(0);
+    await add.click();
+    const sheet = page.locator('[data-profile-add-sheet]');
+    await expect(sheet.locator('#profile-add-remote-source')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(sheet).toHaveCount(0);
     await more.click();
     await menu.getByRole('menuitem', { name: '搜索节点' }).click();
     await expect(page.getByRole('searchbox', { name: '搜索节点' })).toBeVisible();
+  });
+
+  test('Timeout filtering is immediate, reversible and local to the subscription', async ({ page }) => {
+    await openUiPolishFixture(page, 'shell-toast', { probeFixture: true, gridFixture: 'group' });
+    await page.getByRole('button', { name: '节点', exact: true }).click();
+    const more = page.getByRole('button', { name: '更多', exact: true });
+    const hide = page.getByRole('menuitemcheckbox', { name: '隐藏超时节点' });
+    const tiles = page.locator('[data-node-tile]');
+    await expect(tiles).toHaveCount(12);
+    await expect(page.locator('[data-slot="mobile-status-toast"]')).toHaveCount(0);
+    await more.click();
+    await expect(hide).not.toBeChecked();
+    await hide.click();
+    await expect(tiles).toHaveCount(11);
+    await expect(page.getByText('超时', { exact: true })).toHaveCount(0);
+    await page.reload();
+    await page.getByRole('button', { name: '节点', exact: true }).click();
+    await expect(tiles).toHaveCount(11);
+    await expect(page.locator('[data-slot="mobile-status-toast"]')).toHaveCount(0);
+    await more.click();
+    await expect(hide).toBeChecked();
+    await hide.click();
+    await expect(tiles).toHaveCount(12);
+    await expect(tiles.last()).toContainText('超时');
+  });
+
+  test('Node display preferences persist and affect grouped and flat layouts', async ({ page }) => {
+    await openUiPolishFixture(page, 'shell-toast', { probeFixture: true, gridFixture: 'group' });
+    await page.getByRole('button', { name: '节点', exact: true }).click();
+    const more = page.getByRole('button', { name: '更多', exact: true });
+    const first = page.locator('[data-node-tile]').first();
+    const choose = async (name: string, choice: string) => {
+      await more.click();
+      await page.getByRole('menuitem', { name }).click();
+      await page.getByRole('button', { name: choice, exact: true }).click();
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+    };
+    await expect(page.locator('[data-slot="mobile-status-toast"]')).toHaveCount(0);
+    await expect(first).toHaveCSS('height', '64px');
+    await choose('节点布局', '单列');
+    await expect(first).toHaveCSS('width', '342px');
+    await choose('节点尺寸', '紧凑');
+    await expect(first).toHaveCSS('height', '52px');
+    await choose('节点图标样式', '国旗');
+    await expect(first.locator('.fi')).toBeVisible();
+    await choose('节点排序', '按名称');
+    await expect(page.getByText('按名称排序')).toBeVisible();
+    await openUiPolishFixture(page, 'shell-toast', { probeFixture: true, gridFixture: 'flat' });
+    await page.getByRole('button', { name: '节点', exact: true }).click();
+    await expect(first).toHaveCSS('width', '342px');
+    await expect(first).toHaveCSS('height', '52px');
+    await expect(first.locator('.fi')).toBeVisible();
+    await choose('节点布局', '双列');
+    await choose('节点尺寸', '宽松');
+    await expect(first).toHaveCSS('height', '76px');
+    await expect(first).toHaveCSS('width', '167px');
   });
 
   test('Plan C compact centered 48px headers on Nodes, Connections, and Settings never overlap actions', async ({ page }) => {
@@ -3147,14 +3354,15 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     expect(advancedOffset).toBeLessThan(startingOffset);
     await expect(toastRoot).toHaveAttribute('data-toast-state', 'completed');
 
-    // Go back to NodesView and click top-right ⚡ -> probes in-place without leaving root, button is disabled/grayed while running
+    // A full probe replaces the previous group result with inline feedback.
     await page.getByRole('button', { name: '返回' }).click();
     await expect(fixtureRoot).toHaveAttribute('data-active-route', 'root');
     const nodesProbeBtn = page.locator('[data-tour-target="node-probe"]');
     await expect(nodesProbeBtn).toBeEnabled();
     await nodesProbeBtn.click();
     await expect(fixtureRoot).toHaveAttribute('data-active-route', 'root');
-    await expect(toastText).toContainText('正在测速');
+    await expect(toastRoot).toHaveCount(0);
+    await expect(nodesProbeBtn.locator('circle[stroke-dashoffset]')).toBeVisible();
     await expect(nodesProbeBtn).toBeDisabled();
     await expect(nodesProbeBtn).toHaveAttribute('aria-busy', 'true');
     await expect(toastRoot).toHaveAttribute('data-toast-state', 'completed', { timeout: 10_000 });

@@ -1915,33 +1915,20 @@ button.m-add-link-action:focus-visible {
 :root[data-mobile-theme="dark"] .m-node-more-btn[aria-expanded="true"] {
   background: color-mix(in srgb, var(--m-blue) 16%, transparent);
 }
-.m-node-probe-btn[aria-busy="true"] {
-  background: var(--m-blue-soft);
-  color: var(--m-blue-text);
-}
+.m-node-probe-btn[aria-busy="true"],
 .m-node-probe-btn[aria-busy="true"]:active {
-  background: color-mix(in srgb, var(--m-blue) 16%, var(--m-blue-soft));
-  color: color-mix(in srgb, var(--m-blue-text) 88%, var(--m-text));
+  background: transparent;
+  color: var(--m-blue-text);
 }
 button[data-slot="surface-button"].m-node-header-btn:focus-visible {
   outline: 2px solid var(--m-blue);
   outline-offset: 2px;
 }
-/* Non-overlapping 44x44 on-screen hit targets around 30x30 visual circles (split cleanly at cardRight - 28px) */
-.m-node-probe-btn::after,
-.m-node-more-btn::after {
+/* 30px buttons with a 14px gap give each action a separate 44px hit target. */
+.m-node-header-btn::after {
   content: '';
   position: absolute;
-  top: -7px;
-  bottom: -7px;
-}
-.m-node-probe-btn::after {
-  left: -14px;
-  right: 0;
-}
-.m-node-more-btn::after {
-  left: -5px;
-  right: -9px;
+  inset: -7px;
 }
 .m-node-more-menu {
   background: var(--m-elev);

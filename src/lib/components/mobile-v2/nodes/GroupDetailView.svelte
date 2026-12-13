@@ -263,7 +263,7 @@
 			class="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-full px-2.5 text-[16px] leading-[22px] font-normal tracking-normal text-m-blue-text active:opacity-70 disabled:cursor-not-allowed disabled:text-m-disabled-fg disabled:opacity-65 disabled:active:opacity-65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 			onclick={() => {
 				if (isProbeDisabled) return;
-				mobileApp.startNodeProbe(group.name);
+				mobileApp.startNodeProbe(group.name, undefined, 'toast');
 			}}
 		>
 			{#if isProbingGroup || isProbeDisabled}

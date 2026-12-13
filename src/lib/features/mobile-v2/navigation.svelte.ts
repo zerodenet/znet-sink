@@ -9,6 +9,8 @@ import {
 	type MobileHistorySnapshot,
 } from './history-sync';
 
+export type NodeDisplaySection = 'sort' | 'layout' | 'size' | 'icon';
+
 export type MobileV2Tab = 'home' | 'nodes' | 'connections' | 'settings';
 
 export type MobileV2Page =
@@ -61,7 +63,7 @@ export type MobileV2Sheet =
 			retryLabel?: string;
 			onRetry?: () => void | Promise<unknown>;
 	  }
-	| { kind: 'node-sort' }
+	| { kind: 'node-display'; section: NodeDisplaySection }
 	| { kind: 'connection-filter' }
 	| { kind: 'profile-delete'; profileId: string; profileName: string };
 

@@ -1100,7 +1100,7 @@
 							<div class="min-w-0 flex-1">
 								<div class="text-[15px] leading-[21px] font-normal text-m-text">获取网站图标</div>
 								<div class="mt-0.5 text-[12px] leading-[17px] font-normal text-m-muted">
-									开启后自动获取订阅网站图标，失败时使用默认图标
+									关闭或获取失败时，显示订阅名称的首字
 								</div>
 							</div>
 							<Switch

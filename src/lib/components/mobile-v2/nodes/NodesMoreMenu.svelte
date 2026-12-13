@@ -1,21 +1,17 @@
 <script lang="ts">
 	import { cubicOut } from 'svelte/easing';
-	import { ArrowUpDown, Plus, Search } from '@lucide/svelte';
+	import { ArrowDownWideNarrow, Check, ChevronRight, EyeOff, Grid2X2, Image, Search, Type } from '@lucide/svelte';
+	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
-	import type { NodeSortBy } from '$lib/features/mobile-v2/state.svelte';
+	import { nodeDisplay } from '$lib/features/mobile-v2/node-display';
 
-	interface Props {
-		open: boolean;
-		nodeSort: NodeSortBy;
-		onClose: () => void;
-		onSort: () => void;
-		onSearch: () => void;
-		onAdd: () => void;
-	}
-
-	let { open, nodeSort, onClose, onSort, onSearch, onAdd }: Props = $props();
-
-	const sortActive = $derived(nodeSort !== 'latency');
+	let { open, onClose }: { open: boolean; onClose: () => void } = $props();
+	const sections = [
+		['sort', ArrowDownWideNarrow],
+		['layout', Grid2X2],
+		['size', Type],
+		['icon', Image],
+	] as const;
 
 	$effect(() => {
 		if (!open) return;
@@ -55,6 +51,7 @@
 </script>
 
 {#if open}
+	{@const profile = mobileApp.activeProfile}
 	<button
 		data-slot="surface-button"
 		data-mobile-compact=""
@@ -71,59 +68,52 @@
 		role="menu"
 		aria-label="更多操作"
 		transition:popoverTransition
-		class="m-node-more-menu absolute top-[calc(100%+8px)] right-[7px] z-40 w-[156px] max-w-[calc(100vw-32px)] overflow-hidden rounded-[14px]"
+		class="m-node-more-menu absolute top-[calc(100%+8px)] right-[7px] z-40 w-[202px] max-w-[calc(100vw-32px)] max-h-[calc(100dvh-64px-env(safe-area-inset-top,0px))] overflow-y-auto rounded-[16px]"
 	>
 		<button
 			data-slot="surface-button"
 			type="button"
 			role="menuitem"
-			aria-label="节点排序"
-			data-active={sortActive ? '' : undefined}
-			class="m-node-more-item flex min-h-[46px] w-full items-center gap-3 px-4 text-left text-[16px] leading-[22px] font-normal tracking-normal {sortActive
-				? 'text-m-blue-text'
-				: 'text-m-text'}"
-			onclick={() => handleSelect(onSort)}
-		>
-			<span
-				class="grid w-5 flex-none place-items-center {sortActive
-					? 'text-m-blue-text'
-					: 'm-node-more-icon'}"
-				aria-hidden="true"
-			>
-				<ArrowUpDown size={18} strokeWidth={1.75} />
-			</span>
-			<span class="min-w-0 flex-1 truncate">排序</span>
-			{#if sortActive}
-				<span class="size-1.5 flex-none rounded-full bg-m-blue" aria-hidden="true"></span>
-			{/if}
-		</button>
-
-		<button
-			data-slot="surface-button"
-			type="button"
-			role="menuitem"
 			aria-label="搜索节点"
-			class="m-node-more-item flex min-h-[46px] w-full items-center gap-3 px-4 text-left text-[16px] leading-[22px] font-normal tracking-normal text-m-text"
-			onclick={() => handleSelect(onSearch)}
+			class="m-node-more-item flex min-h-[46px] w-full items-center gap-2.5 px-4 text-left text-[15px] leading-[21px] text-m-text"
+			onclick={() => handleSelect(() => mobileNav.open('node-search'))}
 		>
-			<span class="m-node-more-icon grid w-5 flex-none place-items-center" aria-hidden="true">
-				<Search size={18} strokeWidth={1.75} />
-			</span>
-			<span class="min-w-0 flex-1 truncate">搜索</span>
+			<Search size={18} strokeWidth={1.75} class="m-node-more-icon" aria-hidden="true" />
+			<span>搜索节点</span>
 		</button>
-
-		<button
-			data-slot="surface-button"
-			type="button"
-			role="menuitem"
-			aria-label="添加配置"
-			class="m-node-more-item flex min-h-[46px] w-full items-center gap-3 px-4 text-left text-[16px] leading-[22px] font-normal tracking-normal text-m-text"
-			onclick={() => handleSelect(onAdd)}
-		>
-			<span class="m-node-more-icon grid w-5 flex-none place-items-center" aria-hidden="true">
-				<Plus size={18} strokeWidth={1.75} />
-			</span>
-			<span class="min-w-0 flex-1 truncate">添加</span>
-		</button>
+		{#each sections as [section, Icon] (section)}
+			{@const setting = nodeDisplay[section]}
+			{@const selected = setting.options.find(option => option.id === setting.current)}
+			<button
+				data-slot="surface-button"
+				type="button"
+				role="menuitem"
+				aria-label={'节点' + setting.label}
+				aria-haspopup="dialog"
+				class="m-node-more-item flex min-h-[46px] w-full items-center gap-2.5 px-4 text-left text-[15px] leading-[21px] text-m-text"
+				onclick={() => handleSelect(() => mobileNav.openSheet({ kind: 'node-display', section }))}
+			>
+				<Icon size={18} strokeWidth={1.75} class="m-node-more-icon flex-none" aria-hidden="true" />
+				<span class="flex-1">{setting.label}</span>
+				<span class="text-[13px] text-m-sub">{selected?.label}</span>
+				<ChevronRight size={14} class="-ml-1.5 flex-none text-m-muted" aria-hidden="true" />
+			</button>
+		{/each}
+		{#if profile?.kind === 'subscription'}
+			<button
+				data-slot="surface-button"
+				type="button"
+				role="menuitemcheckbox"
+				aria-checked={mobileApp.autoHideTimeoutNodesActive}
+				class="m-node-more-item flex min-h-[46px] w-full items-center gap-2.5 px-4 text-left text-[15px] leading-[21px] text-m-text aria-checked:text-m-blue-text"
+				onclick={() => handleSelect(() => mobileApp.setAutoHideTimeoutNodes(profile.id, !mobileApp.autoHideTimeoutNodesActive))}
+			>
+				<EyeOff size={18} strokeWidth={1.75} class="flex-none" aria-hidden="true" />
+				<span class="flex-1">隐藏超时节点</span>
+				{#if mobileApp.autoHideTimeoutNodesActive}
+					<Check size={16} strokeWidth={2} aria-hidden="true" />
+				{/if}
+			</button>
+		{/if}
 	</div>
 {/if}

@@ -48,7 +48,7 @@
 	// Module 2: Nodes subpages & sheets
 	const loadGroupDetailView = () => import('./nodes/GroupDetailView.svelte');
 	const loadNodeSearchView = () => import('./nodes/NodeSearchView.svelte');
-	const loadNodeSortSheet = () => import('./nodes/NodeSortSheet.svelte');
+	const loadNodeDisplaySheet = () => import('./nodes/NodeDisplaySheet.svelte');
 
 	// Module 3: Rules & Connections
 	const loadRulesView = () => import('./rules/RulesView.svelte');
@@ -823,8 +823,8 @@
 					onRetry: mobileNav.sheet.onRetry ?? (() => mobileApp.retryLastErrorAction()),
 				}}
 			/>
-		{:else if mobileNav.sheet.kind === 'node-sort'}
-			<LazyMobileView loader={loadNodeSortSheet} />
+		{:else if mobileNav.sheet.kind === 'node-display'}
+			<LazyMobileView loader={loadNodeDisplaySheet} props={{ section: mobileNav.sheet.section }} />
 		{:else if mobileNav.sheet.kind === 'connection-filter'}
 			<LazyMobileView loader={loadConnectionFilterSheet} />
 		{:else if mobileNav.sheet.kind === 'profile-delete'}

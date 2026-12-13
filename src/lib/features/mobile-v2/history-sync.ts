@@ -3,6 +3,7 @@ import type {
 	MobileV2Route,
 	MobileV2Sheet,
 	MobileV2Tab,
+	NodeDisplaySection,
 } from './navigation.svelte';
 
 export type { MobileV2Page, MobileV2Route, MobileV2Sheet, MobileV2Tab };
@@ -25,7 +26,7 @@ export type MobileHistorySheetSnapshot =
 			detail?: string;
 			retryLabel?: string;
 	  }
-	| { kind: 'node-sort' }
+	| { kind: 'node-display'; section: NodeDisplaySection }
 	| { kind: 'connection-filter' }
 	| { kind: 'profile-delete'; profileId: string; profileName: string };
 
@@ -145,9 +146,12 @@ export function cloneSheetSnapshot(
 	if (!sheet || typeof sheet !== 'object') return null;
 	switch (sheet.kind) {
 		case 'profile-switch':
-		case 'node-sort':
 		case 'connection-filter':
 			return { kind: sheet.kind };
+		case 'node-display':
+			return ['sort', 'layout', 'size', 'icon'].includes(sheet.section)
+				? { kind: sheet.kind, section: sheet.section }
+				: null;
 		case 'profile-add':
 			return sheet.initialTab === 'local' || sheet.initialTab === 'remote'
 				? { kind: 'profile-add', initialTab: sheet.initialTab }
