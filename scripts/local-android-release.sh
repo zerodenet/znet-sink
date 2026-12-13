@@ -33,8 +33,13 @@ source scripts/android-release-args.sh
 args() {
   local -a options
   read -r -a options <<<"$2"
-  android_release_args "$1" "$triple" release "${options[@]}"
+  # Bash 3 treats an empty array as unset under nounset.
+  android_release_args "$1" "$triple" release ${options[@]+"${options[@]}"}
 }
+# Keep our binding outside Cargo's directory. Cargo must create its own
+# child (and deletion protection tag), never adopt a pre-populated mount.
+root=$CARGO_TARGET_DIR
+export CARGO_TARGET_DIR="$root/cargo"
 args mr "${ZNET_MR_ARGS-aps2}"
 mr=(cargo rustc --lib --manifest-path src-tauri/crates/mobile-runtime/Cargo.toml
     --release --target "$triple" --target-dir "$CARGO_TARGET_DIR" --features "$ZNET_MOBILE_RUNTIME_FEATURES"
@@ -44,8 +49,8 @@ gui=("${entry[@]}" tauri "${android_cargo_args[@]}")
 declare -p mr gui
 
 # Keep full provenance separate from the narrower native compatibility key.
-mkdir -p "$CARGO_TARGET_DIR"
-binding="$CARGO_TARGET_DIR/.local-release-inputs"
+mkdir -p "$root"
+binding="$root/.local-release-inputs"
 snapshot() {
   "${entry[@]}" sources "$out/$1native-inputs" >"$out/$1inputs.json"
   {
@@ -59,13 +64,14 @@ snapshot() {
 }
 snapshot ''
 cat "$out/inputs.json"
-receipt="$CARGO_TARGET_DIR/.local-release-gui"
+receipt="$root/.local-release-gui"
 lib="$CARGO_TARGET_DIR/$triple/release/libgui_lib.so"
 fresh=0
+test ! -L "$CARGO_TARGET_DIR"
 if [[ -f $binding ]]; then
   cmp "$binding" "$out/native-inputs" || { echo 'Use a fresh target for changed inputs' >&2; exit 2; }
 else
-  test -z "$(ls -A "$CARGO_TARGET_DIR")" || { echo 'Unidentified Cargo target' >&2; exit 2; }
+  test -z "$(ls -A "$root")" || { echo 'Unidentified Cargo target' >&2; exit 2; }
   cp "$out/native-inputs" "$binding"
   fresh=1
 fi

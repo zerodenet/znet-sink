@@ -3,6 +3,8 @@
 Use a credential-free sandbox with immutable tools and an exclusive checkout
 and target per candidate. Seed cargo, gradle and pnpm-store in a private
 external ZNET_RELEASE_CACHE. Supply SDK, NDK, JDK, features and target externally.
+Use an empty, exclusive CARGO_TARGET_DIR root on native storage (e.g. a
+Linux volume); shared mounts can round Cargo fingerprint mtimes to seconds.
 """
 
 import fcntl
@@ -102,8 +104,16 @@ def inputs(env):
                     break
     # Vite creates a transient config directory during the first invocation.
     packages = sorted(p for p in modules.iterdir() if p.name != '.vite-temp')
+    # Frozen pnpm installs refresh this clock even when no package changed.
+    # Keep all other workspace settings and every installed package in the key.
+    state = modules / '.pnpm-workspace-state-v1.json'
+    workspace = None
+    if state in packages and state.is_file() and not state.is_symlink():
+        workspace = json.loads(state.read_bytes())
+        workspace.pop('lastValidatedTimestamp', None)
+        packages.remove(state)
     settings = {k: v for k, v in env.items() if k != 'PATH'}
-    data = [str(Path.cwd()), tools, settings, tree(paths), tree(packages, modules.resolve())]
+    data = [str(Path.cwd()), tools, settings, tree(paths), workspace, tree(packages, modules.resolve())]
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
