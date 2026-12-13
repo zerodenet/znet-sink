@@ -105,6 +105,9 @@ let savedSettings: AppConfig | undefined;
 export const getAppConfig = async () => {
   const params = new URLSearchParams(location.search);
   const panel = params.get('panel');
+  if (panel === 'subscriptions' && params.get('mode') === 'pending-sync') {
+    return { ...(await getTunConfig()), activeProxyConfigId };
+  }
   if (params.get('fixture') === 'mobile-location') {
     return { ...(await getTunConfig()), activeProxyConfigId: mobileLocationActiveProfileId() };
   }
@@ -249,6 +252,19 @@ if (catalogParams.get('panel') === 'subscriptions' && catalogMode === 'managed-u
 }
 if (catalogParams.get('panel') === 'subscriptions' && catalogMode === 'quota-facts') {
   addProfile('paused', '自动暂停仍可手动', { subscription: { ...subscription, enabled: false } });
+  const quota = { ...subscription, totalBytes: 100 };
+  addProfile('missing', '额度已提供但用量未知', { subscription: quota });
+  addProfile('partial', '只有上传已采样', { subscription: { ...quota, uploadBytes: 10 } });
+  addProfile('unsafe', '数值无法确认', { subscription: {
+    ...quota, usedBytes: Number.MAX_SAFE_INTEGER + 1, uploadBytes: 2, downloadBytes: 3,
+    lastError: '结果未知 private-canary',
+  } });
+  addProfile('overflow', '合计越界', { subscription: { ...quota, uploadBytes: Number.MAX_SAFE_INTEGER, downloadBytes: 1 } });
+  addProfile('zero', '明确的零用量', { subscription: { ...quota, usedBytes: 0 } });
+}
+const pendingSync = catalogParams.get('panel') === 'subscriptions' && catalogMode === 'pending-sync';
+if (pendingSync) {
+  profiles[0].subscription = { ...subscription, reloadAfterUpdate: true };
 }
 if (catalogParams.get('panel') === 'mode-overview') {
   if (catalogMode === 'managed-config') Object.assign(profiles[0], { name: '狗梯 - company', managedSource });
@@ -417,6 +433,7 @@ function recordCardCommand(...detail: [string, string] | ['add', string, number]
 }
 export const listProxyConfigs = async (): Promise<ProxyConfig[]> => {
   void proxyConfigSignal.revision;
+  if (pendingSync) window.dispatchEvent(new Event('fixture-subscription-list'));
   const params = new URLSearchParams(location.search);
   if (params.get('fixture') === 'mobile-location') return mobileLocationProfiles();
   const countParam = Number(params.get('profile-count'));
@@ -608,6 +625,13 @@ export const syncSubscriptionConfig = async (id: string): Promise<SyncProxyConfi
   const config = profiles.find(profile => profile.id === id);
   if (!config?.subscription) throw new Error('未找到订阅配置');
   recordCardCommand('sync', id);
+  if (pendingSync && id === activeProxyConfigId) {
+    // The host marked the candidate but could not finalize the returned receipt.
+    config.revision++;
+    config.subscription.pendingApply = { candidateRevision: config.revision, startedAtUnixMs: Date.now() };
+    config.revision++;
+    throw { code: 'config_apply_uncertain', message: '运行回执已返回，但订阅保存结果未能确认；不会自动重试' };
+  }
   config.subscription.lastError = null;
   config.content ??= { route: { final: { type: 'direct' } } };
   config.revision++;

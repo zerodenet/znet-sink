@@ -91,6 +91,78 @@ test('closing read-only inspection permits return while late reply cannot recrea
   ).toContainText('结果待核对');
 });
 
+test('profile quota distinguishes missing, partial and unsafe usage from explicit zero', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.goto('/?panel=subscriptions&mode=quota-facts');
+  for (const name of ['额度已提供但用量未知', '只有上传已采样', '数值无法确认', '合计越界', '明确的零用量']) {
+    const zero = name === '明确的零用量';
+    const card = page.getByRole('article', { name: `配置 ${name}` });
+    await expect(card).toContainText(zero ? '已用流量 0 B / 100 B' : '总额度 100 B');
+    if (zero) await expect(card.getByRole('progressbar')).toHaveAttribute('value', '0');
+    else {
+      await expect(card.locator('progress')).toHaveCount(0);
+      await expect(card).not.toContainText('%');
+    }
+    await card.getByRole('button', { name: '更多配置操作' }).click();
+    const source = page.getByRole('region', { name: `订阅属性 ${name}` });
+    if (zero) {
+      await expect(source).toContainText('已用 0 B / 总量 100 B');
+      await expect(source.getByText('0.0%', { exact: true })).toBeVisible();
+      await expect(source.getByRole('progressbar')).toHaveAttribute('value', '0');
+    } else {
+      await expect(source).toContainText('已用 未知 / 总量 100 B');
+      await expect(source.locator('progress')).toHaveCount(0);
+      await expect(source).not.toContainText('%');
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(source).toHaveCount(0);
+  }
+});
+
+test('profile subscription errors warn against resubmission without exposing provider text', async ({ page }) => {
+  await page.goto('/?panel=subscriptions&mode=quota-facts');
+  const card = page.getByRole('article', { name: '配置 数值无法确认' });
+  const warning = '订阅结果未确认；请先核对已保存材料与运行状态，不要重复提交。';
+  await expect(card.getByRole('alert')).toHaveText(warning);
+  await expect(page.locator('body')).not.toContainText('private-canary');
+  await card.getByRole('button', { name: '更多配置操作' }).click();
+  const source = page.getByRole('region', { name: '订阅属性 数值无法确认' });
+  await expect(source.getByRole('alert')).toHaveText(warning);
+  await expect(page.locator('body')).not.toContainText('private-canary');
+});
+
+test('profile pending subscription refresh reads host state without repeating the write', async ({ page }) => {
+  await page.goto('/?panel=subscriptions&mode=pending-sync');
+  const card = page.getByRole('article', { name: '配置 日常网络配置' });
+  const update = card.getByRole('button', { name: '更新订阅', exact: true });
+  const bulk = page.getByRole('button', { name: '更新全部订阅' });
+  const refresh = page.getByRole('button', { name: '刷新配置列表' });
+  await expect(bulk).toBeEnabled();
+  const log = await page.evaluateHandle(() => {
+    const calls: string[][] = [];
+    window.addEventListener('fixture-card-command', event => calls.push((event as CustomEvent<string[]>).detail));
+    window.addEventListener('fixture-subscription-list', () => calls.push(['list']));
+    return calls;
+  });
+  await update.click();
+  await expect(page.getByRole('alert')).toHaveText('运行回执已返回，但订阅保存结果未能确认；不会自动重试');
+  await expect(card).toContainText('应用结果尚未确认');
+  await expect(refresh).toBeEnabled();
+  await expect(update).toBeDisabled();
+  await expect(bulk).toBeDisabled();
+  expect(await log.jsonValue()).toEqual([['sync', 'main'], ['list']]);
+  await refresh.click();
+  await expect(card).toContainText('应用结果尚未确认');
+  await expect(update).toBeDisabled();
+  await expect(bulk).toBeDisabled();
+  await card.getByRole('button', { name: '更多配置操作' }).click();
+  const source = page.getByRole('region', { name: '订阅属性 日常网络配置' });
+  await expect(source).toContainText('上一次订阅应用结果尚未确认，暂不能更新。可刷新配置列表查看最新状态。');
+  await expect(source.getByRole('button', { name: '立即更新' })).toBeDisabled();
+  expect(await log.jsonValue()).toEqual([['sync', 'main'], ['list'], ['list']]);
+});
+
 async function openManagedSource(page: Page) {
   await page.goto('/?panel=subscriptions&mode=managed-usage');
   const card = page.getByRole('article', { name: '配置 狗梯 / Developer Licenses' });
@@ -196,6 +268,7 @@ test('explicit manual synchronization remains available when automatic participa
   const paused = page.getByRole('article', { name: '配置 自动暂停仍可手动' });
   await paused.getByRole('button', { name: '更多配置操作' }).click();
   await expect(page.getByRole('dialog')).toContainText('自动更新已停用');
+  await expect(page.getByRole('dialog').getByRole('button', { name: '立即更新', exact: true })).toBeEnabled();
   await page.keyboard.press('Escape');
   await paused.getByRole('button', { name: '更新订阅', exact: true }).click();
   await expect
