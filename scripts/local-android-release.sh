@@ -24,7 +24,6 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
 mark start
 df -h /
 test "$(df -k / | tail -1 | awk '{print $4}')" -gt 8388608
-"${entry[@]}" sources | tee "$out/inputs.json"
 sha256sum pnpm-lock.yaml src-tauri/{Cargo.lock,tauri.android.conf.json,gen/android/app/build.gradle.kts,crates/mobile-runtime/Cargo.lock} >"$out/locks"
 node -v; pnpm -v; cargo -V; rustc -vV; java -version; llvm-strip --version
 printf 'features: %s / %s\n' "$ZNET_PRODUCT_FEATURES" "$ZNET_MOBILE_RUNTIME_FEATURES"
@@ -54,23 +53,31 @@ args gui "${ZNET_GUI_ARGS:-}"
 gui=("${entry[@]}" tauri "${android_cargo_args[@]}")
 declare -p mr gui
 
-# Cargo freshness can depend on mtimes. Never reuse a populated native
-# target across source/feature/experiment/toolchain changes, even when a
-# restored checkout has older timestamps. A retry keeps the same binding.
+# Keep full provenance separate from the narrower native compatibility key.
 mkdir -p "$CARGO_TARGET_DIR"
 binding="$CARGO_TARGET_DIR/.local-release-inputs"
-{
-  cat "$out/inputs.json"
-  declare -p mr gui
-  printf '%s\n' "$ZNET_PRODUCT_FEATURES" "${ZNET_PRODUCT:-}" "$PWD" "$ANDROID_NDK_HOME"
-  rustc -vV; cargo -V; java -version 2>&1; llvm-strip --version
-  sha256sum "$ANDROID_NDK_HOME/source.properties" "$(command -v node)" "$(command -v pnpm)"
-} >"$out/native-inputs"
+snapshot() {
+  "${entry[@]}" sources "$out/$1native-inputs" >"$out/$1inputs.json"
+  {
+    declare -p mr gui
+    printf '%s\n' "$ZNET_PRODUCT_FEATURES" "${ZNET_PRODUCT:-}" "$PWD" "$ANDROID_NDK_HOME"
+    rustc -vV; cargo -V; java -version 2>&1; llvm-strip --version
+    sha256sum "$ANDROID_NDK_HOME/source.properties" "$(command -v node)" "$(command -v pnpm)" \
+      "$(command -v cargo)" "$(command -v rustc)" "$(command -v java)" "$(command -v llvm-strip)" \
+      "$CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER" "$CXX_aarch64_linux_android" "$AR_aarch64_linux_android"
+  } >>"$out/$1native-inputs"
+}
+snapshot ''
+cat "$out/inputs.json"
+receipt="$CARGO_TARGET_DIR/.local-release-gui"
+lib="$CARGO_TARGET_DIR/$triple/release/libgui_lib.so"
+fresh=0
 if [[ -f $binding ]]; then
   cmp "$binding" "$out/native-inputs" || { echo 'Use a fresh target for changed inputs' >&2; exit 2; }
 else
   test -z "$(ls -A "$CARGO_TARGET_DIR")" || { echo 'Unidentified Cargo target' >&2; exit 2; }
   cp "$out/native-inputs" "$binding"
+  fresh=1
 fi
 
 pnpm install --offline --frozen-lockfile --store-dir "$npm_config_store_dir"
@@ -100,6 +107,20 @@ export ORG_GRADLE_PROJECT_znetLicenseFrontendInventory="$ZNET_LICENSE_FRONTEND"
 export ORG_GRADLE_PROJECT_znetLicenseMaterialsCache="$PWD/resources/licenses/authoritative-materials.json"
 mark rust-license
 
+# A failed build can leave partial artifacts. Restore compatibility only
+# after rechecking the inputs; a hard interruption leaves an unbound target.
+restore_binding() {
+  snapshot final-
+  cmp "$out/inputs.json" "$out/final-inputs.json"
+  cmp "$out/native-inputs" "$out/final-native-inputs"
+  cmp "$binding.pending" "$out/native-inputs"
+  mv "$binding.pending" "$binding"
+}
+snapshot pre-
+cmp "$out/inputs.json" "$out/pre-inputs.json"
+cmp "$out/native-inputs" "$out/pre-native-inputs"
+mv "$binding" "$binding.pending"
+trap 'rc=$?; echo "$rc" >"$out/run.rc"; restore_binding' EXIT
 "${mr[@]}" 2>&1 | tee "$out/mobile-runtime-build.log"
 runtime=libznet_mobile_runtime.so
 jni="$app/src/main/jniLibs/$abi"
@@ -108,7 +129,29 @@ cp --remove-destination "$CARGO_TARGET_DIR/$triple/release/$runtime" "$jni/$runt
 mark runtime
 apk="$app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk"
 rm -f "$apk"
+gui_inputs() {
+  local dist
+  dist=$("${entry[@]}" dist)
+  grep -Ex "[0-9a-f]{64}:$dist" "$ZNET_RELEASE_CACHE/frontend.sha256"
+  cat "$out/inputs.json"
+  sha256sum <"$ZNET_LICENSE_INVENTORY"
+}
+gui_inputs >"$out/gui-inputs"
+gui_receipt() {
+  cat "$out/gui-inputs"
+  sha256sum "$lib"
+}
+if [[ $fresh == 0 ]] && ! { test -s "$lib" && gui_receipt | cmp -s "$receipt" -; }; then
+  # Force both build.rs (Git identity) and generate_context! (dist bytes)
+  # even on restored mtimes. Do not clean MR or dependency packages.
+  rm -f "$receipt"
+  cargo clean --frozen --manifest-path src-tauri/Cargo.toml -p gui --release \
+    --target "$triple" --target-dir "$CARGO_TARGET_DIR"
+  test ! -e "$lib"
+fi
+rm -f "$receipt"
 "${gui[@]}" 2>&1 | tee "$out/unsigned-build.log"
+test -s "$lib"
 mark tauri
 sha256sum -c "$out/locks"
 python3 scripts/verify-unsigned-android-apk.py "$apk" --symbols "$ZNET_RELEASE_SYMBOLS/universalRelease" \
@@ -126,8 +169,11 @@ mark unit
 python3 scripts/audit-local-android-release.py "$apk"
 mark audit
 test ! -e "$ANDROID_USER_HOME/debug.keystore"
-"${entry[@]}" sources >"$out/final-inputs.json"
-cmp "$out/inputs.json" "$out/final-inputs.json"
+gui_inputs >"$out/final-gui-inputs"
+cmp "$out/gui-inputs" "$out/final-gui-inputs"
+trap 'echo $? >"$out/run.rc"' EXIT
+restore_binding
 cp "$apk" "$out/"
 sha256sum "$out/${apk##*/}"
+gui_receipt >"$receipt"
 mark complete

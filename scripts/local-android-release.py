@@ -130,6 +130,8 @@ def frontend(cache):
         receipt.unlink(missing_ok=True)
         print(f'frontend miss {key}', flush=True)
         subprocess.run(['pnpm', 'build'], env=env, check=True)
+        if inputs(env) != key:
+            raise ValueError('frontend inputs changed during build')
         for name in ('index.html', 'product-composition.json', 'license-inventory.frontend.json'):
             if not (output / name).is_file():
                 raise ValueError(f'incomplete production build: missing {name}')
@@ -171,8 +173,9 @@ def tauri(cargo_args):
         raise ValueError('Android release input changed during packaging')
 
 
-def sources():
+def sources(native=None):
     result = {}
+    binding = {}
     for root in (Path('.'), Path('../core')):
         names = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others',
                                          '--exclude-standard'], cwd=root).split(b'\0')
@@ -183,6 +186,23 @@ def sources():
             'commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip(),
             'sha256': tree(sorted(files)),
         }
+        if root == Path('.'):
+            # Rust also embeds src/lib/constants/bypass-defaults.json.
+            # Exempt only audited UI types, never the whole subtree.
+            ui = {p for p in files if p.parts[0] == 'src' and p.is_file()
+                  and p.suffix in {'.svelte', '.ts', '.css', '.html', '.js'}}
+            binding['client'] = tree(sorted(files - ui))
+            result['.']['dirty'] = bool(subprocess.check_output(
+                ['git', 'status', '--porcelain', '--untracked-files=no']))
+        else:
+            binding['core'] = result[str(root)]
+    if native:
+        # Include effective compiler overrides without recording their values.
+        settings = {k: v for k, v in os.environ.items() if k.startswith(
+            ('CARGO_', 'RUST', 'CC', 'CXX', 'AR', 'CFLAGS', 'CPPFLAGS', 'LDFLAGS',
+             'BINDGEN_', 'LIBCLANG_', 'ANDROID_', 'NDK_', 'JAVA_', 'GRADLE_'))}
+        binding['environment'] = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
+        Path(native).write_text(json.dumps(binding, sort_keys=True) + '\n')
     print(json.dumps(result, sort_keys=True))
 
 
@@ -216,8 +236,10 @@ if __name__ == '__main__':
             frontend(cache)
         elif sys.argv[1:] == ['release']:
             release(cache)
-        elif sys.argv[1:] == ['sources']:
-            sources()
+        elif sys.argv[1:2] == ['sources']:
+            sources(*sys.argv[2:])
+        elif sys.argv[1:] == ['dist']:
+            print(tree([Path('build')]))
         elif sys.argv[1:2] == ['tauri'] and sys.argv[2:]:
             tauri(sys.argv[2:] if len(sys.argv) > 3 else ['--locked', '--config', sys.argv[2]])
         elif sys.argv[1:2] == ['run'] and sys.argv[2:]:

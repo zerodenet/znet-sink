@@ -43,6 +43,7 @@ echo build >> ../calls
 mkdir -p build
 echo rebuilt > build/index.html
 test ! -f ../fail
+if test -f ../edit; then echo changed > src/page; fi
 echo '{}' > build/license-inventory.frontend.json
 echo '{}' > build/product-composition.json
 ''')
@@ -107,6 +108,11 @@ echo '{}' > build/product-composition.json
         self.invoke('frontend', ok=False)
 
     def test_retry(self):
+        edit = self.root / 'edit'
+        edit.touch()
+        self.invoke('frontend', ok=False)
+        self.assertFalse((self.cache / 'frontend.sha256').exists())
+        edit.unlink()
         self.invoke('frontend')
         (self.repo / 'build/index.html').unlink()
         failure = self.root / 'fail'
@@ -158,6 +164,130 @@ echo evidence > "$RUNNER_TEMP/run.log"
         self.invoke('release')
         self.assertEqual(len(list(self.cache.glob('release-*/run.log'))), 2)
         self.assertFalse(list(self.repo.rglob('run.log')))
+
+    def test_incremental_target(self):
+        # Run the real driver. The fake compiler, like a stale mtime hit,
+        # never rewrites an existing GUI. Only a package clean can refresh it.
+        def put(name, body='fixture', executable=False):
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+            if executable:
+                path.chmod(0o700)
+            return path
+
+        def tool(name, body=':'):
+            return put('../' + name, '#!/bin/sh\nset -eu\n' + body + '\n', True)
+
+        target = self.root / 'target'
+        self.env.update(ANDROID_HOME=str(self.root), ANDROID_NDK_HOME=str(self.root),
+                        CARGO_TARGET_DIR=str(target), ZNET_PRODUCT_FEATURES='gui',
+                        ZNET_MR_ARGS='s', ZNET_GUI_ARGS='s',
+                        ZNET_MOBILE_RUNTIME_FEATURES='mobile', PATH=self.env['PATH'] + ':/sbin')
+        (self.root / 'python3').symlink_to(sys.executable)
+        put('.gitignore', 'build/\nnode_modules/\njniLibs/\n')
+        page = put('src/page.svelte', 'one')
+        native = put('src/lib/constants/bypass-defaults.json')
+        for base in ('../core', 'src-tauri', 'src-tauri/crates/mobile-runtime'):
+            for name in ('Cargo.toml', 'Cargo.lock'):
+                put(f'{base}/{name}')
+        subprocess.run(['git', 'init', '-q', '../core'], cwd=self.repo, check=True)
+        tool('git', '''if [ "$1" = rev-parse ]; then cat .git/fixture-head; exit; fi
+exec /usr/bin/git "$@"''')
+        put('../core/.git/fixture-head', 'c' * 40)
+        head = put('.git/fixture-head', 'a' * 40)
+        put('../source.properties')
+        put('package.json', '{"version":"1.0.0"}')
+        put('src-tauri/tauri.conf.json', json.dumps({'build': {
+            'beforeBuildCommand': 'pnpm build', 'frontendDist': '../build'}}))
+        put('src-tauri/tauri.android.conf.json')
+        put('src-tauri/gen/android/app/build.gradle.kts')
+        put('src-tauri/gen/android/gradlew', '#!/bin/sh\nexit 0\n', True)
+        put('scripts/android-build-targets.json', ENTRY.with_name('android-build-targets.json').read_text())
+        put('scripts/license-gradle.init.gradle')
+        put('scripts/android-release-args.sh', '''android_release_args() {
+  android_cargo_args=(--locked --config "opt=$4")
+  android_rustc_args=(-C "opt-level=$4")
+}''')
+        put('scripts/verify-unsigned-android-apk.py', '')
+        put('scripts/audit-local-android-release.py', '')
+        for path in (ENTRY, ENTRY.with_suffix('.sh')):
+            put('scripts/' + path.name, path.read_text())
+        put('scripts/android-plugin-toolchain.sh', '''CC_aarch64_linux_android=$(command -v rustc)
+CXX_aarch64_linux_android=$(command -v rustc)
+AR_aarch64_linux_android=$(command -v rustc)''')
+        for name in ('rustc', 'java', 'llvm-strip', 'aapt', 'zipalign'):
+            tool(name)
+        tool('df', 'echo "disk 0 0 99999999"')
+        tool('cp', 'if [ "$1" = --remove-destination ]; then shift; fi; exec /bin/cp "$@"')
+        tool('apksigner', 'echo "not signed"; exit 1')
+        tool('node', 'if [ "$1" = scripts/license-rust.mjs ]; then echo {} > "$RUNNER_TEMP/rust-license.json"; fi')
+        tool('cargo', '''dir=$CARGO_TARGET_DIR/aarch64-linux-android/release
+case "$1" in
+rustc) mkdir -p "$dir"; echo mr > "$dir/libznet_mobile_runtime.so";;
+clean) echo "$*" >> ../clean; rm -f "$dir/libgui_lib.so";;
+esac''')
+        tool('pnpm', '''case "$1" in
+build) mkdir -p build; cp src/page.svelte build/index.html
+       touch build/license-inventory.frontend.json build/product-composition.json;;
+tauri) lib=$CARGO_TARGET_DIR/aarch64-linux-android/release/libgui_lib.so
+       test -e "$lib" || cp build/index.html "$lib"
+       if test -f ../fail; then exit 77; fi
+       if test -f ../drift; then echo drift >> ../core/Cargo.toml; fi
+       dir=src-tauri/gen/android/app/build/outputs/apk/universal/release
+       mkdir -p "$dir"; cp "$lib" "$dir/app-universal-release-unsigned.apk";;
+esac''')
+
+        def release(ok=True):
+            out = Path(self.invoke('release', ok=ok).split('evidence=')[1].splitlines()[0])
+            self.assertEqual((out / 'run.rc').read_text().strip() == '0', ok)
+            return out
+
+        first = release()
+        marker = target / 'dependency'
+        marker.touch()
+        release()
+        clean = self.root / 'clean'
+        self.assertFalse(clean.exists())
+        stamp = page.stat().st_mtime_ns
+        page.write_text('two')
+        os.utime(page, ns=(stamp, stamp))
+        second = release()
+        self.assertEqual(next(second.glob('*.apk')).read_text(), 'two')
+        head.write_text('b' * 40)
+        third = release()
+        self.assertEqual((first / 'native-inputs').read_bytes(), (third / 'native-inputs').read_bytes())
+        self.assertNotEqual((second / 'inputs.json').read_bytes(), (third / 'inputs.json').read_bytes())
+        self.assertEqual(clean.read_text().count('-p gui --release'), 2)
+        self.assertTrue(marker.exists())
+        (target / 'aarch64-linux-android/release/libgui_lib.so').write_text('stale')
+        self.assertEqual(next(release().glob('*.apk')).read_text(), 'two')
+        for path in (native, self.repo / 'pnpm-lock.yaml', self.root / 'rustc',
+                     self.root / 'core/.git/fixture-head', self.repo / 'src-tauri/Cargo.lock'):
+            original = path.read_bytes()
+            stamp = path.stat().st_mtime_ns
+            path.write_bytes(original.replace(b'c', b'd') if path.name == 'fixture-head' else original + b'\n')
+            os.utime(path, ns=(stamp, stamp))
+            self.assertIn('fresh target', (release(False) / 'run.log').read_text())
+            path.write_bytes(original)
+        self.env['ZNET_PRODUCT_FEATURES'] = 'other'
+        release(False)
+        self.env['ZNET_PRODUCT_FEATURES'] = 'gui'
+        for key in ('ZNET_MR_ARGS', 'ZNET_GUI_ARGS', 'CFLAGS'):
+            self.env[key] = 'z'
+            self.assertIn('fresh target', (release(False) / 'run.log').read_text())
+            self.env[key] = 's'
+        del self.env['CFLAGS']
+        fail = put('../fail')
+        page.write_text('bad')
+        release(False)
+        fail.unlink()
+        page.write_text('two')
+        self.assertEqual(next(release().glob('*.apk')).read_text(), 'two')
+        put('../drift')
+        release(False)
+        put('../core/Cargo.toml')
+        self.assertIn('Unidentified', (release(False) / 'run.log').read_text())
 
     def test_tauri(self):
         (self.root / 'node').write_text('''#!/bin/sh
