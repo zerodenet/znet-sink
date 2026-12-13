@@ -165,6 +165,12 @@ for (const [theme, rgb] of Object.entries(themes)) {
     const launch = cover(page);
     await expect(launch).toHaveCSS('background-color', `rgb(${rgb})`);
     await expect(page.locator('body')).toHaveCSS('background-color', `rgb(${rgb})`);
+    const logo = launch.getByRole('img', { name: 'ZNet Sink' });
+    await expect(logo).toHaveAttribute('src', '/app-icon-bg.png');
+    await expect(logo).toHaveCSS('width', '80px');
+    await expect(logo).toHaveCSS('height', '80px');
+    await expect(logo).toBeInViewport({ ratio: 1 });
+    await logo.evaluate((image: HTMLImageElement) => image.decode());
     const greeting = launch.getByRole('img', { name: 'Hello, world!' });
     await expect(greeting).toBeInViewport({ ratio: 1 });
     await expect(greeting.locator('path').last()).toHaveCSS('animation-name', 'none');

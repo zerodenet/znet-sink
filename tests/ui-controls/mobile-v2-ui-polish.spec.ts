@@ -1217,6 +1217,25 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(ipv6Switch).toHaveAttribute('aria-checked', 'false');
   });
 
+  test('Nodes header keeps sorting, search and add inside More', async ({ page }) => {
+    await openUiPolishFixture(page, 'shell-toast', { probeFixture: true });
+    await page.getByRole('button', { name: '节点', exact: true }).click();
+    const header = page.locator('header').first();
+    const more = header.getByRole('button', { name: '更多', exact: true });
+    await expect(header.getByRole('button')).toHaveCount(2);
+    await expect(more).toHaveAttribute('aria-expanded', 'false');
+    await more.click();
+    const menu = page.getByRole('menu', { name: '更多操作' });
+    for (const name of ['节点排序', '搜索节点', '添加配置']) {
+      await expect(menu.getByRole('menuitem', { name })).toBeVisible();
+    }
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+    await more.click();
+    await menu.getByRole('menuitem', { name: '搜索节点' }).click();
+    await expect(page.getByRole('searchbox', { name: '搜索节点' })).toBeVisible();
+  });
+
   test('Plan C compact centered 48px headers on Nodes, Connections, and Settings never overlap actions', async ({ page }) => {
     // 1. NodesView
     await openUiPolishFixture(page, 'nodes');

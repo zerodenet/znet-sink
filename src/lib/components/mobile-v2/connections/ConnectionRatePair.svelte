@@ -31,18 +31,10 @@
 			class="flex-none text-[var(--m-rate-down)]"
 			aria-hidden="true"
 		>
-			<path d="M8 2.4V10.1" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" />
 			<path
-				d="M5.1 7.4L8 10.3L10.9 7.4"
+				d="M8 2.5V13.5M4 9.5L8 13.5L12 9.5"
 				stroke="currentColor"
 				stroke-width="1.85"
-				stroke-linecap="round"
-				stroke-linejoin="round"
-			/>
-			<path
-				d="M2.9 10.9V11.9C2.9 12.7 3.55 13.3 4.35 13.3H11.65C12.45 13.3 13.1 12.7 13.1 11.9V10.9"
-				stroke="currentColor"
-				stroke-width="1.75"
 				stroke-linecap="round"
 				stroke-linejoin="round"
 			/>
@@ -60,18 +52,10 @@
 			class="flex-none text-[var(--m-rate-up)]"
 			aria-hidden="true"
 		>
-			<path d="M8 10.3V2.6" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" />
 			<path
-				d="M5.1 5.3L8 2.4L10.9 5.3"
+				d="M8 13.5V2.5M4 6.5L8 2.5L12 6.5"
 				stroke="currentColor"
 				stroke-width="1.85"
-				stroke-linecap="round"
-				stroke-linejoin="round"
-			/>
-			<path
-				d="M2.9 10.9V11.9C2.9 12.7 3.55 13.3 4.35 13.3H11.65C12.45 13.3 13.1 12.7 13.1 11.9V10.9"
-				stroke="currentColor"
-				stroke-width="1.75"
 				stroke-linecap="round"
 				stroke-linejoin="round"
 			/>

@@ -1899,3 +1899,110 @@ button.m-add-link-action:focus-visible {
   background: color-mix(in srgb, var(--m-muted) 42%, transparent);
   border-radius: 999px;
 }
+
+/* Mobile v2 nodes page: quiet header action icons and more popover menu */
+.m-node-header-btn {
+  background: transparent;
+  color: color-mix(in srgb, var(--m-blue-text) 82%, var(--m-sub));
+  transition: background-color 140ms ease-out, color 140ms ease-out;
+}
+.m-node-header-btn:active,
+.m-node-more-btn[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--m-blue) 10%, transparent);
+  color: color-mix(in srgb, var(--m-blue-text) 88%, var(--m-text));
+}
+:root[data-mobile-theme="dark"] .m-node-header-btn:active,
+:root[data-mobile-theme="dark"] .m-node-more-btn[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--m-blue) 16%, transparent);
+}
+.m-node-probe-btn[aria-busy="true"] {
+  background: var(--m-blue-soft);
+  color: var(--m-blue-text);
+}
+.m-node-probe-btn[aria-busy="true"]:active {
+  background: color-mix(in srgb, var(--m-blue) 16%, var(--m-blue-soft));
+  color: color-mix(in srgb, var(--m-blue-text) 88%, var(--m-text));
+}
+button[data-slot="surface-button"].m-node-header-btn:focus-visible {
+  outline: 2px solid var(--m-blue);
+  outline-offset: 2px;
+}
+/* Non-overlapping 44x44 on-screen hit targets around 30x30 visual circles (split cleanly at cardRight - 28px) */
+.m-node-probe-btn::after,
+.m-node-more-btn::after {
+  content: '';
+  position: absolute;
+  top: -7px;
+  bottom: -7px;
+}
+.m-node-probe-btn::after {
+  left: -14px;
+  right: 0;
+}
+.m-node-more-btn::after {
+  left: -5px;
+  right: -9px;
+}
+.m-node-more-menu {
+  background: var(--m-elev);
+  border: 1px solid color-mix(in srgb, var(--m-blue) 2%, var(--m-edge));
+  box-shadow:
+    0 1px 2px color-mix(in srgb, var(--m-text) 5%, transparent),
+    0 8px 22px -4px color-mix(in srgb, var(--m-blue) 10%, transparent),
+    0 12px 30px -8px color-mix(in srgb, var(--m-text) 8%, transparent);
+  transform-origin: top right;
+}
+:root[data-mobile-theme="dark"] .m-node-more-menu {
+  border-color: color-mix(in srgb, var(--m-blue) 3%, var(--m-edge));
+  box-shadow:
+    inset 0 0.5px 0 var(--m-edge),
+    0 10px 28px -4px color-mix(in srgb, var(--m-bg) 78%, transparent),
+    0 10px 24px -8px color-mix(in srgb, var(--m-blue) 10%, transparent);
+}
+.m-node-more-item {
+  position: relative;
+  transition: background-color 120ms ease-out;
+}
+.m-node-more-item:first-child {
+  border-top-left-radius: 13px;
+  border-top-right-radius: 13px;
+}
+.m-node-more-item:last-child {
+  border-bottom-left-radius: 13px;
+  border-bottom-right-radius: 13px;
+}
+.m-node-more-item + .m-node-more-item::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 48px;
+  height: var(--m-hairline);
+  background: var(--m-line);
+  pointer-events: none;
+}
+.m-node-more-item:active {
+  background: color-mix(in srgb, var(--m-blue) 8%, transparent);
+}
+:root[data-mobile-theme="dark"] .m-node-more-item:active {
+  background: color-mix(in srgb, var(--m-blue) 14%, transparent);
+}
+button[data-slot="surface-button"].m-node-more-item:focus-visible {
+  background: color-mix(in srgb, var(--m-blue) 8%, transparent);
+  outline: 2px solid var(--m-blue);
+  outline-offset: -2px;
+}
+:root[data-mobile-theme="dark"] button[data-slot="surface-button"].m-node-more-item:focus-visible {
+  background: color-mix(in srgb, var(--m-blue) 14%, transparent);
+}
+.m-node-more-icon {
+  color: color-mix(in srgb, var(--m-blue) 12%, var(--m-sub));
+}
+@media (prefers-reduced-motion: reduce) {
+  .m-node-header-btn,
+  .m-node-more-menu,
+  .m-node-more-item {
+    transition: none;
+    animation: none;
+  }
+}

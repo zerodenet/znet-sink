@@ -1,6 +1,5 @@
 <script lang="ts">
 	import {
-		ArrowUpDown,
 		Check,
 		ChevronDown,
 		ChevronRight,
@@ -9,9 +8,9 @@
 		Layers,
 		LoaderCircle,
 		Plus,
-		Search,
 		Zap,
 	} from '@lucide/svelte';
+	import NodesMoreMenu from '$lib/components/mobile-v2/nodes/NodesMoreMenu.svelte';
 	import { Card } from '$lib/components/ui/card';
 	import ProfileAvatar from '$lib/components/mobile-v2/shared/ProfileAvatar.svelte';
 	import RefreshArrowIcon from '$lib/components/mobile-v2/icons/RefreshArrowIcon.svelte';
@@ -45,6 +44,13 @@
 	let expandedGroups = $state<Record<string, boolean>>({});
 	let showAllFlatNodes = $state(false);
 	let scrolled = $state(false);
+	let moreMenuOpen = $state(false);
+
+	$effect(() => {
+		if (moreMenuOpen && (mobileNav.activeTab !== 'nodes' || mobileNav.sheet !== null)) {
+			moreMenuOpen = false;
+		}
+	});
 
 	const nodesByTag = $derived(new Map(mobileApp.visibleNodes.map((node) => [node.tag, node])));
 	const groupsByName = $derived(new Map(mobileApp.groups.map((group) => [group.name, group])));
@@ -231,79 +237,72 @@
 
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
 	<header
-		class="relative z-10 shrink-0 bg-m-bg px-4 pt-[env(safe-area-inset-top,0px)] transition-shadow duration-150 {scrolled
+		class="relative shrink-0 bg-m-bg px-4 pt-[env(safe-area-inset-top,0px)] transition-shadow duration-150 {moreMenuOpen
+			? 'z-30'
+			: 'z-10'} {scrolled
 			? 'shadow-[0_0.5px_0_var(--m-line)]'
 			: ''}"
 	>
 		<div class="relative flex h-[48px] items-center justify-end">
 			<h1 class="pointer-events-none absolute left-1/2 -translate-x-1/2 truncate text-center text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">节点</h1>
 
-			<div class="z-10 flex h-8 shrink-0 items-center">
-				<div class="flex h-8 flex-none items-center rounded-full bg-m-card px-0.5 text-m-blue shadow-(--m-chip-shadow)">
+			<div class="-mt-[1.5px] -mr-[7px] flex h-[30px] shrink-0 items-center gap-[5px]">
+				<button
+					data-slot="surface-button"
+					data-mobile-compact=""
+					data-tour-target="node-probe"
+					type="button"
+					disabled={mobileApp.isProbeBusy}
+					aria-busy={mobileApp.isProbeBusy}
+					aria-label={mobileApp.isProbeBusy ? '测速中' : '全部测速'}
+					class="m-node-header-btn m-node-probe-btn relative z-10 grid size-[30px] place-items-center rounded-full disabled:opacity-50"
+					onclick={() => {
+						if (mobileApp.isProbeBusy) return;
+						moreMenuOpen = false;
+						mobileApp.startNodeProbe();
+					}}
+				>
+					<Zap
+						size={21}
+						strokeWidth={1.75}
+						class={mobileApp.isProbeBusy ? 'animate-pulse' : ''}
+						aria-hidden="true"
+					/>
+				</button>
+
+				<div class="relative">
 					<button
 						data-slot="surface-button"
 						data-mobile-compact=""
-						data-tour-target="node-probe"
+						data-node-more=""
 						type="button"
-						disabled={mobileApp.isProbeBusy}
-						aria-busy={mobileApp.isProbeBusy}
-						aria-label={mobileApp.isProbeBusy ? '测速中' : '全部测速'}
-						class="relative grid h-8 w-8 place-items-center rounded-full text-m-blue after:absolute after:-inset-y-1.5 after:-inset-x-0.5 after:content-[''] active:bg-m-fill disabled:cursor-not-allowed disabled:text-m-disabled-fg disabled:opacity-50 disabled:active:bg-transparent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						aria-label="更多"
+						aria-haspopup="menu"
+						aria-expanded={moreMenuOpen}
+						aria-controls={moreMenuOpen ? 'nodes-more-menu' : undefined}
+						class="m-node-header-btn m-node-more-btn relative z-40 grid size-[30px] place-items-center rounded-full"
 						onclick={() => {
-							if (mobileApp.isProbeBusy) return;
-							mobileApp.startNodeProbe();
+							moreMenuOpen = !moreMenuOpen;
 						}}
 					>
-						<span
-							class="grid size-[26px] place-items-center rounded-full {mobileApp.isProbeBusy
-								? 'bg-m-disabled-bg text-m-disabled-fg'
-								: ''}"
+						<Ellipsis
+							size={21}
+							strokeWidth={2}
+							fill="currentColor"
 							aria-hidden="true"
-						>
-							<Zap
-								size={20}
-								strokeWidth={1.75}
-							/>
-						</span>
+						/>
 					</button>
-					<button
-						data-slot="surface-button"
-						data-mobile-compact=""
-						type="button"
-						aria-label="节点排序"
-						aria-pressed={mobileApp.nodeSort !== 'latency'}
-						class="relative grid h-8 w-8 place-items-center rounded-full text-m-blue after:absolute after:-inset-y-1.5 after:-inset-x-0.5 after:content-[''] active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-						onclick={() => mobileNav.openSheet({ kind: 'node-sort' })}
-					>
-						<span
-							class="grid size-[26px] place-items-center rounded-full {mobileApp.nodeSort !== 'latency'
-								? 'bg-m-blue-soft text-m-blue'
-								: ''}"
-							aria-hidden="true"
-						>
-							<ArrowUpDown size={20} strokeWidth={1.75} />
-						</span>
-					</button>
-					<button
-						data-slot="surface-button"
-						data-mobile-compact=""
-						type="button"
-						aria-label="搜索节点"
-						class="relative grid h-8 w-8 place-items-center rounded-full text-m-blue after:absolute after:-inset-y-1.5 after:-inset-x-0.5 after:content-[''] active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-						onclick={() => mobileNav.open('node-search')}
-					>
-						<Search size={20} strokeWidth={1.75} aria-hidden="true" />
-					</button>
-					<button
-						data-slot="surface-button"
-						data-mobile-compact=""
-						type="button"
-						aria-label="添加配置"
-						class="relative grid h-8 w-8 place-items-center rounded-full text-m-blue after:absolute after:-inset-y-1.5 after:-inset-x-0.5 after:content-[''] active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-						onclick={() => mobileNav.openProfileAddSheet('remote')}
-					>
-						<Plus size={20} strokeWidth={1.75} aria-hidden="true" />
-					</button>
+
+					<NodesMoreMenu
+						open={moreMenuOpen}
+						nodeSort={mobileApp.nodeSort}
+						onClose={() => {
+							moreMenuOpen = false;
+						}}
+						onSort={() => mobileNav.openSheet({ kind: 'node-sort' })}
+						onSearch={() => mobileNav.open('node-search')}
+						onAdd={() => mobileNav.openProfileAddSheet('remote')}
+					/>
 				</div>
 			</div>
 		</div>

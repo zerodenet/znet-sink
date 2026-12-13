@@ -7,8 +7,6 @@
 
 <script lang="ts">
   import { onMount } from 'svelte';
-  // 128px derivative of the existing Android launcher mark, not a new logo.
-  import launchLogo from './znet-launch-mark.png';
 
   let { pending, failed }: { pending: boolean; failed: boolean } = $props();
   let covering = $state(false);
@@ -104,8 +102,12 @@
     class="fixed inset-0 z-[1400] grid place-items-center overflow-hidden bg-m-bg px-5 text-m-text"
     out:handoff
   >
-    <div class="m-launch-brand flex w-full -translate-y-4 flex-col items-center gap-7">
-      <img class="m-launch-mark rounded-[14px] ring-1 ring-m-line" src={launchLogo} width="56" height="56" alt="ZNet Sink" fetchpriority="high" />
+    <div class="m-launch-brand flex w-full -translate-y-4 flex-col items-center gap-6">
+      <img
+        class="m-launch-mark size-[80px] rounded-full object-contain m-dark:ring-1 m-dark:ring-m-edge"
+        src="/app-icon-bg.png"
+        width="80" height="80" alt="ZNet Sink" fetchpriority="high"
+      />
       <svg class="block h-auto w-[min(84vw,316px)] max-w-full" viewBox="4 8 367 77"
         role="img" aria-label="Hello, world!" lang="en" fill="none" stroke="currentColor"
         stroke-linecap="round" stroke-linejoin="round"
