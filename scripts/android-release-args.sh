@@ -22,6 +22,7 @@ android_release_args() {
       gui:z) config+=(--config 'profile.release.opt-level="z"') ;;
       gui:fat) config+=(--config 'profile.release.lto="fat"') ;;
       gui:one) config+=(--config 'profile.release.codegen-units=1') ;;
+      *:aps2) links+=(--pack-dyn-relocs=android) ;;
       *) echo 'Unsupported experiment for this library' >&2; return 2 ;;
     esac
   done
