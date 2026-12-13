@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Source in Bash. Build arguments only; never export profile or rustflags.
+# android_release_args gui|mr aarch64-linux-android release [experiment ...]
+# Use android_cargo_args before Cargo's -- and android_rustc_args after it (MR).
+android_release_args() {
+  android_cargo_args=()
+  android_rustc_args=()
+  if [[ $# -lt 3 || ($1 != gui && $1 != mr) || $2 != aarch64-linux-android || $3 != release ]]; then
+    echo 'Expected gui|mr aarch64-linux-android release' >&2
+    return 2
+  fi
+  local library=$1 option seen=' ' flag
+  shift 3
+  local -a config=(--locked) links=(--build-id=sha1 -z,max-page-size=16384)
+  for option in "$@"; do
+    if [[ $seen == *" $option "* ]]; then
+      echo 'Duplicate Android release experiment' >&2
+      return 2
+    fi
+    seen+="$option "
+    case "$library:$option" in
+      gui:z) config+=(--config 'profile.release.opt-level="z"') ;;
+      *) echo 'Unsupported experiment for this library' >&2; return 2 ;;
+    esac
+  done
+
+  if [[ $library == gui ]]; then
+    # Preserve Tauri's target flags and append the Android linker arguments.
+    local flags='target."cfg(target_os = \"android\")".rustflags=['
+    for flag in "${links[@]}"; do
+      flags+="\"-Clink-arg=-Wl,$flag\","
+    done
+    config+=(--config "${flags%,}]")
+  else
+    for flag in "${links[@]}"; do
+      android_rustc_args+=(-C "link-arg=-Wl,$flag")
+    done
+  fi
+  android_cargo_args=("${config[@]}")
+}
