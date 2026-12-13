@@ -4,12 +4,15 @@ use crate::commands::app_config as app_config_commands;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::commands::app_update as app_update_commands;
 use crate::commands::capability as capability_commands;
+#[cfg(not(target_os = "android"))]
 use crate::commands::core as core_commands;
 use crate::commands::core_config as core_config_commands;
+#[cfg(not(target_os = "android"))]
 use crate::commands::core_process as core_process_commands;
 use crate::commands::debug as debug_commands;
 use crate::commands::gui_connection as gui_connection_commands;
 use crate::commands::gui_core as gui_core_commands;
+#[cfg(not(target_os = "android"))]
 use crate::commands::gui_events as gui_events_commands;
 use crate::commands::gui_self_test as gui_self_test_commands;
 use crate::commands::hosts as hosts_commands;
@@ -27,6 +30,9 @@ use crate::commands::tool_jobs as tool_job_commands;
 use crate::commands::traffic_observation as traffic_commands;
 
 pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    // Keep the mobile admission check below authoritative. Excluding already
+    // denied desktop arms here keeps their Tauri wrappers and service graphs
+    // out of Android without changing the structured rejection for callers.
     let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         crate::mobile_host::gui_mobile_platform_snapshot,
         crate::commands::connection_export::native_active_connection_export_preview,
@@ -36,6 +42,7 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         crate::commands::flow_close::gui_flow_close_submit,
         crate::commands::flow_close::gui_flow_close_status,
         crate::commands::flow_close::gui_flow_close_discard,
+        #[cfg(not(target_os = "android"))]
         crate::commands::route_editor::gui_route_editor_snapshot,
         crate::commands::route_editor::gui_route_editor_save,
         crate::commands::route_editor::gui_user_route_rules_snapshot,
@@ -43,9 +50,13 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         crate::commands::route_editor::gui_config_target_catalog,
         crate::commands::route_editor::gui_inspect_endpoint_impact,
         crate::commands::mobile_location::gui_mobile_location_snapshot,
+        #[cfg(not(target_os = "android"))]
         crate::commands::endpoint_restoration::gui_endpoint_restoration_preview,
+        #[cfg(not(target_os = "android"))]
         crate::commands::endpoint_restoration::gui_endpoint_restoration_apply,
+        #[cfg(not(target_os = "android"))]
         crate::commands::endpoint_restoration::gui_endpoint_restoration_reconcile,
+        #[cfg(not(target_os = "android"))]
         crate::commands::endpoint_restoration::gui_endpoint_restoration_receipts,
         crate::commands::native_documents::native_document_capabilities,
         crate::commands::native_documents::native_document_pick,
@@ -87,9 +98,13 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         crate::commands::settings_transfer::settings_transfer_preview,
         crate::commands::settings_transfer::settings_transfer_commit,
         crate::commands::settings_transfer::settings_transfer_status,
+        #[cfg(not(target_os = "android"))]
         crate::commands::packet_routes::gui_packet_routes_snapshot,
+        #[cfg(not(target_os = "android"))]
         crate::commands::packet_routes::gui_packet_ledger_inspect,
+        #[cfg(not(target_os = "android"))]
         crate::commands::packet_routes::gui_packet_route_detail,
+        #[cfg(not(target_os = "android"))]
         crate::commands::packet_routes::gui_close_packet_route,
         plugin_commands::plugins_supported,
         #[cfg(not(target_os = "android"))]
@@ -174,29 +189,51 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         plugin_commands::plugins_preview_release,
         #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_install_release,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_ipc_default_endpoint,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_status,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_ipc_ping,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_ipc_query,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_ipc_command,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_ipc_request,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_get_capabilities,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_get_health,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_get_config,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_get_runtime,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_get_stats,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_get_policies,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_select_policy,
         #[cfg(feature = "tool-node-probe")]
+        #[cfg(not(target_os = "android"))]
         core_commands::core_probe_policy,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_close_flow,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_validate_config,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_events_start,
+        #[cfg(not(target_os = "android"))]
         core_commands::core_events_stop,
         core_config_commands::core_config_get,
+        #[cfg(not(target_os = "android"))]
         core_process_commands::core_process_status,
+        #[cfg(not(target_os = "android"))]
         core_process_commands::core_process_start,
+        #[cfg(not(target_os = "android"))]
         core_process_commands::core_process_stop,
+        #[cfg(not(target_os = "android"))]
         core_process_commands::core_process_restart,
         core_config_commands::core_config_export_active,
         #[cfg(not(target_os = "android"))]
@@ -214,8 +251,11 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         traffic_commands::gui_traffic_subscribe_view,
         traffic_commands::gui_traffic_refresh_view,
         traffic_commands::gui_traffic_reset_view,
+        #[cfg(not(target_os = "android"))]
         endpoint_commands::gui_endpoint_catalog,
+        #[cfg(not(target_os = "android"))]
         endpoint_commands::gui_endpoint_details,
+        #[cfg(not(target_os = "android"))]
         endpoint_commands::gui_endpoint_control,
         endpoint_commands::gui_user_endpoints,
         endpoint_commands::gui_user_endpoints_save,
@@ -256,11 +296,13 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         gui_core_commands::gui_observation_snapshot,
         gui_core_commands::gui_connections,
         gui_core_commands::gui_connection_detail,
+        #[cfg(not(target_os = "android"))]
         gui_core_commands::gui_close_connection,
         gui_core_commands::gui_dns_status,
         gui_core_commands::gui_tun_status,
         gui_core_commands::gui_tun_enable,
         gui_core_commands::gui_tun_disable,
+        #[cfg(not(target_os = "android"))]
         gui_core_commands::gui_tun_recover,
         gui_core_commands::gui_stack_status,
         gui_core_commands::gui_rule_status,
@@ -291,7 +333,9 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         gui_connection_commands::gui_connection_status,
         gui_connection_commands::gui_connect,
         gui_connection_commands::gui_disconnect,
+        #[cfg(not(target_os = "android"))]
         gui_events_commands::gui_events_start,
+        #[cfg(not(target_os = "android"))]
         gui_events_commands::gui_events_stop,
         debug_commands::gui_debug_frames,
         debug_commands::gui_local_data_summary,
@@ -343,10 +387,13 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         platform_commands::platform_clipboard_write,
         system_proxy_commands::system_proxy_enable,
         system_proxy_commands::system_proxy_disable,
+        #[cfg(not(target_os = "android"))]
         system_proxy_commands::system_proxy_reset,
         system_proxy_commands::system_proxy_status,
         kernel_version_commands::kernel_list_versions,
+        #[cfg(not(target_os = "android"))]
         kernel_version_commands::kernel_install_version,
+        #[cfg(not(target_os = "android"))]
         kernel_version_commands::kernel_switch_executable,
         kernel_version_commands::kernel_detect_version,
         gui_core_commands::gui_network_probe,
