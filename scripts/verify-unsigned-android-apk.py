@@ -37,7 +37,7 @@ def resolve_build_tools(directory=None):
 def verify_unsigned(apk: pathlib.Path, build_tools=None) -> dict:
     before = PACKAGE.identity(apk)
     apk_sha = PACKAGE.digest(apk)
-    contents = PACKAGE.verify_contents(apk, "arm64-v8a")
+    contents = PACKAGE.verify_contents(apk, "arm64-v8a", require_stripped=True)
     with zipfile.ZipFile(apk) as archive:
         names = archive.namelist()
         signatures = [name for name in names if name.upper().startswith("META-INF/")

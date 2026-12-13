@@ -21,6 +21,9 @@ val uncompressedJni = providers.gradleProperty("znetUncompressedJni")
 
 android {
     compileSdk = 36
+    // AGP ignores ANDROID_NDK_HOME when locating llvm-strip. Its default
+    // revision is not installed on the Android build host.
+    ndkVersion = "27.3.13750724"
     namespace = "org.zerodenet.znetsink"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
@@ -53,11 +56,6 @@ android {
             isDebuggable = true
             isJniDebuggable = true
             isMinifyEnabled = false
-            packaging {
-                // The debug build helper strips the staged runtime itself.
-                // AGP strips the APK's GUI copy; Cargo's original keeps its symbols.
-                jniLibs.keepDebugSymbols.add("**/libznet_mobile_runtime.so")
-            }
         }
         getByName("release") {
             // Reviewable unsigned host artifact; signing is a separate, unauthorized step.
@@ -81,6 +79,33 @@ android {
 
 rust {
     rootDirRel = "../../../"
+}
+
+// The Debug helper already strips its staged runtime. A packaging block
+// nested inside buildTypes would actually configure every variant.
+androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) { variant ->
+    variant.packaging.jniLibs.keepDebugSymbols.add("**/libznet_mobile_runtime.so")
+}
+
+abstract class StageAndroidRelease : Exec() {
+    @get:OutputDirectory abstract val assets: DirectoryProperty
+    @get:OutputDirectory abstract val symbols: DirectoryProperty
+}
+
+androidComponents.onVariants(androidComponents.selector().withBuildType("release")) { variant ->
+    val suffix = variant.name.replaceFirstChar { it.uppercase() }
+    val stage = tasks.register<StageAndroidRelease>("stage${suffix}Inputs") {
+        dependsOn("rustBuild$suffix")
+        val root = layout.buildDirectory.dir("generated/znetRelease/${variant.name}").get()
+        assets.set(root.dir("assets"))
+        symbols.set(layout.buildDirectory.dir("outputs/native-symbols/${variant.name}"))
+        // Archive Cargo outputs before packaging, never the stripped copies.
+        // Tauri's GUI symlink target can change between invocations.
+        outputs.upToDateWhen { false }
+        commandLine("python3", file("../../../../scripts/stage-android-release.py"),
+            file("src/main"), assets.get().asFile, symbols.get().asFile)
+    }
+    checkNotNull(variant.sources.assets).addGeneratedSourceDirectory(stage, StageAndroidRelease::assets)
 }
 
 dependencies {
