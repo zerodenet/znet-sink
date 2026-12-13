@@ -77,6 +77,21 @@ pub(crate) fn parse_surge_text(content: &str) -> AppResult<(Value, &'static str)
 
 /// Convert a Surge / Shadowrocket INI configuration into Zero's native configuration format.
 pub(crate) fn convert_surge_to_zero(content: &str) -> AppResult<Value> {
+    convert(content, false)
+}
+
+pub(super) fn has_section_first(text: &str) -> bool {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !is_comment_line(line))
+        .is_some_and(|line| parse_section_header(line).is_some())
+}
+
+pub(super) fn convert_subscription(content: &str) -> AppResult<Value> {
+    convert(content, true)
+}
+
+fn convert(content: &str, strict: bool) -> AppResult<Value> {
     let mut section = SurgeSection::None;
     let mut proxy_lines: Vec<(String, String)> = Vec::new();
     let mut group_lines: Vec<(String, String)> = Vec::new();
@@ -103,10 +118,16 @@ pub(crate) fn convert_surge_to_zero(content: &str) -> AppResult<Value> {
                         if !tag.is_empty() {
                             skipped_outbound_tags.insert(tag.to_string());
                         }
-                        warn_skipped_surge_line("proxy", tag, "empty proxy tag or definition");
+                        warn_skipped_surge_line();
+                        if strict {
+                            return Err(AppError::invalid_argument(super::SURGE));
+                        }
                     }
                 } else {
-                    warn_skipped_surge_line("proxy", "<line>", "missing '=' separator");
+                    warn_skipped_surge_line();
+                    if strict {
+                        return Err(AppError::invalid_argument(super::SURGE));
+                    }
                 }
             }
             SurgeSection::ProxyGroup => {
@@ -119,14 +140,10 @@ pub(crate) fn convert_surge_to_zero(content: &str) -> AppResult<Value> {
                         if !tag.is_empty() {
                             skipped_outbound_tags.insert(tag.to_string());
                         }
-                        warn_skipped_surge_line(
-                            "proxy_group",
-                            tag,
-                            "empty group tag or definition",
-                        );
+                        warn_skipped_surge_line();
                     }
                 } else {
-                    warn_skipped_surge_line("proxy_group", "<line>", "missing '=' separator");
+                    warn_skipped_surge_line();
                 }
             }
             SurgeSection::Rule => {
@@ -184,7 +201,7 @@ pub(crate) fn convert_surge_to_zero(content: &str) -> AppResult<Value> {
         let tokens = split_csv_preserving_quotes(&rhs);
         let Some(kind_raw) = tokens.first().map(|s| s.trim()) else {
             skipped_outbound_tags.insert(tag.clone());
-            warn_skipped_surge_line("proxy", &tag, "missing proxy type");
+            warn_skipped_surge_line();
             continue;
         };
         let kind = kind_raw.to_ascii_lowercase();
@@ -204,20 +221,25 @@ pub(crate) fn convert_surge_to_zero(content: &str) -> AppResult<Value> {
             _ => {}
         }
         if tag.eq_ignore_ascii_case("direct") || tag.eq_ignore_ascii_case("block") {
+            if strict {
+                return Err(AppError::invalid_argument(super::SURGE));
+            }
             skipped_outbound_tags.insert(tag.clone());
-            warn_skipped_surge_line("proxy", &tag, "reserved built-in tag");
+            warn_skipped_surge_line();
             continue;
         }
         let Some((protocol, underlying_proxy)) = build_surge_protocol(&kind, &tokens[1..]) else {
+            if strict {
+                return Err(AppError::invalid_argument(super::SURGE));
+            }
             skipped_outbound_tags.insert(tag.clone());
-            warn_skipped_surge_line(
-                "proxy",
-                &tag,
-                &format!("unsupported or incomplete Surge proxy type '{kind}'"),
-            );
+            warn_skipped_surge_line();
             continue;
         };
         if !seen_proxy_tags.insert(tag.clone()) {
+            if strict {
+                return Err(AppError::invalid_argument(super::SURGE));
+            }
             continue;
         }
         proxy_tag_order.push(tag.clone());
@@ -248,7 +270,7 @@ pub(crate) fn convert_surge_to_zero(content: &str) -> AppResult<Value> {
             if !special_aliases.contains_key(&tag) {
                 skipped_outbound_tags.insert(tag.clone());
             }
-            warn_skipped_surge_line("proxy_group", &tag, "reserved built-in tag");
+            warn_skipped_surge_line();
             continue;
         }
         if seen_proxy_tags.contains(&tag) || !seen_group_tags.insert(tag.clone()) {
@@ -265,12 +287,7 @@ pub(crate) fn convert_surge_to_zero(content: &str) -> AppResult<Value> {
                 )
             });
         if !kind_supported {
-            let kind_label = tokens.first().map(|s| s.trim()).unwrap_or("<empty>");
-            warn_skipped_surge_line(
-                "proxy_group",
-                &tag,
-                &format!("unsupported Surge proxy group type '{kind_label}'"),
-            );
+            warn_skipped_surge_line();
             skipped_outbound_tags.insert(tag);
             continue;
         }
@@ -411,16 +428,12 @@ fn parse_section_header(line: &str) -> Option<SurgeSection> {
     })
 }
 
-fn warn_skipped_surge_line(section: &str, name: &str, reason: &str) {
+fn warn_skipped_surge_line() {
     crate::services::file_logger::emit(
         "warn",
         "subscription",
         "subscription.surge.entry_skipped",
-        Some(json!({
-            "section": section,
-            "entryName": name,
-            "reason": reason,
-        })),
+        None,
     );
 }
 
@@ -924,12 +937,8 @@ fn convert_surge_proxy_group(
         "url-test" => "url_test",
         "fallback" => "fallback",
         "load-balance" => "load_balance",
-        other => {
-            warn_skipped_surge_line(
-                "proxy_group",
-                tag,
-                &format!("unsupported Surge proxy group type '{other}'"),
-            );
+        _ => {
+            warn_skipped_surge_line();
             return Ok(None);
         }
     };

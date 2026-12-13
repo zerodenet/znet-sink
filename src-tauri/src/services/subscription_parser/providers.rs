@@ -49,32 +49,26 @@ pub(super) fn extract_clash_proxy_providers(
     let mut extracted = Vec::new();
     for (name, raw_provider) in providers {
         if extracted.len() >= MAX_CLASH_PROXY_PROVIDERS {
-            warn_skipped_clash_proxy_provider(
-                name,
-                &format!("exceeded maximum proxy-providers limit ({MAX_CLASH_PROXY_PROVIDERS})"),
-            );
+            warn_skipped_clash_proxy_provider();
             continue;
         }
         let Some(provider) = raw_provider.as_object() else {
-            warn_skipped_clash_proxy_provider(name, "provider definition is not an object");
+            warn_skipped_clash_proxy_provider();
             continue;
         };
         let provider_type = string_field(provider, "type")
             .unwrap_or_else(|| "http".to_string())
             .to_ascii_lowercase();
         if provider_type != "http" {
-            warn_skipped_clash_proxy_provider(
-                name,
-                &format!("unsupported provider type '{provider_type}'"),
-            );
+            warn_skipped_clash_proxy_provider();
             continue;
         }
         let Some(url) = string_field(provider, "url") else {
-            warn_skipped_clash_proxy_provider(name, "provider URL is missing");
+            warn_skipped_clash_proxy_provider();
             continue;
         };
         if !valid_http_url(&url) {
-            warn_skipped_clash_proxy_provider(name, "provider URL is not a valid http(s) URL");
+            warn_skipped_clash_proxy_provider();
             continue;
         }
         let override_obj = provider.get("override").and_then(Value::as_object);
@@ -103,15 +97,12 @@ pub(super) fn extract_clash_proxy_providers(
     Ok(extracted)
 }
 
-fn warn_skipped_clash_proxy_provider(name: &str, reason: &str) {
+fn warn_skipped_clash_proxy_provider() {
     crate::services::file_logger::emit(
         "warn",
         "subscription",
         "subscription.proxy_provider.definition_skipped",
-        Some(json!({
-            "providerName": name,
-            "reason": reason,
-        })),
+        None,
     );
 }
 
@@ -138,12 +129,7 @@ fn compile_optional_clash_regex(
                 "warn",
                 "subscription",
                 "subscription.clash_filter.invalid_regex",
-                Some(json!({
-                    "scope": scope,
-                    "owner": owner,
-                    "field": field,
-                    "reason": error.message,
-                })),
+                None,
             );
             Err(AppError::invalid_argument(format!(
                 "{scope} '{owner}' 的 {field} 正则不受支持或无效：{}",
@@ -264,12 +250,15 @@ pub(super) fn parse_clash_proxy_provider_payload(
     }
 
     Err(AppError::invalid_argument(
-        "proxy-provider content did not match Clash YAML or URI list format",
+        "无法识别代理提供者格式，请检查提供者链接并使用 Clash YAML 或节点 URI 列表",
     ))
 }
 
 fn try_parse_clash_yaml_proxy_list(raw: &str) -> Option<Vec<ConvertedClashProxy>> {
     let yaml: Value = serde_yaml::from_str(raw).ok()?;
+    if super::is_response_envelope(&yaml) {
+        return None;
+    }
     let items = yaml
         .as_object()
         .and_then(|obj| obj.get("proxies"))

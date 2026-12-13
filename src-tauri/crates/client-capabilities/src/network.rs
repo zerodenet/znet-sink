@@ -1861,8 +1861,21 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
             let mut headers = BTreeMap::new();
             let mut header_bytes = 0;
             for name in response_headers {
-                if let Some(value) = response.headers().get(*name).and_then(|v| v.to_str().ok()) {
-                    header_bytes += name.len() + value.len();
+                let Some(first) = response.headers().get(*name) else {
+                    continue;
+                };
+                // Only opt-in callers see Content-Encoding. Never present a malformed
+                // or repeated coding as absent (identity) or just its first value.
+                let mut value = first.to_str().ok();
+                if name.eq_ignore_ascii_case("content-encoding") {
+                    for extra in response.headers().get_all(*name).iter().skip(1) {
+                        header_bytes += name.len() + extra.len();
+                        value = None;
+                    }
+                    value = Some(value.unwrap_or_default());
+                }
+                if let Some(value) = value {
+                    header_bytes += name.len() + first.len();
                     if header_bytes > 8192 {
                         return Err(Error::BudgetExceeded);
                     }

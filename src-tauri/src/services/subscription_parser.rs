@@ -1,7 +1,7 @@
 //! Pure subscription format parser & Clash-to-Zero converter.
 //!
-//! Stateless and side-effect-free: parses Base64 Zero JSON, Clash YAML, and
-//! Base64 Clash YAML, extracts `Subscription-Userinfo`, normalizes Clash
+//! Parses Base64 Zero JSON, Clash, sing-box, Surge and URI lists,
+//! extracts `Subscription-Userinfo`, normalizes Clash
 //! `rule-providers` and Zero `url` rule sets, and computes configuration
 //! capabilities without touching persistence or kernel state.
 
@@ -170,10 +170,15 @@ pub(crate) fn parse_provider_source(
     ) {
         return Ok(None);
     }
+    let content = normalized_text(content);
     let yaml = |text: &str| {
+        let text = normalized_text(text);
+        if text.starts_with('<') {
+            return None;
+        }
         serde_yaml::from_str::<Value>(text)
             .ok()
-            .filter(|value| value.get("proxy-providers").is_some())
+            .filter(|value| value.get("proxy-providers").is_some() && !is_response_envelope(value))
     };
     let value = if let Some(value) = yaml(content) {
         value
@@ -224,7 +229,7 @@ pub fn parse_subscription_content(
     content: &str,
     format: SubscriptionFormat,
 ) -> AppResult<ParsedSubscriptionConfig> {
-    let trimmed = content.trim();
+    let trimmed = normalized_text(content);
     if trimmed.is_empty() {
         return Err(AppError::invalid_argument(
             "subscription response must not be empty",
@@ -256,33 +261,138 @@ pub fn parse_subscription_content(
     Ok(parsed)
 }
 
+const HTML: &str = "订阅返回了 HTML 网页，请使用客户端订阅链接而非登录页";
+const JSON_RESPONSE: &str = "订阅返回的 JSON 响应不是可用配置，请确认订阅链接有效";
+const RAW_ZERO: &str =
+    "plaintext Zero JSON subscriptions are not supported; use Base64 Zero JSON (format: zero)";
+const CLASH: &str = "Clash 配置无效，请检查格式和协议";
+const SING_BOX: &str = "sing-box 配置无效或包含不支持的协议";
+const SURGE: &str = "Surge 配置无效或包含不支持的协议";
+const UNKNOWN: &str = "无法识别订阅格式，请检查订阅链接是否有效";
+
+// Detailed local parser diagnostics must never become a saved sync error.
+pub(crate) fn parse_remote_content(
+    content: &str,
+    format: SubscriptionFormat,
+) -> AppResult<ParsedSubscriptionConfig> {
+    parse_subscription_content(content, format).map_err(|error| {
+        let hint = match error.message.as_str() {
+            HTML
+            | JSON_RESPONSE
+            | RAW_ZERO
+            | CLASH
+            | SING_BOX
+            | SURGE
+            | UNKNOWN
+            | BASE64_BUDGET_EXCEEDED_MESSAGE
+            | "subscription response must not be empty" => return error,
+            msg if msg.starts_with("subscription URI") || format == SubscriptionFormat::Uri => {
+                "节点 URI 列表无效，请检查格式和协议"
+            }
+            _ if format == SubscriptionFormat::ClashYaml => CLASH,
+            _ if format == SubscriptionFormat::ZeroBase64Json => "Base64 Zero JSON 配置无效",
+            _ => UNKNOWN,
+        };
+        AppError::invalid_argument(hint)
+    })
+}
+
+fn normalized_text(text: &str) -> &str {
+    text.trim().trim_start_matches('\u{feff}').trim_start()
+}
+
+fn is_response_envelope(value: &Value) -> bool {
+    value.as_object().is_some_and(|obj| {
+        obj.keys().any(|key| {
+            matches!(
+                key.to_ascii_lowercase().as_str(),
+                "error"
+                    | "errors"
+                    | "message"
+                    | "error_description"
+                    | "error_code"
+                    | "success"
+                    | "code"
+                    | "token"
+                    | "access_token"
+                    | "refresh_token"
+                    | "password"
+                    | "credentials"
+                    | "authorization"
+            )
+        })
+    })
+}
+
 fn parse_auto(content: &str) -> AppResult<ParsedSubscriptionConfig> {
-    if content.starts_with('{') || content.starts_with('[') {
-        if let Ok(value) = serde_json::from_str::<Value>(content) {
-            if looks_like_zero_config(&value) {
-                return Err(AppError::invalid_argument(
-                    "plaintext Zero JSON subscriptions are not supported; use Base64 Zero JSON (format: zero)",
-                ));
+    // Only one transport wrapper. Never reinterpret arbitrary decoded JSON as Zero.
+    let bytes = match decode_base64(content) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if is_base64_budget_exceeded_error(&e) => return Err(e),
+        Err(_) => None,
+    };
+    let decoded = bytes.as_deref().and_then(|b| std::str::from_utf8(b).ok());
+    let text = decoded.map(normalized_text).unwrap_or(content);
+    if text.starts_with('<') {
+        return Err(AppError::invalid_argument(HTML));
+    }
+    if text.starts_with(['{', '[']) {
+        if let Ok(value) = serde_json::from_str::<Value>(text) {
+            if is_response_envelope(&value) {
+                return Err(AppError::invalid_argument(JSON_RESPONSE));
+            }
+            if singbox::looks_like_singbox_config(&value) {
+                return converted_auto(singbox::convert_subscription(&value), SING_BOX);
+            }
+            if value.get("proxies").is_none() {
+                if !looks_like_zero_config(&value) {
+                    return Err(AppError::invalid_argument(JSON_RESPONSE));
+                }
+                if decoded.is_none() {
+                    return Err(AppError::invalid_argument(RAW_ZERO));
+                }
+                return zero_subscription(value);
             }
         }
     }
+    if surge::has_section_first(text) && surge::looks_like_surge_config(text) {
+        return converted_auto(surge::convert_subscription(text), SURGE);
+    }
+    if uri_list::looks_like_uri_list_text(text)
+        || (decoded.is_some()
+            && uri_list::looks_like_uri_line(text.lines().next().unwrap_or_default()))
+    {
+        return uri_list::parse_raw_uri_list(text).map(uri_subscription);
+    }
+    // The existing URI decoder also accepts redundant trailing padding.
+    if decoded.is_none() && content.ends_with('=') {
+        if let Some(uri_text) = uri_list::decode_base64_uri_list_text(content)? {
+            return uri_list::parse_raw_uri_list(&uri_text).map(uri_subscription);
+        }
+    }
+    parse_clash_yaml(text).map_err(|_| {
+        let hint = if text
+            .lines()
+            .any(|line| line.trim_start().starts_with("proxies:"))
+        {
+            CLASH
+        } else {
+            UNKNOWN
+        };
+        AppError::invalid_argument(hint)
+    })
+}
 
-    if let Ok(parsed) = parse_base64_json(content) {
-        return Ok(parsed);
-    }
-    if let Ok(parsed) = parse_clash_yaml(content) {
-        return Ok(parsed);
-    }
-    if let Ok(parsed) = parse_base64_clash_yaml(content) {
-        return Ok(parsed);
-    }
-
-    if let Some(parsed) = parse_uri_list_if_applicable(content) {
-        return parsed.map(uri_subscription);
-    }
-    Err(AppError::invalid_argument(
-        "subscription content did not match any supported format (zero, clash, uri)",
-    ))
+fn converted_auto(
+    result: AppResult<Value>,
+    hint: &'static str,
+) -> AppResult<ParsedSubscriptionConfig> {
+    Ok(ParsedSubscriptionConfig {
+        content: result.map_err(|_| AppError::invalid_argument(hint))?,
+        format: SubscriptionFormat::Auto,
+        remote_rule_sets: Vec::new(),
+        node_count: 0,
+    })
 }
 
 pub(crate) fn parse_uri_list_if_applicable(content: &str) -> Option<AppResult<Value>> {
@@ -341,13 +451,18 @@ fn parse_base64_json(content: &str) -> AppResult<ParsedSubscriptionConfig> {
             "subscription decoded content is not valid UTF-8: {error}"
         ))
     })?;
-    let value: Value = serde_json::from_str(&decoded).map_err(|error| {
+    let value: Value = serde_json::from_str(normalized_text(&decoded)).map_err(|error| {
         AppError::invalid_argument(format!("subscription decoded JSON is invalid: {error}"))
     })?;
-    if !value.is_object() {
-        return Err(AppError::invalid_argument(
-            "subscription decoded JSON must be an object",
-        ));
+    zero_subscription(value)
+}
+
+fn zero_subscription(value: Value) -> AppResult<ParsedSubscriptionConfig> {
+    if !looks_like_zero_config(&value)
+        || is_response_envelope(&value)
+        || singbox::looks_like_singbox_config(&value)
+    {
+        return Err(AppError::invalid_argument(JSON_RESPONSE));
     }
     Ok(ParsedSubscriptionConfig {
         content: value,
@@ -361,6 +476,9 @@ fn parse_clash_yaml(content: &str) -> AppResult<ParsedSubscriptionConfig> {
     let clash: Value = serde_yaml::from_str(content).map_err(|error| {
         AppError::invalid_argument(format!("subscription Clash YAML is invalid: {error}"))
     })?;
+    if is_response_envelope(&clash) {
+        return Err(AppError::invalid_argument(JSON_RESPONSE));
+    }
     let (value, rule_providers) = convert_clash_to_zero(&clash)?;
     Ok(ParsedSubscriptionConfig {
         content: value,
@@ -377,18 +495,7 @@ fn parse_base64_clash_yaml(content: &str) -> AppResult<ParsedSubscriptionConfig>
             "subscription decoded content is not valid UTF-8: {error}"
         ))
     })?;
-    let clash: Value = serde_yaml::from_str(&decoded).map_err(|error| {
-        AppError::invalid_argument(format!(
-            "subscription decoded Clash YAML is invalid: {error}"
-        ))
-    })?;
-    let (value, rule_providers) = convert_clash_to_zero(&clash)?;
-    Ok(ParsedSubscriptionConfig {
-        content: value,
-        format: SubscriptionFormat::ClashYaml,
-        remote_rule_sets: rule_providers,
-        node_count: 0,
-    })
+    parse_clash_yaml(normalized_text(&decoded))
 }
 
 pub fn extract_zero_url_rule_sets(content: &Value) -> AppResult<Vec<RemoteRuleSetRef>> {

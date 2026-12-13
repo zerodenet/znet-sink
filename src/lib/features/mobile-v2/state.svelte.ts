@@ -2298,6 +2298,7 @@ export function projectMobileProfile(config: ProxyConfig, activeId: string | nul
   const source = config.subscription;
   return {
     id: config.id, revision: config.revision, name: config.name, kind: source ? 'subscription' : 'local', url: source?.url,
+    importFailed: config.content == null && Boolean(source?.lastError),
     nodeCount: source?.nodeCount ?? countProfileProxyNodes(config.content) ?? 0,
     autoUpdateHours: source?.enabled && source.updateIntervalSecs > 0 ? Math.round(source.updateIntervalSecs / 3600) : undefined,
     userAgent: source?.userAgent ?? undefined, lastResolvedUserAgent: source?.lastResolvedUserAgent ?? undefined,
@@ -2494,10 +2495,10 @@ export function shouldAutoActivateImportedSubscription(params: {
 }
 
 export function resolveFallbackActivatableProfileId(
-  profiles: ReadonlyArray<Pick<MobileProfileItem, 'id' | 'active'>>,
+  profiles: ReadonlyArray<Pick<MobileProfileItem, 'id' | 'active' | 'importFailed'>>,
 ): string | null {
   if (profiles.some((p) => p.active)) return null;
-  const candidate = profiles.find((p) => typeof p.id === 'string' && p.id.trim().length > 0);
+  const candidate = profiles.find((p) => !p.importFailed && typeof p.id === 'string' && p.id.trim().length > 0);
   return candidate ? candidate.id.trim() : null;
 }
 
@@ -3029,7 +3030,6 @@ class MobileV2AppStore {
   private realUptimeSec = $state(0);
   private pendingImportSubscriptionByUrl = new Map<string, string>();
   private uncertainImportUrls = new Set<string>();
-  private lastCreatedImportSubscriptionId: string | null = null;
   private selectedFlatNodeTag = $state<string | null>(null);
   private autoHideTimeoutNodesByProfile = $state<Record<string, boolean>>({});
   private onboardingPreviewMode = $state<ProxyMode | null>(null);
@@ -3369,7 +3369,7 @@ class MobileV2AppStore {
   }
 
   get activeProfile(): MobileProfileItem | undefined {
-    return this.profiles.find((p) => p.active) ?? this.profiles[0];
+    return this.profiles.find((p) => p.active) ?? this.profiles.find((p) => !p.importFailed);
   }
 
   get explicitActiveProfile(): MobileProfileItem | undefined {
@@ -4253,7 +4253,7 @@ class MobileV2AppStore {
       }
 
       if (profRes.status === 'fulfilled' && cfgRes.status === 'fulfilled') {
-        this.profiles = profRes.value.filter(cfg => cfg.content != null || cfg.managedSource)
+        this.profiles = profRes.value.filter(cfg => cfg.content != null || cfg.managedSource || cfg.subscription?.lastError)
           .map(cfg => projectMobileProfile(cfg, cfgRes.value.activeProxyConfigId));
         if (rulesReqSeq === this.rulesRefreshSeq && epoch === this.liveSessionEpoch) {
           const metadata = ruleRes.status === 'fulfilled'
@@ -5106,7 +5106,7 @@ class MobileV2AppStore {
     if (!fallbackId && this.profiles.length === 0 && hasTauriBackend()) {
       try {
         const [configs, settings] = await Promise.all([listProxyConfigs(), getAppConfig()]);
-        this.profiles = configs.filter(config => config.content != null || config.managedSource)
+        this.profiles = configs.filter(config => config.content != null || config.managedSource || config.subscription?.lastError)
           .map(config => projectMobileProfile(config, settings.activeProxyConfigId));
         if (this.profiles.some((p) => p.active)) {
           await this.refreshAll();
@@ -6216,12 +6216,8 @@ class MobileV2AppStore {
     }
   }
 
-  getPendingImportSubscriptionId(url?: string): string | undefined {
-    const cleanUrl = url?.trim();
-    if (cleanUrl && this.pendingImportSubscriptionByUrl.has(cleanUrl)) {
-      return this.pendingImportSubscriptionByUrl.get(cleanUrl);
-    }
-    return this.lastCreatedImportSubscriptionId ?? undefined;
+  getPendingImportSubscriptionId(url: string): string | undefined {
+    return this.pendingImportSubscriptionByUrl.get(url.trim());
   }
 
   clearPendingImportSubscription(url?: string) {
@@ -6229,7 +6225,6 @@ class MobileV2AppStore {
       this.pendingImportSubscriptionByUrl.delete(url.trim());
     } else {
       this.pendingImportSubscriptionByUrl.clear();
-      this.lastCreatedImportSubscriptionId = null;
     }
   }
 
@@ -6269,10 +6264,13 @@ class MobileV2AppStore {
         return false;
       }
     }
-    const reusedSubscriptionId =
-      options?.existingSubscriptionId?.trim() ||
-      this.pendingImportSubscriptionByUrl.get(cleanUrl) ||
-      undefined;
+    // A fresh form explicitly passes an absent ID. Other entry points carry
+    // retry intent only in the error action, never by matching a saved URL.
+    const inProfileAddSheet = mobileNav.sheet?.kind === 'profile-add';
+    const reusedSubscriptionId = options && 'existingSubscriptionId' in options
+      ? options.existingSubscriptionId?.trim() || undefined
+      : inProfileAddSheet ? this.getPendingImportSubscriptionId(cleanUrl) : undefined;
+    if (inProfileAddSheet && !reusedSubscriptionId) this.clearPendingImportSubscription(cleanUrl);
     const payload = buildSubscriptionImportPayload(cleanUrl, name, {
       ...options,
       existingSubscriptionId: reusedSubscriptionId,
@@ -6281,8 +6279,6 @@ class MobileV2AppStore {
       this.lastActionError = '请输入有效的订阅链接';
       return false;
     }
-    const inProfileAddSheet = mobileNav.sheet?.kind === 'profile-add';
-
     if (this.demoMode) {
       const autoUpdateHours =
         payload.updateIntervalSecs !== undefined
@@ -6323,6 +6319,7 @@ class MobileV2AppStore {
     const selectionGeneration = this.profileSelectionGeneration;
     const requestId = subscriptionProgressRequestId();
     let createdSubscriptionId = reusedSubscriptionId;
+    let staleRetry = false;
     const progressKey = `sub-import:${Date.now()}`;
     let unlisten: UnlistenFn | null = null;
     let progressToastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -6350,13 +6347,28 @@ class MobileV2AppStore {
       const { id: pendingId, name: displayName, preserveRules, preferProfileDns, ...subscription } = payload;
       const result = pendingId
         ? await (async () => {
-            const current = await getProxyConfig(pendingId);
-            if (!current.subscription || current.managedSource || current.subscription.url !== cleanUrl) {
+            const current = await getProxyConfig(pendingId).catch(error => {
+              if (error?.code === 'not_found') staleRetry = true;
+              throw error;
+            });
+            if (!current.subscription || current.managedSource || current.content != null ||
+                current.subscription.url !== cleanUrl) {
+              staleRetry = true;
               throw new Error('待重试配置已变化，请核对后重新添加');
             }
             await updateProxyConfig({
               id: pendingId, expectedRevision: current.revision, name: displayName,
-              subscription: { ...subscription, updateIntervalSecs: subscription.updateIntervalSecs ?? 0 },
+              subscription: {
+                ...subscription,
+                updateIntervalSecs: subscription.updateIntervalSecs ?? 0,
+                // A cleared form field must reset the saved option. Entry points
+                // without that field omit it and leave the host value untouched.
+                ...(options && 'userAgent' in options && !subscription.userAgent ? { userAgent: null } : {}),
+                ...(options && 'nodeFilter' in options && !subscription.nodeFilter ? { nodeFilter: '' } : {}),
+                ...(options && 'websiteUrl' in options && !subscription.websiteUrl ? { websiteUrl: '' } : {}),
+                ...(options && 'decryptPassword' in options && !subscription.decryptPassword
+                  ? { clearDecryptPassword: true } : {}),
+              },
               preserveRules, preferProfileDns,
             });
             return syncSubscriptionConfig(pendingId, requestId);
@@ -6366,9 +6378,8 @@ class MobileV2AppStore {
           }, requestId);
       const saved = result.config;
       createdSubscriptionId = saved.id;
-      this.pendingImportSubscriptionByUrl.set(cleanUrl, saved.id);
-      this.lastCreatedImportSubscriptionId = saved.id;
       if (saved.content == null || saved.subscription?.lastError) {
+        if (saved.content == null) this.acceptConfigReceipt(saved);
         throw new Error(saved.subscription?.lastError || '订阅未返回可用配置');
       }
       let chosen = false;
@@ -6383,8 +6394,7 @@ class MobileV2AppStore {
       }
       this.acceptConfigReceipt(saved, chosen ? saved.id : undefined);
       if (chosen) await this.refreshAll();
-      this.pendingImportSubscriptionByUrl.delete(cleanUrl);
-      if (this.lastCreatedImportSubscriptionId === saved.id) this.lastCreatedImportSubscriptionId = null;
+      if (inProfileAddSheet) this.clearPendingImportSubscription(cleanUrl);
       if (!inProfileAddSheet && this.isImportSubpage()) {
         mobileNav.back();
       }
@@ -6396,11 +6406,11 @@ class MobileV2AppStore {
       this.cancelProgressToast(progressKey);
       if (isUnknownConfigApply(err)) {
         this.uncertainImportUrls.add(cleanUrl);
-        this.pendingImportSubscriptionByUrl.delete(cleanUrl);
-        this.lastCreatedImportSubscriptionId = null;
-      } else if (createdSubscriptionId) {
+        this.clearPendingImportSubscription(cleanUrl);
+      } else if (staleRetry) {
+        if (inProfileAddSheet) this.clearPendingImportSubscription(cleanUrl);
+      } else if (inProfileAddSheet && createdSubscriptionId) {
         this.pendingImportSubscriptionByUrl.set(payload.url, createdSubscriptionId);
-        this.lastCreatedImportSubscriptionId = createdSubscriptionId;
       }
       const detail = formatMobileErrorMessage(err, '无法拉取或校验该订阅链接，请确认链接有效。');
       this.lastActionError = detail;
@@ -6409,7 +6419,7 @@ class MobileV2AppStore {
           title: '导入订阅失败',
           message: '无法拉取或校验该订阅链接，请确认链接有效。',
           detail,
-          ...(isUnknownConfigApply(err) ? {} : {
+          ...(isUnknownConfigApply(err) || staleRetry ? {} : {
             onRetry: () => this.importSubscriptionLink(url, name, {
               ...options, existingSubscriptionId: createdSubscriptionId,
             }),
