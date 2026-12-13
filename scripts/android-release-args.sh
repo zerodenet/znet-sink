@@ -25,6 +25,7 @@ android_release_args() {
       *:aps2) links+=(--pack-dyn-relocs=android) ;;
       mr:pki) config+=(--config 'profile.release.package.rustls-pki-types.opt-level="z"') ;;
       mr:verify) config+=(--config 'profile.release.package.rustls-webpki.opt-level="s"') ;;
+      *:icf) links+=(--icf=safe) ;;
       *) echo 'Unsupported experiment for this library' >&2; return 2 ;;
     esac
   done
