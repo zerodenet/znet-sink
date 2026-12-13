@@ -1,12 +1,8 @@
-"""Compose with the existing unsigned ARM64 release driver, not a packager.
+"""Offline unsigned ARM64 Release: python3 scripts/local-android-release.py release
 
-In a credential-free offline sandbox with immutable tools and an exclusive
-checkout/target, use `python3 scripts/local-android-release.py run COMMAND ...`.
-Set ZNET_RELEASE_CACHE to a private persistent directory outside both repos.
-Seed only verified public dependencies. Keep frozen install and all validators.
-Use `frontend` for the initial pnpm build, then `tauri "$gui_link_config"`
-in place of the Tauri invocation after native staging and license generation.
-Keep build/ and node_modules on fast local storage.
+Use a credential-free sandbox with immutable tools and an exclusive checkout
+and target per candidate. Seed cargo, gradle and pnpm-store in a private
+external ZNET_RELEASE_CACHE. Supply SDK, NDK, JDK, features and target externally.
 """
 
 import fcntl
@@ -17,6 +13,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -35,7 +32,7 @@ def run(cache, command):
                CARGO_BUILD_JOBS=str(jobs), GRADLE_USER_HOME=str(cache / 'gradle'),
                npm_config_store_dir=str(cache / 'pnpm-store'), npm_config_offline='true',
                GRADLE_OPTS=os.environ.get('GRADLE_OPTS', '') +
-               f' -Dorg.gradle.workers.max={jobs} -Dorg.gradle.parallel=false')
+               f' -Dorg.gradle.workers.max={jobs} -Dorg.gradle.parallel=false -Dorg.gradle.daemon=false')
     print(f'local release: jobs={jobs}', flush=True)
     with (cache / 'driver.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -90,8 +87,19 @@ def inputs(env):
     tools = []
     for name in ('node', 'pnpm'):
         tool = Path(shutil.which(name, path=env['PATH'])).resolve(strict=True)
+        if tool.name == 'volta-shim':
+            raise ValueError('put the pinned tool directories before Volta shims')
         version = subprocess.check_output([name, '--version'], env=env, text=True)
         tools.append((str(tool), tree([tool]), version.strip()))
+        if name == 'pnpm':
+            # A pinned distribution can expose a shell launcher or a link
+            # to bin/pnpm.cjs. Include the JS implementation in either case.
+            root = tool.parent.parent
+            for package in (root, root / 'package'):
+                bundle = package / 'dist/pnpm.cjs'
+                if bundle.is_file():
+                    tools.append(tree([package / 'bin/pnpm.cjs', bundle]))
+                    break
     # Vite creates a transient config directory during the first invocation.
     packages = sorted(p for p in modules.iterdir() if p.name != '.vite-temp')
     settings = {k: v for k, v in env.items() if k != 'PATH'}
@@ -130,11 +138,11 @@ def frontend(cache):
         temporary.replace(receipt)
 
 
-def tauri(link_config):
+def tauri(cargo_args):
     # Never skip native packaging, even on a frontend hit. The caller still
     # owns the symbol archive, library provenance and final APK verification.
     config = json.loads(Path('src-tauri/tauri.conf.json').read_text())['build']
-    if (not link_config or config['beforeBuildCommand'] != 'pnpm build'
+    if (cargo_args[:1] != ['--locked'] or config['beforeBuildCommand'] != 'pnpm build'
             or config['frontendDist'] != '../build'):
         raise ValueError('unexpected Android build configuration')
     version = json.loads(Path('package.json').read_text())['version']
@@ -144,18 +152,51 @@ def tauri(link_config):
         'package.json', 'src-tauri/tauri.conf.json', 'src-tauri/Cargo.toml',
         'src-tauri/crates/mobile-runtime/Cargo.toml',
         'pnpm-lock.yaml', 'src-tauri/Cargo.lock', 'src-tauri/crates/mobile-runtime/Cargo.lock',
-        '../core/Cargo.toml', '../core/Cargo.lock',
+        '../core/Cargo.toml',
         f'src-tauri/gen/android/app/src/main/jniLibs/{abi}/libznet_mobile_runtime.so')]
     if not all(path.is_file() and path.stat().st_size for path in required):
         raise ValueError('missing Android release input')
-    before = tree(required)
+    # The sibling path dependency need not track a root Cargo.lock. The
+    # mobile runtime's own --locked workspace controls its resolution.
+    def snapshot():
+        lock = Path('../core/Cargo.lock')
+        return tree(required + ([lock] if lock.exists() else []))
+
+    before = snapshot()
     overlay = {'build': {'devUrl': None, 'beforeBuildCommand':
                          'python3 scripts/local-android-release.py frontend'}}
     subprocess.run(['pnpm', 'tauri', 'android', 'build', '--apk', '--target', 'aarch64',
-                    '--ci', '--config', json.dumps(overlay), '--', '--locked', '--config',
-                    link_config], check=True)
-    if tree(required) != before:
+                    '--ci', '--config', json.dumps(overlay), '--', *cargo_args], check=True)
+    if snapshot() != before:
         raise ValueError('Android release input changed during packaging')
+
+
+def sources():
+    result = {}
+    for root in (Path('.'), Path('../core')):
+        names = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others',
+                                         '--exclude-standard'], cwd=root).split(b'\0')
+        files = {root / os.fsdecode(name) for name in names if name}
+        if (root / 'Cargo.lock').exists():
+            files.add(root / 'Cargo.lock')
+        result[str(root)] = {
+            'commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip(),
+            'sha256': tree(sorted(files)),
+        }
+    print(json.dumps(result, sort_keys=True))
+
+
+def release(cache):
+    target = Path(os.environ['CARGO_TARGET_DIR'])
+    if not target.is_absolute() or any(target.resolve().is_relative_to(repo)
+                                       for repo in (Path.cwd(), Path('../core').resolve())):
+        raise ValueError('use a dedicated external Cargo target')
+    evidence = tempfile.mkdtemp(prefix='release-', dir=cache)
+    print(f'evidence={evidence}', flush=True)
+    os.environ.update(ZNET_RELEASE_CACHE=str(cache), HOME=str(cache / 'home'),
+                      ANDROID_USER_HOME=str(cache / 'android-user'),
+                      RUNNER_TEMP=evidence, HUSKY='0', PYTHONDONTWRITEBYTECODE='1')
+    run(cache, ['bash', 'scripts/local-android-release.sh'])
 
 
 if __name__ == '__main__':
@@ -173,11 +214,15 @@ if __name__ == '__main__':
     try:
         if sys.argv[1:] == ['frontend']:
             frontend(cache)
-        elif sys.argv[1:2] == ['tauri'] and len(sys.argv) == 3:
-            tauri(sys.argv[2])
+        elif sys.argv[1:] == ['release']:
+            release(cache)
+        elif sys.argv[1:] == ['sources']:
+            sources()
+        elif sys.argv[1:2] == ['tauri'] and sys.argv[2:]:
+            tauri(sys.argv[2:] if len(sys.argv) > 3 else ['--locked', '--config', sys.argv[2]])
         elif sys.argv[1:2] == ['run'] and sys.argv[2:]:
             run(cache, sys.argv[2:])
         else:
-            raise SystemExit('expected frontend, tauri LINK_CONFIG or run COMMAND ...')
+            raise SystemExit('expected release, sources, frontend, tauri ARGS or run COMMAND ...')
     finally:
-        print(f'local release elapsed={time.monotonic() - start:.2f}s', flush=True)
+        print(f'local release elapsed={time.monotonic() - start:.2f}s', file=sys.stderr, flush=True)

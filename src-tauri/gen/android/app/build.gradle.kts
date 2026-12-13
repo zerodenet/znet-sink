@@ -93,12 +93,14 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("release
     val abis = android.productFlavors.getByName(flavor).ndk.abiFilters.sorted()
     val stage = tasks.register<Exec>("stage${suffix}Inputs") {
         dependsOn("rustBuild$suffix")
-        val symbols = layout.buildDirectory.dir("outputs/native-symbols/${variant.name}").get()
+        val symbols = providers.environmentVariable("ZNET_RELEASE_SYMBOLS").orNull
+            ?.let { file(it).resolve(variant.name) }
+            ?: layout.buildDirectory.dir("outputs/native-symbols/${variant.name}").get().asFile
         // Archive Cargo outputs before packaging, never the stripped copies.
         // Tauri's GUI symlink target can change between invocations.
         outputs.upToDateWhen { false }
         commandLine("python3", "-B", file("../../../../scripts/stage-android-release.py"),
-            file("src/main"), symbols.asFile, *abis.toTypedArray())
+            file("src/main"), symbols, *abis.toTypedArray())
     }
     tasks.matching { it.name == "merge${suffix}JniLibFolders" || it.name == "merge${suffix}Assets" }
         .configureEach { dependsOn(stage) }

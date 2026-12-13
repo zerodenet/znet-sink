@@ -77,7 +77,12 @@ echo '{}' > build/product-composition.json
 
     @unittest.skipUnless(shutil.which('pnpm') and shutil.which('node'), 'needs pnpm and node')
     def test_nested_pnpm(self):
-        self.env.update(PATH=os.environ['PATH'], npm_config_offline='true')
+        self.env.update(PATH=os.environ['PATH'], npm_config_offline='true',
+                        npm_config_store_dir=str(self.cache / 'pnpm-store'))
+        for name in ('node', 'pnpm'):
+            if Path(shutil.which(name)).resolve().name == 'volta-shim':
+                pinned = subprocess.check_output(['volta', 'which', name], text=True).strip()
+                self.env['PATH'] = str(Path(pinned).parent) + os.pathsep + self.env['PATH']
         command = shlex.join([sys.executable, str(ENTRY), 'frontend'])
         (self.repo / 'package.json').write_text(json.dumps({'scripts': {
             'nested': 'echo "$PATH" > ../nested-path && ' + command,
@@ -136,6 +141,24 @@ test "$npm_config_store_dir" = "$ZNET_RELEASE_CACHE/pnpm-store"
         self.env['ZNET_RELEASE_CACHE'] = str(self.repo / 'unsafe')
         self.invoke(*command, ok=False)
 
+    def test_release_entry(self):
+        self.env['CARGO_TARGET_DIR'] = str(self.repo / 'target')
+        (self.repo / 'scripts').mkdir()
+        driver = self.repo / 'scripts/local-android-release.sh'
+        driver.write_text('''set -eu
+test "$CARGO_NET_OFFLINE" = true
+test "$HUSKY" = 0
+test "$HOME" = "$ZNET_RELEASE_CACHE/home"
+test "$CARGO_BUILD_JOBS" = 1
+echo evidence > "$RUNNER_TEMP/run.log"
+''')
+        self.invoke('release', ok=False)
+        self.env['CARGO_TARGET_DIR'] = str(self.root / 'target')
+        self.invoke('release')
+        self.invoke('release')
+        self.assertEqual(len(list(self.cache.glob('release-*/run.log'))), 2)
+        self.assertFalse(list(self.repo.rglob('run.log')))
+
     def test_tauri(self):
         (self.root / 'node').write_text('''#!/bin/sh
 test "$*" = 'scripts/version-manifests.mjs check 1.2.3'
@@ -165,6 +188,10 @@ if test -f ../change; then echo changed > ../core/Cargo.lock; fi
         self.assertEqual(json.loads(args[8])['build'], {
             'devUrl': None, 'beforeBuildCommand': 'python3 scripts/local-android-release.py frontend'})
         self.assertEqual(args[9:], ['--', '--locked', '--config', 'link config'])
+        (self.root / 'core/Cargo.lock').unlink()
+        extra = ['--locked', '--config', 'profile.release.opt-level="z"', '--config', 'link config']
+        self.invoke('tauri', *extra)
+        self.assertEqual((self.root / 'args').read_text().splitlines()[9:], ['--', *extra])
         (self.root / 'change').touch()
         self.invoke('tauri', 'link config', ok=False)
         (self.root / 'change').unlink()
