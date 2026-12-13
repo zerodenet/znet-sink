@@ -23,6 +23,7 @@ android_release_args() {
       gui:fat) config+=(--config 'profile.release.lto="fat"') ;;
       gui:one) config+=(--config 'profile.release.codegen-units=1') ;;
       *:aps2) links+=(--pack-dyn-relocs=android) ;;
+      mr:pki) config+=(--config 'profile.release.package.rustls-pki-types.opt-level="z"') ;;
       *) echo 'Unsupported experiment for this library' >&2; return 2 ;;
     esac
   done
