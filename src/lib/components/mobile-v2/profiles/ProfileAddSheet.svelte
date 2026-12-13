@@ -510,7 +510,7 @@
 				});
 				if (!ok) {
 					pendingSubscriptionId =
-						mobileApp.getPendingImportSubscriptionId(trimmed) ?? pendingSubscriptionId;
+						mobileApp.getPendingImportSubscriptionId(trimmed) ?? null;
 				}
 			} else {
 				ok = await mobileApp.importLocalConfig(trimmed, remoteName.trim() || '导入配置', {

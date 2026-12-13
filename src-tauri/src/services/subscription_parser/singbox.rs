@@ -99,6 +99,14 @@ pub(crate) fn parse_singbox_text(content: &str) -> AppResult<(Value, &'static st
 
 /// Convert a parsed sing-box JSON configuration into Zero's native configuration format.
 pub(crate) fn convert_singbox_to_zero(root_value: &Value) -> AppResult<Value> {
+    convert(root_value, false)
+}
+
+pub(super) fn convert_subscription(root_value: &Value) -> AppResult<Value> {
+    convert(root_value, true)
+}
+
+fn convert(root_value: &Value, strict: bool) -> AppResult<Value> {
     let root = root_value.as_object().ok_or_else(|| {
         AppError::invalid_argument("subscription sing-box root must be a JSON object")
     })?;
@@ -112,6 +120,9 @@ pub(crate) fn convert_singbox_to_zero(root_value: &Value) -> AppResult<Value> {
     let mut declared_user_tags_lower: BTreeSet<String> = BTreeSet::new();
     for entry in raw_outbounds {
         let Some(obj) = entry.as_object() else {
+            if strict {
+                return Err(AppError::invalid_argument(super::SING_BOX));
+            }
             continue;
         };
         let Some(tag) = string_field(obj, "tag") else {
@@ -145,11 +156,14 @@ pub(crate) fn convert_singbox_to_zero(root_value: &Value) -> AppResult<Value> {
         };
         let tag = string_field(obj, "tag");
         let Some(kind_raw) = string_field(obj, "type") else {
+            if strict {
+                return Err(AppError::invalid_argument(super::SING_BOX));
+            }
             if let Some(t) = tag {
                 if !special_aliases.contains_key(&t) && !seen_proxy_tags.contains(&t) {
                     skipped_outbound_tags.insert(t.clone());
                 }
-                warn_skipped_singbox_outbound(&t, "<missing>", "missing or invalid type");
+                warn_skipped_singbox_outbound();
             }
             continue;
         };
@@ -180,26 +194,38 @@ pub(crate) fn convert_singbox_to_zero(root_value: &Value) -> AppResult<Value> {
             }
             _ => {
                 let Some(tag) = tag else {
-                    warn_skipped_singbox_outbound("<unnamed>", &kind, "missing tag");
+                    if strict {
+                        return Err(AppError::invalid_argument(super::SING_BOX));
+                    }
+                    warn_skipped_singbox_outbound();
                     continue;
                 };
                 if tag.eq_ignore_ascii_case("direct") || tag.eq_ignore_ascii_case("block") {
+                    if strict {
+                        return Err(AppError::invalid_argument(super::SING_BOX));
+                    }
                     skipped_outbound_tags.insert(tag.clone());
-                    warn_skipped_singbox_outbound(&tag, &kind, "reserved built-in tag");
+                    warn_skipped_singbox_outbound();
                     continue;
                 }
                 let protocol = match build_singbox_protocol(&kind, obj) {
                     Ok(protocol) => protocol,
                     Err(reason) => {
+                        if strict {
+                            return Err(AppError::invalid_argument(super::SING_BOX));
+                        }
                         if reason.contains("transport") || reason.contains("REALITY") {
                             skipped_incompatible_transport += 1;
                         }
                         skipped_outbound_tags.insert(tag.clone());
-                        warn_skipped_singbox_outbound(&tag, &kind, reason);
+                        warn_skipped_singbox_outbound();
                         continue;
                     }
                 };
                 if !seen_proxy_tags.insert(tag.clone()) {
+                    if strict {
+                        return Err(AppError::invalid_argument(super::SING_BOX));
+                    }
                     continue;
                 }
                 let detour = string_field(obj, "detour");
@@ -249,7 +275,7 @@ pub(crate) fn convert_singbox_to_zero(root_value: &Value) -> AppResult<Value> {
             if !special_aliases.contains_key(&tag) {
                 skipped_outbound_tags.insert(tag.clone());
             }
-            warn_skipped_singbox_outbound(&tag, &kind, "reserved built-in tag");
+            warn_skipped_singbox_outbound();
             continue;
         }
         if seen_proxy_tags.contains(&tag) || !seen_group_tags.insert(tag.clone()) {
@@ -432,16 +458,12 @@ fn strip_bom(input: &str) -> &str {
     input.strip_prefix('\u{feff}').unwrap_or(input)
 }
 
-fn warn_skipped_singbox_outbound(tag: &str, kind: &str, reason: &str) {
+fn warn_skipped_singbox_outbound() {
     crate::services::file_logger::emit(
         "warn",
         "subscription",
         "subscription.singbox.outbound_skipped",
-        Some(json!({
-            "outboundTag": tag,
-            "outboundType": kind,
-            "reason": reason,
-        })),
+        None,
     );
 }
 
