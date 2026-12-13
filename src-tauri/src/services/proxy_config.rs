@@ -634,6 +634,10 @@ pub(crate) async fn sync_subscription_observed(
                     &fetch_token,
                 )?;
             }
+            // A valid compressed member may contain no payload.
+            if response.status == 200 && response.body.is_empty() && i + 1 < count {
+                continue;
+            }
             let site_icon = if fetch_site_icon && matches!(response.status, 200 | 304) {
                 subscription_options::fetch_site_icon_blocking(
                     &capabilities,
@@ -793,7 +797,8 @@ pub(crate) async fn sync_subscription_observed(
             Some(secret) => subscription_options::decrypt_subscription_payload(&text, &secret.0)?,
             None => text,
         };
-        let providers = subscription_parser::parse_provider_source(&text, sub.format)?;
+        let providers = subscription_parser::parse_provider_source(&text, sub.format)
+            .map_err(|_| AppError::invalid_argument("Clash 配置中的代理提供者无效"))?;
         let has_providers = providers.is_some();
         let mut parsed = if let Some(provider_source) = providers {
             let dependencies = provider_source
@@ -816,9 +821,11 @@ pub(crate) async fn sync_subscription_observed(
                     "订阅已变化，未应用代理提供者结果",
                 ));
             }
-            provider_source.resolve(fetched, snapshot.preserve_rules != Some(false))?
+            provider_source
+                .resolve(fetched, snapshot.preserve_rules != Some(false))
+                .map_err(|_| AppError::invalid_argument("Clash 配置或代理提供者内容无效"))?
         } else {
-            subscription_parser::parse_subscription_content(&text, sub.format)?
+            subscription_parser::parse_remote_content(&text, sub.format)?
         };
         if snapshot.preserve_rules == Some(false) {
             parsed.remote_rule_sets.clear();

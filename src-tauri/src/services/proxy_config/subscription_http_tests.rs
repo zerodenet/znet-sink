@@ -73,6 +73,209 @@ fn subscription_body_enforces_remaining_budget_and_original_lease() {
         .contains("取消"));
 }
 
+#[tokio::test]
+async fn subscription_http_empty_member_retries_next_agent() {
+    let state = AppState::default();
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let input = serde_json::from_value(serde_json::json!({
+        "name":"sample", "useProxy":false, "activate":false,
+        "url":format!("http://{}/", listener.local_addr().unwrap())
+    }))
+    .unwrap();
+    let server = std::thread::spawn(move || {
+        serve(&listener, "Content-Encoding: gzip\r\n", gzip(b""))
+            .join()
+            .unwrap();
+        serve(&listener, "", YAML.to_vec()).join().unwrap();
+    });
+    let saved = add_subscription(&state, input, None).await.unwrap().config;
+    assert!(saved.content.is_some());
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn subscription_http_auto_matrix() {
+    use base64::{
+        engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+        Engine,
+    };
+    let state = AppState::default();
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let input = serde_json::from_value(serde_json::json!({
+        "name":"sample", "useProxy":false, "activate":false,
+        "url":format!("http://{}/", listener.local_addr().unwrap())
+    }))
+    .unwrap();
+    let server = serve(&listener, "", YAML.to_vec());
+    let mut saved = add_subscription(&state, input, None).await.unwrap().config;
+    server.join().unwrap();
+    let surge = "#!MANAGED-CONFIG\n[Proxy]\nSample = socks5, 192.0.2.1, 1080";
+    let sing = r#"{"outbounds":[{"tag":"Sample","type":"socks","server":"192.0.2.1","server_port":1080}]}"#;
+    let clash =
+        r#"{"proxies":[{"name":"sample","type":"socks5","server":"192.0.2.1","port":1080}]}"#;
+    let zero = saved.content.as_ref().unwrap().to_string();
+    let uri = "ss://YWVzLTEyOC1nY206dGVzdA@198.51.100.10:443#HK";
+    let wrapped = URL_SAFE_NO_PAD.encode(format!("\u{feff}{surge}\n;  🦀"));
+    assert!(wrapped.contains(['-', '_']) && wrapped.len() % 4 != 0);
+    let mut failures = Vec::new();
+    for (category, body, hint) in [
+        ("surge", surge.to_owned(), ""),
+        ("sing", sing.to_owned(), ""),
+        ("surge64", STANDARD.encode(surge), ""),
+        ("sing64", STANDARD.encode(sing), ""),
+        (
+            "wrapped",
+            format!(
+                "\u{feff}{}",
+                wrapped
+                    .as_bytes()
+                    .chunks(12)
+                    .map(|c| std::str::from_utf8(c).unwrap())
+                    .collect::<Vec<_>>()
+                    .join("\r\n")
+            ),
+            "",
+        ),
+        ("clash-json", clash.to_owned(), ""),
+        ("clash-json64", STANDARD.encode(clash), ""),
+        ("zero64", STANDARD.encode(&zero), ""),
+        (
+            "sing-bom",
+            URL_SAFE_NO_PAD.encode(format!("\u{feff}{sing}")),
+            "",
+        ),
+        (
+            "invalid-json",
+            STANDARD.encode(r#"{"message":"private-marker"}"#),
+            "JSON 响应",
+        ),
+        (
+            "opaque-credential",
+            STANDARD.encode("private-marker:private-marker"),
+            "格式",
+        ),
+        (
+            "credential-object",
+            STANDARD.encode(r#"{"access_token":"private-marker","dns":{}}"#),
+            "JSON 响应",
+        ),
+        ("zero-bom", STANDARD.encode(format!("\u{feff}{zero}")), ""),
+        ("uri", uri.into(), ""),
+        (
+            "uri-extra-padding",
+            format!("{}===", STANDARD.encode(uri)),
+            "",
+        ),
+        ("zero", zero, "plaintext Zero"),
+        ("html", format!("<!-- note -->\n<HTML>\n{surge}"), "HTML"),
+        ("html64", STANDARD.encode("<!-- note --><html>"), "HTML"),
+        ("html-comment", "<!-- note -->\n<html>".into(), "HTML"),
+        (
+            "providers-error",
+            r#"{"error":"private-marker","proxy-providers":{}}"#.into(),
+            "JSON 响应",
+        ),
+        (
+            "json-array",
+            r#"[{"error":"private-marker"}]"#.into(),
+            "JSON 响应",
+        ),
+        (
+            "surge-default",
+            format!("{surge}\n[Rule]\nFINAL,private-marker"),
+            "Surge",
+        ),
+        (
+            "sing-default",
+            sing.replacen('{', r#"{"route":{"final":"private-marker"},"#, 1),
+            "sing-box",
+        ),
+        ("error", r#"{"error":"private-marker"}"#.into(), "JSON 响应"),
+        (
+            "error64",
+            STANDARD.encode(r#"{"error":"private-marker"}"#),
+            "JSON 响应",
+        ),
+        (
+            "credential",
+            STANDARD.encode(r#"{"token":"private-marker"}"#),
+            "JSON 响应",
+        ),
+        (
+            "broken-clash",
+            "proxies: [private-marker".into(),
+            "Clash 配置",
+        ),
+        (
+            "error-with-config",
+            sing.replacen('{', r#"{"error":"private-marker","#, 1),
+            "JSON 响应",
+        ),
+        (
+            "credential-with-route",
+            STANDARD.encode(r#"{"route":{},"token":"private-marker"}"#),
+            "JSON 响应",
+        ),
+        (
+            "mixed-sing",
+            sing.replace("]}", r#",{"tag":"unsupported","type":"ssr"}]}"#),
+            "sing-box",
+        ),
+        (
+            "mixed-surge",
+            format!("{surge}\nOther = ssr, 192.0.2.2, 443"),
+            "Surge",
+        ),
+        ("invalid-surge", format!("private-marker\n{surge}"), "格式"),
+        ("uri-bom", format!("\u{feff}{}", STANDARD.encode(uri)), ""),
+        ("broken-uri", "ss://private-marker".into(), "URI"),
+    ] {
+        if matches!(category, "surge" | "sing" | "surge64" | "sing64") {
+            assert!(
+                crate::configuration::material::parse_config_content_with_options(&body, true)
+                    .is_ok()
+            );
+        }
+        if matches!(
+            category,
+            "sing64" | "surge64" | "clash-json64" | "credential" | "error64"
+        ) {
+            assert!(subscription_parser::parse_remote_content(
+                &body,
+                SubscriptionFormat::ZeroBase64Json
+            )
+            .is_err());
+        }
+        let server = serve(&listener, "", body.into_bytes());
+        let result = sync_subscription(&state, &saved.id).await;
+        server.join().unwrap();
+        let current = get(&state, &saved.id).unwrap();
+        let sub = current.subscription.as_ref().unwrap();
+        let ok = match result {
+            Ok(_) => {
+                hint.is_empty()
+                    && sub.node_count == Some(1)
+                    && sub.last_error.is_none()
+                    && current.content.is_some()
+                    && sub.format == SubscriptionFormat::Auto
+            }
+            Err(e) => {
+                !hint.is_empty()
+                    && e.message.contains(hint)
+                    && !e.message.contains("private-marker")
+                    && sub.last_error.as_ref() == Some(&e.message)
+                    && current.content == saved.content
+                    && sub.content_sha256 == saved.subscription.as_ref().unwrap().content_sha256
+            }
+        };
+        if !ok {
+            failures.push(category);
+        }
+        saved = current;
+    }
+    assert!(failures.is_empty(), "matrix: {failures:?}");
+}
+
 const YAML: &[u8] =
     b"proxies:\n  - { name: sample, type: socks5, server: 192.0.2.1, port: 1080 }\n";
 
@@ -173,6 +376,7 @@ async fn subscription_http_retry_and_rollback() {
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     let input = serde_json::from_value(serde_json::json!({
         "name":"sample", "useProxy":false, "activate":false,
+        "websiteUrl":"https://portal.invalid/",
         "url":format!("http://{}/private-marker", listener.local_addr().unwrap())
     }))
     .unwrap();
@@ -184,7 +388,26 @@ async fn subscription_http_retry_and_rollback() {
     let failed = add_subscription(&state, input, None).await.unwrap().config;
     server.join().unwrap();
     assert!(failed.content.is_none());
-    let error = failed.subscription.unwrap().last_error.unwrap();
+    let subscription = failed.subscription.unwrap();
+    let error = subscription.last_error.unwrap();
+    assert!(subscription.website_url.is_some());
+    for (patch, retained) in [
+        (serde_json::json!({}), true),
+        (serde_json::json!({"websiteUrl":""}), false),
+    ] {
+        let current = get(&state, &failed.id).unwrap();
+        let input = serde_json::from_value(serde_json::json!({
+            "id":failed.id, "expectedRevision":current.revision, "subscription":patch
+        }))
+        .unwrap();
+        update(&state, input).await.unwrap();
+        let current = get(&state, &failed.id).unwrap();
+        assert!(current.content.is_none());
+        assert_eq!(
+            current.subscription.unwrap().website_url.is_some(),
+            retained
+        );
+    }
     assert!(!error.contains("private-marker"));
     let id = failed.id;
     let encoded = base64::engine::general_purpose::STANDARD.encode(YAML);

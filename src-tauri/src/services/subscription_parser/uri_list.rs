@@ -165,7 +165,7 @@ fn starts_with_supported_scheme(line: &str) -> bool {
     })
 }
 
-fn looks_like_uri_line(line: &str) -> bool {
+pub(super) fn looks_like_uri_line(line: &str) -> bool {
     if starts_with_supported_scheme(line) {
         return true;
     }
