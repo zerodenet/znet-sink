@@ -67,11 +67,27 @@ function managedState(tags) {
   const active = parsed.filter((item) =>
     item.channel !== 'stable'
     && (!latestStable || compareBaseVersions(item.baseVersion, latestStable) > 0));
-  const activeBases = [...new Set(active.map((item) => item.baseVersion))].sort(compareBaseVersions);
-  if (activeBases.length > 1) {
-    fail(`multiple active release lines found: ${activeBases.join(', ')}`);
+  const activeRcBases = [...new Set(
+    active.filter((item) => item.channel === 'rc').map((item) => item.baseVersion),
+  )].sort(compareBaseVersions);
+  if (activeRcBases.length > 1) {
+    fail(`multiple active rc release lines found: ${activeRcBases.join(', ')}`);
   }
-  return { parsed, latestStable, activeBase: activeBases[0] ?? null };
+  const activeRcBase = activeRcBases[0] ?? null;
+
+  const activeDevBases = [...new Set(
+    active
+      .filter((item) => item.channel === 'dev' && item.baseVersion !== activeRcBase)
+      .map((item) => item.baseVersion),
+  )].sort(compareBaseVersions);
+  if (activeDevBases.length > 1) {
+    fail(`multiple active dev release lines found: ${activeDevBases.join(', ')}`);
+  }
+  const activeDevBase = activeDevBases[0] ?? null;
+  if (activeRcBase && activeDevBase && compareBaseVersions(activeDevBase, activeRcBase) <= 0) {
+    fail(`active dev release line ${activeDevBase} must be newer than active rc line ${activeRcBase}`);
+  }
+  return { parsed, latestStable, activeRcBase, activeDevBase };
 }
 
 function assertBuildNumber(buildNumber) {
@@ -93,9 +109,6 @@ export function resolveReleasePlan({ branch, input, tags = [], now = new Date(),
   if (state.latestStable && compareBaseVersions(request.baseVersion, state.latestStable) <= 0) {
     fail(`release line ${request.baseVersion} is sealed by stable ${state.latestStable}; historical versions cannot be reopened`);
   }
-  if (state.activeBase && request.baseVersion !== state.activeBase) {
-    fail(`active release line is ${state.activeBase}; cannot branch release history into ${request.baseVersion}`);
-  }
 
   let channel;
   if (branch === 'develop') {
@@ -105,17 +118,31 @@ export function resolveReleasePlan({ branch, input, tags = [], now = new Date(),
     if (sameBase.some((item) => item.channel === 'rc')) {
       fail(`release line ${request.baseVersion} already reached rc and cannot return to dev`);
     }
+    if (state.activeRcBase && compareBaseVersions(request.baseVersion, state.activeRcBase) <= 0) {
+      fail(`release line ${request.baseVersion} cannot precede active rc line ${state.activeRcBase}`);
+    }
+    if (state.activeDevBase && request.baseVersion !== state.activeDevBase) {
+      fail(`active release line is ${state.activeDevBase}; cannot branch release history into ${request.baseVersion}`);
+    }
     channel = 'dev';
   } else if (request.requestedChannel === 'rc') {
-    if (!state.activeBase) {
+    const activeMainBase = state.activeRcBase ?? state.activeDevBase;
+    if (!activeMainBase) {
       fail(`rc ${request.baseVersion} requires an existing dev release from develop`);
+    }
+    if (request.baseVersion !== activeMainBase) {
+      fail(`active release line is ${activeMainBase}; cannot branch release history into ${request.baseVersion}`);
     }
     if (!sameBase.some((item) => item.channel === 'dev' || item.channel === 'rc')) {
       fail(`rc ${request.baseVersion} requires an existing dev release`);
     }
     channel = 'rc';
   } else {
-    if (!state.activeBase || !sameBase.some((item) => item.channel === 'rc')) {
+    const activeMainBase = state.activeRcBase ?? state.activeDevBase;
+    if (activeMainBase && request.baseVersion !== activeMainBase) {
+      fail(`active release line is ${activeMainBase}; cannot branch release history into ${request.baseVersion}`);
+    }
+    if (!activeMainBase || !sameBase.some((item) => item.channel === 'rc')) {
       fail(`stable ${request.baseVersion} requires an existing rc release`);
     }
     channel = 'stable';
@@ -163,17 +190,27 @@ export function validatePublishedRelease({ branch, tag, tags = [] }) {
   if (state.latestStable && compareBaseVersions(published.baseVersion, state.latestStable) <= 0) {
     fail(`release line ${published.baseVersion} is sealed by stable ${state.latestStable}`);
   }
-  if (state.activeBase && state.activeBase !== published.baseVersion) {
-    fail(`active release line is ${state.activeBase}; cannot publish ${published.baseVersion}`);
-  }
-  if (published.channel === 'dev' && sameBase.some((item) => item.channel === 'rc')) {
-    fail(`release line ${published.baseVersion} already reached rc and cannot return to dev`);
-  }
-  if (published.channel === 'rc' && !sameBase.some((item) => item.channel === 'dev' || item.channel === 'rc')) {
-    fail(`rc ${published.baseVersion} requires an existing dev release`);
-  }
-  if (published.channel === 'stable' && !sameBase.some((item) => item.channel === 'rc')) {
-    fail(`stable ${published.baseVersion} requires an existing rc release`);
+  if (published.channel === 'dev') {
+    if (sameBase.some((item) => item.channel === 'rc')) {
+      fail(`release line ${published.baseVersion} already reached rc and cannot return to dev`);
+    }
+    if (state.activeRcBase && compareBaseVersions(published.baseVersion, state.activeRcBase) <= 0) {
+      fail(`release line ${published.baseVersion} cannot precede active rc line ${state.activeRcBase}`);
+    }
+    if (state.activeDevBase && state.activeDevBase !== published.baseVersion) {
+      fail(`active release line is ${state.activeDevBase}; cannot publish ${published.baseVersion}`);
+    }
+  } else {
+    const activeMainBase = state.activeRcBase ?? state.activeDevBase;
+    if (activeMainBase && activeMainBase !== published.baseVersion) {
+      fail(`active release line is ${activeMainBase}; cannot publish ${published.baseVersion}`);
+    }
+    if (published.channel === 'rc' && !sameBase.some((item) => item.channel === 'dev' || item.channel === 'rc')) {
+      fail(`rc ${published.baseVersion} requires an existing dev release`);
+    }
+    if (published.channel === 'stable' && !sameBase.some((item) => item.channel === 'rc')) {
+      fail(`stable ${published.baseVersion} requires an existing rc release`);
+    }
   }
   return published;
 }
