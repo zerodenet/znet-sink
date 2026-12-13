@@ -9,6 +9,7 @@
 		X,
 	} from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
+	import { Choice } from '$lib/components/ui/choice';
 	import { Input } from '$lib/components/ui/input';
 	import * as Select from '$lib/components/ui/select';
 	import * as SegmentedControl from '$lib/components/AppSegmentedControl';
@@ -250,7 +251,7 @@
 							</div>
 						</div>
 
-						<input
+						<Choice
 							type="checkbox"
 							aria-label={`${app.label}（${mode === 'direct' ? '直连绕过' : '经过代理'}）`}
 							checked={isSelected}

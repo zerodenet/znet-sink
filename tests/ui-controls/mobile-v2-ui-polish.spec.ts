@@ -3317,6 +3317,33 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
       .map((call) => call.args));
   }
 
+  test('AppBypassView exposes a full-row choice with keyboard focus and one save per toggle', async ({ page }) => {
+    await openUiPolishFixture(page, 'app-bypass', { tunEnabled: false });
+    const choice = page.getByRole('checkbox', { name: 'Chrome（直连绕过）', exact: true });
+    await expect(choice).toHaveAttribute('data-slot', 'choice');
+    await expect(choice).not.toBeChecked();
+    expect(await choice.evaluate(input => {
+      if (!(input instanceof HTMLInputElement) || !input.parentElement) return false;
+      const row = input.parentElement;
+      return input.offsetWidth === row.clientWidth && input.offsetHeight === row.clientHeight;
+    })).toBe(true);
+    await choice.click({ position: { x: 6, y: 6 } });
+    await expect(choice).toBeChecked();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    await expect(choice).toBeFocused();
+    const mark = choice.locator('+ span');
+    await expect(mark).toHaveCSS('outline-width', '2px');
+    await expect(mark.locator('svg')).toHaveCount(1);
+    await page.keyboard.press('Space');
+    await expect(choice).not.toBeChecked();
+    await expect(mark.locator('svg')).toHaveCount(0);
+    expect(await bypassSaves(page)).toMatchObject([
+      { mode: 'blacklist', packages: ['com.android.chrome'] },
+      { mode: 'all', packages: [] },
+    ]);
+  });
+
   test('AppBypassView does not silently widen an invalid saved whitelist', async ({ page }) => {
     await openUiPolishFixture(page, 'app-bypass', { tunEnabled: false, appBypassMode: 'whitelist' });
     await expect(page.getByText('应用名单无效')).toBeVisible();
