@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { ChevronRight, Globe, LayoutGrid, Waypoints } from '@lucide/svelte';
+	import { ChevronRight, Globe, Waypoints } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import { formatMobileDnsSummary, mobileApp } from '$lib/features/mobile-v2/state.svelte';
@@ -30,27 +30,6 @@
 				</span>
 			</span>
 			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">{dnsSummary.modeLabel}</span>
-			<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
-		</button>
-
-		<button
-			data-slot="surface-button"
-			type="button"
-			class="m-divider-row flex min-h-[60px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
-			onclick={() => mobileNav.open('app-bypass')}
-		>
-			<span class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-pink text-m-tile-fg" aria-hidden="true">
-				<LayoutGrid size={18} strokeWidth={1.75} />
-			</span>
-			<span class="min-w-0 flex-1">
-				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">分应用代理</span>
-				<span class="block text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-					设置全部、直连绕过或指定应用代理
-				</span>
-			</span>
-			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
-				{mobileApp.appBypassSummary}
-			</span>
 			<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
 		</button>
 

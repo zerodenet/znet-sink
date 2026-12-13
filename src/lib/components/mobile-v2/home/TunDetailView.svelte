@@ -6,11 +6,12 @@
 		LayoutGrid,
 		MonitorSmartphone,
 		Network,
+		Plug,
 		Shield,
 	} from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { Switch } from '$lib/components/ui/switch';
-	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
+	import { formatMixedEndpointSummary, mobileApp } from '$lib/features/mobile-v2/state.svelte';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
 
@@ -18,15 +19,10 @@
 		Boolean(mobileApp.vpnSupported ?? mobileApp.platform?.vpnSupported ?? false),
 	);
 
-	const captureScope = $derived(mobileApp.appBypassCaptureScope);
 	const bypassSummary = $derived(mobileApp.appBypassSubtitle);
 
-	const interfaceModeLabel = $derived(
-		mobileApp.tunEnabled
-			? 'TUN 虚拟网卡'
-			: mobileApp.systemProxySupported && mobileApp.systemProxyEnabled
-				? '系统代理'
-				: '本地代理端口',
+	const mixedEndpointLabel = $derived(
+		formatMixedEndpointSummary(mobileApp.localProxyHost, mobileApp.mixedPort),
 	);
 
 	onMount(() => {
@@ -79,7 +75,7 @@
 				</span>
 				<div class="min-w-0 flex-1">
 					<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">TUN 模式</div>
-					<div class="truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					<div class="text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
 						{mobileApp.tunSubtitle}
 					</div>
 				</div>
@@ -130,43 +126,33 @@
 			</div>
 		</Card>
 
-		<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-			协议栈
-		</div>
-		<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 flex-none">
-			<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-3 px-4 py-3">
-				<span class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">接口模式</span>
-				<span class="max-w-[62%] text-right text-[15px] leading-[20px] font-normal text-m-sub">
-					{interfaceModeLabel}
+		<Card variant="mobile" class="m-divider-list m-divider-inset-icon mx-4 mt-5 flex-none">
+			<button
+				data-slot="surface-button"
+				type="button"
+				class="m-divider-row flex min-h-[60px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+				onclick={() => mobileNav.open('mixed-port')}
+			>
+				<span class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-indigo text-m-tile-fg" aria-hidden="true">
+					<Plug size={18} strokeWidth={1.75} />
 				</span>
-			</div>
-			<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-3 px-4 py-3">
-				<span class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">IPv4</span>
-				<span class="max-w-[62%] text-right text-[15px] leading-[20px] font-normal text-m-sub">已启用</span>
-			</div>
-			<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-3 px-4 py-3">
-				<span class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">IPv6</span>
-				<span class="max-w-[62%] text-right text-[15px] leading-[20px] font-normal text-m-sub">
-					{mobileApp.ipv6Enabled ? '已启用' : '已关闭'}
+				<span class="min-w-0 flex-1">
+					<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">混合端口</span>
+					<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+						监听地址与局域网共享
+					</span>
 				</span>
-			</div>
-			<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-3 px-4 py-3">
-				<span class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">接管范围</span>
-				<span class="max-w-[62%] text-right text-[15px] leading-[20px] font-normal text-m-sub">
-					{captureScope}
+				<span class="max-w-[40%] truncate font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
+					{mixedEndpointLabel}
 				</span>
-			</div>
-		</Card>
+				<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
+			</button>
 
-		<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-			应用
-		</div>
-		<Card variant="mobile" class="mx-4 flex-none">
 			<button
 				data-slot="surface-button"
 				type="button"
 				onclick={() => mobileNav.open('app-bypass')}
-				class="flex min-h-[60px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+				class="m-divider-row flex min-h-[60px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 			>
 				<span
 					class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-pink text-m-tile-fg"

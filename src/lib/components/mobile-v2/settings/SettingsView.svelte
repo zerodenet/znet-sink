@@ -15,7 +15,6 @@
 		Gauge,
 		Info,
 		Palette,
-		Plug,
 		Power,
 		ScanSearch,
 		ShieldCheck,
@@ -26,7 +25,6 @@
 	import { Switch } from '$lib/components/ui/switch';
 	import * as SegmentedControl from '$lib/components/AppSegmentedControl';
 	import {
-		formatMixedEndpointSummary,
 		getConnectionDogLabel,
 		mobileApp,
 		type NodeIconStyle,
@@ -38,9 +36,6 @@
 
 	const totalSessionTraffic = $derived(
 		formatMobileBytes(mobileApp.sessionDownloadBytes + mobileApp.sessionUploadBytes),
-	);
-	const mixedEndpointLabel = $derived(
-		formatMixedEndpointSummary(mobileApp.localProxyHost, mobileApp.mixedPort),
 	);
 	const autoStartSupported = $derived(Boolean(mobileApp.autoStartSupported ?? false));
 	const autoStartBackgroundLaunchRestricted = $derived(
@@ -185,32 +180,11 @@
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">代理设置</span>
 				<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-					TUN 虚拟网卡、绕过局域网、IPv6 与分应用代理
+					TUN、混合端口、分应用代理
 				</span>
 			</span>
 			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
 				{mobileApp.tunEnabled ? 'TUN 已开启' : mobileApp.systemProxyEnabled ? '系统代理' : '未开启'}
-			</span>
-			<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
-		</button>
-
-		<button
-			data-slot="surface-button"
-			type="button"
-			class="m-divider-row flex min-h-[60px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
-			onclick={() => mobileNav.open('mixed-port')}
-		>
-			<span class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-indigo text-m-tile-fg" aria-hidden="true">
-				<Plug size={18} strokeWidth={1.75} />
-			</span>
-			<span class="min-w-0 flex-1">
-				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">混合端口</span>
-				<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-					本机监听地址、端口与局域网代理共享
-				</span>
-			</span>
-			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
-				{mixedEndpointLabel}
 			</span>
 			<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
 		</button>
@@ -248,7 +222,7 @@
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">高级设置</span>
 				<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-					DNS 设置、分应用代理、静态出口代理
+					DNS 设置、静态出口代理
 				</span>
 			</span>
 			<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />

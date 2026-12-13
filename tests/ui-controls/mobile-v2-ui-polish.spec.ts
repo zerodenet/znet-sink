@@ -725,6 +725,22 @@ test('Android DNS advanced options preserve hidden ranges and capture choice; re
   expect((save?.args?.input as { config: { answer: unknown } })?.config.answer).not.toHaveProperty('ipv6_cidr');
 });
 
+test('Mixed port and per-app proxy open from proxy settings and return there', async ({ page }) => {
+  await openUiPolishFixture(page, 'settings');
+  const port = page.getByRole('button', { name: /^混合端口/ });
+  await expect(port).toHaveCount(0);
+  await page.getByRole('button', { name: /^代理设置 TUN、混合端口、分应用代理/ }).click();
+  await port.click();
+  await expect(page.getByRole('heading', { name: '混合端口' })).toBeVisible();
+  await page.getByRole('button', { name: '返回', exact: true }).click();
+  await expect(port).toBeVisible();
+  const apps = page.getByRole('button', { name: /^分应用代理/ });
+  await apps.click();
+  await expect(page.getByRole('heading', { name: '分应用代理' })).toBeVisible();
+  await page.getByRole('button', { name: '返回', exact: true }).click();
+  await expect(apps).toBeVisible();
+});
+
 test('Android proxy settings do not expose a separate DNS capture switch', async ({ page }) => {
   await openUiPolishFixture(page, 'tun', { connected: true, tunEnabled: true });
   await expect(page.getByRole('switch', { name: 'TUN 模式' })).toBeChecked();
@@ -1175,10 +1191,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     const back = page.getByRole('button', { name: '返回', exact: true });
     await back.click();
     await expect(dns).toBeVisible();
-    await apps.click();
-    await expect(page.getByRole('heading', { name: '分应用代理' })).toBeVisible();
-    await back.click();
-    await expect(apps).toBeVisible();
+    await expect(apps).toHaveCount(0);
     await exitProxy.click();
     await expect(page.getByRole('heading', { name: '静态出口代理' })).toBeVisible();
     await back.click();
@@ -1192,13 +1205,12 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     expect(calls.some(({ command }) => command === 'app_config_apply_tun')).toBe(false);
   });
 
-  test('TunDetailView hides MTU/bypass, shows honest Android interface mode, and syncs clientEdits dualStack', async ({ page }) => {
+  test('TunDetailView hides redundant status rows and syncs clientEdits dualStack', async ({ page }) => {
     await openUiPolishFixture(page, 'tun', { dualStackOverride: false });
 
     await expect(page.getByText('MTU 与绕过规则')).toHaveCount(0);
-    const interfaceModeRow = page.locator('div', { has: page.getByText('接口模式', { exact: true }) }).last();
-    await expect(interfaceModeRow).toContainText('本地代理端口');
-    await expect(interfaceModeRow).not.toContainText('系统代理');
+    await expect(page.getByText(/^(协议栈|接口模式|IPv4|接管范围)$/)).toHaveCount(0);
+    await expect(page.getByText('IPv6', { exact: true })).toHaveCount(1);
 
     // IPv6 toggle reflects clientEdits["tun.dualStack"] = false
     const ipv6Switch = page.getByRole('switch', { name: /IPv6/ });

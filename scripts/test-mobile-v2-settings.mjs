@@ -826,7 +826,7 @@ test('PC Parity & Plan A Contracts: UrlTestView, MixedPortView, SettingsView, Tu
   assert.match(settingsView, /SlidersHorizontal/);
   assert.match(settingsView, /mobileNav\.open\('tun-detail'\)/);
   assert.match(settingsView, /代理设置/);
-  assert.match(settingsView, /TUN 虚拟网卡、绕过局域网、IPv6 与分应用代理/);
+  assert.match(settingsView, /TUN、混合端口、分应用代理/);
   assert.match(settingsView, /TUN 已开启/);
   assert.match(settingsView, /mobileApp\.systemProxyEnabled/);
   assert.doesNotMatch(settingsView, /aria-label="IPv6"/);
@@ -838,11 +838,15 @@ test('PC Parity & Plan A Contracts: UrlTestView, MixedPortView, SettingsView, Tu
   assert.doesNotMatch(settingsView, /dnsSummary|mobileNav\.open\('dns'\)/);
   assert.match(advancedView, /Fake-IP 模式、远程与直连上游服务器/);
   assert.match(advancedView, /formatMobileDnsSummary\(/);
-  assert.match(settingsView, /本机监听地址、端口与局域网代理共享/);
+  assert.doesNotMatch(settingsView, /mobileNav\.open\('mixed-port'\)/);
+  assert.match(tunDetailView, /mobileNav\.open\('mixed-port'\)/);
+  assert.match(tunDetailView, /formatMixedEndpointSummary\(/);
   assert.doesNotMatch(settingsView, /mobileNav\.open\('app-bypass'\)/);
-  assert.match(advancedView, /mobileNav\.open\('app-bypass'\)/);
-  assert.match(advancedView, /mobileApp\.appBypassSummary/);
-  assert.match(settingsView, /formatMixedEndpointSummary\(/);
+  assert.doesNotMatch(advancedView, /app-bypass|分应用代理|appBypassSummary/);
+  assert.match(tunDetailView, /mobileNav\.open\('app-bypass'\)/);
+  assert.match(tunDetailView, /mobileApp\.appBypassSummary/);
+  assert.match(tunDetailView, /mobileApp\.appBypassSubtitle/);
+  assert.doesNotMatch(settingsView, /formatMixedEndpointSummary\(/);
   assert.match(settingsView, /启动后自动连接/);
   assert.match(settingsView, /mobileApp\.autoConnectEnabled/);
   assert.match(settingsView, /mobileApp\.setAutoConnectEnabled/);
@@ -867,8 +871,7 @@ test('PC Parity & Plan A Contracts: UrlTestView, MixedPortView, SettingsView, Tu
   assert.match(tunDetailView, /mobileApp\.setIpv6Enabled/);
   assert.match(tunDetailView, /mobileApp\.tunSubtitle/);
   assert.doesNotMatch(tunDetailView, /mobile-tun-mtu-input|自定义绕过规则|MTU 与绕过规则/);
-  assert.match(tunDetailView, /TUN 虚拟网卡/);
-  assert.match(tunDetailView, /本地代理端口/);
+  assert.doesNotMatch(tunDetailView, /协议栈|接口模式|接管范围|interfaceModeLabel/);
   assert.match(stateSrc, /get systemProxySupported\(\): boolean/);
   assert.match(stateSrc, /get systemProxyEnabled\(\): boolean/);
   assert.match(stateSrc, /get systemProxySubtitle\(\): string/);
@@ -6505,7 +6508,7 @@ test('UI Polish Blueprint, Settings Grouping & Zero Core Traffic Sniffing Contra
   assert.ok(advancedIdx > networkIdx && advancedIdx < toolsIdx, '高级设置 must reside at bottom of 网络 group');
   assert.doesNotMatch(settingsView, /暂未开放|待内核支持|认不出地区的节点，会显示默认小图标/);
   assert.match(settingsView, /字母或国旗，未识别显示默认图标/);
-  assert.match(settingsView, /DNS 设置、分应用代理/);
+  assert.match(settingsView, /DNS 设置、静态出口代理/);
   assert.doesNotMatch(settingsView, /嗅探|MTU|tunCustomBypassRules/);
 
   // 5. Advanced settings routes to DNS without changing TUN settings.
@@ -6541,9 +6544,9 @@ test('UI Polish Blueprint, Settings Grouping & Zero Core Traffic Sniffing Contra
   assert.doesNotMatch(advancedView, /<style\b/);
   assert.doesNotMatch(advancedView, /<(?:input|select|textarea)\b/);
 
-  // 6. TunDetailView simplified & honest Android interface label
+  // 6. TunDetailView shows controls without a redundant status card.
   assert.doesNotMatch(tunDetailView, /MTU 与绕过规则|mobile-tun-mtu-input|自定义绕过规则/);
-  assert.match(tunDetailView, /本地代理端口/);
+  assert.match(tunDetailView, /mixedEndpointLabel/);
 
   // 7. Effective clientEdits precedence for tun.dualStack, tun.mtu, tun.sniff, tun.sniffOverrideDestination
   const cfgWithEdits = {
@@ -10101,11 +10104,6 @@ test('Real-device QA B-01/B-04/B-07: Clash YAML preview counts only top-level pr
     qrScanner.detectMobileImportSourceFormat(groupsOnly)?.label,
     'Clash YAML 配置',
   );
-
-  // B-04: shortened App Bypass subtitle avoids ellipsis at 480px
-  const advancedView = readFileSync('src/lib/components/mobile-v2/settings/AdvancedSettingsView.svelte', 'utf8');
-  assert.match(advancedView, /设置全部、直连绕过或指定应用代理/);
-  assert.doesNotMatch(advancedView, /设置全部、直连绕过或仅指定应用经过代理/);
 
   // B-07: QrScanSheet, ImportClipboardView, ImportQrView, ProfileAddSheet, and state.svelte.ts catch async rejections
   const qrSheetSrc = readFileSync('src/lib/components/mobile-v2/profiles/QrScanSheet.svelte', 'utf8');
