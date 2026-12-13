@@ -88,7 +88,14 @@ GRADLE
 node scripts/license-rust.mjs --target "$triple" --profile release \
   --features "$ZNET_PRODUCT_FEATURES" --extra-manifest src-tauri/crates/mobile-runtime/Cargo.toml \
   --extra-features "$ZNET_MOBILE_RUNTIME_FEATURES" --output "$out/rust-license.json"
-export ZNET_LICENSE_INVENTORY="$out/rust-license.json" ZNET_REQUIRE_LICENSE_INVENTORY=1
+# build.rs watches both the path and mtime. Keep fresh evidence per run,
+# but do not trigger a GUI relink for an identical license inventory.
+export ZNET_LICENSE_INVENTORY="$ZNET_RELEASE_CACHE/rust-license.json" ZNET_REQUIRE_LICENSE_INVENTORY=1
+if ! cmp -s "$out/rust-license.json" "$ZNET_LICENSE_INVENTORY"; then
+  cp "$out/rust-license.json" "$ZNET_LICENSE_INVENTORY.tmp"
+  mv "$ZNET_LICENSE_INVENTORY.tmp" "$ZNET_LICENSE_INVENTORY"
+fi
+cmp "$out/rust-license.json" "$ZNET_LICENSE_INVENTORY"
 export TAURI_ZNET_LICENSE_INVENTORY="$ZNET_LICENSE_INVENTORY" TAURI_ZNET_REQUIRE_LICENSE_INVENTORY=1
 export ZNET_LICENSE_FRONTEND="$PWD/build/license-inventory.frontend.json"
 export ORG_GRADLE_PROJECT_znetLicenseMergeScript="$PWD/scripts/license-native-merge.mjs"
@@ -158,6 +165,7 @@ grep -Ei 'missing META-INF/MANIFEST.MF|no signatures|not signed' "$out/signature
 mark unit
 python3 scripts/audit-local-android-release.py "$apk"
 mark audit
+cmp "$out/rust-license.json" "$ZNET_LICENSE_INVENTORY"
 test ! -e "$ANDROID_USER_HOME/debug.keystore"
 gui_inputs >"$out/final-gui-inputs"
 cmp "$out/gui-inputs" "$out/final-gui-inputs"

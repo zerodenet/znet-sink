@@ -248,7 +248,11 @@ esac''')
             self.assertNotIn(option, flags)
         marker = target / 'dependency'
         marker.touch()
+        inventory = self.cache / 'rust-license.json'
+        self.assertEqual(inventory.read_bytes(), (first / 'rust-license.json').read_bytes())
+        previous = inventory.stat().st_mtime_ns
         release()
+        self.assertEqual(inventory.stat().st_mtime_ns, previous)
         clean = self.root / 'clean'
         self.assertFalse(clean.exists())
         stamp = page.stat().st_mtime_ns
