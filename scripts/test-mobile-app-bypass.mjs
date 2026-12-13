@@ -5,24 +5,22 @@ import {
   APP_BYPASS_MODE_OPTIONS,
   computeAppBypassFingerprint,
   formatAppBypassCaptureScope,
-  formatAppBypassModeDescription,
-  formatAppBypassModeLabel,
   formatAppBypassSubtitle,
   formatAppBypassSummary,
   fromNativeAppBypassMode,
   isValidAndroidPackageName,
   normalizeAndroidPackages,
   pickAppFallbackVisual,
+  readAppBypassSelection,
   toNativeAppBypassMode,
 } from '../src/lib/services/mobile-app-bypass.ts';
 
-test('tri-state mode options and native mappings remain exact', () => {
+test('two selectable modes and native mappings remain exact', () => {
   assert.deepEqual(
     APP_BYPASS_MODE_OPTIONS.map((o) => [o.value, o.label]),
     [
-      ['all', '全部'],
-      ['direct', '直连'],
-      ['proxy', '经过代理'],
+      ['direct', '选中直连'],
+      ['proxy', '选中代理'],
     ],
   );
   assert.equal(toNativeAppBypassMode('all'), 'all');
@@ -36,26 +34,26 @@ test('tri-state mode options and native mappings remain exact', () => {
   assert.equal(fromNativeAppBypassMode('unknown'), 'all');
 });
 
-test('summaries, subtitles, and capture scopes reflect tri-state accurately', () => {
-  assert.equal(formatAppBypassModeLabel('all'), '全部');
-  assert.equal(formatAppBypassModeLabel('direct'), '直连');
-  assert.equal(formatAppBypassModeLabel('proxy'), '经过代理');
-  assert.equal(formatAppBypassModeDescription('all'), '所有应用流量均经过代理。');
-  assert.equal(
-    formatAppBypassModeDescription('direct'),
-    '以下选中的应用直连绕过代理，其余应用经过代理。',
-  );
-  assert.equal(
-    formatAppBypassModeDescription('proxy'),
-    '仅以下选中的应用经过代理，其余应用直连。',
-  );
+test('unrestricted policy never reactivates dormant packages or hides invalid whitelists', () => {
+  const packages = ['com.example.app'];
+  assert.deepEqual(readAppBypassSelection({ appBypassMode: 'all', appBypassPackages: packages }),
+    { mode: 'all', packages: [] });
+  assert.deepEqual(readAppBypassSelection({ appBypassMode: 'whitelist', appBypassPackages: [] }),
+    { mode: 'proxy', packages: [] });
+});
 
-  assert.equal(formatAppBypassSummary('all', 3), '全部');
+test('summaries, subtitles, and capture scopes reflect tri-state accurately', () => {
+  assert.deepEqual(APP_BYPASS_MODE_OPTIONS.map((option) => option.description), [
+    '选中的应用直连，其余应用按当前策略分流。',
+    '仅选中的应用按当前策略分流，其余应用直连。',
+  ]);
+
+  assert.equal(formatAppBypassSummary('all', 3), '默认分流');
   assert.equal(formatAppBypassSummary('direct', 3), '直连 · 3 个');
   assert.equal(formatAppBypassSummary('proxy', 2), '经过代理 · 2 个');
 
-  assert.equal(formatAppBypassSubtitle('all', 0), '所有应用流量均经过代理');
-  assert.equal(formatAppBypassSubtitle('direct', 0), '暂未选择直连绕过应用');
+  assert.equal(formatAppBypassSubtitle('all', 0), '遵循当前分流策略');
+  assert.equal(formatAppBypassSubtitle('direct', 0), '遵循当前分流策略');
   assert.equal(formatAppBypassSubtitle('direct', 2), '2 个应用直连绕过代理');
   assert.equal(formatAppBypassSubtitle('proxy', 0), '请至少选择 1 个应用');
   assert.equal(formatAppBypassSubtitle('proxy', 2), '仅 2 个已选应用经过代理');

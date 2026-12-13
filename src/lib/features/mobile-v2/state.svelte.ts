@@ -36,6 +36,7 @@ import {
   listInstalledAndroidApps,
   normalizeAndroidPackages,
   saveMobileAppBypassConfig,
+  type AppBypassChoice,
   type AppBypassMode,
   type InstalledAndroidApp,
 } from '$lib/services/mobile-app-bypass';
@@ -2886,6 +2887,12 @@ class MobileV2AppStore {
   nodeSort = $state<NodeSortBy>('latency');
   connProtocolFilter = $state<ConnProtocolFilter>('all');
   appBypassMode = $state<AppBypassMode>('all');
+  // Choosing a tab with no apps is local intent, not a VPN policy change.
+  private emptyBypassChoice = $state<AppBypassChoice>('direct');
+  get appBypassChoice(): AppBypassChoice {
+    return this.appBypassMode === 'all' ? this.emptyBypassChoice : this.appBypassMode;
+  }
+
   selectedBypassPackages = $state<string[]>([]);
   installedApps = $state<InstalledAndroidApp[]>([]);
   installedAppsState = $state<'idle' | 'loading' | 'loaded' | 'error' | 'unsupported'>('idle');
@@ -3139,6 +3146,7 @@ class MobileV2AppStore {
       this.selectedBypassPackages = this.bypassApps
         .filter((a) => a.excluded)
         .map((a) => a.packageName);
+      if (this.appBypassMode === 'all') this.selectedBypassPackages = [];
       this.activeGroupName = this.groups[0]?.name ?? '自动选择';
     });
   }
@@ -8096,7 +8104,7 @@ class MobileV2AppStore {
   }
 
   private async persistAppBypassSelection(
-    mode: AppBypassMode,
+    choice: AppBypassChoice,
     packages: string[],
     options?: { toastOnPendingTun?: boolean },
   ): Promise<void> {
@@ -8105,6 +8113,12 @@ class MobileV2AppStore {
       return;
     }
     const cleanPackages = normalizeAndroidPackages(packages);
+    if (packages.length && !cleanPackages.length) {
+      this.showToast('应用包名无效', { tone: 'error' });
+      return;
+    }
+    this.emptyBypassChoice = choice;
+    const mode = cleanPackages.length ? choice : 'all';
     this.appBypassMode = mode;
     this.selectedBypassPackages = cleanPackages;
 
@@ -8115,11 +8129,7 @@ class MobileV2AppStore {
         } catch {}
       }
       if (options?.toastOnPendingTun && !this.tunEnabled) {
-        if (mode === 'proxy' && cleanPackages.length === 0) {
-          this.showToast('请至少选择 1 个应用后生效', { tone: 'info' });
-        } else {
-          this.showToast('已保存，开启 TUN 后生效', { tone: 'info' });
-        }
+        this.showToast('已保存，开启 TUN 后生效', { tone: 'info' });
       }
       return;
     }
@@ -8163,9 +8173,13 @@ class MobileV2AppStore {
     }
   }
 
-  async setAppBypassMode(mode: AppBypassMode): Promise<void> {
-    if (mode === this.appBypassMode) return;
-    await this.persistAppBypassSelection(mode, this.selectedBypassPackages, {
+  async setAppBypassChoice(choice: AppBypassChoice): Promise<void> {
+    if (choice === this.appBypassChoice) return;
+    if (!this.selectedBypassCount && this.appBypassMode === 'all') {
+      this.emptyBypassChoice = choice;
+      return;
+    }
+    await this.persistAppBypassSelection(choice, this.selectedBypassPackages, {
       toastOnPendingTun: true,
     });
   }
@@ -8177,12 +8191,12 @@ class MobileV2AppStore {
     const next = exists
       ? this.selectedBypassPackages.filter((pkg) => pkg !== clean)
       : [...this.selectedBypassPackages, clean];
-    await this.persistAppBypassSelection(this.appBypassMode, next);
+    await this.persistAppBypassSelection(this.appBypassChoice, next);
   }
 
   async clearSelectedBypassPackages(): Promise<void> {
-    if (this.selectedBypassPackages.length === 0) return;
-    await this.persistAppBypassSelection(this.appBypassMode, [], {
+    if (this.appBypassMode === 'all' && !this.selectedBypassCount) return;
+    await this.persistAppBypassSelection(this.appBypassChoice, [], {
       toastOnPendingTun: !this.tunEnabled,
     });
   }

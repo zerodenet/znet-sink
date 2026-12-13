@@ -3311,43 +3311,86 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
       expect(card.hasTraversedAttr).toBe(false);
     }
   });
-  test('AppBypassView replaces legacy segmented control with 3-state Select dropdown, loads real apps, and applies to running TUN', async ({ page }) => {
+  async function bypassSaves(page: Page) {
+    return page.evaluate(() => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls
+      .filter((call) => call.command === 'mobile_save_app_bypass_config')
+      .map((call) => call.args));
+  }
+
+  test('AppBypassView does not silently widen an invalid saved whitelist', async ({ page }) => {
+    await openUiPolishFixture(page, 'app-bypass', { tunEnabled: false, appBypassMode: 'whitelist' });
+    await expect(page.getByText('应用名单无效')).toBeVisible();
+    expect(await bypassSaves(page)).toEqual([]);
+    await page.getByRole('button', { name: '恢复默认' }).click();
+    await expect(page.getByText('遵循当前分流策略')).toBeVisible();
+    expect((await bypassSaves(page)).at(-1)).toMatchObject({ mode: 'all', packages: [] });
+  });
+
+  test('AppBypassView keeps selected system apps visible and explains mode changes on narrow screens', async ({ page }) => {
+    await openUiPolishFixture(page, 'app-bypass', {
+      tunEnabled: false,
+      appBypassMode: 'blacklist',
+      appBypassPackages: ['com.android.settings'],
+    });
+    await page.setViewportSize({ width: 320, height: 480 });
+    await page.evaluate(() => document.documentElement.dataset.mobileTheme = 'dark');
+    const system = page.getByRole('checkbox', { name: /系统设置/ });
+    await expect(system).toBeChecked();
+    await expect(page.getByText('1 个应用直连', { exact: true })).toBeVisible();
+    await page.getByRole('radio', { name: '选中代理' }).click();
+    await expect(system).toBeChecked();
+    await expect(page.getByText('1 个应用按策略分流', { exact: true })).toBeVisible();
+    await expect(page.getByText('开启 TUN 后生效', { exact: true }).first()).toBeVisible();
+    const search = page.getByRole('searchbox', { name: '搜索应用' });
+    await search.fill('MOZILLA');
+    await expect(page.getByRole('checkbox', { name: /Firefox/ })).toBeVisible();
+    await expect(system).toHaveCount(0);
+    await search.fill('no-match');
+    await expect(page.getByText('未找到匹配的应用')).toBeVisible();
+    await page.getByRole('button', { name: '清除搜索' }).click();
+    await system.scrollIntoViewIfNeeded();
+    await expect(system).toBeInViewport({ ratio: 0.99 });
+    await expect(system).toBeChecked();
+    // Removing the last selected system app also removes its row from this filter.
+    await system.click();
+    await expect(page.getByText('遵循当前分流策略')).toBeVisible();
+    await expect(page.getByRole('radio', { name: '选中代理' })).toBeChecked();
+    expect((await bypassSaves(page)).at(-1)).toMatchObject({ mode: 'all', packages: [], applyIfRunning: false });
+    await expect(system).toHaveCount(0);
+  });
+
+  test('AppBypassView shows apps immediately, filters and applies selected rows to running TUN', async ({ page }) => {
     await openUiPolishFixture(page, 'app-bypass', { tunEnabled: true });
 
-    // Old segmented control and placeholder warning copy are completely gone
     await expect(page.getByText('该功能暂未开放，当前选项仅保存在本机。')).toHaveCount(0);
     await expect(page.getByText('分应用代理暂未开放')).toHaveCount(0);
     await expect(page.getByRole('radio', { name: '黑名单' })).toHaveCount(0);
     await expect(page.getByRole('radio', { name: '白名单' })).toHaveCount(0);
 
-    // Default mode is "全部" with clean summary card
-    const trigger = page.getByRole('button', { name: '代理模式' });
-    await expect(trigger).toBeVisible();
-    await expect(trigger).toContainText('全部');
-    await expect(page.getByText('全部应用走代理')).toBeVisible();
-
-    // Open dropdown -> strictly 3 options: 全部 / 直连 / 经过代理
-    await trigger.click();
-    await expect(page.getByRole('option', { name: '全部', exact: true })).toBeVisible();
-    await expect(page.getByRole('option', { name: '直连', exact: true })).toBeVisible();
-    await expect(page.getByRole('option', { name: '经过代理', exact: true })).toBeVisible();
-
-    // Switch to "直连" -> loads installed apps, hides system apps by default
-    await page.getByRole('option', { name: '直连', exact: true }).click();
-    await expect(trigger).toContainText('直连');
+    await expect(page.getByText('遵循当前分流策略')).toBeVisible();
+    await expect(page.getByText('Firefox', { exact: true })).toBeVisible();
+    await expect(page.getByRole('checkbox', { name: /Chrome/ })).not.toBeChecked();
+    await expect(page.getByRole('radio', { name: '全部代理' })).toHaveCount(0);
+    await expect(page.getByRole('radio', { name: '选中直连' })).toBeChecked();
+    await page.getByRole('radio', { name: '选中代理' }).click();
+    await expect(page.getByText('遵循当前分流策略')).toBeVisible();
+    await expect(page.getByRole('button', { name: '立即应用' })).toHaveCount(0);
+    expect(await bypassSaves(page)).toEqual([]);
+    await page.getByRole('radio', { name: '选中直连' }).click();
     await expect(page.getByText('Chrome', { exact: true })).toBeVisible();
     await expect(page.getByText('Firefox', { exact: true })).toBeVisible();
     await expect(page.getByText('系统设置', { exact: true })).toHaveCount(0);
 
-    // Toggle "显示系统应用" -> system app appears with badge
-    await page.getByRole('button', { name: /显示系统应用/ }).click();
+    const filter = page.getByRole('button', { name: '筛选应用' });
+    await filter.click();
+    await page.getByRole('option', { name: '全部应用' }).click();
     await expect(page.getByText('系统设置', { exact: true })).toBeVisible();
 
     // Select Chrome -> saves blacklist with com.android.chrome and shows live apply bar
-    const chromeSwitch = page.getByRole('switch', { name: /Chrome/ });
-    await chromeSwitch.click();
-    await expect(chromeSwitch).toHaveAttribute('aria-checked', 'true');
-    await expect(page.getByText('已选 1 个')).toBeVisible();
+    const chromeRow = page.getByRole('checkbox', { name: /Chrome/ });
+    await chromeRow.click({ position: { x: 24, y: 24 } });
+    await expect(chromeRow).toBeChecked();
+    await expect(page.getByText('1 个应用直连', { exact: true })).toBeVisible();
 
     const applyBtn = page.getByRole('button', { name: '立即应用' });
     await expect(applyBtn).toBeVisible();
@@ -3367,15 +3410,34 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
       ),
     ).toBe(true);
     await expect(applyBtn).toHaveCount(0);
-    await expect(chromeSwitch).toHaveAttribute('aria-checked', 'true');
+    await expect(chromeRow).toBeChecked();
     expect(callsAfterDirect.filter(c => c.command === 'mobile_save_app_bypass_config' && c.args?.applyIfRunning)).toHaveLength(1);
 
-    // Clear selection and switch to "经过代理" -> empty whitelist warning banner MUST appear
+    await filter.click();
+    await page.getByRole('option', { name: '仅看已选' }).click();
+    await expect(page.getByText('Firefox', { exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: '清空已选' }).click();
-    await trigger.click();
-    await page.getByRole('option', { name: '经过代理', exact: true }).click();
-    await expect(page.getByText(/请至少选择 1 个应用/)).toBeVisible();
-    await expect(page.getByRole('button', { name: '立即应用' })).toHaveCount(0);
+    await expect(page.getByText('暂无已选应用')).toBeVisible();
+    await expect(page.getByText('遵循当前分流策略')).toBeVisible();
+    await applyBtn.click();
+    await expect(applyBtn).toHaveCount(0);
+    expect((await bypassSaves(page)).at(-1)).toMatchObject({ mode: 'all', packages: [], applyIfRunning: true });
+    await filter.click();
+    await page.getByRole('option', { name: '用户应用' }).click();
+    await page.getByRole('radio', { name: '选中代理' }).click();
+    await chromeRow.check();
+    await applyBtn.click();
+    await expect(applyBtn).toHaveCount(0);
+    expect((await bypassSaves(page)).at(-1)).toMatchObject({
+      mode: 'whitelist', packages: ['com.android.chrome'], applyIfRunning: true,
+    });
+    await chromeRow.uncheck();
+    await expect(page.getByRole('radio', { name: '选中代理' })).toBeChecked();
+    await applyBtn.click();
+    await expect(applyBtn).toHaveCount(0);
+    const saves = await bypassSaves(page);
+    expect(saves.at(-1)).toMatchObject({ mode: 'all', packages: [], applyIfRunning: true });
+    expect(saves.filter((args) => !(args?.packages as string[]).length).every((args) => args?.mode === 'all')).toBe(true);
   });
 
   test('Kubai progress toast keeps text DOM identity and pill/ring X-position rock-steady across rule ticks and morphs cleanly on completion', async ({ page }) => {

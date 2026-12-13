@@ -71,7 +71,7 @@ test.describe('Mobile v2 menus', () => {
 
   test('Android back with an open menu closes only the menu, then pops the page', async ({ page, browserName }) => {
     await openMobileMenusFixture(page, { theme: 'light', width: 360, route: 'app-bypass' });
-    const trigger = page.getByRole('button', { name: '代理模式', exact: true });
+    const trigger = page.getByRole('button', { name: '筛选应用', exact: true });
     await trigger.click();
     const menu = page.getByRole('listbox');
     await expect(menu).toBeVisible();

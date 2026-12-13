@@ -37,27 +37,24 @@ export interface MobileAppBypassApplyResult {
   message: string;
 }
 
+export type AppBypassChoice = Exclude<AppBypassMode, 'all'>;
+
 export interface AppBypassModeOption {
-  value: AppBypassMode;
+  value: AppBypassChoice;
   label: string;
   description: string;
 }
 
 export const APP_BYPASS_MODE_OPTIONS: readonly AppBypassModeOption[] = [
   {
-    value: 'all',
-    label: '全部',
-    description: '所有应用流量均经过代理。',
-  },
-  {
     value: 'direct',
-    label: '直连',
-    description: '以下选中的应用直连绕过代理，其余应用经过代理。',
+    label: '选中直连',
+    description: '选中的应用直连，其余应用按当前策略分流。',
   },
   {
     value: 'proxy',
-    label: '经过代理',
-    description: '仅以下选中的应用经过代理，其余应用直连。',
+    label: '选中代理',
+    description: '仅选中的应用按当前策略分流，其余应用直连。',
   },
 ] as const;
 
@@ -74,8 +71,8 @@ const FALLBACK_TILE_COLORS = [
   '#FF6B35',
 ] as const;
 
-export function isAppBypassMode(value: string): value is AppBypassMode {
-  return value === 'all' || value === 'direct' || value === 'proxy';
+export function isAppBypassChoice(value: string): value is AppBypassChoice {
+  return value === 'direct' || value === 'proxy';
 }
 
 export function isValidAndroidPackageName(raw: string): boolean {
@@ -108,44 +105,22 @@ export function fromNativeAppBypassMode(raw: string | null | undefined): AppBypa
   return 'all';
 }
 
-export function formatAppBypassModeLabel(mode: AppBypassMode): string {
-  switch (mode) {
-    case 'direct':
-      return '直连';
-    case 'proxy':
-      return '经过代理';
-    default:
-      return '全部';
-  }
-}
-
-export function formatAppBypassModeDescription(mode: AppBypassMode): string {
-  switch (mode) {
-    case 'direct':
-      return '以下选中的应用直连绕过代理，其余应用经过代理。';
-    case 'proxy':
-      return '仅以下选中的应用经过代理，其余应用直连。';
-    default:
-      return '所有应用流量均经过代理。';
-  }
-}
-
 export function formatAppBypassSummary(mode: AppBypassMode, selectedCount: number): string {
   const count = Math.max(0, Math.floor(selectedCount));
+  if (mode === 'all' || (mode === 'direct' && !count)) return '默认分流';
   if (mode === 'direct') return `直连 · ${count} 个`;
-  if (mode === 'proxy') return `经过代理 · ${count} 个`;
-  return '全部';
+  return count ? `经过代理 · ${count} 个` : '未生效';
 }
 
 export function formatAppBypassSubtitle(mode: AppBypassMode, selectedCount: number): string {
   const count = Math.max(0, Math.floor(selectedCount));
   if (mode === 'direct') {
-    return count > 0 ? `${count} 个应用直连绕过代理` : '暂未选择直连绕过应用';
+    return count > 0 ? `${count} 个应用直连绕过代理` : '遵循当前分流策略';
   }
   if (mode === 'proxy') {
     return count > 0 ? `仅 ${count} 个已选应用经过代理` : '请至少选择 1 个应用';
   }
-  return '所有应用流量均经过代理';
+  return '遵循当前分流策略';
 }
 
 export function formatAppBypassCaptureScope(mode: AppBypassMode, selectedCount: number): string {
@@ -198,9 +173,10 @@ interface RawNativeAppBypassSaveResult {
 }
 
 export function readAppBypassSelection(tun: AppTunConfig): MobileAppBypassConfig {
+  const mode = fromNativeAppBypassMode(tun.appBypassMode);
   return {
-    mode: fromNativeAppBypassMode(tun.appBypassMode),
-    packages: normalizeAndroidPackages(tun.appBypassPackages),
+    mode,
+    packages: mode === 'all' ? [] : normalizeAndroidPackages(tun.appBypassPackages),
   };
 }
 

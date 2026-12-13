@@ -516,11 +516,12 @@ test('F3/F5/F6/F9/F12/F13: settings views and state.svelte.ts honor data honesty
     assert.match(src, /disabled:cursor-not-allowed/, `${name} must include disabled:cursor-not-allowed`);
   }
 
-  // F13: AppBypassView supports 3-state Select (all/direct/proxy), real app states, and search miss
+  // F13: AppBypassView supports two mode segments, list filtering, real app states, and search miss
+  assert.match(appBypassView, /SegmentedControl\.Root/);
   assert.match(appBypassView, /Select\.Root/);
   assert.match(appBypassView, /未找到匹配的应用/);
   assert.match(appBypassView, /暂未检测到已安装应用/);
-  assert.match(appBypassView, /\{#if mode === 'all'\}/);
+  assert.match(appBypassView, /!mobileApp\.selectedBypassCount/);
 
   // F9: no data-mobile-compact shrinking buttons in non-chip settings/* (LogsView uses compact chips with 44px pseudo-target & non-overlapping wrap spacing)
   assert.match(logsView, /data-mobile-compact/);
@@ -2755,10 +2756,10 @@ test('DeepSeek QA fixes (#1, #2, #3, #4, #6, #7), AppBypassView segmented height
     /@layer\s+base\s*\{\s*h1,\s*h2,\s*h3,\s*h4\s*\{\s*text-wrap:\s*balance;\s*\}\s*p\s*\{\s*text-wrap:\s*pretty;\s*\}\s*\}/,
   );
 
-  // #6: Plain-language copy & AppBypassView 3-state Select (replaces legacy unimplemented placeholder)
+  // #6: Plain-language copy & AppBypassView two mode segments (replaces legacy unimplemented placeholder)
   const appBypassView = readFileSync('src/lib/components/mobile-v2/settings/AppBypassView.svelte', 'utf8');
   assert.doesNotMatch(appBypassView, /SegmentedControl\.Item[^>]*\bh-11\b/);
-  assert.match(appBypassView, /全部应用走代理/);
+  assert.match(appBypassView, /遵循当前分流策略/);
   assert.match(appBypassView, /APP_BYPASS_MODE_OPTIONS/);
   assert.match(appBypassView, /mobileApp\.loadInstalledApps/);
   assert.doesNotMatch(appBypassView, /Android 原生应用列表桥接|待内核支持|分应用代理暂未开放/);
