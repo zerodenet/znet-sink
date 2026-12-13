@@ -34,10 +34,19 @@ def resolve_build_tools(directory=None):
     raise ValueError("Existing Android aapt is required; pass --build-tools or set ANDROID_HOME")
 
 
-def verify_unsigned(apk: pathlib.Path, build_tools=None) -> dict:
+def verify_unsigned(apk: pathlib.Path, build_tools=None, symbols=None) -> dict:
     before = PACKAGE.identity(apk)
     apk_sha = PACKAGE.digest(apk)
     contents = PACKAGE.verify_contents(apk, "arm64-v8a", require_stripped=True)
+    if symbols is not None:
+        for key, info in contents["nativeElf"].items():
+            library = pathlib.Path(key)
+            original = symbols / library.parent.name / info["buildId"] / library.name
+            payload = original.read_bytes()
+            if (not PACKAGE.has_static_symbols(payload) or
+                    PACKAGE.verify_elf_build_id_and_unwind(payload) != info["buildId"]):
+                raise ValueError(f"Invalid symbol archive for {key}")
+            info["sourceSha256"] = hashlib.sha256(payload).hexdigest()
     with zipfile.ZipFile(apk) as archive:
         names = archive.namelist()
         signatures = [name for name in names if name.upper().startswith("META-INF/")
@@ -83,8 +92,9 @@ if __name__ == "__main__":
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("apk", type=pathlib.Path)
         parser.add_argument("--build-tools", type=pathlib.Path)
+        parser.add_argument("--symbols", type=pathlib.Path)
         arguments = parser.parse_args()
-        print(json.dumps(verify_unsigned(arguments.apk, arguments.build_tools)))
+        print(json.dumps(verify_unsigned(arguments.apk, arguments.build_tools, arguments.symbols)))
     except (ValueError, OSError, zipfile.BadZipFile, RuntimeError) as error:
         print(str(error), file=sys.stderr)
         sys.exit(1)

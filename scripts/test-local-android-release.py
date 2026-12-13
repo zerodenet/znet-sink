@@ -1,7 +1,9 @@
-"""Local release wrapper fixtures. No package managers, compilers or network."""
+"""Local release fixtures, including a dependency-free offline pnpm run."""
 
 import json
 import os
+import shlex
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -72,6 +74,32 @@ echo '{}' > build/product-composition.json
         self.assertIn('miss', self.invoke('frontend'))
         (self.root / 'node').write_text('#!/bin/sh\necho v2\n')
         self.assertIn('miss', self.invoke('frontend'))
+
+    @unittest.skipUnless(shutil.which('pnpm') and shutil.which('node'), 'needs pnpm and node')
+    def test_nested_pnpm(self):
+        self.env.update(PATH=os.environ['PATH'], npm_config_offline='true')
+        command = shlex.join([sys.executable, str(ENTRY), 'frontend'])
+        (self.repo / 'package.json').write_text(json.dumps({'scripts': {
+            'nested': 'echo "$PATH" > ../nested-path && ' + command,
+            'build': 'mkdir -p build && echo build >> ../calls && '
+                     'touch build/index.html build/license-inventory.frontend.json '
+                     'build/product-composition.json'}}))
+        self.assertIn('miss', self.invoke('frontend'))
+        nested = subprocess.run(['pnpm', 'run', 'nested'], cwd=self.repo, env=self.env,
+                                text=True, capture_output=True, check=True)
+        self.assertIn('node_modules/.bin', (self.root / 'nested-path').read_text())
+        self.assertIn('frontend hit', nested.stdout)
+        self.assertIn('hit', self.invoke('frontend'))
+        self.assertEqual((self.root / 'calls').read_text(), 'build\n')
+
+    def test_tool_identity_and_evidence(self):
+        self.invoke('frontend')
+        for tool in ('node', 'pnpm'):
+            with (self.root / tool).open('a') as stream:
+                stream.write('# different bytes, same version\n')
+            self.assertIn('miss', self.invoke('frontend'))
+        (self.repo / 'android-host-evidence').mkdir()
+        self.invoke('frontend', ok=False)
 
     def test_retry(self):
         self.invoke('frontend')

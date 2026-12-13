@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
@@ -84,15 +85,23 @@ def inputs(env):
     modules = Path('node_modules')
     if modules.is_symlink() or not modules.is_dir():
         raise ValueError('run the frozen install first')
-    versions = [subprocess.check_output([tool, '--version'], env=env, text=True)
-                for tool in ('node', 'pnpm')]
+    # pnpm run prepends .bin and node-gyp-bin. Identify the selected tools,
+    # including same-version replacements, not the transient search path.
+    tools = []
+    for name in ('node', 'pnpm'):
+        tool = Path(shutil.which(name, path=env['PATH'])).resolve(strict=True)
+        version = subprocess.check_output([name, '--version'], env=env, text=True)
+        tools.append((str(tool), tree([tool]), version.strip()))
     # Vite creates a transient config directory during the first invocation.
     packages = sorted(p for p in modules.iterdir() if p.name != '.vite-temp')
-    data = [str(Path.cwd()), versions, env, tree(paths), tree(packages, modules.resolve())]
+    settings = {k: v for k, v in env.items() if k != 'PATH'}
+    data = [str(Path.cwd()), tools, settings, tree(paths), tree(packages, modules.resolve())]
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
 def frontend(cache):
+    if any(Path.cwd().glob('android*-host-evidence')):
+        raise ValueError('keep Android evidence and logs outside the checkout')
     # Both calls use the same production environment, independent of Tauri's
     # transient host/port and native paths. Do not persist the environment.
     if list(Path.cwd().glob('.env*')) or Path('.npmrc').exists() or Path('build').is_symlink():
