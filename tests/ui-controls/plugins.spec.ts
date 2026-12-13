@@ -186,7 +186,11 @@ test('permissions are explicit and unsupported access cannot be selected; stoppi
   await expect(page.getByRole('button', { name: '运行诊断', exact: true })).toBeDisabled();
   await page.getByRole('radio', { name: '关于', exact: true }).click();
   await page.getByRole('button', { name: '卸载', exact: true }).click();
-  await expect(page.getByRole('dialog')).toContainText('托管的订阅、关联配置和规则');
+  const preview = page.getByRole('dialog');
+  await expect(preview).toContainText('不按同名删除普通用户资源');
+  await expect(preview).toContainText('仅删除精确归属资源，物理规则缓存保留');
+  await expect(preview).toContainText('示例插件包');
+  await expect(preview.getByRole('button', { name: '卸载', exact: true })).toBeDisabled();
   await page.getByRole('dialog').getByRole('checkbox',{name:'确认仅清理以上固定归属资源',exact:true}).check();
   await page.getByRole('dialog').getByRole('button', { name: '卸载', exact: true }).click();
   await expect(page.getByText('插件已卸载', { exact: true })).toBeVisible();

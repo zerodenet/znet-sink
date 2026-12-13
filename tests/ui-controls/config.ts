@@ -19,6 +19,7 @@ import type {
   UserRuleSet,
   UserRuleSetLibrary,
 } from '../../src/lib/types/domain';
+import type { AppConfig, AppConfigPatch } from '../../src/lib/types/app-config';
 import type { CoreKernelInfo } from '../../src/lib/types/core';
 
 const builtinRuleSets: BuiltinRuleSet[] = [
@@ -90,8 +91,7 @@ export const deleteUserRuleSet = async (tag: string): Promise<UserRuleSetLibrary
 export const getAppErrorMessage = (error: unknown, fallback: string) => (error as { message?: string })?.message ?? fallback;
 export const getAppErrorInfo = (error: unknown, fallback: string) => ({ code: (error as { code?: string })?.code, message: getAppErrorMessage(error, fallback) });
 export const handleAppError = (_error: unknown, _fallback: string) => {};
-import { getTunConfig, store } from './tun-state.svelte';
-export { applyFixtureTun as applyTunSettings } from './tun-state.svelte';
+import { applyFixtureTun, getTunConfig, store } from './tun-state.svelte';
 const endpointConfig = () => ({ localProxy: {
   host: '127.0.0.2', port: 8899,
   sourceProxyConfigId: new URLSearchParams(location.search).has('custom') ? 'custom-profile' : null,
@@ -101,6 +101,7 @@ let menuUi: { uiMode: string; hiddenMenuKeys: string[]; endpointsMenuVisible?: b
   uiMode: 'pro', hiddenMenuKeys: new URLSearchParams(location.search).has('menu-hidden') ? ['endpoints'] : [],
 };
 const dnsEndpointFixture = () => new URLSearchParams(location.search).has('dns-endpoints');
+let savedSettings: AppConfig | undefined;
 export const getAppConfig = async () => {
   const params = new URLSearchParams(location.search);
   const panel = params.get('panel');
@@ -133,10 +134,20 @@ export const getAppConfig = async () => {
         {key:'rules',label:'通用规则追加',source:'当前配置',value:'保留配置规则，不追加客户端通用规则'}
       ] };
   }
-  if (panel === 'settings' || panel === 'logs') return { ...(await getTunConfig()), core: { autoStart: true, autoConnect: true, cleanupProxyOnExit: true }, ui: new URLSearchParams(location.search).get('mode') === 'endpoint-menu' ? structuredClone(menuUi) : { uiMode: 'pro', hiddenMenuKeys: [] }, localProxy: { host: '127.0.0.1', port: 7890, bypass: ['localhost', '127.*'] }, urlTest: { url: 'http://www.gstatic.com/generate_204', toleranceMs: 50 } };
-  if (panel === 'url-test') return {urlTest: {url: 'http://www.gstatic.com/generate_204', toleranceMs: 50}};
+  if (panel === 'settings' || panel === 'logs') {
+    const app = await getTunConfig();
+    return {
+      ...app,
+      startup: { ...app.startup, autoStart: true, autoConnect: true },
+      ui: params.get('mode') === 'endpoint-menu' ? { ...app.ui, ...structuredClone(menuUi) } : app.ui,
+    };
+  }
   if (panel === 'runtime-network') return {runtime: {udpUpstreamIdleTimeoutSeconds: 30}};
-  if (panel === 'endpoint') return endpointConfig();
+  if (savedSettings && (panel === 'endpoint' || panel === 'url-test')) return structuredClone(savedSettings);
+  if (panel === 'endpoint') {
+    const app = await getTunConfig();
+    return { ...app, systemProxy: { ...app.systemProxy, ...endpointConfig() } };
+  }
   if (panel === 'desktop-guide') return { ...(await getTunConfig()), activeProxyConfigId, core:{kernel:'zero',executablePath:'/fixture/zero',networkProbeUrls:[],autoConnect:false}, ui:{uiMode:'lite',hiddenMenuKeys:[]},localProxy:{host:'127.0.0.1',port:7890,bypass:[]} };
   if (panel === 'kernel') return { core: { kernel: 'zero', executablePath: '/fixture/zero', networkProbeUrls: ['https://example.test'] } };
   if (panel === 'profiles' || panel === 'profiles-shell' || panel === 'mode-overview') {
@@ -174,9 +185,19 @@ export const updateAppConfig = async (input?: unknown) => {
     window.dispatchEvent(new CustomEvent('fixture-save',{detail:input}));
     return getAppConfig();
   }
-  if (['endpoint', 'url-test'].includes(new URLSearchParams(location.search).get('panel') ?? '')) {
+  const panel = new URLSearchParams(location.search).get('panel');
+  const patch = input as AppConfigPatch;
+  if (panel === 'tun' && patch.systemProxy?.tun) return applyFixtureTun(patch.systemProxy.tun);
+  if (panel === 'endpoint' || panel === 'url-test') {
+    const app = (await getAppConfig()) as AppConfig;
+    if (panel === 'endpoint' && patch.systemProxy?.localProxy) {
+      Object.assign(app.systemProxy.localProxy, patch.systemProxy.localProxy);
+    } else if (panel === 'url-test' && patch.core?.urlTest) {
+      Object.assign(app.core.urlTest, patch.core.urlTest);
+    } else throw new Error('Unexpected settings patch');
+    savedSettings = structuredClone(app);
     window.dispatchEvent(new CustomEvent('fixture-save', { detail: input }));
-    return input;
+    return app;
   }
   window.dispatchEvent(new Event('fixture-unexpected-config-write'));
   throw new Error('Install must not write app settings a second time');
@@ -210,6 +231,23 @@ const managedSource = { pluginId: 'fixture', providerId: 'fixture', remoteSubscr
 const subscription = { url: 'https://example.test/sub', enabled: true, updateIntervalSecs: 3600, format: 'auto' as const };
 function addProfile(id: string, name: string, fields: Partial<ProxyConfig> = {}) {
   profiles.push({ ...structuredClone(profiles[0]), id, name, position: profiles.length, ...fields });
+}
+if (catalogParams.get('panel') === 'subscriptions' && catalogMode === 'managed-usage') {
+  const lastUpdatedAtUnixMs = Date.now() - 86_400_000;
+  const managed = {
+    ...subscription, enabled: false, updateIntervalSecs: 0, usedBytes: 375, totalBytes: 1000,
+    lastUpdatedAtUnixMs, expireAtUnixMs: Date.now() + 7 * 86_400_000,
+  };
+  addProfile('managed-connect', '狗梯 / Developer Licenses', {
+    managedSource: { ...managedSource, pluginId: 'org.zerodenet.connect.znet-sink' },
+    subscription: managed,
+  });
+  window.addEventListener('fixture-subscription-synced', event => {
+    managed.lastUpdatedAtUnixMs = (event as CustomEvent<number>).detail;
+  });
+}
+if (catalogParams.get('panel') === 'subscriptions' && catalogMode === 'quota-facts') {
+  addProfile('paused', '自动暂停仍可手动', { subscription: { ...subscription, enabled: false } });
 }
 if (catalogParams.get('panel') === 'mode-overview') {
   if (catalogMode === 'managed-config') Object.assign(profiles[0], { name: '狗梯 - company', managedSource });

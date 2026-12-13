@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 test('unknown inspection fixes source and preserves uncertainty without synchronize, cache reset or unsafe revision rounding', async ({
   page,
@@ -91,30 +91,39 @@ test('closing read-only inspection permits return while late reply cannot recrea
   ).toContainText('结果待核对');
 });
 
+async function openManagedSource(page: Page) {
+  await page.goto('/?panel=subscriptions&mode=managed-usage');
+  const card = page.getByRole('article', { name: '配置 狗梯 / Developer Licenses' });
+  await expect(card.getByRole('progressbar')).toHaveAttribute('value', '37.5');
+  await card.getByRole('button', { name: '更多配置操作' }).click();
+  return page.getByRole('region', { name: '订阅属性 狗梯 / Developer Licenses' });
+}
+
 test('managed subscription card shows aggregate quota, ratio, expiry and ownership', async ({
   page,
 }) => {
-  await page.goto('/?panel=subscriptions&mode=managed-usage');
+  const source = await openManagedSource(page);
 
   await expect(
-    page.getByText('狗梯 / Developer Licenses', { exact: true }),
+    source.getByText('狗梯 / Developer Licenses', { exact: true }),
   ).toBeVisible();
   await expect(
     page.getByText('由 Connect 托管', { exact: true }),
   ).toBeVisible();
-  await expect(page.getByText('来源: 狗梯', { exact: true })).toBeVisible();
+  await expect(source.getByText('来源：狗梯（密封只读）', { exact: true })).toBeVisible();
   await expect(page.getByText(/已用 375 B \/ 总量 1000 B/)).toBeVisible();
   await expect(page.getByText('37.5%', { exact: true })).toBeVisible();
-  await expect(page.getByText(/到期:/)).toBeVisible();
+  await expect(source.getByText(/到期：/)).toBeVisible();
   await expect(page.getByText(/剩 \d+ 天/)).toBeVisible();
-  await expect(page.getByRole('button', { name: '前往来源插件' })).toBeEnabled();
+  await expect(source.getByRole('button', { name: '前往来源插件' })).toBeEnabled();
+  await expect(source.getByRole('button', { name: '立即更新' })).toHaveCount(0);
 });
 
 test('mounted subscription page refreshes the sync time on background completion', async ({
   page,
 }) => {
-  await page.goto('/?panel=subscriptions&mode=managed-usage');
-  const syncTime = page.getByText(/^最近成功检查:/);
+  const source = await openManagedSource(page);
+  const syncTime = source.getByLabel('来源同步时间');
   await expect(syncTime).toBeVisible();
   const before = await syncTime.textContent();
   await page.evaluate(() => {
@@ -122,12 +131,11 @@ test('mounted subscription page refreshes the sync time on background completion
       new CustomEvent('fixture-subscription-synced', { detail: 1790568600000 }),
     );
     window.dispatchEvent(
-      new CustomEvent('subscriptions:updated', {
-        detail: { subscriptionId: 'managed-connect' },
-      }),
+      new CustomEvent('proxy-configs:updated', { detail: 'managed-connect' }),
     );
   });
   await expect(syncTime).not.toHaveText(before!);
+  await expect(syncTime).toContainText(await page.evaluate(() => new Date(1790568600000).toLocaleString('zh-CN')));
   await expect(page.getByText(/已用 375 B \/ 总量 1000 B/)).toBeVisible();
 });
 
@@ -179,17 +187,17 @@ test('explicit manual synchronization remains available when automatic participa
 }) => {
   await page.addInitScript(() => {
     (window as unknown as { manualSyncIds: string[] }).manualSyncIds = [];
-    window.addEventListener('fixture-subscription-manual-sync', (event) =>
-      (window as unknown as { manualSyncIds: string[] }).manualSyncIds.push(
-        (event as CustomEvent<string>).detail,
-      ),
-    );
+    window.addEventListener('fixture-card-command', event => {
+      const [command, id] = (event as CustomEvent<string[]>).detail;
+      if (command === 'sync') (window as unknown as { manualSyncIds: string[] }).manualSyncIds.push(id);
+    });
   });
   await page.goto('/?panel=subscriptions&mode=quota-facts');
-  const paused = page
-    .locator('.list-row')
-    .filter({ has: page.getByText('自动暂停仍可手动', { exact: true }) });
-  await paused.getByRole('button', { name: '同步订阅', exact: true }).click();
+  const paused = page.getByRole('article', { name: '配置 自动暂停仍可手动' });
+  await paused.getByRole('button', { name: '更多配置操作' }).click();
+  await expect(page.getByRole('dialog')).toContainText('自动更新已停用');
+  await page.keyboard.press('Escape');
+  await paused.getByRole('button', { name: '更新订阅', exact: true }).click();
   await expect
     .poll(() =>
       page.evaluate(
@@ -198,7 +206,7 @@ test('explicit manual synchronization remains available when automatic participa
     )
     .toEqual(['paused']);
   await expect(
-    paused.getByRole('button', { name: '同步订阅', exact: true }),
+    paused.getByRole('button', { name: '更新订阅', exact: true }),
   ).toBeEnabled();
 });
 

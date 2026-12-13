@@ -1,10 +1,17 @@
 import { mobileAppConfig } from './mobile-app-config';
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import {
   LONG_RELEASE_NOTES,
   SHORT_RELEASE_NOTES,
   UNSAFE_RELEASE_NOTES,
 } from './release-notes-fixtures';
+
+async function advanceLeg(page: Page, actor: Locator, segments: number) {
+  const duration = Number(await actor.getAttribute('data-segment-duration-ms'));
+  expect(duration).toBeGreaterThanOrEqual(420);
+  expect(duration).toBeLessThanOrEqual(2200);
+  await page.clock.fastForward(Math.ceil(duration * segments));
+}
 
 interface PolishFixtureCall {
   command: string;
@@ -1653,6 +1660,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
   });
 
   test('ConnectionDogStage runs bidirectional round-trips while transferring across Yellow/Black/Cocoa (outbound -> visible wait -> return -> re-depart -> stop on idle/close, max 8 concurrent)', async ({ page }) => {
+    await page.clock.install();
     const baseTime = Date.now() - 30_000;
     const existingProxy = {
       flowId: 'existing-yt-1',
@@ -1784,7 +1792,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
     await expect(stage.locator('[data-stage-wire="running"][data-wire-id="rule:直连->node:direct"]')).toHaveCount(1);
 
-    // Wait for 2-segment outbound (2400ms) to finish and enter waiting at destination station
+    // Advance the browser clock by the locked leg duration, not a fixed 1200 ms per segment.
+    await advanceLeg(page, waitDog, 2);
     await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
     await expect(waitDog).toHaveAttribute('data-waiting-station', 'node:direct');
     await expect(stage).toHaveAttribute('data-waiting-dog-count', '1');
@@ -1796,7 +1805,15 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     const waitShadow = await directCard.evaluate((el) => el.style.boxShadow);
     expect(waitShadow).toContain('var(--m-stage-active-shadow)');
     const directCardBox = await directCard.boundingBox();
-    const waitDogBox = await waitDog.boundingBox();
+    // Measure SVG geometry, not the filter region included in WebKit's client rect.
+    const waitDogBox = await waitDog.evaluate(actor => {
+      const dog = actor as SVGGElement;
+      const box = dog.getBBox();
+      const matrix = dog.getScreenCTM()!;
+      const xs = [box.x, box.x + box.width].flatMap(x =>
+        [box.y, box.y + box.height].map(y => new DOMPoint(x, y).matrixTransform(matrix).x));
+      return { x: Math.min(...xs), width: Math.max(...xs) - Math.min(...xs) };
+    });
     expect(directCardBox && waitDogBox).toBeTruthy();
     expect(waitDogBox!.x + waitDogBox!.width).toBeLessThanOrEqual(directCardBox!.x + 1);
 
@@ -1838,6 +1855,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(waitDog).toHaveAttribute('data-continue-transferring', 'true');
 
     // Trip 1 return completes -> launches Trip 2 outbound along the exact same route (white bone, facing right)
+    await advanceLeg(page, waitDog, 2);
     await expect(waitDog).toHaveAttribute('data-trip-count', '2', { timeout: 4500 });
     await expect(waitDog).toHaveAttribute('data-run-phase', 'outbound');
     await expect(waitDog).toHaveAttribute('data-route-stations', 'proc:chrome|rule:直连|node:direct');
@@ -1849,6 +1867,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
       existingDirect,
       { ...waitingDirect, bytesDown: 8192, bytesUp: 4096, throughputDownBps: 0, throughputUpBps: 0 },
     ]);
+    await advanceLeg(page, waitDog, 2);
     await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
     await expect(waitDog).toHaveAttribute('data-trip-count', '2');
     await expect(waitDog).toHaveAttribute('opacity', '1.000');
@@ -1862,6 +1881,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     ]);
     await expect(waitDog).toHaveAttribute('data-run-phase', 'returning');
     await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
+    await advanceLeg(page, waitDog, 2);
     await expect(waitDog).toHaveCount(0, { timeout: 4500 });
     await expect(stage).toHaveAttribute('data-active-dog-count', '0');
     await page.waitForTimeout(300);
@@ -1917,6 +1937,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(cocoaDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
 
     // After finishing outbound, Cocoa enters returning with meat-bone; upload continues mid-return -> launches Trip 2 outbound
+    await advanceLeg(page, cocoaDog, 2);
     await expect(cocoaDog).toHaveAttribute('data-run-phase', 'returning', { timeout: 3500 });
     await expect(cocoaDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
     await pushConnections([
@@ -1924,6 +1945,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
       { ...earlyDataProxy, bytesDown: 2048, bytesUp: 2048, throughputDownBps: 0, throughputUpBps: 1024 },
     ]);
     await expect(cocoaDog).toHaveAttribute('data-continue-transferring', 'true');
+    await advanceLeg(page, cocoaDog, 2);
     await expect(cocoaDog).toHaveAttribute('data-trip-count', '2', { timeout: 4500 });
     await expect(cocoaDog).toHaveAttribute('data-run-phase', 'outbound');
     await expect(cocoaDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
@@ -1973,6 +1995,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     );
 
     // Wait for Black chained dog to reach destination and wait, then trigger return via throughputDownBps > 0 alone (bytesDown still 0)
+    await advanceLeg(page, blackChainedDog, 3);
     await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 5000 });
     await expect(blackChainedDog).toHaveAttribute('data-waiting-station', 'node:新加坡 静态出口');
 
@@ -1987,6 +2010,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'returning');
     await expect(blackChainedDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
     // Because throughputDownBps > 0 remains active, Black chained dog starts Trip 2 outbound along the exact same 4-col route
+    await advanceLeg(page, blackChainedDog, 3);
     await expect(blackChainedDog).toHaveAttribute('data-trip-count', '2', { timeout: 5500 });
     await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'outbound');
     await expect(blackChainedDog).toHaveAttribute(
@@ -2002,6 +2026,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
           : flow,
       ),
     ]);
+    await advanceLeg(page, blackChainedDog, 3);
     await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'returning', { timeout: 5500 });
     await pushConnections([
       ...baseList,
@@ -2019,6 +2044,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
 
   test('ConnectionAnimationSettingsView renders 2x2 grid with Crab in bottom-right, and Crab walks cup-less outbound and with teacup returning on real download data', async ({ page }) => {
     // 1. Settings page 2x2 layout: Yellow (TL), Black (TR), Cocoa (BL), Crab (BR), default Yellow
+    await page.clock.install();
     await openUiPolishFixture(page, 'connection-animation-settings');
 
     const group = page.getByRole('radiogroup', { name: '选择动画' });
@@ -2149,6 +2175,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     expect(outTransform).not.toContain('rotate(');
 
     // Finishes outbound and WAITS VISIBLY at destination (no return data yet, still cup-less & stationary)
+    await advanceLeg(page, crabActor, 2);
     await expect(crabActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
     await expect(crabActor).toHaveAttribute('data-waiting-station', 'node:日本 02');
     await expect(crabActor).toHaveAttribute('opacity', '1.000');
@@ -2191,6 +2218,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     expect(retTransform).not.toContain('rotate(');
 
     // Return completes while still transferring -> launches Trip 2 outbound along the exact same route WITHOUT teacup (no jump, upright)
+    await advanceLeg(page, crabActor, 2);
     await expect(crabActor).toHaveAttribute('data-trip-count', '2', { timeout: 4500 });
     await expect(crabActor).toHaveAttribute('data-run-phase', 'outbound');
     await expect(crabActor).toHaveAttribute('data-route-stations', 'proc:instagram|rule:流媒体|node:日本 02');
@@ -2210,6 +2238,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     ]);
     await expect(crabActor).toHaveAttribute('data-return-ready', 'true');
     await expect(crabActor).toHaveAttribute('data-run-phase', 'outbound');
+    await advanceLeg(page, crabActor, 2);
     await expect(crabActor).toHaveAttribute('data-run-phase', 'returning', { timeout: 4000 });
     await expect(crabActor).toHaveAttribute('data-crab-cup', 'true');
 
@@ -2219,6 +2248,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
       existingIg,
       { ...crabFlow, bytesDown: 16_384, throughputDownBps: 0, throughputUpBps: 0 },
     ]);
+    await advanceLeg(page, crabActor, 2);
     await expect(crabActor).toHaveCount(0, { timeout: 4500 });
     await expect(stage).toHaveAttribute('data-active-dog-count', '0');
 
@@ -2240,6 +2270,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     };
     await pushConnections([existingYt, existingIg, closedCrabFlow]);
     const closedActor = stage.locator('[data-dog-actor][data-flow-id="live-crab-closed-2"]');
+    await advanceLeg(page, closedActor, 2);
     await expect(closedActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
     await expect(closedActor).toHaveAttribute('opacity', '1.000');
     await expect(closedActor).toHaveAttribute('data-crab-cup', 'false');
@@ -3317,7 +3348,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
       .map((call) => call.args));
   }
 
-  test('AppBypassView exposes a full-row choice with keyboard focus and one save per toggle', async ({ page }) => {
+  test('AppBypassView exposes a full-row choice with keyboard focus and one save per toggle', async ({ page, browserName }) => {
     await openUiPolishFixture(page, 'app-bypass', { tunEnabled: false });
     const choice = page.getByRole('checkbox', { name: 'Chrome（直连绕过）', exact: true });
     await expect(choice).toHaveAttribute('data-slot', 'choice');
@@ -3329,8 +3360,11 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     })).toBe(true);
     await choice.click({ position: { x: 6, y: 6 } });
     await expect(choice).toBeChecked();
-    await page.keyboard.press('Tab');
-    await page.keyboard.press('Shift+Tab');
+    // macOS WebKit uses Option-Tab to include non-text controls in keyboard navigation.
+    const modifier = browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+' : '';
+    await choice.press(modifier + 'Tab');
+    await expect(page.getByRole('checkbox', { name: /Firefox/ })).toBeFocused();
+    await page.keyboard.press(modifier + 'Shift+Tab');
     await expect(choice).toBeFocused();
     const mark = choice.locator('+ span');
     await expect(mark).toHaveCSS('outline-width', '2px');

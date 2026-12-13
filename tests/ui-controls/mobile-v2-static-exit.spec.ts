@@ -80,6 +80,7 @@ test('accordion keeps per-proxy drafts and reveals a password only for its open 
   await seedStaticExitDraft(page);
   await openMobileMenusFixture(page);
   await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('button', { name: /^高级设置/ }).click();
   await page.getByRole('button', { name: /^静态出口代理/ }).click();
 
   const a = row(page, '示例落地 A');
