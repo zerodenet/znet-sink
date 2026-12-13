@@ -25,6 +25,7 @@ export interface MobilePolicyGroup {
 
 export interface MobileProfileItem {
   id: string;
+  importFailed?: boolean;
   /** Host CAS revision, available after detail hydration or a mutation receipt. */
   revision?: number;
   name: string;

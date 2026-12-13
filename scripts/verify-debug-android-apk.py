@@ -521,7 +521,12 @@ def verify_platform_manifest(output, application_id=APP_ID):
             "permissionPurposes": purposes, "executionVerified": False}
 
 
-def verify_contents(apk, expected_abi="arm64-v8a"):
+def has_static_symbols(native):
+    sections, _ = elf_sections(native)
+    return any(section[1] == 2 for section in sections)  # SHT_SYMTAB
+
+
+def verify_contents(apk, expected_abi="arm64-v8a", *, require_stripped=False):
     target = target_for_abi(expected_abi)
     host_library = f"lib/{expected_abi}/libgui_lib.so"
     vpn_runtime_library = f"lib/{expected_abi}/libznet_mobile_runtime.so"
@@ -562,6 +567,8 @@ def verify_contents(apk, expected_abi="arm64-v8a"):
         elf_evidence = {}
         for library, payload in ((host_library, native), (vpn_runtime_library, vpn_runtime_native)):
             try:
+                if require_stripped and has_static_symbols(payload):
+                    raise ValueError("Release APK contains unstripped native library")
                 elf_evidence[library] = {
                     "loadAlignments": verify_elf_load_alignment(payload),
                     "buildId": verify_elf_build_id_and_unwind(payload),

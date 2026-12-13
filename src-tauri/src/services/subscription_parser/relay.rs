@@ -203,9 +203,9 @@ pub(super) fn apply_dialer_proxy_chains(
         }
 
         let mut failed_set = std::collections::BTreeSet::new();
-        for (node_tag, transit_tag, reason) in invalid_this_round {
+        for (node_tag, _, _) in invalid_this_round {
             if failed_set.insert(node_tag.clone()) {
-                warn_skipped_dialer_proxy(&node_tag, &transit_tag, reason);
+                warn_skipped_dialer_proxy();
                 dropped_relay_tags.insert(node_tag);
             }
         }
@@ -347,16 +347,12 @@ fn would_create_relay_or_group_cycle(
     false
 }
 
-fn warn_skipped_dialer_proxy(node_tag: &str, dialer_proxy: &str, reason: &str) {
+fn warn_skipped_dialer_proxy() {
     crate::services::file_logger::emit(
         "warn",
         "subscription",
         "subscription.dialer_proxy.skipped",
-        Some(json!({
-            "nodeTag": node_tag,
-            "dialerProxy": dialer_proxy,
-            "reason": reason,
-        })),
+        None,
     );
 }
 
@@ -385,11 +381,11 @@ fn normalize_outbound_ref_with_skipped(
     match trimmed.to_ascii_uppercase().as_str() {
         "DIRECT" | "PASS" => Some("direct".to_string()),
         "REJECT" => Some("block".to_string()),
-        other => {
+        _ => {
             crate::services::file_logger::emit(
                 "warn",
                 "subscription",
-                &format!("drop unknown outbound ref: {other}"),
+                "subscription.unknown_outbound_ref",
                 None,
             );
             None
