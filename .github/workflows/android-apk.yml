@@ -80,6 +80,19 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y libclang-dev
           fi
+      - name: Setup bindgen
+        if: matrix.target != 'aarch64'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: bindgen-cli@0.72.1
+      - name: Configure Android headers
+        if: matrix.target != 'aarch64'
+        run: |
+          cc_target=$RUST_TARGET
+          if [[ $cc_target == armv7-linux-androideabi ]]; then cc_target=armv7a-linux-androideabi; fi
+          sysroot="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          echo "BINDGEN_EXTRA_CLANG_ARGS=--target=${cc_target}24 --sysroot=$sysroot" >> "$GITHUB_ENV"
+          bindgen --version
       - name: Cache Rust
         uses: Swatinem/rust-cache@v2
         with:
