@@ -428,10 +428,12 @@ test('detach invokes only the subscription command and preserves the stored conf
       window.addEventListener(name, event => calls.push((event as CustomEvent).detail));
     }
   });
+  const detachTime = Date.UTC(2025, 0, 1, 12, 0, 0, 123);
+  await page.clock.setFixedTime(detachTime);
   await detach.click();
   await expect(dialog).toHaveCount(0);
   expect(await readRows()).toEqual(before.map(row => row.id === 'work'
-    ? { ...row, subscription: null, revision: row.revision + 1 }
+    ? { ...row, subscription: null, updatedAtUnixMs: detachTime, revision: row.revision + 1 }
     : row));
   await page.getByRole('button', { name: '刷新配置列表' }).click();
   const work = card('工作配置');

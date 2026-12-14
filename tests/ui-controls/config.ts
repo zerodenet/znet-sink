@@ -676,6 +676,7 @@ function detachRow(id: string): ProxyConfig {
   const row = profiles.find(profile => profile.id === id);
   if (!row?.subscription || row.managedSource) throw new Error('不能取消订阅');
   row.subscription = null;
+  row.updatedAtUnixMs = Date.now();
   row.revision++;
   return structuredClone(row);
 }
