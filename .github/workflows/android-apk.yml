@@ -39,8 +39,6 @@ jobs:
       CARGO_BUILD_JOBS: '3'
       CARGO_TARGET_DIR: ${{ github.workspace }}/target/android
       ZNET_ANDROID_DEBUG_TARGET: ${{ matrix.target }}
-      ZNET_ANDROID_DEBUG_GUI_LTO: thin
-      ZNET_ANDROID_DEBUG_GUI_CODEGEN_UNITS: '8'
       RUST_TARGET: ${{ matrix.triple }}
     steps:
       - name: Checkout
