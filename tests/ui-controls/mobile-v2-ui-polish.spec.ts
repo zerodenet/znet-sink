@@ -1217,10 +1217,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(tour).toHaveCount(0);
     expect(await page.evaluate(() => JSON.stringify(window.history.state))).not.toContain(marker);
 
-    const dnsSource = page.getByRole('combobox', { name: 'DNS 来源' });
-    await expect(dnsSource).toHaveValue('auto');
-    await dnsSource.selectOption('use-profile');
-    await dnsSource.selectOption('use-client');
+    await expect(page.getByRole('combobox', { name: 'DNS 来源' })).toHaveCount(0);
+    await expect(page.getByText('DNS 来源')).toHaveCount(0);
     await submit.click();
     await expect(tour).toHaveAttribute('data-onboarding-mode', 'interactive');
     await expect(tour).toHaveAttribute('data-onboarding-step', '2');
@@ -1229,7 +1227,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(read).toHaveCount(0);
     expect((await calls()).filter(({ command }) => command === 'proxy_config_import')).toEqual([
       { command: 'proxy_config_import', args: { input: {
-        name: '剪贴板配置', content, activate: true, preserveRules: true, dnsPreference: 'use-client',
+        name: '剪贴板配置', content, activate: true, preserveRules: true,
       } } },
     ]);
   });
@@ -1286,6 +1284,9 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await page.getByRole('radio', { name: '本地' }).click();
     await expect(activeCards).toHaveCount(0);
     await expect(page.getByRole('button', { name: /从文件导入/ })).toBeVisible();
+    await page.getByRole('button', { name: /高级选项/ }).click();
+    await expect(page.getByText(/DNS 来源|优先使用配置自带 DNS/)).toHaveCount(0);
+    await expect(page.getByRole('combobox', { name: 'DNS 来源' })).toHaveCount(0);
 
     // Click local "名称" card -> ring activates cleanly
     await page.locator('#profile-add-local-name').click();
@@ -1639,6 +1640,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(sheet.getByText('更新后重新加载', { exact: true })).toBeVisible();
     await expect(sheet.getByRole('switch', { name: '保留订阅自带分流规则' })).toBeVisible();
     await expect(sheet.getByText(/DNS 来源|优先使用配置自带 DNS/)).toHaveCount(0);
+    await expect(sheet.getByRole('combobox', { name: 'DNS 来源' })).toHaveCount(0);
     await expect(sheet.getByText('解密密码')).toHaveCount(0);
     await expect(sheet.getByPlaceholder('留空表示未加密')).toHaveCount(0);
     await expect(sheet.locator('input[type="password"]')).toHaveCount(0);

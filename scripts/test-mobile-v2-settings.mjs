@@ -2917,7 +2917,6 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
       '更新后测延迟',
       '发送设备标识',
       '保留订阅自带分流规则',
-      'DNS 来源',
       '保留配置自带分流规则',
     ]) {
       assert.ok(src.includes(label), `${name} must render real control for "${label}"`);
@@ -2935,8 +2934,12 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
     );
   }
 
+  assert.ok(detailViewSrc.includes('DNS 来源'), 'ProfileDetailView must keep DNS source editing');
+  assert.ok(!addSheetSrc.includes('DNS 来源'), 'ProfileAddSheet must not show DNS source in any import mode');
+  assert.doesNotMatch(addSheetSrc, /dnsPreference/);
+
   // ProfileAddSheet specific checks: local options forwarded to importLocalConfig, URL auto-fill & formatMobileErrorMessage preserved
-  assert.match(addSheetSrc, /importLocalConfig\(pickedFile\.content,\s*name,\s*\{[\s\S]*?preserveRules:\s*localPreserveRules[\s\S]*?dnsPreference:\s*localDnsPreference/);
+  assert.match(addSheetSrc, /importLocalConfig\(pickedFile\.content,\s*name,\s*\{[\s\S]*?preserveRules:\s*localPreserveRules/);
   assert.match(addSheetSrc, /formatMobileErrorMessage\(/);
 
   // ProfileDetailView specific checks: clickable 官网 row using openExternalUrl, password keep/clear UX, collapsible 高级选项
@@ -3060,10 +3063,10 @@ test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Fr
   assert.match(addSheetSrc, /\{#if isRemoteUrlMode\}[\s\S]*?节点过滤/);
   assert.match(addSheetSrc, /mobileNav\.open\('import-clipboard',\s*\{\s*preserveRules:/);
   assert.match(importFileSrc, /保留配置自带分流规则/);
-  assert.match(importFileSrc, /DNS 来源/);
-  assert.match(importFileSrc, /importLocalConfig\(content,\s*selectedFile\.name,\s*\{\s*preserveRules,\s*dnsPreference/);
+  assert.doesNotMatch(importFileSrc, /DNS 来源|dnsPreference/);
+  assert.match(importFileSrc, /importLocalConfig\(content,\s*selectedFile\.name,\s*\{\s*preserveRules\s*\}\)/);
   assert.match(importClipSrc, /保留配置自带分流规则/);
-  assert.match(importClipSrc, /DNS 来源/);
+  assert.doesNotMatch(importClipSrc, /DNS 来源|dnsPreference/);
   assert.match(importClipSrc, /detectMobileImportSourceFormat/);
 
   // 9. Desktop 'uri' format & anti-overwrite preservation

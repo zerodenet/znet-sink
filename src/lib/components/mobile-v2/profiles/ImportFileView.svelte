@@ -1,6 +1,4 @@
 <script lang="ts">
-	import type { ProxyDnsPreference } from '$lib/types/domain';
-	import DnsPreferenceSelect from './DnsPreferenceSelect.svelte';
 	import { Check, FileText, FolderOpen } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { Input } from '$lib/components/ui/input';
@@ -18,7 +16,6 @@
 	let pickedFile = $state<FileCandidate | null>(null);
 	let selectedName = $state('');
 	let preserveRules = $state(true);
-	let dnsPreference = $state<ProxyDnsPreference>('auto');
 	let importing = $state(false);
 	let fileInputRef = $state<HTMLElement | null>(null);
 
@@ -58,10 +55,7 @@
 		importing = true;
 		try {
 			const content = selectedFile.content ?? `name: ${selectedFile.name}\n`;
-			await mobileApp.importLocalConfig(content, selectedFile.name, {
-				preserveRules,
-				dnsPreference,
-			});
+			await mobileApp.importLocalConfig(content, selectedFile.name, { preserveRules });
 		} finally {
 			importing = false;
 		}
@@ -136,15 +130,6 @@
 					bind:checked={preserveRules}
 					disabled={importing}
 				/>
-			</div>
-			<div class="m-divider-row flex min-h-[60px] items-center justify-between gap-3 px-4 py-2.5">
-				<div class="min-w-0 flex-1">
-					<div class="text-[16px] leading-[22px] font-normal text-m-text">DNS 来源</div>
-					<div class="text-[13px] leading-[18px] font-normal text-m-sub">
-						自动模式下，已自定义的客户端 DNS 优先
-					</div>
-				</div>
-				<DnsPreferenceSelect bind:value={dnsPreference} disabled={importing} />
 			</div>
 		</Card>
 

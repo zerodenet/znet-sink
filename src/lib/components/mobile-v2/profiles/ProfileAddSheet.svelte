@@ -1,6 +1,4 @@
 <script lang="ts">
-	import type { ProxyDnsPreference } from '$lib/types/domain';
-	import DnsPreferenceSelect from './DnsPreferenceSelect.svelte';
 	import { tick, untrack } from 'svelte';
 	import {
 		Check,
@@ -103,7 +101,6 @@
 	let autoLocalName = '';
 	let localAdvancedOpen = $state(false);
 	let localPreserveRules = $state(true);
-	let localDnsPreference = $state<ProxyDnsPreference>('auto');
 	let pickedFile = $state<{ name: string; content: string; sizeKb: number } | null>(null);
 	let fileInputRef = $state<HTMLElement | null>(null);
 
@@ -406,7 +403,6 @@
 		autoLocalName = '';
 		localAdvancedOpen = false;
 		localPreserveRules = true;
-		localDnsPreference = 'auto';
 		pickedFile = null;
 		qrScanOpen = false;
 		clearFeedback();
@@ -564,7 +560,6 @@
 			const name = localName.trim() || pickedFile.name;
 			const ok = await mobileApp.importLocalConfig(pickedFile.content, name, {
 				preserveRules: localPreserveRules,
-				dnsPreference: localDnsPreference,
 			});
 			if (ok) {
 				resetForm();
@@ -593,7 +588,6 @@
 			const name = localName.trim() || '新建本地配置';
 			const ok = await mobileApp.createEmptyLocalProfile(name, {
 				preserveRules: localPreserveRules,
-				dnsPreference: localDnsPreference,
 			});
 			if (ok) {
 				resetForm();
@@ -1171,11 +1165,8 @@
 						type="button"
 						class="m-divider-row flex min-h-[60px] w-full items-center gap-3.5 px-4 py-2.5 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
 						onclick={() => {
-							const preserve = localPreserveRules;
-							const preferDns = localDnsPreference;
 							mobileNav.open('import-clipboard', {
-								preserveRules: preserve ? '1' : '0',
-								dnsPreference: preferDns,
+								preserveRules: localPreserveRules ? '1' : '0',
 							});
 						}}
 					>
@@ -1300,15 +1291,6 @@
 									bind:checked={localPreserveRules}
 									disabled={submitting}
 								/>
-							</div>
-							<div class="m-divider-row flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5">
-								<div class="min-w-0 flex-1">
-									<div class="text-[15px] leading-[20px] font-normal text-m-text">DNS 来源</div>
-									<div class="text-[12px] leading-[17px] font-normal text-m-muted">
-										自动模式下，已自定义的客户端 DNS 优先
-									</div>
-								</div>
-								<DnsPreferenceSelect bind:value={localDnsPreference} disabled={submitting} />
 							</div>
 						</div>
 					{/if}
