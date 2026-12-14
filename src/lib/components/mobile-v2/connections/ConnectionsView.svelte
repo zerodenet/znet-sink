@@ -317,12 +317,14 @@
 					<span> 个活动连接</span>
 				</span>
 			</span>
-			<ConnectionRatePair
-				variant="strip"
-				downLabel={totalDownLabel}
-				upLabel={totalUpLabel}
-				class="ml-auto"
-			/>
+			{#if mobileApp.activeConnectionCounts.total > 0}
+				<ConnectionRatePair
+					variant="strip"
+					downLabel={totalDownLabel}
+					upLabel={totalUpLabel}
+					class="ml-auto"
+				/>
+			{/if}
 		</div>
 
 		{#if visibleConnections.length === 0}

@@ -95,7 +95,6 @@
 	let probeAfterUpdate = $state(false);
 	let sendDeviceId = $state(false);
 	let preserveRules = $state(true);
-	let dnsPreference = $state<ProxyDnsPreference>('auto');
 	let fetchSiteIcon = $state(false);
 	let pendingSubscriptionId = $state<string | null>(null);
 
@@ -398,7 +397,6 @@
 		probeAfterUpdate = false;
 		sendDeviceId = false;
 		preserveRules = true;
-		dnsPreference = 'auto';
 		fetchSiteIcon = false;
 		pendingSubscriptionId = null;
 		mobileApp.clearPendingImportSubscription();
@@ -504,7 +502,6 @@
 					probeAfterUpdate,
 					sendDeviceId,
 					preserveRules,
-					dnsPreference,
 					fetchSiteIcon,
 				});
 				if (!ok) {
@@ -514,7 +511,6 @@
 			} else {
 				ok = await mobileApp.importLocalConfig(trimmed, remoteName.trim() || '导入配置', {
 					preserveRules,
-					dnsPreference,
 				});
 			}
 			if (ok) {
@@ -1094,7 +1090,7 @@
 						{/if}
 
 						<!-- 7. Preserve Subscription Rules -->
-						<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
+						<div class="flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5">
 							<div class="min-w-0 flex-1">
 								<div class="text-[15px] leading-[21px] font-normal text-m-text">保留订阅自带分流规则</div>
 								<div class="mt-0.5 text-[12px] leading-[17px] font-normal text-m-muted">
@@ -1107,17 +1103,6 @@
 								bind:checked={preserveRules}
 								disabled={submitting}
 							/>
-						</div>
-
-						<!-- 8. DNS source -->
-						<div class="flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5">
-							<div class="min-w-0 flex-1">
-								<div class="text-[15px] leading-[21px] font-normal text-m-text">DNS 来源</div>
-								<div class="mt-0.5 text-[12px] leading-[17px] font-normal text-m-muted">
-									自动模式下，已自定义的客户端 DNS 优先
-								</div>
-							</div>
-							<DnsPreferenceSelect bind:value={dnsPreference} disabled={submitting} />
 						</div>
 					</div>
 				{/if}
