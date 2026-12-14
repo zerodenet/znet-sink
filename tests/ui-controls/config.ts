@@ -821,18 +821,25 @@ export const getConfigCompositionReport = async () => null;
 
 // Node browsing and scheduled observations remain usable when manual probes are trimmed.
 let selectedNode = 'node-a';
+let fixtureConfigRevision = 1;
+let fixtureSnapshotRevision = 1;
 const fixtureSelections: Record<string,string> = {proxy:'auto',ai:'node-b',auto:'node-a',standalone:'node-b'};
 export const guiSelectPolicy = async (policy: string, tag: string) => {
   selectedNode = tag;
   fixtureSelections[policy] = tag;
+  const params = new URLSearchParams(location.search);
+  if (params.has('bump-revision-on-select')) {
+    fixtureConfigRevision += 1;
+  }
+  fixtureSnapshotRevision += 1;
   window.dispatchEvent(new CustomEvent('fixture-save', {detail: {selected: tag,policy}}));
   return {accepted: true};
 };
 export const getNodeScreenSnapshot = async (): Promise<import('../../src/lib/types/gui-api').NodeScreenSnapshot> => {
   if (new URLSearchParams(location.search).has('node-recovery')) return nodeRecoverySnapshot();
   if (new URLSearchParams(location.search).get('fixture')==='mobile-location') return mobileLocationNodes();
-  const scope = {profileId: 'fixture', configRevision: 1, coreInstanceId: 1};
   const params = new URLSearchParams(location.search);
+  const scope = {profileId: 'fixture', configRevision: fixtureConfigRevision, coreInstanceId: 1};
   if (params.get('layout') === 'global') {
     const specialTags = params.has('special') ? ['direct', 'block', 'DIRECT', 'REJECT'] : [];
     const groups = [
@@ -858,9 +865,11 @@ export const getNodeScreenSnapshot = async (): Promise<import('../../src/lib/typ
     { protocol: 'hysteria2', udp: true, tls: true, network: 'quic', alive: true, latencyMs: 13240 },
     { protocol: 'trojan', alive: false, latencyMs: 0 },
   ] : [];
-  const tags = compactLayout
-    ? ['日本 SS [01] [Lite]', '日本 IX [0x01] [Lite]', '日本 ME [01] [Lite]', '日本 HY [01] [Lite]', '日本 TR [01] [Lite]', '日本 VM [01] [Lite]']
-    : ['node-a', 'node-b'];
+  const tags = params.has('many-nodes')
+    ? Array.from({ length: 36 }, (_, index) => `日本 节点 ${String(index + 1).padStart(2, '0')}`)
+    : compactLayout
+      ? ['日本 SS [01] [Lite]', '日本 IX [0x01] [Lite]', '日本 ME [01] [Lite]', '日本 HY [01] [Lite]', '日本 TR [01] [Lite]', '日本 VM [01] [Lite]']
+      : ['node-a', 'node-b'];
   const policyTag = compactLayout ? 'AI Suite' : 'proxy';
   const wireguard = params.get('endpoints') === 'wireguard' && params.get('version') !== 'v002';
   const groupedWireguard = params.get('mode') === 'wg-in-group';
@@ -885,18 +894,18 @@ export const getNodeScreenSnapshot = async (): Promise<import('../../src/lib/typ
     targetTags: [tags[0]], results: [], completed: 0, succeeded: 0, failed: 0,
     startedAtUnixMs: 1, updatedAtUnixMs: 2, deadlineAtUnixMs: 60_000,
   });
-  return {revision: 1, scope, sourceStatus: 'ready', activeProbeJobs,
-    groups: [{id: {profileId:'fixture', configRevision:1, tag:policyTag}, tag:policyTag, kind:compactLayout && !cardContents.length ? 'urltest' : 'selector', selected, memberTags, runtimeAvailable:true, available:true}],
+  return {revision: fixtureSnapshotRevision, scope, sourceStatus: 'ready', activeProbeJobs,
+    groups: [{id: {profileId:'fixture', configRevision:fixtureConfigRevision, tag:policyTag}, tag:policyTag, kind:compactLayout && !cardContents.length && !params.has('many-nodes') ? 'urltest' : 'selector', selected, memberTags, runtimeAvailable:true, available:true}],
     nodes: [...tags.map((tag,index) => {
       const observation = cardContents[index] ?? { protocol: 'vless', alive: true, latencyMs: 42 + index };
       const observedAtUnixMs = Date.now() - (cardContents[index] ? 60_000 : 0);
-      return { id: {profileId:'fixture',configRevision:1,tag}, tag, ...observation,
+      return { id: {profileId:'fixture',configRevision:fixtureConfigRevision,tag}, tag, ...observation,
         groupTags:[policyTag], selectedIn:tag === selected ? [policyTag] : [], runtimeAvailable:true,
         lastObservedAtUnixMs:observedAtUnixMs,lastObservationSource:'scheduled_policy' as const,activeProbeJobIds:[],actionValid:true,
         history:[{scope,selectedTag: params.has('long-target') && index === 5 ? '🇯🇵 日本 IX [0x01] [Pro] 高速线路 123456789' : undefined,jobKind:'scheduled_policy_observation' as const,targetTag:tag,reachable:observation.alive,latencyMs:observation.latencyMs,source:'scheduled_policy' as const,observedAtUnixMs}] };
     }),
       ...(wireguard ? ['wg-a', 'wg-multi'].map((tag, index) => ({
-        id: {profileId:'fixture',configRevision:1,tag},tag,protocol:'wireguard',
+        id: {profileId:'fixture',configRevision:fixtureConfigRevision,tag},tag,protocol:'wireguard',
         server: index === 0 ? '2001:db8::1' : undefined, port: index === 0 ? 51820 : undefined,
         localAddresses: params.has('no-local-address') ? [] : index === 0 ? ['10.0.0.2/32', 'fd00::2/128'] : ['10.1.0.2/32'],
         udp:true, groupTags: groupedWireguard && index === 0 ? [policyTag] : [], selectedIn: tag === selected ? [policyTag] : [],

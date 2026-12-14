@@ -3,7 +3,6 @@ import type { ProxyNode } from '$lib/types/protocol';
 import {
   compareNodeDelay,
   isDelaySortEnabled,
-  isUrlTestGroup,
   matchesNodeHealthFilter,
 } from '$lib/components/tabs/nodes-display-preferences.svelte';
 
@@ -133,12 +132,13 @@ export function collectGroupNodeTags(groups: PolicyGroup[], groupName: string): 
 }
 
 /**
- * Preserve configured order by default. When the user opts into latency order,
- * URLTest groups present successful observations from fastest to slowest,
- * followed by untested nodes and then timeout/failure observations.
+ * Preserve configured order by default. When the user opts into visual latency
+ * ordering, display reachable observations from fastest to slowest, followed by
+ * untested nodes and then timeout/failure observations, without ever mutating
+ * the underlying profile or policy group order.
  */
-function sortGroupNodes(group: PolicyGroup, nodes: ProxyNode[]): ProxyNode[] {
-  if (!isUrlTestGroup(group) || !isDelaySortEnabled()) return nodes;
+function sortDisplayedNodes(nodes: ProxyNode[]): ProxyNode[] {
+  if (!isDelaySortEnabled()) return nodes;
 
   return nodes
     .map((node, index) => ({ node, index }))
@@ -209,14 +209,14 @@ export function filterNodes(options: {
   const { allNodes, groups, query, selectedGroup } = options;
   const projected = projectNestedGroupNodes(allNodes, groups);
   const nodes = projected.filter((node) => options.revealTags?.has(node.tag) || (matchesSearch(node, query) && matchesNodeHealthFilter(node)));
-  if (!selectedGroup) return nodes;
+  if (!selectedGroup) return sortDisplayedNodes(nodes);
   const group = groups.find((item) => item.name === selectedGroup);
-  if (!group) return nodes;
+  if (!group) return sortDisplayedNodes(nodes);
   const byTag = new Map(nodes.map((node) => [node.tag, node]));
   const groupNodes = group.outbounds
     .map((outbound) => byTag.get(outbound.tag))
     .filter((node): node is ProxyNode => node !== undefined);
-  return sortGroupNodes(group, groupNodes);
+  return sortDisplayedNodes(groupNodes);
 }
 
 export interface EffectiveNodeSelection {

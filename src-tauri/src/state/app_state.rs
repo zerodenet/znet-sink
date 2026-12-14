@@ -791,7 +791,7 @@ impl AppState {
             .map_err(|_| AppError::internal("builtin_rule_sets read lock poisoned"))
     }
 
-    pub fn sync_memory_from_db(&self) -> AppResult<()> {
+    fn reload_memory_from_db(&self) -> AppResult<Option<ProxyConfig>> {
         // Serialize the read and publication with settings writes.
         let mut app = self
             .app_config
@@ -812,7 +812,22 @@ impl AppState {
         *app = loaded.app_config;
         drop(configs);
         drop(app);
+        Ok(active_ref)
+    }
+
+    pub fn sync_memory_from_db(&self) -> AppResult<()> {
+        let active_ref = self.reload_memory_from_db()?;
         self.client_core_configuration_committed(active_ref.as_ref());
+        Ok(())
+    }
+
+    /// Refresh in-memory `AppConfig` / `ProxyConfig` mirrors after recording a
+    /// live selector choice. Runtime policy selection does not change the
+    /// active configuration document or reload the kernel, so it must not
+    /// advance `ClientCore`'s configuration scope or invalidate active probes
+    /// and probe history.
+    pub fn sync_selection_memory_from_db(&self) -> AppResult<()> {
+        let _ = self.reload_memory_from_db()?;
         Ok(())
     }
 
@@ -876,8 +891,14 @@ fn config_revision(profile: Option<&ProxyConfig>) -> crate::client_core::ConfigR
     let Some(profile) = profile else {
         return crate::client_core::ConfigRevision(0);
     };
-    let bytes =
-        serde_json::to_vec(&(&profile.id, profile.revision, &profile.content)).unwrap_or_default();
+    let bytes = serde_json::to_vec(&(
+        &profile.id,
+        &profile.content,
+        &profile.rule_sets,
+        &profile.endpoint_preferences,
+        profile.dns_preference,
+    ))
+    .unwrap_or_default();
     let digest = Sha256::digest(bytes);
     crate::client_core::ConfigRevision(u64::from_be_bytes(
         digest[..8].try_into().expect("sha256 prefix length"),
@@ -1340,6 +1361,78 @@ mod tests {
         assert_ne!(
             state.client_core_snapshot().scope_generation,
             before.scope_generation
+        );
+    }
+
+    #[test]
+    fn recording_active_selection_preserves_client_scope_and_probe_observations() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let mut profile = proxy_profile("active-profile");
+        profile.content = Some(serde_json::json!({
+            "outbounds": [
+                { "tag": "node-a", "type": "direct" },
+                { "tag": "node-b", "type": "direct" }
+            ],
+            "outbound_groups": [
+                { "tag": "proxy", "type": "selector", "outbounds": ["node-a", "node-b"] }
+            ]
+        }));
+        state
+            .db()
+            .upsert_proxy_config(&mut profile, None, true)
+            .unwrap();
+        state.sync_memory_from_db().unwrap();
+
+        let before = state.client_core_snapshot();
+        let observation = crate::client_core::ProbeObservation {
+            scope: before.scope.clone(),
+            job_kind: crate::client_core::ProbeJobKind::Outbound,
+            target_tag: "node-b".to_string(),
+            reachable: true,
+            latency_ms: Some(47),
+            message: None,
+            source: crate::client_core::ProbeObservationSource::ManualOutbound,
+            observed_at_unix_ms: 1_000,
+            policy_tag: None,
+            selected_tag: None,
+        };
+        assert!(state.record_client_probe_observation(observation));
+
+        crate::services::proxy_config::record_active_selection(&state, "proxy", "node-b").unwrap();
+
+        let after = state.client_core_snapshot();
+        assert_eq!(after.scope, before.scope);
+        assert_eq!(after.scope_generation, before.scope_generation);
+        assert_eq!(
+            state
+                .get_active_proxy_config()
+                .unwrap()
+                .unwrap()
+                .selections
+                .get("proxy")
+                .map(String::as_str),
+            Some("node-b")
+        );
+        assert_eq!(
+            state
+                .client_probe_observations_for_config(&after.scope)
+                .len(),
+            1
+        );
+
+        // Even after a later DB sync or restart, config_revision stays tied to
+        // effective profile configuration rather than SQLite CAS row revision.
+        state.sync_memory_from_db().unwrap();
+        assert_eq!(
+            state.client_core_snapshot().scope.config_revision,
+            before.scope.config_revision
+        );
+        assert_eq!(
+            state
+                .client_probe_observations_for_config(&state.client_core_snapshot().scope)
+                .len(),
+            1
         );
     }
 

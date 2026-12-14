@@ -43,7 +43,7 @@
 <section class="mobile-nodes" aria-label="全部节点组" bind:this={container}>
   {#if locationTags.length}<p class="note" role="status">正在定位概览出口；临时显示本次目标，不改变搜索与离线过滤偏好。</p>{/if}
   <Input aria-label="搜索组和节点" placeholder="搜索组和节点" bind:value={query}/>
-  <div class="filters"><label><Choice checked={nodesDisplayPreferences.hideTimeout} onchange={event=>nodesDisplayPreferences.setHideTimeout(event.currentTarget.checked)}/>隐藏已确认离线</label><label><Choice checked={nodesDisplayPreferences.sortByDelay} onchange={event=>nodesDisplayPreferences.setSortByDelay(event.currentTarget.checked)}/>自动组按延迟排序</label></div>
+  <div class="filters"><label><Choice checked={nodesDisplayPreferences.hideTimeout} onchange={event=>nodesDisplayPreferences.setHideTimeout(event.currentTarget.checked)}/>隐藏已确认离线</label><label><Choice checked={nodesDisplayPreferences.sortByDelay} onchange={event=>nodesDisplayPreferences.setSortByDelay(event.currentTarget.checked)}/>按延迟排序</label></div>
   {#if error}<p role="alert" class="error">{error}</p>{/if}
   {#if !ready}<p class="note">{loading ? '正在读取节点…' : '内核未就绪，当前显示本地或上次观测；运行操作暂不可用。'}</p>{/if}
   {#if jobs.length}<div class="tasks" role="status">{#each jobs as job}<p>测速任务 #{job.id}：{job.completed}/{job.targetTags.length}，失败 {job.failed}</p>{/each}{#if onStop}<Button disabled={stopping} onclick={onStop}>{stopping ? '停止后等待在途结果' : '停止排队并等待在途'}</Button>{/if}</div>{/if}

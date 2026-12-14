@@ -198,19 +198,28 @@ const group = (name, tags, kind = 'selector', selected) => ({
   nodesDisplayPreferences.setSortByDelay(true);
   const autoNodes = filterNodes({ allNodes: nodes, groups, query: '', selectedGroup: 'Auto' });
 
+  // Visual delay sorting applies across url_test, selector, fallback, and all-nodes views
+  // without mutating the underlying group member order.
   assert.deepEqual(autoNodes.map((item) => item.tag), ['fast', 'slow']);
   assert.deepEqual(filterNodes({
     allNodes: nodes,
     groups,
     query: '',
     selectedGroup: 'Manual',
-  }).map((item) => item.tag), ['slow', 'fast']);
+  }).map((item) => item.tag), ['fast', 'slow']);
   assert.deepEqual(filterNodes({
     allNodes: nodes,
     groups,
     query: '',
     selectedGroup: 'Fallback',
-  }).map((item) => item.tag), ['slow', 'fast']);
+  }).map((item) => item.tag), ['fast', 'slow']);
+  assert.deepEqual(filterNodes({
+    allNodes: nodes,
+    groups,
+    query: '',
+    selectedGroup: null,
+  }).map((item) => item.tag), ['fast', 'slow']);
+  assert.deepEqual(groups[1].outbounds.map((item) => item.tag), ['slow', 'fast']);
   nodesDisplayPreferences.setSortByDelay(false);
 }
 

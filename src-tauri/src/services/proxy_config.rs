@@ -759,7 +759,7 @@ pub fn record_active_selection(state: &AppState, group: &str, member: &str) -> A
         return Ok(());
     };
     state.db().record_selection(&active_id, group, member)?;
-    state.sync_memory_from_db()?;
+    state.sync_selection_memory_from_db()?;
     Ok(())
 }
 

@@ -9,6 +9,7 @@
   import { createProbeJobs } from 'virtual:znet-node-probes';
   import { NodeScreenState } from '$lib/features/nodes/screen.svelte';
   import { Button } from '$lib/components/ui/button';
+  import { LoaderCircle, Square } from '@lucide/svelte';
   import { onDestroy, onMount, untrack } from 'svelte';
   import { guiState } from '$lib/services/gui-state.svelte';
   import { store } from '$lib/services/store.svelte';
@@ -23,7 +24,7 @@
   import NodesListRow from '$lib/components/tabs/NodesListRow.svelte';
   import NodesToolbar from '$lib/components/tabs/NodesToolbar.svelte';
   import { nodeInventory, globalTargetReason } from './nodes-inventory';
-  import { isUrlTestGroup, nodesDisplayPreferences } from '$lib/components/tabs/nodes-display-preferences.svelte';
+  import { nodesDisplayPreferences } from '$lib/components/tabs/nodes-display-preferences.svelte';
   import { error as toastError } from '$lib/services/toast.svelte';
   import {
     collectProbingPolicyNodeTags,
@@ -254,10 +255,7 @@
     })),
   );
 
-  const canSortByDelay = $derived.by(() => {
-    if (!selectedGroup) return groups.some((group) => isUrlTestGroup(group));
-    return isUrlTestGroup(groups.find((group) => group.name === selectedGroup));
-  });
+  const canSortByDelay = true;
 
   const activeProbeJobs = $derived.by(() => mergeActiveProbeJobs(
     screen.nodeScreen?.activeProbeJobs ?? [],
@@ -376,6 +374,10 @@
 
   function isNodeProbing(node: ProxyNode): boolean {
     return probingNodeIds.has(node.id) || probingPolicyNodeTags.has(node.tag);
+  }
+
+  function nodeRenderKey(node: ProxyNode): string {
+    return `${screen.nodeScreen?.scope.profileId ?? ''}:${node.tag}`;
   }
 
   // Actions
@@ -762,7 +764,6 @@
       {searchQuery}
       {viewMode}
       probing={probingAll}
-      {probeProgress}
       {canSortByDelay}
       canProbeAll={isCoreAvailable && !probingRequested && !probingAll && probingNodeIds.size === 0 && probingPolicyTags.size === 0 && plannedProbeTargets.nodes.length > 0}
       {probeDisabledReason}
@@ -829,8 +830,8 @@
     {:else}
       <!-- A flat inventory or the direct members of an explicit group. -->
       {#if viewMode === 'list'}
-        <div class="node-list node-list-scroll">
-          {#each filteredNodes as node (node.id)}
+        <div class="node-list node-list-scroll" class:has-floating-probe={probingAll}>
+          {#each filteredNodes as node (nodeRenderKey(node))}
             <NodesListRow
               {node}
               now={observationNow}
@@ -850,8 +851,8 @@
           {/each}
         </div>
       {:else}
-        <div class="node-grid">
-          {#each filteredNodes as node (node.id)}
+        <div class="node-grid" class:has-floating-probe={probingAll}>
+          {#each filteredNodes as node (nodeRenderKey(node))}
             <NodesGridCard
               {node}
               now={observationNow}
@@ -871,6 +872,39 @@
           {/each}
         </div>
       {/if}
+    {/if}
+
+    {#if probingAll}
+      <div
+        class="probe-floating-pill"
+        role="status"
+        aria-live="polite"
+        aria-label={probeProgress.total > 0
+          ? `节点测速进度 ${probeProgress.done}/${probeProgress.total}`
+          : '节点测速进行中'}
+      >
+        <LoaderCircle class="probe-floating-spinner animate-spin" />
+        <span class="probe-floating-text">
+          {probeProgress.total > 0 ? `测速 ${probeProgress.done}/${probeProgress.total}` : '测速中'}
+        </span>
+        {#if probeJobs}
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            class="probe-floating-stop"
+            onclick={() => handleStopProbes(batchProbeJobs)}
+            disabled={stoppingProbes}
+            aria-label={stoppingProbes ? '正在停止节点测速' : '停止批量测速'}
+            title="停止测速"
+          >
+            {#if stoppingProbes}
+              <LoaderCircle class="size-3 animate-spin" />
+            {:else}
+              <Square class="size-3" />
+            {/if}
+          </Button>
+        {/if}
+      </div>
     {/if}
 
   </div>
@@ -919,6 +953,56 @@
     min-width: 0;
     min-height: 0;
     position: relative;
+  }
+
+  .has-floating-probe {
+    padding-bottom: 58px !important;
+  }
+
+  .probe-floating-pill {
+    position: absolute;
+    right: 16px;
+    bottom: 14px;
+    z-index: 20;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 32px;
+    padding: 0 6px 0 11px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--ring) 28%, var(--border));
+    background: color-mix(in srgb, var(--popover) 94%, transparent);
+    backdrop-filter: blur(10px);
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12);
+    color: var(--foreground);
+  }
+
+  :global(.dark) .probe-floating-pill {
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+  }
+
+  :global(.probe-floating-spinner) {
+    width: 13px;
+    height: 13px;
+    color: var(--primary);
+    flex: none;
+  }
+
+  .probe-floating-text {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  :global(.probe-floating-stop) {
+    border-radius: 999px;
+    color: var(--muted-foreground);
+  }
+
+  :global(.probe-floating-stop:hover:not(:disabled)) {
+    color: var(--destructive);
   }
   .endpoint-note {
     padding: 8px 12px;
