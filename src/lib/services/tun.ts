@@ -201,6 +201,23 @@ export async function getGuiTunStatus(): Promise<GuiManagedTunStatus> {
   return enrichTunStatus(status, tun.enabled);
 }
 
+/**
+ * Directly toggle the Android native VpnService TUN layer without running
+ * desktop process startup or persisting desktop auto-restore intent.
+ */
+export async function enableAndroidTun(): Promise<GuiTunStatus> {
+  return invoke('gui_tun_enable');
+}
+
+export async function disableAndroidTun(): Promise<GuiTunStatus> {
+  return invoke('gui_tun_disable');
+}
+
+/**
+ * Reconcile the current Core instance with the persisted local desired state.
+ * Profile/static runtime.tun is removed by composition; the local preference is
+ * replayed through tun.start/tun.stop and never through config.apply.
+ */
 export async function reconcileGuiTunRuntime(): Promise<GuiManagedTunStatus> {
   const { systemProxy: { tun: { enabled: desired } } } = await getAppConfig();
   let current = await rawTunStatus();

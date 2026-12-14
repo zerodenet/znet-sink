@@ -8,10 +8,10 @@
 //! Deliberately isolated from legacy v1 files (`znet-sink.db`, `app-config.json`,
 //! `rule-sets.json`): no legacy migration or fallback logic exists here.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use rusqlite::config::DbConfig;
@@ -158,6 +158,15 @@ impl AppDatabase {
                 "活动配置已变化，请刷新后重试",
             ));
         }
+        if read_app_payload_tx(&tx, &self.dir)?.pending_proxy_config_activation
+            != config.pending_proxy_config_activation
+        {
+            return Err(AppError::conflict(
+                "app_config",
+                "selection",
+                "运行配置切换状态已变化，请刷新后重试",
+            ));
+        }
         write_app_config_tx(&tx, &self.dir, config)?;
         commit_and_restrict(tx, &self.dir)
     }
@@ -268,10 +277,14 @@ impl AppDatabase {
         target: &str,
         revision: u64,
         remove: Option<&str>,
+        expected_pending: Option<&crate::models::app_config::PendingProxyConfigActivation>,
     ) -> AppResult<()> {
         let mut conn = self.lock_conn()?;
         let tx = immediate_transaction(&mut conn, &self.dir)?;
-        if active_id_tx(&tx, &self.dir)?.as_deref() != prior
+        let mut app = read_app_payload_tx(&tx, &self.dir)?;
+        app.active_proxy_config_id = active_id_tx(&tx, &self.dir)?;
+        if app.active_proxy_config_id.as_deref() != prior
+            || app.pending_proxy_config_activation.as_ref() != expected_pending
             || remove.is_some_and(|id| Some(id) != prior || id == target)
             || load_proxy_config_by_id_tx(&tx, &self.dir, target)?
                 .is_none_or(|cfg| cfg.revision != revision || cfg.content.is_none())
@@ -282,7 +295,9 @@ impl AppDatabase {
                 "配置已变化，请刷新后重试",
             ));
         }
-        set_active_id_tx(&tx, &self.dir, Some(target))?;
+        app.active_proxy_config_id = Some(target.to_owned());
+        app.pending_proxy_config_activation = None;
+        write_app_config_tx(&tx, &self.dir, &app)?;
         if let Some(id) = remove {
             if tx
                 .execute("DELETE FROM proxy_configs WHERE id = ?1", [id])
@@ -292,6 +307,27 @@ impl AppDatabase {
                 return Err(AppError::not_found("proxy_config", id.to_owned()));
             }
         }
+        commit_and_restrict(tx, &self.dir)
+    }
+
+    pub(crate) fn compare_exchange_pending_activation(
+        &self,
+        previous: Option<&crate::models::app_config::PendingProxyConfigActivation>,
+        next: Option<crate::models::app_config::PendingProxyConfigActivation>,
+    ) -> AppResult<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = immediate_transaction(&mut conn, &self.dir)?;
+        let mut app = read_app_payload_tx(&tx, &self.dir)?;
+        app.active_proxy_config_id = active_id_tx(&tx, &self.dir)?;
+        if app.pending_proxy_config_activation.as_ref() != previous {
+            return Err(AppError {
+                code: "config_apply_uncertain",
+                message: "已有未确认的运行配置切换".into(),
+                details: None,
+            });
+        }
+        app.pending_proxy_config_activation = next;
+        write_app_config_tx(&tx, &self.dir, &app)?;
         commit_and_restrict(tx, &self.dir)
     }
 
@@ -305,6 +341,16 @@ impl AppDatabase {
     ) -> AppResult<bool> {
         let mut conn = self.lock_conn()?;
         let tx = immediate_transaction(&mut conn, &self.dir)?;
+        if read_app_payload_tx(&tx, &self.dir)?
+            .pending_proxy_config_activation
+            .is_some()
+        {
+            return Err(AppError {
+                code: "config_apply_uncertain",
+                message: "运行配置操作尚未确认，未删除配置".into(),
+                details: None,
+            });
+        }
         if (active_id_tx(&tx, &self.dir)?.as_deref() == Some(id)) != next_active.is_some() {
             return Err(AppError::conflict(
                 "proxy_config",
@@ -337,6 +383,38 @@ impl AppDatabase {
             .map_err(|e| database_error(&self.dir, e))?;
         commit_and_restrict(tx, &self.dir)?;
         Ok(deleted > 0)
+    }
+
+    pub(crate) fn commit_confirmed_profile_stop(
+        &self,
+        intent: &crate::models::app_config::PendingProxyConfigActivation,
+        remove: bool,
+    ) -> AppResult<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = immediate_transaction(&mut conn, &self.dir)?;
+        let mut app = read_app_payload_tx(&tx, &self.dir)?;
+        if active_id_tx(&tx, &self.dir)?.as_deref() != Some(intent.target_id.as_str())
+            || app.pending_proxy_config_activation.as_ref() != Some(intent)
+            || load_proxy_config_by_id_tx(&tx, &self.dir, &intent.target_id)?
+                .is_none_or(|cfg| cfg.revision != intent.target_revision)
+        {
+            return Err(AppError {
+                code: "config_apply_uncertain",
+                message: "停止已回执，但删除范围已变化".into(),
+                details: None,
+            });
+        }
+        app.pending_proxy_config_activation = None;
+        app.active_proxy_config_id = None;
+        write_app_config_tx(&tx, &self.dir, &app)?;
+        if remove {
+            tx.execute(
+                "DELETE FROM proxy_configs WHERE id = ?1",
+                [&intent.target_id],
+            )
+            .map_err(|e| database_error(&self.dir, e))?;
+        }
+        commit_and_restrict(tx, &self.dir)
     }
 
     /// Record selector preference on the target `ProxyConfig` without touching
@@ -481,6 +559,130 @@ pub(crate) fn database_path(dir: &Path) -> PathBuf {
     dir.join(DATABASE_FILE)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DbFileIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+fn verified_databases() -> &'static Mutex<HashMap<PathBuf, DbFileIdentity>> {
+    static VERIFIED: OnceLock<Mutex<HashMap<PathBuf, DbFileIdentity>>> = OnceLock::new();
+    VERIFIED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn canonical_db_key(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[cfg(unix)]
+fn file_identity(path: &Path) -> Option<DbFileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(path).ok()?;
+    Some(DbFileIdentity {
+        dev: meta.dev(),
+        ino: meta.ino(),
+    })
+}
+
+#[cfg(not(unix))]
+fn file_identity(_path: &Path) -> Option<DbFileIdentity> {
+    None
+}
+
+fn is_verified_database(path: &Path, identity: Option<DbFileIdentity>) -> bool {
+    let Some(identity) = identity else {
+        return false;
+    };
+    let key = canonical_db_key(path);
+    verified_databases()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .is_some_and(|cached| *cached == identity)
+}
+
+fn mark_database_verified(path: &Path, identity: Option<DbFileIdentity>) {
+    let Some(identity) = identity else {
+        return;
+    };
+    let key = canonical_db_key(path);
+    verified_databases()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, identity);
+}
+
+pub(super) fn invalidate_verified_database(dir: &Path) {
+    let path = database_path(dir);
+    let key = canonical_db_key(&path);
+    let mut map = verified_databases()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.remove(&key);
+    map.remove(&path);
+}
+
+#[cfg(test)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TestDbCounters {
+    pub quick_checks: u64,
+    pub write_transactions: u64,
+}
+
+#[cfg(test)]
+fn test_db_counters_map() -> &'static Mutex<HashMap<PathBuf, TestDbCounters>> {
+    static COUNTERS: OnceLock<Mutex<HashMap<PathBuf, TestDbCounters>>> = OnceLock::new();
+    COUNTERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(test)]
+fn record_test_quick_check(dir: &Path) {
+    let key = canonical_db_key(&database_path(dir));
+    test_db_counters_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(key)
+        .or_default()
+        .quick_checks += 1;
+}
+
+#[cfg(test)]
+fn record_test_write_transaction(dir: &Path) {
+    let key = canonical_db_key(&database_path(dir));
+    test_db_counters_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(key)
+        .or_default()
+        .write_transactions += 1;
+}
+
+#[cfg(test)]
+pub(crate) fn test_db_counters_for_dir(dir: &Path) -> TestDbCounters {
+    let key = canonical_db_key(&database_path(dir));
+    test_db_counters_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .copied()
+        .unwrap_or_default()
+}
+
+fn has_expected_schema_header(connection: &Connection) -> bool {
+    let app_id: i32 = match connection.pragma_query_value(None, "application_id", |row| row.get(0))
+    {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    let version: i32 = match connection.pragma_query_value(None, "user_version", |row| row.get(0)) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    app_id == APPLICATION_ID && version == SCHEMA_VERSION
+}
+
 pub(super) fn open(dir: &Path) -> AppResult<Connection> {
     fs::create_dir_all(dir).map_err(|error| AppError {
         code: "io_error",
@@ -494,8 +696,12 @@ pub(super) fn open(dir: &Path) -> AppResult<Connection> {
     let mut connection =
         Connection::open_with_flags(&path, flags).map_err(|error| database_error(dir, error))?;
     configure_connection(&connection, dir)?;
-    init_schema(&mut connection, dir)?;
-    verify_integrity(&connection, dir)?;
+    let identity = file_identity(&path);
+    if !is_verified_database(&path, identity) || !has_expected_schema_header(&connection) {
+        init_schema(&mut connection, dir)?;
+        verify_integrity(&connection, dir)?;
+        mark_database_verified(&path, file_identity(&path));
+    }
     restrict_database_permissions(&path)?;
     Ok(connection)
 }
@@ -569,6 +775,8 @@ fn init_schema(connection: &mut Connection, dir: &Path) -> AppResult<()> {
 }
 
 fn verify_integrity(connection: &Connection, dir: &Path) -> AppResult<()> {
+    #[cfg(test)]
+    record_test_quick_check(dir);
     let result: String = connection
         .pragma_query_value(None, "quick_check", |row| row.get(0))
         .map_err(|error| database_error(dir, error))?;
@@ -593,6 +801,8 @@ pub(super) fn commit_and_restrict(transaction: Transaction<'_>, dir: &Path) -> A
     transaction
         .commit()
         .map_err(|error| database_error(dir, error))?;
+    #[cfg(test)]
+    record_test_write_transaction(dir);
     restrict_database_permissions(&database_path(dir))
 }
 
@@ -711,18 +921,6 @@ fn load_or_init_app_config_tx(
             let mut cfg: AppConfig = serde_json::from_str(&json_str).map_err(|e| {
                 AppError::internal(format!("failed to deserialize app_config row: {e}"))
             })?;
-            // Preserve intent for existing v2 databases that predate `dnsCustomized`:
-            // if the persisted DNS already differs from the auto-generated default,
-            // treat it as explicitly customized so upgrading does not regress to P3.
-            let has_dns_customized_key = serde_json::from_str::<serde_json::Value>(&json_str)
-                .ok()
-                .and_then(|v| v.as_object().map(|obj| obj.contains_key("dnsCustomized")))
-                .unwrap_or(false);
-            if !has_dns_customized_key
-                && cfg.dns != crate::models::dns_config::ClientDnsConfig::recommended_default()
-            {
-                cfg.dns_customized = true;
-            }
             cfg.schema_version = schema_version;
             // Authoritative active pointer comes from the FK-enforced column.
             cfg.active_proxy_config_id =
@@ -781,7 +979,7 @@ fn active_id_tx(tx: &Transaction<'_>, dir: &Path) -> AppResult<Option<String>> {
     .map_err(|e| database_error(dir, e))
 }
 
-fn set_active_id_tx(tx: &Transaction<'_>, dir: &Path, active_id: Option<&str>) -> AppResult<()> {
+fn read_app_payload_tx(tx: &Transaction<'_>, dir: &Path) -> AppResult<AppConfig> {
     let row = tx
         .query_row(
             "SELECT payload_json FROM app_config WHERE id = 1",
@@ -790,11 +988,22 @@ fn set_active_id_tx(tx: &Transaction<'_>, dir: &Path, active_id: Option<&str>) -
         )
         .optional()
         .map_err(|e| database_error(dir, e))?;
-    let mut cfg: AppConfig = match row {
+    match row {
         Some(json_str) => serde_json::from_str(&json_str)
-            .map_err(|e| AppError::internal(format!("failed to deserialize app_config: {e}")))?,
-        None => AppConfig::default(),
-    };
+            .map_err(|e| AppError::internal(format!("failed to deserialize app_config: {e}"))),
+        None => Ok(AppConfig::default()),
+    }
+}
+
+fn set_active_id_tx(tx: &Transaction<'_>, dir: &Path, active_id: Option<&str>) -> AppResult<()> {
+    let mut cfg = read_app_payload_tx(tx, dir)?;
+    if cfg.pending_proxy_config_activation.is_some() {
+        return Err(AppError {
+            code: "config_apply_uncertain",
+            message: "上一项配置切换尚未确认".into(),
+            details: None,
+        });
+    }
     cfg.active_proxy_config_id = active_id.map(str::to_string);
     write_app_config_tx(tx, dir, &cfg)
 }
@@ -860,6 +1069,7 @@ fn load_rule_artifacts_tx(tx: &Transaction<'_>, dir: &Path) -> AppResult<Vec<Rul
 }
 
 fn database_error(dir: &Path, error: rusqlite::Error) -> AppError {
+    invalidate_verified_database(dir);
     AppError {
         code: "database_error",
         message: format!("application database error: {error}"),
@@ -875,6 +1085,7 @@ mod tests {
 
     fn sample_config(id: &str, name: &str) -> ProxyConfig {
         ProxyConfig {
+            preserve_rules: None,
             id: id.to_string(),
             name: name.to_string(),
             position: 0,
@@ -905,15 +1116,18 @@ mod tests {
         db.upsert_proxy_config(&mut sample_config("b", "B"), None, false)
             .unwrap();
         assert!(db.delete_proxy_config("a", None).is_err());
-        assert!(db.commit_selection(Some("a"), "b", 2, Some("a")).is_err());
-        assert!(db.commit_selection(None, "b", 1, None).is_err());
+        assert!(db
+            .commit_selection(Some("a"), "b", 2, Some("a"), None)
+            .is_err());
+        assert!(db.commit_selection(None, "b", 1, None, None).is_err());
         let before = db.load_all().unwrap();
         assert_eq!(
             before.app_config.active_proxy_config_id.as_deref(),
             Some("a")
         );
         assert_eq!(before.proxy_configs.len(), 2);
-        db.commit_selection(Some("a"), "b", 1, Some("a")).unwrap();
+        db.commit_selection(Some("a"), "b", 1, Some("a"), None)
+            .unwrap();
         assert!(db.save_app_config(&before.app_config).is_err());
         let after = db.load_all().unwrap();
         assert_eq!(
@@ -921,6 +1135,45 @@ mod tests {
             Some("b")
         );
         assert_eq!(after.proxy_configs.len(), 1);
+    }
+
+    #[test]
+    fn pending_activation_survives_reopen_and_rejects_replay_or_stale_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+        db.upsert_proxy_config(&mut sample_config("a", "A"), None, true)
+            .unwrap();
+        db.upsert_proxy_config(&mut sample_config("b", "B"), None, false)
+            .unwrap();
+        let stale = db.load_all().unwrap().app_config;
+        let intent = crate::models::app_config::PendingProxyConfigActivation {
+            target_id: "b".into(),
+            target_revision: 1,
+            started_at_unix_ms: 20,
+        };
+        db.compare_exchange_pending_activation(None, Some(intent.clone()))
+            .unwrap();
+        drop(db);
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+        let current = db.load_all().unwrap().app_config;
+        assert_eq!(current.active_proxy_config_id.as_deref(), Some("a"));
+        assert_eq!(
+            current.pending_proxy_config_activation.as_ref(),
+            Some(&intent)
+        );
+        assert!(db.save_app_config(&stale).is_err());
+        assert!(db.commit_selection(Some("a"), "b", 1, None, None).is_err());
+        assert!(db
+            .compare_exchange_pending_activation(None, Some(intent.clone()))
+            .is_err());
+        db.commit_selection(Some("a"), "b", 1, None, Some(&intent))
+            .unwrap();
+        assert!(db
+            .load_all()
+            .unwrap()
+            .app_config
+            .pending_proxy_config_activation
+            .is_none());
     }
 
     #[test]
@@ -958,8 +1211,20 @@ mod tests {
 
         let mut cfg = sample_config("sub-1", "Sub");
         cfg.subscription = Some(SubscriptionOptions {
+            use_proxy: None,
+            last_resolved_user_agent: None,
+            pending_apply: None,
+            node_filter: None,
+            website_url: None,
+            probe_after_update: None,
+            send_device_id: None,
+            fetch_site_icon: None,
+            site_icon_data_url: None,
+            decrypt_secret: None,
+            has_decrypt_secret: false,
             url: "https://example.invalid/sub".into(),
             enabled: true,
+            reload_after_update: true,
             update_interval_secs: 3600,
             format: SubscriptionFormat::Auto,
             user_agent: None,
@@ -1006,37 +1271,15 @@ mod tests {
     }
 
     #[test]
-    fn infers_dns_customized_when_loading_v2_row_without_flag() {
+    fn persisted_dns_customization_is_independent_of_server_choice() {
         let dir = tempfile::tempdir().unwrap();
         let db = AppDatabase::open_in(dir.path()).unwrap();
-
-        // 1. Default DNS without `dnsCustomized` key stays `false` (P3 fallback).
-        let default_app = AppConfig::default();
-        let mut raw_default = serde_json::to_value(&default_app).unwrap();
-        raw_default.as_object_mut().unwrap().remove("dnsCustomized");
-        {
-            let conn = db.lock_conn().unwrap();
-            conn.execute(
-                "UPDATE app_config SET payload_json = ?1 WHERE id = 1",
-                [serde_json::to_string(&raw_default).unwrap()],
-            )
-            .unwrap();
+        for customized in [false, true] {
+            let mut app = AppConfig::default();
+            app.dns.default_server = "google".to_string();
+            app.dns_customized = customized;
+            db.save_app_config(&app).unwrap();
+            assert_eq!(db.load_all().unwrap().app_config.dns_customized, customized);
         }
-        assert!(!db.load_all().unwrap().app_config.dns_customized);
-
-        // 2. Modified DNS without `dnsCustomized` key infers `true` (P1 override).
-        let mut custom_app = AppConfig::default();
-        custom_app.dns.default_server = "google".to_string();
-        let mut raw_custom = serde_json::to_value(&custom_app).unwrap();
-        raw_custom.as_object_mut().unwrap().remove("dnsCustomized");
-        {
-            let conn = db.lock_conn().unwrap();
-            conn.execute(
-                "UPDATE app_config SET payload_json = ?1 WHERE id = 1",
-                [serde_json::to_string(&raw_custom).unwrap()],
-            )
-            .unwrap();
-        }
-        assert!(db.load_all().unwrap().app_config.dns_customized);
     }
 }

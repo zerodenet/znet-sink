@@ -32,6 +32,10 @@ export async function getMobileLocationSnapshot() {
   if (mobileLocationFixture.failRead) throw {code:'location_unavailable',message:'宿主定位资料读取失败，请重新核对。'};
   return result;
 }
+export function mobileLocationActiveProfileId(): string | null {
+  return mobileLocationFixture.noProfile ? null : mobileLocationFixture.profileId;
+}
+
 export function mobileLocationProfiles(): ProxyConfig[] {
   return (mobileLocationFixture.noProfile ? ['work'] : ['main', 'work']).map((id, position) => ({
     id,

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hasUnsafeInteger, parseEditorJson, unsafeIntegerMessage } from '$lib/features/configuration/editor-json';
   import { onMount, untrack } from 'svelte';
   import { mobilePlatform } from '$lib/features/mobile/platform.svelte';
   import { getNativeDocumentCapabilities, pickNativeDocument } from '$lib/services/native-documents';
@@ -11,6 +12,7 @@
   import { store } from '$lib/services/store.svelte';
   import { guiState } from '$lib/services/gui-state.svelte';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
+  import { isUnknownConfigApply } from '$lib/services/apply-outcome';
   import { getAppConfig, getAppErrorMessage, guiValidateConfig, handleAppError } from '$lib/services/core';
   import {
     createProxyConfig,
@@ -69,6 +71,7 @@
   let editorSaving = $state(false);
   let editorMessage = $state('');
   let editorError = $state('');
+  let uncertainEdit = $state('');
   let discardEditor = $state(false);
 
   let deleteTarget = $state<ProxyConfig | null>(null);
@@ -81,6 +84,15 @@
   let locationConfirmed = $state(false);
   let locationError = $state<string | null>(null);
   let alive = true;
+  let editorSequence = 0;
+  let draftRevision = 0;
+
+  function beginEditorRequest() {
+    editorValidating = false;
+    const sequence = ++editorSequence;
+    return () => alive && showEditor && sequence === editorSequence;
+  }
+
   let readSequence = 0;
 
   const nativeHost = $derived(mobilePlatform.runtimePlatform !== 'desktop');
@@ -89,6 +101,9 @@
       ? '该配置为插件密封托管配置，不允许直接查看或编辑原始正文。'
       : null,
   );
+  const unsafeContent = $derived(!readOnlyReason && hasUnsafeInteger(editingConfig?.content));
+  const renameOnly = $derived(!!editingConfig && draftName !== originalName && draftJson === originalJson);
+  const canSubmitBody = $derived(unsafeContent ? renameOnly : !!draftJson.trim());
   const dirty = $derived(draftName !== originalName || draftJson !== originalJson);
   const canEdit = $derived(store.isActionOperable('proxyConfig.upsert'));
   const canRemove = $derived(store.isActionOperable('proxyConfig.remove'));
@@ -158,6 +173,7 @@
   }
 
   async function openEditorFor(id: string | null) {
+    const current = beginEditorRequest();
     showEditor = true;
     editorLoading = true;
     editorMessage = '';
@@ -166,13 +182,15 @@
     try {
       if (id) {
         const detail = await getProxyConfig(id);
-        if (!alive) return;
+        if (!current()) return;
         editingConfig = detail;
+        uncertainEdit = '';
         editorTitle = detail.managedSource?.sealed ? '插件托管配置（只读）' : '编辑代理配置';
         draftName = detail.name;
-        draftJson = detail.content != null ? JSON.stringify(detail.content, null, 2) : '';
+        draftJson = !readOnlyReason && !unsafeContent && detail.content != null ? JSON.stringify(detail.content, null, 2) : '';
       } else {
         editingConfig = null;
+        uncertainEdit = '';
         editorTitle = '新建代理配置';
         draftName = '';
         draftJson = '';
@@ -180,9 +198,9 @@
       originalName = draftName;
       originalJson = draftJson;
     } catch (error) {
-      editorError = getAppErrorMessage(error, '读取配置内容失败');
+      if (current()) editorError = getAppErrorMessage(error, '读取配置内容失败');
     } finally {
-      if (alive) editorLoading = false;
+      if (current()) editorLoading = false;
     }
   }
 
@@ -203,28 +221,31 @@
   }
 
   async function chooseSourceFile() {
+    const current = beginEditorRequest();
+    const revision = draftRevision;
+    function canImport() {
+      if (!current()) return false;
+      if (revision === draftRevision) return true;
+      editorError = '草稿已变化，文件结果未写入；请保留修改后重新选择文件。';
+      return false;
+    }
     editorError = '';
     editorMessage = '';
     try {
       if (nativeHost) {
-        const snapshotJson = draftJson;
         const receipt = await pickNativeDocument('configuration');
-        if (!alive || !showEditor) return;
-        if (receipt.status === 'cancelled') return;
+        if (!current() || receipt.status === 'cancelled') return;
         if (receipt.status !== 'read' || receipt.content === null) {
           editorError = '读取系统文件失败';
           return;
         }
-        if (draftJson !== snapshotJson) {
-          editorMessage = '草稿已变化，文件结果未写入；请保留修改后重新选择文件。';
-          return;
-        }
+        if (!canImport()) return;
         draftJson = receipt.content;
         editorMessage = '已读取文件内容，保存后生效';
         return;
       }
       const selected = await openFile({ title: '选择代理配置文件', multiple: false, directory: false });
-      if (typeof selected !== 'string') return;
+      if (typeof selected !== 'string' || !canImport()) return;
       if (!editingConfig) {
         const name = draftName.trim() || selected.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '导入配置';
         editorSaving = true;
@@ -242,55 +263,60 @@
         editorMessage = '编辑已有配置时请直接粘贴 JSON 内容。';
       }
     } catch (error) {
-      editorError = getAppErrorMessage(error, '读取配置文件失败');
+      if (current()) editorError = getAppErrorMessage(error, '读取配置文件失败');
     }
   }
 
   async function validateDraft(format = false) {
-    if (editorValidating || readOnlyReason) return;
+    if (editorValidating || readOnlyReason || unsafeContent) return;
+    const current = beginEditorRequest();
+    const revision = draftRevision;
     editorValidating = true;
     editorError = '';
     editorMessage = '';
     try {
-      const parsed = JSON.parse(draftJson);
+      const parsed = parseEditorJson(draftJson);
       await guiValidateConfig(parsed);
+      if (!current() || revision !== draftRevision) return;
       if (format) {
         draftJson = JSON.stringify(parsed, null, 2);
       }
       editorMessage = format ? '校验通过并已格式化。' : '配置校验通过。';
     } catch (error) {
+      if (!current() || revision !== draftRevision) return;
       editorError = getAppErrorMessage(error, '配置 JSON 格式或字段校验失败');
     } finally {
-      editorValidating = false;
+      if (current()) editorValidating = false;
     }
   }
 
   async function handleSave() {
-    if (editorSaving || readOnlyReason) return;
+    if (editorSaving || readOnlyReason || uncertainEdit) return;
     if (!draftName.trim()) {
       editorError = '请输入配置名称';
       return;
     }
-    if (!draftJson.trim()) {
-      editorError = '请输入或导入 JSON 配置内容';
+    if (!canSubmitBody) {
+      editorError = unsafeContent ? unsafeIntegerMessage : '请输入或导入 JSON 配置内容';
       return;
     }
+    beginEditorRequest();
     editorSaving = true;
     editorError = '';
     editorMessage = '';
     try {
-      const parsed = JSON.parse(draftJson);
       if (editingConfig) {
+        // Sending content counts as an edit on the host, even for a rename.
         await updateProxyConfig({
           id: editingConfig.id,
           expectedRevision: editingConfig.revision,
           name: draftName.trim(),
-          content: parsed,
+          ...(renameOnly ? {} : { content: parseEditorJson(draftJson) }),
         });
       } else {
         await createProxyConfig({
           name: draftName.trim(),
-          content: parsed,
+          content: parseEditorJson(draftJson),
         });
       }
       originalName = draftName;
@@ -302,6 +328,7 @@
       onclosed?.();
     } catch (error) {
       editorError = getAppErrorMessage(error, '保存代理配置失败');
+      if (isUnknownConfigApply(error)) uncertainEdit = editorError;
     } finally {
       editorSaving = false;
     }
@@ -489,7 +516,7 @@
       <div class="form-item">
         <label class="form-label" for="profile-editor-name">名称 <span class="required">*</span></label>
         <div class="form-input-wrap">
-          <Input id="profile-editor-name" aria-label="配置名称" bind:value={draftName} placeholder="例如：香港节点、办公配置" disabled={editorSaving || !!readOnlyReason} />
+          <Input id="profile-editor-name" aria-label="配置名称" bind:value={draftName} oninput={() => draftRevision++} placeholder="例如：香港节点、办公配置" disabled={editorSaving || !!readOnlyReason} />
         </div>
       </div>
       {#if !readOnlyReason && !editingConfig}
@@ -504,7 +531,9 @@
           </div>
         </div>
       {/if}
-      {#if !readOnlyReason}
+      {#if unsafeContent}
+        <p role="status" class="validation-row">{unsafeIntegerMessage}仅可修改名称。</p>
+      {:else if !readOnlyReason}
         <div class="form-item">
           <label class="form-label" for="profile-editor-json">JSON 内容</label>
           <div class="form-input-wrap">
@@ -512,6 +541,7 @@
               id="profile-editor-json"
               aria-label="配置 JSON 原文"
               bind:value={draftJson}
+              oninput={() => draftRevision++}
               class="font-mono min-h-80"
               placeholder="粘贴代理配置 JSON..."
               rows={16}
@@ -521,7 +551,7 @@
         </div>
       {/if}
       {#if editorMessage}<p role="status" class="form-hint">{editorMessage}</p>{/if}
-      {#if editorError}<p role="alert" class="validation-row">{editorError}</p>{/if}
+      {#if editorError || uncertainEdit}<p role="alert" class="validation-row">{editorError || uncertainEdit}</p>{/if}
     {/if}
   </div>
   {#snippet footer()}
@@ -533,7 +563,7 @@
       {#if !readOnlyReason && !editorLoading}
         <Button variant="outline" disabled={editorValidating || editorSaving || !draftJson.trim()} onclick={() => validateDraft(false)}>校验</Button>
         <Button variant="outline" disabled={editorValidating || editorSaving || !draftJson.trim()} onclick={() => validateDraft(true)}>校验并格式化</Button>
-        <Button onclick={handleSave} disabled={editorSaving || !draftName.trim() || !draftJson.trim()}>
+        <Button onclick={handleSave} disabled={editorSaving || !!uncertainEdit || !draftName.trim() || !canSubmitBody}>
           {editorSaving ? '保存中…' : '保存配置'}
         </Button>
       {/if}

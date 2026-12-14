@@ -144,13 +144,17 @@ pub(super) fn spawn_monitor(
                 process.status.exit_reason = Some(reason);
                 process.status.exited_at_unix_ms = Some(crate::services::common::now_unix_ms());
                 process.child = None;
+                let dial_gate_to_drain = process.invalidate_and_take_dial_gate();
                 process.status.pid = None;
-                if let Some(endpoint) = process.endpoint.take() {
-                    crate::kernel::connection::reset_endpoint(&endpoint);
-                }
+                let endpoint = process.endpoint.take();
                 let stderr_handle = process.stderr_handle.take();
                 let legacy_tun_enabled = process.legacy_tun_enabled;
                 drop(process);
+                dial_gate_to_drain.close_and_drain();
+                if let Some(endpoint) = endpoint {
+                    crate::kernel::connection::reset_endpoint(&endpoint);
+                }
+                // Capture recovery cannot wait for a grandchild that inherited stderr.
                 let capture_intent = CaptureIntent::suspend(state.inner(), legacy_tun_enabled);
                 drop(stderr_handle);
 

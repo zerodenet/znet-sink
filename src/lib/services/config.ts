@@ -1,5 +1,6 @@
 import { checkApply } from './apply-outcome';
 import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { coreEvents } from './core-events.svelte';
 import { proxyConfigSignal } from './proxy-config-signal.svelte';
 import { ruleSetSignal } from './rule-set-signal.svelte';
@@ -100,18 +101,33 @@ export async function updateProxyConfig(
   return result;
 }
 
+export type SubscriptionProgress = { requestId: string; configId: string } & (
+  | { stage: 'fetching_config' | 'parsing_config' | 'saving_config' | 'applying_config' }
+  | { stage: 'loading_rules'; completed: number; total: number }
+);
+
+export function listenSubscriptionConfigProgress(
+  requestId: string,
+  onProgress: (progress: SubscriptionProgress) => void,
+): Promise<UnlistenFn> {
+  return listen<SubscriptionProgress>('proxy-configs:sync-progress', ({ payload }) => {
+    if (payload.requestId === requestId) onProgress(payload);
+  });
+}
+
 export async function addSubscriptionConfig(
   input: AddSubscriptionInput,
+  requestId?: string,
 ): Promise<SyncProxyConfigOutcome> {
-  const outcome = await invoke<SyncProxyConfigOutcome>('proxy_config_add_subscription', { input });
+  const outcome = await invoke<SyncProxyConfigOutcome>('proxy_config_add_subscription', { input, requestId });
   proxyConfigSignal.markChanged(Boolean(input.activate));
   ruleSetSignal.markChanged();
   if (checkApply(outcome.applyOutcome)) await reconcileTunAfterConfigMutation('subscription add');
   return outcome;
 }
 
-export async function syncSubscriptionConfig(id: string): Promise<SyncProxyConfigOutcome> {
-  const outcome = await invoke<SyncProxyConfigOutcome>('proxy_config_sync_subscription', { id });
+export async function syncSubscriptionConfig(id: string, requestId?: string): Promise<SyncProxyConfigOutcome> {
+  const outcome = await invoke<SyncProxyConfigOutcome>('proxy_config_sync_subscription', { id, requestId });
   proxyConfigSignal.markChanged(outcome.applyOutcome?.status === 'succeeded');
   ruleSetSignal.markChanged();
   checkApply(outcome.applyOutcome);

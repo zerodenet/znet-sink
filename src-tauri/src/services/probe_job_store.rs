@@ -16,6 +16,7 @@ use super::app_database::storage::{self, Change};
 use crate::{
     errors::{AppError, AppResult},
     kernel::redaction,
+    state::app_state::AppState,
 };
 
 const KEY: &str = "history";
@@ -61,9 +62,9 @@ fn lease(manager: &Manager) -> AppResult<Lease> {
         .map_err(|_| failure())
 }
 
-pub(crate) fn load(manager: &Manager) -> AppResult<(Vec<ProbeJobSnapshot>, Option<i64>)> {
-    let lease = lease(manager)?;
-    let entry = storage::get(&super::data_dir()?, &lease, KEY)
+pub(crate) fn load(state: &AppState) -> AppResult<(Vec<ProbeJobSnapshot>, Option<i64>)> {
+    let lease = lease(state.capabilities())?;
+    let entry = storage::get_with(&lease, KEY, || Ok(state.db().as_ref()))
         .and_then(|value| value.take(&lease))
         .map_err(|_| failure())?;
     let Some(entry) = entry else {
@@ -77,7 +78,7 @@ pub(crate) fn load(manager: &Manager) -> AppResult<(Vec<ProbeJobSnapshot>, Optio
 }
 
 pub(crate) fn save(
-    manager: &Manager,
+    state: &AppState,
     snapshots: &[ProbeJobSnapshot],
     revision: &mut Option<i64>,
 ) -> AppResult<()> {
@@ -98,25 +99,51 @@ pub(crate) fn save(
         if value.len() <= MAX_VALUE_BYTES {
             break value;
         }
-        if jobs.is_empty() {
-            return Err(failure());
+        match jobs.as_mut_slice() {
+            [] => return Err(failure()),
+            [job] => {
+                // Keep the latest job and its counters even if only some detail fits.
+                if job.results.iter().any(|result| result.message.is_some()) {
+                    for result in &mut job.results {
+                        result.message = None;
+                    }
+                } else {
+                    let excess = trim_json_tail(&mut job.results, value.len() - MAX_VALUE_BYTES)?;
+                    if trim_json_tail(&mut job.target_tags, excess)? > 0 {
+                        return Err(failure());
+                    }
+                }
+            }
+            _ => {
+                jobs.remove(0);
+            }
         }
-        jobs.remove(0);
     };
-    let lease = lease(manager)?;
-    let revisions = storage::change(
-        &super::data_dir()?,
+    let lease = lease(state.capabilities())?;
+    let revisions = storage::change_with(
         &lease,
         &[Change::Put {
             key: KEY.into(),
             expected: *revision,
             value,
         }],
+        || Ok(state.db().as_ref()),
     )
     .and_then(|value| value.take(&lease))
     .map_err(|_| failure())?;
     *revision = revisions.last().copied();
     Ok(())
+}
+
+fn trim_json_tail<T: Serialize>(entries: &mut Vec<T>, mut excess: usize) -> AppResult<usize> {
+    while excess > 0 {
+        let Some(entry) = entries.pop() else { break };
+        // The removed element also takes a comma unless the array is now empty.
+        let comma = if entries.is_empty() { 0 } else { 1 };
+        let bytes = serde_json::to_vec(&entry).map_err(|_| failure())?.len() + comma;
+        excess = excess.saturating_sub(bytes);
+    }
+    Ok(excess)
 }
 
 fn sanitized(mut job: ProbeJobSnapshot) -> ProbeJobSnapshot {

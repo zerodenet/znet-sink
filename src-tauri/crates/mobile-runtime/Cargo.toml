@@ -5,6 +5,10 @@ edition = "2021"
 license = "MPL-2.0"
 description = "Client-owned embedded Zero Proxy executor and lifecycle"
 
+[lib]
+name = "znet_mobile_runtime"
+crate-type = ["rlib", "cdylib"]
+
 # Kept isolated: core vendor patches must not change desktop TLS inputs.
 # A consuming native host must explicitly adopt these pinned dependencies.
 [workspace]
@@ -24,23 +28,258 @@ dns = ["zero-proxy/dns"]
 wireguard = ["zero-proxy/wireguard"]
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }
-zero-api = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086", default-features = false }
-zero-config = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086", default-features = false }
-zero-engine = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086", default-features = false }
-zero-proxy = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086", default-features = false }
+zero-api = { path = "../../../../core/crates/api", default-features = false }
+zero-config = { path = "../../../../core/crates/config", default-features = false }
+zero-engine = { path = "../../../../core/crates/engine", default-features = false }
+zero-proxy = { path = "../../../../core/crates/proxy", default-features = false }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "=0.21.1"
 
 [dev-dependencies]
-serde_json = "1"
+zero-proxy = { path = "../../../../core/crates/proxy", default-features = false, features = ["test-support"] }
 
-# Git dependencies do not inherit the core workspace vendor patches.
-# Select the same immutable fork packages used by that revision.
+# Path dependencies do not inherit the core workspace vendor patches.
+# Select the same vendor fork packages used by the local Zero Core workspace.
 [patch.crates-io]
-gotatun = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086" }
-h2 = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086" }
-hyper = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086" }
-rustls = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086" }
-openssl-sys = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086" }
-blake3 = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086" }
-quinn-proto = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086" }
-h3-quinn = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086" }
+h2 = { path = "../../../../core/vendor/h2" }
+rustls = { path = "../../../../core/vendor/rustls" }
+openssl-sys = { path = "../../../../core/vendor/openssl-sys-0.9.117-openssl4" }
+quinn = { path = "../../../../core/vendor/quinn" }
+quinn-proto = { path = "../../../../core/vendor/quinn-proto" }
+
+[profile.release]
+panic = "unwind"
+opt-level = "z"
+codegen-units = 1
+lto = "fat"
+strip = "debuginfo"
+
+# Keep the Android data plane and its crypto backends on the speed profile.
+[profile.release.package.zero-stack]
+opt-level = 3
+
+[profile.release.package.zero-tun]
+opt-level = 3
+
+[profile.release.package.zero-packet-memory]
+opt-level = 3
+
+[profile.release.package.zero-traits]
+opt-level = 3
+
+[profile.release.package.zero-platform-tokio]
+opt-level = 3
+
+[profile.release.package.zero-proxy]
+opt-level = 3
+
+[profile.release.package.zero-transport]
+opt-level = 3
+
+[profile.release.package.zero-dns]
+opt-level = 3
+
+[profile.release.package.tokio]
+opt-level = 3
+
+[profile.release.package.tokio-util]
+opt-level = 3
+
+[profile.release.package.mio]
+opt-level = 3
+
+[profile.release.package.bytes]
+opt-level = 3
+
+[profile.release.package.socket2]
+opt-level = 3
+
+[profile.release.package.quinn]
+opt-level = 3
+
+[profile.release.package.quinn-proto]
+opt-level = 3
+
+[profile.release.package.quinn-udp]
+opt-level = 3
+
+[profile.release.package.h2]
+opt-level = 3
+
+[profile.release.package.h3]
+opt-level = 3
+
+[profile.release.package.rustls]
+opt-level = 3
+
+[profile.release.package.rustls-webpki]
+opt-level = 3
+
+[profile.release.package.rustls-pki-types]
+opt-level = 3
+
+[profile.release.package.tokio-rustls]
+opt-level = 3
+
+[profile.release.package.ztls]
+opt-level = 3
+
+[profile.release.package.zero-tls-legacy-crypto]
+opt-level = 3
+
+[profile.release.package.vless]
+opt-level = 3
+
+[profile.release.package.hysteria2]
+opt-level = 3
+
+[profile.release.package.shadowsocks]
+opt-level = 3
+
+[profile.release.package.trojan]
+opt-level = 3
+
+[profile.release.package.vmess]
+opt-level = 3
+
+[profile.release.package.mieru]
+opt-level = 3
+
+[profile.release.package.wireguard]
+opt-level = 3
+
+[profile.release.package.socks5]
+opt-level = 3
+
+[profile.release.package.http]
+opt-level = 3
+
+[profile.release.package.hyper]
+opt-level = 3
+
+[profile.release.package.hyper-rustls]
+opt-level = 3
+
+[profile.release.package.hyper-util]
+opt-level = 3
+
+[profile.release.package.httparse]
+opt-level = 3
+
+[profile.release.package.tokio-tungstenite]
+opt-level = 3
+
+[profile.release.package.tungstenite]
+opt-level = 3
+
+[profile.release.package.ring]
+opt-level = 3
+
+[profile.release.package.aws-lc-rs]
+opt-level = 3
+
+[profile.release.package.aws-lc-sys]
+opt-level = 3
+
+[profile.release.package.openssl]
+opt-level = 3
+
+[profile.release.package.openssl-src]
+opt-level = 3
+
+[profile.release.package.openssl-sys]
+opt-level = 3
+
+[profile.release.package.tokio-openssl]
+opt-level = 3
+
+[profile.release.package.aes]
+opt-level = 3
+
+[profile.release.package.aes-gcm]
+opt-level = 3
+
+[profile.release.package.aes-gcm-siv]
+opt-level = 3
+
+[profile.release.package.aead]
+opt-level = 3
+
+[profile.release.package.camellia]
+opt-level = 3
+
+[profile.release.package.ccm]
+opt-level = 3
+
+[profile.release.package.chacha20]
+opt-level = 3
+
+[profile.release.package.chacha20poly1305]
+opt-level = 3
+
+[profile.release.package.cipher]
+opt-level = 3
+
+[profile.release.package.poly1305]
+opt-level = 3
+
+[profile.release.package.polyval]
+opt-level = 3
+
+[profile.release.package.ghash]
+opt-level = 3
+
+[profile.release.package.ctr]
+opt-level = 3
+
+[profile.release.package.digest]
+opt-level = 3
+
+[profile.release.package.sha1]
+opt-level = 3
+
+[profile.release.package.sha2]
+opt-level = 3
+
+[profile.release.package.sha3]
+opt-level = 3
+
+[profile.release.package.blake2]
+opt-level = 3
+
+[profile.release.package.blake3]
+opt-level = 3
+
+[profile.release.package.curve25519-dalek]
+opt-level = 3
+
+[profile.release.package.x25519-dalek]
+opt-level = 3
+
+[profile.release.package.hpke]
+opt-level = 3
+
+[profile.release.package.hkdf]
+opt-level = 3
+
+[profile.release.package.hmac]
+opt-level = 3
+
+[profile.release.package.ml-dsa]
+opt-level = 3
+
+[profile.release.package.ml-kem]
+opt-level = 3
+
+[profile.release.package.md-5]
+opt-level = 3
+
+[profile.release.package.sm4]
+opt-level = 3
+
+[profile.release.package.shadowsocks-crypto]
+opt-level = 3

@@ -102,6 +102,7 @@ pub(crate) fn reconcile_dns(
         })?
     };
     resolve_dns_detours(config, &mut resolved)?;
+    validate_kernel_dns_shape(&resolved)?;
 
     let root = config
         .as_object_mut()
@@ -114,6 +115,18 @@ pub(crate) fn reconcile_dns(
         .ok_or_else(|| AppError::invalid_argument("runtime must be a JSON object"))?;
     runtime.insert("dns".to_string(), resolved);
     Ok(source)
+}
+
+pub(crate) fn validate_kernel_dns_shape(dns: &Value) -> AppResult<()> {
+    serde_json::from_value::<zero_config::DnsConfig>(dns.clone()).map_err(|_| AppError {
+        code: "invalid_argument",
+        message: "DNS 配置包含内核不支持的字段或值。请修正 DNS 配置后重试。".into(),
+        details: Some(serde_json::json!({
+            "field": "runtime.dns",
+            "reason": "kernel_dns_schema",
+        })),
+    })?;
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,5 +253,82 @@ fn route_final_dns_detour(
         None => Err(AppError::invalid_argument(
             "target proxy config route.final requires a type",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn forced_profile_without_dns_falls_back_even_with_customized_client() {
+        assert_eq!(
+            select_base_dns_source(ProxyDnsPreference::UseProfile, true, false),
+            EffectiveDnsSource::ClientFallback
+        );
+    }
+
+    #[test]
+    fn native_dns_schema_does_not_silently_strip_the_rejected_cache_key() {
+        let mut dns = serde_json::to_value(ClientDnsConfig::recommended_default()).unwrap();
+        dns["cache"] = json!({"max_entries":256,"enabled":false});
+        let error = validate_kernel_dns_shape(&dns).unwrap_err();
+        assert_eq!(error.code, "invalid_argument");
+        assert_eq!(error.details.unwrap()["reason"], "kernel_dns_schema");
+        assert_eq!(dns["cache"]["enabled"], false);
+        dns["cache"].as_object_mut().unwrap().remove("enabled");
+        validate_kernel_dns_shape(&dns).unwrap();
+    }
+
+    #[test]
+    fn profile_dns_wins_without_mutating_the_client_default() {
+        let client = ClientDnsConfig::recommended_default();
+        let saved_client = client.clone();
+        let mut config = json!({"runtime": {"dns": {
+            "servers": {"profile": {"type": "udp", "host": "192.0.2.53"}},
+            "default_server": "profile"
+        }}});
+        let profile_dns = config.pointer("/runtime/dns").cloned();
+        assert_eq!(
+            reconcile_dns(&mut config, &client, false, ProxyDnsPreference::Auto).unwrap(),
+            EffectiveDnsSource::ProfileDefault
+        );
+        assert_eq!(config.pointer("/runtime/dns"), profile_dns.as_ref());
+        assert_eq!(client, saved_client);
+    }
+
+    #[test]
+    fn absent_or_null_profile_dns_inherits_and_is_not_an_off_state() {
+        let client = ClientDnsConfig::recommended_default();
+        for mut config in [
+            json!({"route":{"final":{"type":"direct"}}}),
+            json!({"route":{"final":{"type":"direct"}},"runtime":{"dns":null}}),
+        ] {
+            assert_eq!(
+                reconcile_dns(&mut config, &client, false, ProxyDnsPreference::Auto).unwrap(),
+                EffectiveDnsSource::ClientFallback
+            );
+            assert_eq!(
+                config.pointer("/runtime/dns/default_server"),
+                Some(&json!(client.default_server)),
+            );
+            assert!(config.pointer("/runtime/dns/servers").unwrap().is_object());
+        }
+    }
+
+    #[test]
+    fn declared_but_invalid_profile_dns_is_rejected_not_silently_replaced() {
+        let mut config = json!({"runtime":{"dns":{"servers":[]}}});
+        let before = config.clone();
+        let error = reconcile_dns(
+            &mut config,
+            &ClientDnsConfig::recommended_default(),
+            false,
+            ProxyDnsPreference::Auto,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "invalid_argument");
+        assert_eq!(config, before);
     }
 }

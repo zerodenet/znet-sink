@@ -132,6 +132,70 @@ pub struct NetworkProbeResult {
     pub isp: Option<String>,
 }
 
+// The provider observes the request's address. No IP, profile, subscription
+// or device identifier is sent in the request, even when changing nodes.
+const EXIT_URL: &str = "https://ident.me/";
+const EXIT_MAX_BYTES: usize = 128;
+
+pub(crate) fn probe_managed_exit(
+    manager: &znet_client_core::capability::Manager,
+    route: super::proxy_config::RouteResolver,
+) -> AppResult<NetworkProbeResult> {
+    use znet_client_capabilities::network::{self, TargetAddressPolicy, Validators};
+    let lease = znet_client_capabilities::host::network(
+        manager,
+        "builtin.network-probe",
+        "network.get",
+        1,
+        EXIT_MAX_BYTES,
+        std::time::Duration::from_secs(8),
+    )
+    .map_err(|_| AppError::internal("出口检测不可用"))?;
+    let response = network::get_conditional_in_batch_with_route_resolver_and_policy(
+        &lease,
+        EXIT_URL,
+        "znet-sink-network-probe",
+        EXIT_MAX_BYTES,
+        &[],
+        &Validators::default(),
+        TargetAddressPolicy::PublicDomainsAllowProxied,
+        None,
+        |url| {
+            if url != EXIT_URL {
+                return Err(AppError::internal("出口检测不允许重定向"));
+            }
+            match route(url)? {
+                guarded @ network::HopRoute::GuardedProxy { .. } => Ok(guarded),
+                network::HopRoute::Static(_) => Err(AppError::internal("出口检测需要受管代理")),
+            }
+        },
+    )
+    .map_err(|_| AppError::internal("出口检测请求失败"))?
+    .take(&lease)
+    .map_err(|_| AppError::internal("出口检测结果已失效"))?;
+    if response.status != 200 {
+        return Err(AppError::internal("出口检测服务不可用"));
+    }
+    parse_managed_exit(&response.body)
+}
+
+fn parse_managed_exit(body: &[u8]) -> AppResult<NetworkProbeResult> {
+    let invalid = || AppError::internal("出口检测结果无效");
+    let ip = std::str::from_utf8(body)
+        .ok()
+        .and_then(|s| s.trim().parse::<std::net::IpAddr>().ok())
+        .filter(|ip| znet_client_capabilities::network::is_public_ip(*ip))
+        .ok_or_else(invalid)?;
+    Ok(NetworkProbeResult {
+        ip: ip.to_string(),
+        country: None,
+        city: None,
+        region: None,
+        org: None,
+        isp: None,
+    })
+}
+
 /// Detect the host machine's current public network environment.
 ///
 /// This GUI-side check never injects the managed kernel's local proxy address.
@@ -256,7 +320,38 @@ fn normalize_ip(value: String) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_probe_response;
+    use super::{parse_managed_exit, parse_probe_response};
+
+    #[test]
+    fn managed_exit_rejects_unconfirmed_routes_before_sending() {
+        use std::sync::Arc;
+        use znet_client_capabilities::network::{HopRoute, Route};
+        let manager = znet_client_core::capability::Manager::default();
+        let route = Arc::new(|url: &str| {
+            assert_eq!(url, super::EXIT_URL);
+            Ok(HopRoute::Static(Route::Direct))
+        });
+        assert!(super::probe_managed_exit(&manager, route).is_err());
+    }
+
+    #[test]
+    fn managed_exit_accepts_only_one_plain_public_ip() {
+        for ip in ["1.1.1.1", "2606:4700:4700::1111"] {
+            let sample = parse_managed_exit(format!("{ip}\n").as_bytes()).unwrap();
+            assert_eq!(sample.ip, ip);
+            assert!(sample.country.is_none() && sample.org.is_none() && sample.isp.is_none());
+        }
+        for body in [
+            "127.0.0.1",
+            "198.18.0.1",
+            "::1",
+            "not an IP",
+            "1.1.1.1,8.8.8.8",
+            r#"{"ip":"1.1.1.1"}"#,
+        ] {
+            assert!(parse_managed_exit(body.as_bytes()).is_err());
+        }
+    }
 
     #[test]
     fn parse_ip_api_shape() {

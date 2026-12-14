@@ -3,9 +3,39 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Required for foreground VpnService on Android 9+ and specialUse type on Android 14–16 (targetSdk 36). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Optional application & VPN foreground notification permission on Android 13+ (API 33+). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Optional QR scanner camera support via WebView getUserMedia; hardware not required. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <!-- Package visibility for per-app VPN split tunneling without QUERY_ALL_PACKAGES. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+    </queries>
     <application>
-        <service android:name="org.zerodenet.znetsink.nativeio.NativePluginJobService"
-            android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
+        <service
+            android:name="org.zerodenet.znetsink.nativeio.ZNetVpnService"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="vpn_tunnel" />
+        </service>
         <service android:name="org.zerodenet.znetsink.nativeio.NativeAppUpdateDownloadJob"
             android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
         <receiver android:name="org.zerodenet.znetsink.nativeio.NativeAppUpdateReceiver" android:exported="false" />

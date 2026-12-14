@@ -7,6 +7,22 @@
     "elfMachine": 183,
     "elfHeaderBytes": 64
   },
+  "armv7": {
+    "triple": "armv7-linux-androideabi",
+    "abi": "armeabi-v7a",
+    "gradleArch": "arm",
+    "elfClass": 1,
+    "elfMachine": 40,
+    "elfHeaderBytes": 52
+  },
+  "x86_64": {
+    "triple": "x86_64-linux-android",
+    "abi": "x86_64",
+    "gradleArch": "x86_64",
+    "elfClass": 2,
+    "elfMachine": 62,
+    "elfHeaderBytes": 64
+  },
   "i686": {
     "triple": "i686-linux-android",
     "abi": "x86",

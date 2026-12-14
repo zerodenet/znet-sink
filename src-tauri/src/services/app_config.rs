@@ -1,6 +1,7 @@
 //! Singleton `AppConfig` validation, persistence, and runtime-effect detection.
 
-use std::net::IpAddr;
+use std::collections::BTreeSet;
+use std::net::{IpAddr, Ipv6Addr};
 
 use crate::configuration::runtime_apply::{self, ApplyOutcome, ApplyStatus, ApplyTrigger};
 use crate::errors::{AppError, AppResult};
@@ -100,17 +101,29 @@ pub(crate) async fn commit_and_apply_locked(
         return Ok((next, None));
     }
 
+    let dns_changed = old.dns != next.dns
+        || old.dns_customized != next.dns_customized
+        || old.dns_disabled != next.dns_disabled;
+    if old.dns != next.dns || (old.dns_disabled && !next.dns_disabled) {
+        let dns = serde_json::to_value(&next.dns)
+            .map_err(|_| AppError::internal("failed to serialize client DNS settings"))?;
+        crate::configuration::dns::validate_kernel_dns_shape(&dns)?;
+    }
+
     // Pre-check pure runtime composition against the current active profile
     // before mutating SQLite, preventing invalid detours/conflicts from landing on disk.
     if let Some(active) = active {
         if active.content.is_some() {
             let log_path = crate::services::core_config::managed_core_log_path().ok();
-            crate::configuration::compose::build_runtime_config(
+            let bundle = crate::configuration::compose::build_runtime_config(
                 &next,
                 &active,
                 state.db().data_dir(),
                 log_path.as_deref(),
             )?;
+            if dns_changed {
+                crate::configuration::compose::validate_kernel_candidate(&bundle)?;
+            }
         }
     }
 
@@ -205,13 +218,17 @@ pub fn requires_runtime_apply(old: &AppConfig, next: &AppConfig) -> bool {
         || old.system_proxy.tun.mtu != next.system_proxy.tun.mtu
         || old.system_proxy.tun.include_cidrs != next.system_proxy.tun.include_cidrs
         || old.system_proxy.tun.dual_stack != next.system_proxy.tun.dual_stack
-        || old.system_proxy.tun.dns_hijack != next.system_proxy.tun.dns_hijack;
+        || old.system_proxy.tun.dns_hijack != next.system_proxy.tun.dns_hijack
+        || old.system_proxy.tun.sniff != next.system_proxy.tun.sniff
+        || old.system_proxy.tun.sniff_override_destination
+            != next.system_proxy.tun.sniff_override_destination;
     // Exclude `tun.enabled` and `cleanup_proxy_on_exit` — neither changes the
     // generated Zero runtime config, TUN parameters, or system proxy bypass.
     old.system_proxy.local_proxy != next.system_proxy.local_proxy
         || old.system_proxy.bypass_rules != next.system_proxy.bypass_rules
         || tun_params_changed
         || old.dns != next.dns
+        || old.dns_disabled != next.dns_disabled
         || old.dns_customized != next.dns_customized
         || old.hosts != next.hosts
         || old.user_endpoints != next.user_endpoints
@@ -384,20 +401,10 @@ pub fn prepare_update(current: &AppConfig, patch: AppConfigPatch) -> AppResult<A
     if let Some(sp) = patch.system_proxy {
         if let Some(lp) = sp.local_proxy {
             if let Some(host) = lp.host {
-                let h = host.trim().to_string();
-                if h.is_empty() {
-                    return Err(AppError::invalid_argument(
-                        "localProxy.host must not be empty",
-                    ));
-                }
-                config.system_proxy.local_proxy.host = h;
+                config.system_proxy.local_proxy.host = validate_local_proxy_host(&host)?;
             }
             if let Some(port) = lp.port {
-                if port == 0 {
-                    return Err(AppError::invalid_argument(
-                        "localProxy.port must be between 1 and 65535",
-                    ));
-                }
+                validate_port(port, "localProxy.port")?;
                 config.system_proxy.local_proxy.port = port;
             }
         }
@@ -452,6 +459,19 @@ pub fn prepare_update(current: &AppConfig, patch: AppConfigPatch) -> AppResult<A
             if let Some(v) = tun.dns_hijack {
                 config.system_proxy.tun.dns_hijack = v;
             }
+            if let Some(v) = tun.sniff {
+                config.system_proxy.tun.sniff = Some(v);
+            }
+            if let Some(v) = tun.sniff_override_destination {
+                config.system_proxy.tun.sniff_override_destination = Some(v);
+            }
+            if let Some(mode) = tun.app_bypass_mode {
+                config.system_proxy.tun.app_bypass_mode = normalize_app_bypass_mode(&mode)?;
+            }
+            if let Some(packages) = tun.app_bypass_packages {
+                config.system_proxy.tun.app_bypass_packages =
+                    normalize_app_bypass_packages(packages)?;
+            }
         }
     }
 
@@ -461,6 +481,9 @@ pub fn prepare_update(current: &AppConfig, patch: AppConfigPatch) -> AppResult<A
         config.dns_customized = patch.dns_customized.unwrap_or(true);
     } else if let Some(dns_customized) = patch.dns_customized {
         config.dns_customized = dns_customized;
+    }
+    if let Some(disabled) = patch.dns_disabled {
+        config.dns_disabled = disabled;
     }
 
     if let Some(hosts) = patch.hosts {
@@ -472,6 +495,94 @@ pub fn prepare_update(current: &AppConfig, patch: AppConfigPatch) -> AppResult<A
     bypass::system_proxy_bypass(&config)?;
 
     Ok(config)
+}
+
+pub(crate) fn normalize_app_bypass_mode(mode: &str) -> AppResult<String> {
+    let normalized = mode.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "all" | "blacklist" | "whitelist" => Ok(normalized),
+        _ => Err(AppError::invalid_argument(
+            "tun.appBypassMode must be one of all, blacklist, whitelist",
+        )),
+    }
+}
+
+pub(crate) fn normalize_app_bypass_packages(values: Vec<String>) -> AppResult<Vec<String>> {
+    let max_packages = tauri_plugin_znet_native_io::MAX_VPN_BYPASS_PACKAGES;
+    let mut seen = BTreeSet::new();
+    let mut normalized = Vec::new();
+    for raw in values {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !tauri_plugin_znet_native_io::is_valid_android_package_name(trimmed) {
+            return Err(AppError::invalid_argument(format!(
+                "tun.appBypassPackages contains an invalid Android package name: {trimmed}"
+            )));
+        }
+        if seen.insert(trimmed.to_string()) {
+            if normalized.len() >= max_packages {
+                return Err(AppError::invalid_argument(format!(
+                    "tun.appBypassPackages supports at most {max_packages} entries"
+                )));
+            }
+            normalized.push(trimmed.to_string());
+        }
+    }
+    Ok(normalized)
+}
+
+fn is_multicast_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_multicast(),
+        IpAddr::V6(v6) => {
+            v6.is_multicast() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_multicast())
+        }
+    }
+}
+
+pub fn validate_local_proxy_host(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::invalid_argument("监听地址不能为空"));
+    }
+    if trimmed.starts_with('[') || trimmed.ends_with(']') {
+        let bracketed = trimmed
+            .strip_prefix('[')
+            .and_then(|value| value.strip_suffix(']'))
+            .ok_or_else(|| {
+                AppError::invalid_argument("监听地址必须是有效的 IP 地址或 localhost")
+            })?;
+        let ipv6 = bracketed
+            .parse::<Ipv6Addr>()
+            .map_err(|_| AppError::invalid_argument("监听地址必须是有效的 IP 地址或 localhost"))?;
+        if is_multicast_ip(IpAddr::V6(ipv6)) {
+            return Err(AppError::invalid_argument("监听地址不能是组播地址"));
+        }
+        return Ok(ipv6.to_string());
+    }
+    if trimmed.eq_ignore_ascii_case("localhost") {
+        return Ok("localhost".to_string());
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        if is_multicast_ip(ip) {
+            return Err(AppError::invalid_argument("监听地址不能是组播地址"));
+        }
+        return Ok(ip.to_string());
+    }
+    Err(AppError::invalid_argument(
+        "监听地址必须是有效的 IP 地址或 localhost",
+    ))
+}
+
+pub fn validate_port(port: u16, field: &'static str) -> AppResult<()> {
+    if port == 0 {
+        return Err(AppError::invalid_argument(format!(
+            "{field} must be between 1 and 65535"
+        )));
+    }
+    Ok(())
 }
 
 fn validate_cidr(value: &str, field: &str) -> AppResult<()> {
@@ -500,11 +611,69 @@ fn validate_cidr(value: &str, field: &str) -> AppResult<()> {
 }
 
 #[cfg(test)]
+mod f1_config_tests {
+    use super::*;
+
+    #[test]
+    fn dns_flags_require_apply_and_preserve_unpatched_preferences() {
+        let base = AppConfig::default();
+        let next = prepare_update(
+            &base,
+            AppConfigPatch {
+                dns_disabled: Some(!base.dns_disabled),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_ne!(next.dns_disabled, base.dns_disabled);
+        assert_eq!(next.dns_customized, base.dns_customized);
+        assert!(requires_runtime_apply(&base, &next));
+        let preferred = prepare_update(
+            &next,
+            AppConfigPatch {
+                dns_customized: Some(!next.dns_customized),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(preferred.dns_disabled, next.dns_disabled);
+        assert!(requires_runtime_apply(&next, &preferred));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::app_config::{AppConfigPatch, AppSystemProxyConfigPatch};
     use crate::models::proxy_config::ProxyConfig;
     use serde_json::json;
+
+    #[test]
+    fn android_vpn_plan_validates_packages_and_saves_without_forcing_runtime_apply() {
+        let app = AppConfig::default();
+        let valid: AppConfigPatch = serde_json::from_value(json!({"systemProxy": {"tun": {
+            "appBypassMode": " Whitelist ",
+            "appBypassPackages": [" com.example.valid ", "com.example.valid"],
+        }}}))
+        .unwrap();
+        let next = prepare_update(&app, valid).unwrap();
+        assert_eq!(next.system_proxy.tun.app_bypass_mode, "whitelist");
+        assert_eq!(
+            next.system_proxy.tun.app_bypass_packages,
+            vec!["com.example.valid"]
+        );
+        assert!(!requires_runtime_apply(&app, &next));
+
+        let invalid: AppConfigPatch = serde_json::from_value(json!({"systemProxy": {"tun": {
+            "appBypassPackages": ["com.example/invalid"],
+        }}}))
+        .unwrap();
+        assert!(prepare_update(&next, invalid).is_err());
+        assert_eq!(
+            next.system_proxy.tun.app_bypass_packages,
+            vec!["com.example.valid"]
+        );
+    }
 
     #[test]
     fn toggling_tun_enabled_or_cleanup_on_exit_does_not_trigger_runtime_config_apply() {
@@ -553,6 +722,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = AppState::open_in_dir(dir.path()).unwrap();
         let mut cfg = ProxyConfig {
+            preserve_rules: None,
             id: "p1".into(),
             name: "Profile 1".into(),
             position: 0,

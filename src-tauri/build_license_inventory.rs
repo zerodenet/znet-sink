@@ -171,14 +171,18 @@ pub fn emit(selected_features: &[&str]) {
         }
         Ok(value)
     })();
-    let value = match result {
-        Ok(value) => value,
+    let (value, verified) = match result {
+        Ok(value) => (value, true),
         Err(reason) if strict => panic!("required dependency license inventory rejected: {reason}"),
-        Err(reason) => unavailable(&reason),
+        Err(reason) => (unavailable(&reason), false),
     };
-    fs::write(
-        output,
-        serde_json::to_vec(&value).expect("serialize license inventory"),
-    )
-    .expect("write license inventory");
+    let serialized = serde_json::to_vec(&value).expect("serialize license inventory");
+    fs::write(&output, &serialized).expect("write license inventory");
+    let digest_output = output.with_file_name("license-inventory.rust.sha256");
+    let digest_hex = if verified {
+        format!("{:x}", Sha256::digest(&serialized))
+    } else {
+        String::new()
+    };
+    fs::write(digest_output, digest_hex).expect("write license inventory digest");
 }

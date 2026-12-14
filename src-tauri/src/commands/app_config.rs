@@ -36,7 +36,8 @@ pub async fn app_config_import_kernel_settings(
     state: State<'_, AppState>,
     path: String,
 ) -> AppResult<(AppConfig, Option<ApplyOutcome>)> {
+    let _operation = state.runtime_apply_lock().lock().await;
     let old = app_config::get(state.inner())?;
     let next = kernel_settings::import_from_path(state.capabilities(), &old, path)?;
-    app_config::commit_and_apply(state.inner(), old, next).await
+    app_config::commit_and_apply_locked(state.inner(), old, next).await
 }

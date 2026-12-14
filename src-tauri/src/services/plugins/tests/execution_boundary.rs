@@ -166,7 +166,6 @@ fn vm_file_gate_preserves_other_sdk_methods_and_their_existing_authority_checks(
     for method in [
         Method::StorageGet,
         Method::ConfiguredRequest,
-        Method::SubscriptionApply,
         Method::ScheduleList,
         Method::BrowserOpen,
         Method::NotificationPost,

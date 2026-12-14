@@ -15,6 +15,7 @@ function harness(reply, failure) {
   new Function('exports', compiled.outputText)(outcome);
   const deps = {
     './apply-outcome': outcome,
+    '@tauri-apps/api/event': { listen: async () => () => {} },
     '@tauri-apps/api/core': {
       invoke: async (command, args) => {
         calls.push([command, args]);
@@ -45,7 +46,7 @@ test('subscription sync uses unified proxy_config_sync_subscription without fron
   const reply = { config: { id: 'cfg-1' }, contentUpdated: true, ruleSetsUpdated: 0, applyOutcome: null };
   const h = harness(reply);
   assert.equal(await h.service.syncSubscriptionConfig('cfg-1'), reply);
-  assert.deepEqual(h.calls, [['proxy_config_sync_subscription', { id: 'cfg-1' }]]);
+  assert.deepEqual(h.calls, [['proxy_config_sync_subscription', { id: 'cfg-1', requestId: undefined }]]);
   assert.equal(h.tunWrites(), 0);
   assert.deepEqual(h.changes, [['profiles', false], ['rules']]);
 });

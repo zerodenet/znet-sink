@@ -11,7 +11,7 @@ pub const CLIENT_CORE_UPDATED_EVENT: &str = "client-core:updated";
 #[cfg(feature = "tool-node-probe")]
 mod manual;
 #[cfg(feature = "tool-node-probe")]
-pub use manual::{
+pub(crate) use manual::{
     normalize_start_request, run_probe_job, spawn_probe_timeout, PROBE_JOB_UPDATED_EVENT,
 };
 

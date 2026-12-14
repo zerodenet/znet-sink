@@ -83,7 +83,8 @@ pub fn build_bundle(config: &AppConfig) -> ClientSettingsBundle {
         network_probe_urls: config.core.network_probe_urls.clone(),
         system_proxy: config.system_proxy.clone(),
         dns: config.dns.clone(),
-        dns_customized: Some(config.dns_customized),
+        dns_customized: config.dns_customized,
+        dns_disabled: config.dns_disabled,
         hosts: config.hosts.clone(),
     }
 }
@@ -200,13 +201,15 @@ pub fn import_from_str(current: &AppConfig, content: &str) -> AppResult<AppConfi
                 include_cidrs: Some(bundle.system_proxy.tun.include_cidrs),
                 dual_stack: Some(bundle.system_proxy.tun.dual_stack),
                 dns_hijack: Some(bundle.system_proxy.tun.dns_hijack),
+                // Portable settings never import packages installed on another phone.
+                ..Default::default()
             }),
         }),
-        dns_customized: bundle.dns_customized.or_else(|| {
-            Some(bundle.dns != crate::models::dns_config::ClientDnsConfig::recommended_default())
-        }),
+        dns_customized: Some(bundle.dns_customized),
+        dns_disabled: Some(bundle.dns_disabled),
         dns: Some(bundle.dns),
         hosts: Some(bundle.hosts),
+        ..Default::default()
     };
     crate::services::app_config::prepare_update(current, patch)
 }

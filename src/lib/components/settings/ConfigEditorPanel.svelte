@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { editorBodyKey, hasUnsafeInteger, parseEditorJson, unsafeIntegerMessage } from '$lib/features/configuration/editor-json';
   import { onMount } from 'svelte';
   import { Textarea } from '$lib/components/ui/textarea';
   import { Button } from '$lib/components/ui/button';
@@ -8,6 +9,7 @@
   import { getAppConfig, getAppErrorMessage, guiValidateConfig } from '$lib/services/core';
   import { getProxyConfig, updateProxyConfig } from '$lib/services/config';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
+  import { isUnknownConfigApply } from '$lib/services/apply-outcome';
   import type { ProxyConfig } from '$lib/types/domain';
 
   let textareaRef: HTMLTextAreaElement | null = $state(null);
@@ -19,15 +21,21 @@
   let saving = $state(false);
   let statusMessage = $state('');
   let errorMessage = $state('');
+  let uncertainEdit = $state('');
+  let uncertainBody = '';
+  let refreshedAfterUnknown = $state(false);
+  let staleDraft = $state(false);
   let confirmRefresh = $state(false);
 
   const readOnlyReason = $derived(
     activeConfig?.managedSource?.sealed
       ? '当前活动配置为插件密封托管配置，不允许直接查看或编辑原始 JSON。'
-      : null,
+      : hasUnsafeInteger(activeConfig?.content) ? unsafeIntegerMessage : null,
   );
   const dirty = $derived(!readOnlyReason && draftJson !== originalJson);
   const busy = $derived(loading || validating || saving);
+  const writeBlocked = $derived(staleDraft || (!!uncertainEdit && (!refreshedAfterUnknown || !dirty)));
+  const warning = $derived(errorMessage || uncertainEdit || (staleDraft ? '活动配置可能已变化，原草稿保留，请刷新配置。' : ''));
 
   async function loadActive(force = false) {
     if (dirty && !force) {
@@ -41,14 +49,24 @@
     try {
       const appConfig = await getAppConfig();
       if (!appConfig.activeProxyConfigId) {
+        uncertainEdit = '';
+        staleDraft = false;
+        uncertainBody = '';
         activeConfig = null;
         originalJson = '';
         draftJson = '';
         return;
       }
       const config = await getProxyConfig(appConfig.activeProxyConfigId);
+      // A read verifies storage, not the outcome of the previous runtime request.
+      if (config.id !== activeConfig?.id || config.managedSource?.sealed) {
+        uncertainEdit = '';
+        uncertainBody = '';
+      }
+      refreshedAfterUnknown = !!uncertainEdit;
+      staleDraft = false;
       activeConfig = config;
-      const formatted = config.content != null ? JSON.stringify(config.content, null, 2) : '';
+      const formatted = !readOnlyReason && config.content != null ? JSON.stringify(config.content, null, 2) : '';
       originalJson = formatted;
       draftJson = formatted;
     } catch (error) {
@@ -77,7 +95,7 @@
   function formatJson() {
     errorMessage = '';
     try {
-      const parsed = JSON.parse(draftJson);
+      const parsed = parseEditorJson(draftJson);
       draftJson = JSON.stringify(parsed, null, 2);
       statusMessage = '已格式化 JSON';
     } catch (error) {
@@ -91,7 +109,7 @@
     errorMessage = '';
     statusMessage = '';
     try {
-      const parsed = JSON.parse(draftJson);
+      const parsed = parseEditorJson(draftJson);
       await guiValidateConfig(parsed);
       statusMessage = '配置结构校验通过';
     } catch (error) {
@@ -102,19 +120,27 @@
   }
 
   async function handleSaveAndApply() {
-    if (busy || !activeConfig || readOnlyReason) return;
+    if (busy || !activeConfig || readOnlyReason || writeBlocked) return;
     saving = true;
+    let candidate: unknown;
     errorMessage = '';
     statusMessage = '';
     try {
-      const parsed = JSON.parse(draftJson);
+      const parsed = parseEditorJson(draftJson);
+      candidate = parsed;
+      if (uncertainEdit && editorBodyKey(parsed) === uncertainBody) {
+        errorMessage = uncertainEdit + '，不会重复提交相同的配置。';
+        return;
+      }
       const [updated, outcome] = await updateProxyConfig({
         id: activeConfig.id,
         expectedRevision: activeConfig.revision,
         content: parsed,
       });
       activeConfig = updated;
-      const formatted = updated.content != null ? JSON.stringify(updated.content, null, 2) : '';
+      uncertainEdit = '';
+      uncertainBody = '';
+      const formatted = !readOnlyReason && updated.content != null ? JSON.stringify(updated.content, null, 2) : '';
       originalJson = formatted;
       draftJson = formatted;
       statusMessage =
@@ -123,6 +149,11 @@
           : '配置已保存，尚未应用到内核';
     } catch (error) {
       errorMessage = getAppErrorMessage(error, '保存或应用配置失败');
+      if (isUnknownConfigApply(error)) {
+        uncertainEdit = errorMessage;
+        uncertainBody = editorBodyKey(candidate);
+        refreshedAfterUnknown = false;
+      }
     } finally {
       saving = false;
     }
@@ -135,7 +166,9 @@
   onMount(() => {
     void loadActive(true);
     return proxyConfigSignal.onActiveChanged(() => {
-      if (!dirty) void loadActive(true);
+      if (saving) return;
+      if (dirty || uncertainEdit) staleDraft = true;
+      else void loadActive(true);
     });
   });
 </script>
@@ -188,15 +221,15 @@
       <Button variant="ghost" size="sm" onclick={handleValidate} disabled={!activeConfig || busy || !!readOnlyReason}>
         {#if validating}<Loader2 class="h-3.5 w-3.5 animate-spin" />{:else}<Check class="h-3.5 w-3.5" />{/if}校验
       </Button>
-      <Button size="sm" onclick={handleSaveAndApply} disabled={!activeConfig || busy || !!readOnlyReason}>
+      <Button size="sm" onclick={handleSaveAndApply} disabled={!activeConfig || busy || !!readOnlyReason || writeBlocked}>
         {#if saving}<Loader2 class="h-3.5 w-3.5 animate-spin" />{:else}<Send class="h-3.5 w-3.5" />{/if}保存并应用
       </Button>
     </div>
   </div>
 
-  {#if errorMessage}
+  {#if warning}
     <div class="error-panel" role="alert">
-      <div class="error-title"><AlertTriangle class="h-3.5 w-3.5" /><span>{errorMessage}</span></div>
+      <div class="error-title"><AlertTriangle class="h-3.5 w-3.5" /><span>{warning}</span></div>
     </div>
   {/if}
 

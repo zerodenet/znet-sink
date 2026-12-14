@@ -674,6 +674,8 @@ fn validate_subscribe_ack(frame: &Value) -> AppResult<()> {
     if frame.get("ok").and_then(Value::as_bool) != Some(true) {
         return Err(AppError::core_response(frame.clone()));
     }
+    // This is the desktop multiplexed connection. Android's embedded bridge
+    // does not establish a desktop subscription or relax its pinned contract.
     if frame.get("api_id").and_then(Value::as_str) != Some(zero_api::API_ID) {
         return Err(AppError {
             code: "invalid_response",
@@ -828,9 +830,16 @@ mod tests {
     }
 
     #[test]
-    fn subscribe_ack_rejects_wrong_api_or_result() {
+    fn subscribe_ack_rejects_wrong_api_or_result_and_accepts_v2() {
+        assert!(validate_subscribe_ack(&json!({
+            "api_id": "zero.api.v2",
+            "ok": true,
+            "result": "subscribed"
+        }))
+        .is_ok());
         for frame in [
             json!({"api_id":"other", "ok":true, "result":"subscribed"}),
+            json!({"api_id":"zero.api.v1", "ok":true, "result":"unexpected"}),
             json!({"api_id":"zero.api.v1", "ok":true, "result":"subscribed"}),
             json!({"api_id":zero_api::API_ID, "ok":true, "result":"unexpected"}),
         ] {

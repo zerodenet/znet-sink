@@ -1,5 +1,10 @@
 import type { ConfigWorkspaceSnapshot, ConfigWorkspaceDraftInput, ConfigWorkspacePlan, ConfigWorkspaceOperation, ConfigWorkspaceRecoveryReview, ConfigTransactionReceipt } from '../../src/lib/types/gui-api';
 import { proxyConfigSignal } from '../../src/lib/services/proxy-config-signal.svelte';
+import { observeMobilePresentation } from '../../src/lib/features/mobile/platform.svelte';
+
+if (new URLSearchParams(location.search).get('panel') === 'workspace') {
+  window.addEventListener('pagehide', observeMobilePresentation(), { once: true });
+}
 export const nativeText = '{\n  "route": {"final": {"type": "direct"}},\n  "runtime": {"udp_upstream_idle_timeout_seconds": 18446744073709551615}\n}';
 let version = 1, serial = 0;
 let current: ConfigWorkspaceSnapshot = {
@@ -35,12 +40,14 @@ export const workspaceFixture = {
   releaseSave: (() => {}) as () => void,
   releasePlan: (() => {}) as () => void,
   calls,
-  changeSource(managed = false) {
+  onSourceChange: null as ((withheld: boolean) => void) | null,
+  changeSource(withheld = false) {
+    this.onSourceChange?.(withheld);
     version++;
-    current = { ...current, binding: managed ? null : `source-${version}`, sourceUpdatedAtUnixMs: '1',
-      sourceJson: managed ? null : nativeText.replace('"direct"', '"reject"'),
-      localEditsJson: managed ? null : '{}', effectiveJson: managed ? null : nativeText,
-      readOnlyReason: managed ? '此配置由插件托管，普通工作区不读取正文；请到来源插件管理' : null };
+    current = { ...current, binding: withheld ? null : `source-${version}`, sourceUpdatedAtUnixMs: '1',
+      sourceJson: withheld ? null : nativeText.replace('"direct"', '"reject"'),
+      localEditsJson: withheld ? null : '{}', effectiveJson: withheld ? null : nativeText,
+      readOnlyReason: withheld ? '来源正文未提供，普通工作区不读取正文' : null };
     staleRecovery = true; storeRecovery(); proxyConfigSignal.markChanged(true);
   },
 };

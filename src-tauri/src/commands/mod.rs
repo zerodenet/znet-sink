@@ -1,5 +1,4 @@
 pub mod android_app_update;
-pub mod android_plugin_jobs;
 pub mod app_config;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod app_update;
@@ -20,9 +19,11 @@ pub mod kernel_version;
 pub mod license_inventory;
 pub mod log_export;
 pub mod logs;
+pub mod mobile_app_bypass;
 pub mod mobile_location;
 pub mod mobile_notifications;
 pub mod mobile_release;
+pub mod mobile_system;
 pub mod native_documents;
 pub mod network_endpoint;
 pub mod packet_routes;

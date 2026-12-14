@@ -180,8 +180,20 @@ test('desktop shell starts independently of onboarding and existing configuratio
     assert.equal(requests.length, 0, 'guidance must not persist or change interface mode');
   }
   const mobile = harness();
+  mobile.backend.mode = 'lite';
   mobile.store.mobilePresentation = true;
   await mobile.store.loadFromBackend(false);
-  assert.equal(mobile.store.isInitialized,false);
+  assert.equal(mobile.store.isInitialized, true, 'Mobile v2 enters the shell without desktop onboarding');
+  assert.equal(mobile.store.desktopRuntime, false);
+  assert.equal(mobile.store.deferDesktopAutoConnect, false);
   assert.equal(mobile.store.desktopGuideOpen,false);
+  assert.deepEqual(mobile.requests, []);
+  assert.deepEqual(mobile.networkCalls, []);
+
+  const failed = harness(async () => { throw new Error('surface unavailable'); });
+  failed.store.mobilePresentation = true;
+  await failed.store.loadFromBackend(false);
+  assert.equal(failed.store.isInitialized, false);
+  assert.ok(failed.store.loadError);
+  assert.equal(failed.store.desktopGuideOpen, false);
 });

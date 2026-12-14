@@ -20,6 +20,8 @@ const completed = {
         source: {
           ip: '127.0.0.1',
           port: 52_000,
+          mac: 'AA-BB-CC-DD-EE-01',
+          process_uid: 0,
           process_name: 'browser.exe',
         },
         target: {
@@ -118,6 +120,8 @@ const history = buildPersistedConnectionHistory([updated, completed, completed])
 assert.equal(history.length, 1, 'only completed lifecycle records should be restored and duplicates removed');
 assert.equal(history[0].flowId, '42');
 assert.equal(history[0].source, '127.0.0.1:52000');
+assert.equal(history[0].sourceMac, 'aa:bb:cc:dd:ee:01');
+assert.equal(history[0].processUid, 0);
 assert.equal(history[0].processName, 'browser.exe');
 assert.equal(history[0].destination, 'example.com:443');
 assert.equal(history[0].outboundTag, 'node-a');

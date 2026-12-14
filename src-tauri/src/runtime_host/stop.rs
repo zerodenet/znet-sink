@@ -53,26 +53,9 @@ pub(super) fn stop_for_exit(
     state: State<'_, AppState>,
     cleanup_system_proxy: bool,
 ) -> AppResult<CoreProcessStatus> {
-    // Fallback authority for an older installation without a proxy marker:
-    // only a live owned child with a recorded private control endpoint qualifies.
-    let has_owned_child = {
-        let mut process = lock(state.runtime_host().process(), "core_process")?;
-        let alive = process
-            .child
-            .as_mut()
-            .is_some_and(|child| child.try_wait().is_ok_and(|exit| exit.is_none()));
-        alive && process.endpoint.is_some()
-    };
-    let owned_listener = if has_owned_child {
-        state.get_app_config().ok().map(|cfg| {
-            (
-                cfg.system_proxy.local_proxy.host,
-                cfg.system_proxy.local_proxy.port,
-            )
-        })
-    } else {
-        None
-    };
+    // On older installations without a proxy marker, only a confirmed live
+    // listener can identify our OS setting. A saved port is not ownership.
+    let owned_listener = state.runtime_host().running_local_proxy_endpoint();
     stop_with_cleanup_inner(
         Some(&app_handle),
         state.inner(),
@@ -95,7 +78,7 @@ fn stop_with_cleanup_inner(
         super::cleanup::release_capture(cleanup_system_proxy, crate::capture::dns::release, || {
             system_proxy_guard::clear_on_exit(owned_listener)
         });
-    let (child, stderr_handle, exit_cleanup) = {
+    let (child, stderr_handle, endpoint, dial_gate_to_drain, exit_cleanup) = {
         let mut process = lock(state.runtime_host().process(), "core_process")?;
         let exit_cleanup = refresh_locked_status(&mut process, state)?;
         if process.child.is_some() {
@@ -108,16 +91,25 @@ fn stop_with_cleanup_inner(
             process.status.last_error = None;
         }
         // Retire only the endpoint recorded when this owned child became ready.
-        if let Some(endpoint) = process.endpoint.as_ref() {
-            crate::kernel::connection::reset_endpoint(endpoint);
-        }
+        // Flip proxy_alive=false and close dial_gate BEFORE dropping the lock and
+        // draining active dials, BEFORE stopping the child.
+        let dial_gate = process.invalidate_and_take_dial_gate();
+        let endpoint = process.endpoint.clone();
         process.status.exit_reason = Some(CoreProcessExitReason::Stopped);
         (
             process.child.take(),
             process.stderr_handle.take(),
+            endpoint,
+            dial_gate,
             exit_cleanup,
         )
     };
+    // Drain any in-flight loopback TcpStream::connect BEFORE stopping the child
+    // (lock-order invariant: Host::process is NOT held here).
+    dial_gate_to_drain.close_and_drain();
+    if let Some(endpoint) = endpoint {
+        crate::kernel::connection::reset_endpoint(&endpoint);
+    }
     if let Some(cleanup) = exit_cleanup {
         cleanup.run(state);
     }
@@ -140,6 +132,7 @@ fn stop_with_cleanup_inner(
             // grandchild inherited the pipe handle.
             drop(stderr_handle);
             process.endpoint = None;
+            process.invalidate_managed_http_proxy();
             process.status.state = CoreProcessState::Exited;
             process.status.pid = None;
             process.status.exit_code = status.code();

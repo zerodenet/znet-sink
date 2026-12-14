@@ -22,10 +22,10 @@
     finally { busy = false; }
   }
 </script>
-<Button variant="outline" size="sm" disabled={disabled || busy || Boolean(profile.managedSource)} onclick={preview}>导出</Button>
+<Button variant="outline" size="sm" disabled={disabled || busy} onclick={preview}>导出</Button>
 <Dialog.Root open={target !== null} onOpenChange={(open) => { if (!open && !busy) target = null; }}>
   <Dialog.Content>
-    <Dialog.Header><Dialog.Title>导出普通配置</Dialog.Title><Dialog.Description>导出“{target?.name}”的当前本地正文，可能包含服务器、账号和代理凭据。系统保存或分享由你选择；托管配置不能通过此入口导出。</Dialog.Description></Dialog.Header>
+    <Dialog.Header><Dialog.Title>导出普通配置</Dialog.Title><Dialog.Description>导出“{target?.name}”的当前本地正文，可能包含服务器、账号和代理凭据。系统保存或分享由你选择。</Dialog.Description></Dialog.Header>
     <label class="acknowledgement"><Choice bind:checked={confirmed} disabled={busy} />我理解文件可能包含代理凭据，确认导出这份配置</label>
     {#if message}<p role="status">{message}</p>{/if}
     <Dialog.Footer>

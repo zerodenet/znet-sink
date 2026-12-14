@@ -62,10 +62,14 @@ assert.equal(getTabTransitionDirection(tabOrder, 'overview', 'profiles'), 1);
 assert.equal(getTabTransitionDirection(tabOrder, 'settings', 'nodes'), -1);
 assert.equal(getTabTransitionDirection(tabOrder, 'unknown', 'nodes'), 1);
 
-const page = read('src/routes/+page.svelte');
+const root = read('src/routes/+page.svelte');
+assert.ok(root.includes("const loadDesktopAppShell = () => import('$lib/components/DesktopAppShell.svelte')")
+  && root.includes('<LazyMobileView loader={loadDesktopAppShell} />'),
+  'the root page should mount the desktop shell');
+const page = read('src/lib/components/DesktopAppShell.svelte');
 assert.ok(
-  page.includes('installDesktopWebviewGuards()'),
-  'the root page should install production WebView guards',
+  page.includes('? installDesktopWebviewGuards()') && page.includes('uninstallDesktopWebviewGuards();'),
+  'the desktop shell should install and dispose production WebView guards',
 );
 assert.ok(
   page.includes('{#key renderedTab}')

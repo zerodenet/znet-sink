@@ -5,7 +5,7 @@ use std::time::SystemTime;
 use tauri::State;
 
 use super::data_dir;
-use crate::configuration::{compose, runtime_apply};
+use crate::configuration::compose;
 use crate::errors::{AppError, AppResult};
 use crate::kernel::transport;
 use crate::models::{
@@ -52,27 +52,6 @@ pub fn export_active(state: State<'_, AppState>) -> AppResult<CoreConfigExportRe
 pub(crate) fn prepare_bootstrap(_state: &AppState) -> AppResult<()> {
     let _ = write_minimal_temp_config()?;
     Ok(())
-}
-
-pub(crate) fn runtime_candidate(state: &AppState) -> AppResult<Option<serde_json::Value>> {
-    let (app, active) = state.snapshot_app_and_active()?;
-    let Some(active) = active else {
-        return Ok(None);
-    };
-    if active.content.is_none() {
-        return Ok(None);
-    }
-    let log_path = managed_core_log_path().ok();
-    let bundle =
-        compose::build_runtime_config(&app, &active, state.db().data_dir(), log_path.as_deref())?;
-    Ok(Some(bundle.kernel_config))
-}
-
-pub(crate) async fn apply_active_runtime(
-    state: &AppState,
-    options: CoreIpcOptions,
-) -> AppResult<()> {
-    runtime_apply::apply_ready_child(state, options).await
 }
 
 pub fn ipc_options_from_app_config(config: &AppCoreConfig) -> CoreIpcOptions {
@@ -438,7 +417,7 @@ fn recommended_install_dir() -> Option<String> {
 }
 
 /// Convert legacy GUI-only routing state into the Zero config schema accepted by the core.
-fn strip_gui_only_fields(content: &serde_json::Value) -> serde_json::Value {
+pub(crate) fn strip_gui_only_fields(content: &serde_json::Value) -> serde_json::Value {
     let mut cleaned = content.clone();
     if let Some(obj) = cleaned.as_object_mut() {
         translate_legacy_route_mode_for_export(obj);

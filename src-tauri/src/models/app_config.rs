@@ -28,6 +28,10 @@ pub struct AppConfig {
     pub schema_version: u32,
     #[serde(default)]
     pub active_proxy_config_id: Option<String>,
+    /// Durable in-flight runtime selection. The active reference remains the
+    /// last confirmed selection until a bound apply receipt commits this intent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_proxy_config_activation: Option<PendingProxyConfigActivation>,
     #[serde(default)]
     pub ui: AppUiConfig,
     #[serde(default)]
@@ -42,6 +46,9 @@ pub struct AppConfig {
     pub system_proxy: AppSystemProxyConfig,
     #[serde(default = "ClientDnsConfig::recommended_default")]
     pub dns: ClientDnsConfig,
+    /// Retain the last resolver settings while explicitly turning the client policy off.
+    #[serde(default)]
+    pub dns_disabled: bool,
     /// Distinguishes an explicitly user-saved client DNS configuration (P1,
     /// overrides profile DNS when the profile is in `auto` mode) from the
     /// client-generated recommended default (P3 fallback).
@@ -72,6 +79,7 @@ impl Default for AppConfig {
         Self {
             schema_version: APP_CONFIG_SCHEMA_VERSION,
             active_proxy_config_id: None,
+            pending_proxy_config_activation: None,
             ui: AppUiConfig::default(),
             startup: AppStartupConfig::default(),
             core: AppCoreConfig::default(),
@@ -79,6 +87,7 @@ impl Default for AppConfig {
             update: ReleasePreferences::default(),
             system_proxy: AppSystemProxyConfig::default(),
             dns: ClientDnsConfig::recommended_default(),
+            dns_disabled: false,
             dns_customized: false,
             hosts: ClientHostsConfig::default(),
             user_endpoints: Vec::new(),
@@ -86,6 +95,14 @@ impl Default for AppConfig {
             user_route_rules: Vec::new(),
         }
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PendingProxyConfigActivation {
+    pub target_id: String,
+    pub target_revision: u64,
+    pub started_at_unix_ms: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -299,6 +316,18 @@ pub struct AppTunConfig {
     pub dual_stack: bool,
     #[serde(default = "default_true")]
     pub dns_hijack: bool,
+    /// An unset setting allows the profile value before the Zero default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sniff: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sniff_override_destination: Option<bool>,
+    /// Android per-app VPN routing mode: `"all"` (proxy all apps), `"blacklist"`
+    /// (bypass selected apps), or `"whitelist"` (proxy only selected apps).
+    #[serde(default = "default_tun_app_bypass_mode")]
+    pub app_bypass_mode: String,
+    /// Android package names associated with `app_bypass_mode`.
+    #[serde(default)]
+    pub app_bypass_packages: Vec<String>,
 }
 
 impl Default for AppTunConfig {
@@ -313,6 +342,10 @@ impl Default for AppTunConfig {
             include_cidrs: Vec::new(),
             dual_stack: true,
             dns_hijack: true,
+            sniff: None,
+            sniff_override_destination: None,
+            app_bypass_mode: default_tun_app_bypass_mode(),
+            app_bypass_packages: Vec::new(),
         }
     }
 }
@@ -320,7 +353,7 @@ impl Default for AppTunConfig {
 // ── Patch DTOs ──
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AppConfigPatch {
     pub ui: Option<AppUiConfigPatch>,
     pub startup: Option<AppStartupConfigPatch>,
@@ -329,6 +362,7 @@ pub struct AppConfigPatch {
     pub update: Option<ReleasePreferences>,
     pub system_proxy: Option<AppSystemProxyConfigPatch>,
     pub dns: Option<ClientDnsConfig>,
+    pub dns_disabled: Option<bool>,
     pub dns_customized: Option<bool>,
     pub hosts: Option<ClientHostsConfig>,
 }
@@ -349,7 +383,7 @@ pub struct AppUiConfigPatch {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AppStartupConfigPatch {
     pub auto_start: Option<bool>,
     pub auto_connect: Option<bool>,
@@ -357,7 +391,7 @@ pub struct AppStartupConfigPatch {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AppCoreConfigPatch {
     pub executable_path: Option<Option<String>>,
     pub download_url: Option<Option<String>>,
@@ -383,7 +417,7 @@ pub struct AppLogConfigPatch {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AppSystemProxyConfigPatch {
     pub local_proxy: Option<AppLocalProxyConfigPatch>,
     pub cleanup_proxy_on_exit: Option<bool>,
@@ -399,7 +433,7 @@ pub struct AppLocalProxyConfigPatch {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AppTunConfigPatch {
     pub enabled: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_nullable_string")]
@@ -412,6 +446,10 @@ pub struct AppTunConfigPatch {
     pub include_cidrs: Option<Vec<String>>,
     pub dual_stack: Option<bool>,
     pub dns_hijack: Option<bool>,
+    pub sniff: Option<bool>,
+    pub sniff_override_destination: Option<bool>,
+    pub app_bypass_mode: Option<String>,
+    pub app_bypass_packages: Option<Vec<String>>,
 }
 
 fn deserialize_nullable_string<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
@@ -438,8 +476,8 @@ pub struct ClientSettingsBundle {
     pub network_probe_urls: Vec<String>,
     pub system_proxy: AppSystemProxyConfig,
     pub dns: ClientDnsConfig,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dns_customized: Option<bool>,
+    pub dns_customized: bool,
+    pub dns_disabled: bool,
     #[serde(default)]
     pub hosts: ClientHostsConfig,
 }
@@ -502,6 +540,10 @@ pub fn default_tun_mtu() -> u16 {
     1500
 }
 
+pub fn default_tun_app_bypass_mode() -> String {
+    "all".to_string()
+}
+
 pub fn default_url_test_url() -> String {
     "http://www.gstatic.com/generate_204".to_string()
 }
@@ -541,4 +583,35 @@ pub fn default_network_probe_urls() -> Vec<String> {
         "https://ipinfo.io/json".to_string(),
         "https://httpbin.org/ip".to_string(),
     ]
+}
+
+#[cfg(test)]
+mod android_tun_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn v2_tun_defaults_and_explicit_android_settings_round_trip() {
+        let default = AppConfig::default().system_proxy.tun;
+        assert_eq!(default.app_bypass_mode, "all");
+        assert!(default.app_bypass_packages.is_empty());
+        assert_eq!(default.sniff, None);
+        assert_eq!(default.sniff_override_destination, None);
+
+        let app: AppConfig = serde_json::from_value(json!({"systemProxy": {"tun": {
+            "appBypassMode": "whitelist",
+            "appBypassPackages": ["com.android.chrome"],
+            "sniff": false,
+            "sniffOverrideDestination": false,
+        }}}))
+        .unwrap();
+        let tun = &app.system_proxy.tun;
+        assert_eq!(tun.app_bypass_mode, "whitelist");
+        assert_eq!(tun.app_bypass_packages, vec!["com.android.chrome"]);
+        assert_eq!(tun.sniff, Some(false));
+        assert_eq!(tun.sniff_override_destination, Some(false));
+        let reloaded: AppConfig =
+            serde_json::from_value(serde_json::to_value(&app).unwrap()).unwrap();
+        assert_eq!(app, reloaded);
+    }
 }

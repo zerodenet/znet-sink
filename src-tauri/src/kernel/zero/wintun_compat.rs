@@ -21,7 +21,9 @@ use std::time::Duration;
 #[cfg(windows)]
 use sha2::{Digest, Sha256};
 
-use crate::errors::{AppError, AppResult};
+#[cfg(windows)]
+use crate::errors::AppError;
+use crate::errors::AppResult;
 
 #[cfg(windows)]
 use crate::services::{app_database::AppDatabase, common, core_config};

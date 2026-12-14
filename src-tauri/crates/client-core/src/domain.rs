@@ -152,6 +152,19 @@ pub struct ProbeTargetResult {
     pub message: Option<String>,
     pub source: ProbeObservationSource,
     pub observed_at_unix_ms: u64,
+    #[serde(flatten, default)]
+    pub diagnostics: ProbeDialDiagnostics,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeDialDiagnostics {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dial_operation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dial_io_kind: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

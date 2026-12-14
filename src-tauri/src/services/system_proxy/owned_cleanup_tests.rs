@@ -36,3 +36,14 @@ fn macos_cleanup_checks_each_service_and_protocol_without_restoring_backup() {
         matching_macos_command("Wi-Fi", "-setwebproxystate", "invalid response", &owned).is_err()
     );
 }
+
+#[test]
+fn ownership_matching_strips_ipv6_brackets_consistently() {
+    let owned_bare = vec![("::1".into(), 7890)];
+    let owned_bracketed = vec![("[::1]".into(), 7890)];
+    assert!(matches("::1", 7890, &owned_bare));
+    assert!(matches("[::1]", 7890, &owned_bare));
+    assert!(matches("::1", 7890, &owned_bracketed));
+    assert!(matches("[::1]", 7890, &owned_bracketed));
+    assert!(!matches("::1", 7891, &owned_bracketed));
+}

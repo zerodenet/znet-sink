@@ -23,17 +23,25 @@ static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Resolve the default IPC endpoint from options or platform default.
 pub fn endpoint_from_options(options: Option<&CoreIpcOptions>) -> AppResult<CoreEndpoint> {
-    if let Some(socket) = options.and_then(|options| options.socket.as_deref()) {
-        let socket = socket.trim();
-        if !socket.is_empty() {
-            return Ok(CoreEndpoint {
-                transport: transport::transport_name(),
-                path: socket.to_string(),
-            });
-        }
+    #[cfg(target_os = "android")]
+    {
+        let _ = options;
+        return transport::default_endpoint("zero");
     }
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Some(socket) = options.and_then(|options| options.socket.as_deref()) {
+            let socket = socket.trim();
+            if !socket.is_empty() {
+                return Ok(CoreEndpoint {
+                    transport: transport::transport_name(),
+                    path: socket.to_string(),
+                });
+            }
+        }
 
-    transport::default_endpoint("zero")
+        transport::default_endpoint("zero")
+    }
 }
 
 /// Resolve timeout from options, falling back to the application default.
@@ -130,11 +138,21 @@ pub(crate) async fn request_single_shot(
     frame: Value,
     options: Option<CoreIpcOptions>,
 ) -> AppResult<CoreCallResult> {
-    let endpoint = endpoint_from_options(options.as_ref())?;
-    let timeout = timeout_from_options(options.as_ref())?;
-    request_single_shot_bound(frame, endpoint, timeout).await
+    #[cfg(target_os = "android")]
+    {
+        let _ = options;
+        let (frame, _id) = ensure_request_id(frame)?;
+        return crate::mobile_host::android_vpn::dispatch_ipc_frame(frame).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let endpoint = endpoint_from_options(options.as_ref())?;
+        let timeout = timeout_from_options(options.as_ref())?;
+        request_single_shot_bound(frame, endpoint, timeout).await
+    }
 }
 
+#[cfg(not(target_os = "android"))]
 pub(crate) async fn request_single_shot_bound(
     frame: Value,
     endpoint: CoreEndpoint,
@@ -158,11 +176,20 @@ async fn request_with_response_timeout(
     options: Option<CoreIpcOptions>,
     minimum_response_timeout: Option<Duration>,
 ) -> AppResult<CoreCallResult> {
-    let endpoint = endpoint_from_options(options.as_ref())?;
-    let timeout = timeout_from_options(options.as_ref())?;
-    let response_timeout =
-        response_timeout_from_options(options.as_ref(), minimum_response_timeout)?;
-    request_bound(frame, endpoint, timeout, response_timeout, None).await
+    #[cfg(target_os = "android")]
+    {
+        let _ = (options, minimum_response_timeout);
+        let (frame, _id) = ensure_request_id(frame)?;
+        return crate::mobile_host::android_vpn::dispatch_ipc_frame(frame).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let endpoint = endpoint_from_options(options.as_ref())?;
+        let timeout = timeout_from_options(options.as_ref())?;
+        let response_timeout =
+            response_timeout_from_options(options.as_ref(), minimum_response_timeout)?;
+        request_bound(frame, endpoint, timeout, response_timeout, None).await
+    }
 }
 
 /// Query the exact connection that supplies an observation subscription.
@@ -490,5 +517,12 @@ mod tests {
         .unwrap_err();
 
         assert_eq!(error.code, "invalid_response");
+    }
+
+    #[test]
+    fn android_logical_endpoint_is_home_independent() {
+        let endpoint = crate::kernel::transport::android_default_endpoint();
+        assert_eq!(endpoint.transport, "android-jni");
+        assert_eq!(endpoint.path, "android://znet-vpn-service");
     }
 }

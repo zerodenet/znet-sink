@@ -1,7 +1,6 @@
 //! Mobile host boundary. The UI consumes facts; native service/provider owns VPN.
 //! Until the complete Proxy/external-TUN bridge exists, deny desktop fallbacks.
-#[cfg(target_os = "android")]
-pub(crate) mod android_jobs;
+pub(crate) mod android_vpn;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) mod application;
 
@@ -67,6 +66,7 @@ pub struct MobilePlatformSnapshot {
     pub core_distribution: &'static str,
     pub adaptation_state: &'static str,
     pub vpn_supported: bool,
+    pub system_proxy_supported: bool,
     pub reason: Option<&'static str>,
     pub kernel_state: KernelState,
     pub vpn_state: VpnState,
@@ -78,14 +78,45 @@ pub struct MobilePlatformSnapshot {
 }
 
 pub fn snapshot() -> MobilePlatformSnapshot {
-    let platform = if cfg!(target_os = "android") {
-        "android"
-    } else if cfg!(target_os = "ios") {
-        "ios"
-    } else {
-        "desktop"
-    };
-    snapshot_for(platform)
+    #[cfg(target_os = "android")]
+    {
+        return android_vpn::snapshot();
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let platform = if cfg!(target_os = "ios") {
+            "ios"
+        } else {
+            "desktop"
+        };
+        snapshot_for(platform)
+    }
+}
+
+/// Confirmed local HTTP/mixed proxy listener owned by the mobile native runtime.
+/// On Android, returns the live loopback listener owned by the embedded Zero Core
+/// instance once running; returns `None` when idle or on unadapted platforms.
+pub(crate) fn owned_managed_http_proxy() -> Option<crate::runtime_host::OwnedManagedHttpProxy> {
+    #[cfg(target_os = "android")]
+    {
+        return android_vpn::owned_managed_http_proxy();
+    }
+    #[cfg(not(target_os = "android"))]
+    None
+}
+
+pub(crate) fn begin_managed_proxy_dial(
+    expected: &crate::runtime_host::OwnedManagedHttpProxy,
+) -> Option<crate::runtime_host::ManagedProxyDialGuard> {
+    #[cfg(target_os = "android")]
+    {
+        return android_vpn::begin_managed_proxy_dial(expected);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = expected;
+        None
+    }
 }
 
 fn snapshot_for(platform: &'static str) -> MobilePlatformSnapshot {
@@ -111,6 +142,7 @@ fn snapshot_for(platform: &'static str) -> MobilePlatformSnapshot {
             "not-applicable"
         },
         vpn_supported: false,
+        system_proxy_supported: !mobile,
         reason: mobile.then_some(MOBILE_RUNTIME_REASON),
         kernel_state: reconciled.kernel_state,
         vpn_state: reconciled.vpn_state,

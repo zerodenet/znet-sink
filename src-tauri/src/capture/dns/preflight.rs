@@ -4,6 +4,8 @@ pub(super) fn effective_dns(
     app: &crate::models::app_config::AppConfig,
     proxy_config: Option<&crate::models::proxy_config::ProxyConfig>,
 ) -> AppResult<serde_json::Value> {
+    // Preflight must see the same DNS as the runtime generator, including
+    // endpoint DNS and the host overrides; never project a separate candidate.
     crate::configuration::compose::compose_effective_dns(app, proxy_config)
 }
 

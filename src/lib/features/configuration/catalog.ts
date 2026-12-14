@@ -41,6 +41,7 @@ export function canonicalSubscriptionFormat(value: string): string {
   if (format.includes('clash') || ['yaml', 'base64-yaml'].includes(format)) {
     return 'clash-yaml';
   }
+  if (['uri', 'uri-list', 'base64-uri', 'nodes'].includes(format)) return 'uri';
   return format || 'auto';
 }
 

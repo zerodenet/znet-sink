@@ -11,6 +11,21 @@ fn restoration_requires_current_ownership_not_just_a_historical_marker() {
 }
 
 #[test]
+fn ownership_host_comparison_normalizes_ipv6_brackets_and_case() {
+    assert!(owns_endpoint(true, "::1", 7890, "[::1]", 7890));
+    assert!(owns_endpoint(true, "[::1]", 7890, "::1", 7890));
+    assert!(owns_endpoint(
+        true,
+        "[2001:DB8::1]",
+        7890,
+        "2001:db8:0:0::1",
+        7890
+    ));
+    assert!(owns_endpoint(true, "LOCALHOST", 7890, "localhost", 7890));
+    assert!(!owns_endpoint(true, "::1", 7890, "::2", 7890));
+}
+
+#[test]
 fn retarget_updates_bypass_when_host_and_port_are_unchanged_and_verifies_readback() {
     let marker = ProxyMarker {
         host: "127.0.0.1".into(),
@@ -83,4 +98,27 @@ fn retarget_rolls_back_when_bypass_readback_does_not_match() {
         applied.borrow().as_slice(),
         &[next_bypass, vec!["192.168.*".to_string()]]
     );
+}
+
+#[test]
+fn equivalent_ipv6_endpoint_with_verified_bypass_does_not_rewrite_os_settings() {
+    let marker = ProxyMarker {
+        host: "[::1]".into(),
+        port: 7890,
+        enabled_at_unix_ms: 1,
+        previous: ProxyBackup::default(),
+        bypass: vec!["localhost".into()],
+        bypass_version: 1,
+    };
+    retarget_with_ops(
+        &marker,
+        false,
+        "::1",
+        7890,
+        &marker.bypass,
+        |_, _, _, _| panic!("unchanged marker must not be rewritten"),
+        |_, _, _| panic!("unchanged endpoint must not modify system proxy"),
+        |bypass| Ok(bypass == marker.bypass),
+    )
+    .unwrap();
 }

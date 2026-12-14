@@ -45,7 +45,8 @@
     "core:window:allow-set-icon",
     "core:window:allow-set-focus",
     "core:tray:allow-get-by-id",
-    "core:tray:allow-set-icon"
+    "core:tray:allow-set-icon",
+    "notification:allow-is-permission-granted"
   ],
   "platforms": [
     "linux",

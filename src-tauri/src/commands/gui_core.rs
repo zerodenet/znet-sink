@@ -49,6 +49,14 @@ pub async fn gui_node_screen_snapshot(
     crate::services::node_screen::snapshot(state.inner(), reason.as_deref()).await
 }
 
+#[tauri::command]
+pub async fn mobile_bootstrap_snapshot(
+    state: State<'_, AppState>,
+    reason: Option<String>,
+) -> AppResult<crate::services::node_screen::MobileBootstrapSnapshot> {
+    crate::services::node_screen::mobile_bootstrap_snapshot(state.inner(), reason.as_deref()).await
+}
+
 #[cfg(feature = "tool-node-probe")]
 #[tauri::command]
 pub(crate) fn gui_probe_runtime_snapshot(
@@ -62,10 +70,20 @@ pub(crate) fn gui_probe_runtime_snapshot(
 pub fn gui_probe_job_get(
     state: State<'_, AppState>,
     job_id: ProbeJobId,
+    since: Option<usize>,
 ) -> AppResult<ProbeJobSnapshot> {
-    state
-        .get_client_probe_job(job_id)
-        .ok_or_else(|| AppError::not_found("probe_job", job_id.0.to_string()))
+    let job = match since {
+        Some(cursor) => state.get_client_probe_job_since(job_id, cursor),
+        None => state.get_client_probe_job(job_id),
+    };
+    job.ok_or_else(|| AppError::not_found("probe_job", job_id.0.to_string()))
+}
+
+#[tauri::command]
+pub fn gui_probe_history(
+    state: State<'_, AppState>,
+) -> crate::services::probe_history::ProbeHistorySnapshot {
+    crate::services::probe_history::snapshot(state.inner())
 }
 
 #[cfg(feature = "tool-node-probe")]
@@ -106,17 +124,36 @@ pub async fn gui_probe_job_start(
             "scheduled policy observations are recorded from kernel events and cannot be started manually",
         ));
     }
-    let request = probe::normalize_start_request(state.inner(), request)?;
+    #[cfg(target_os = "android")]
+    let temporary_runtime = request.kind == ProbeJobKind::Outbound
+        && !crate::mobile_host::android_vpn::is_proxy_running().await;
+    #[cfg(not(target_os = "android"))]
+    let temporary_runtime = false;
+    #[cfg(target_os = "android")]
+    if temporary_runtime {
+        // Offline Android outbound probing uses an isolated temporary Zero Core probe session
+        // and only requires an active proxy configuration.
+        let _ = crate::mobile_host::android_vpn::prepare_android_probe_start_request(
+            state.inner(),
+            &request.target_tags,
+        )?;
+    }
+    let (request, budget) =
+        probe::normalize_start_request(state.inner(), request, temporary_runtime)?;
     let outcome = state
         .start_client_probe_scoped(request, expected_scope.as_ref())
         .map_err(AppError::client_core)?;
     if outcome.created {
-        if let Err(error) = state.probe_runtime().checkpoint(state.capabilities()) {
+        if let Err(error) = state.probe_runtime().checkpoint(state.inner()) {
             let _ = state.cancel_client_probe(outcome.job.id);
             return Err(error);
         }
         probe::spawn_probe_timeout(app_handle.clone(), &outcome.job);
-        tauri::async_runtime::spawn(probe::run_probe_job(app_handle, outcome.job.clone()));
+        tauri::async_runtime::spawn(probe::run_probe_job(
+            app_handle,
+            outcome.job.clone(),
+            budget,
+        ));
     }
     Ok(outcome.job)
 }
@@ -129,31 +166,38 @@ fn default_opts(state: &AppState) -> crate::models::core::CoreIpcOptions {
 
 #[tauri::command]
 pub async fn gui_core_overview(state: State<'_, AppState>) -> AppResult<GuiCoreOverview> {
-    let process = core_process::refresh_status(state.inner())?;
-    let adapter = ZeroAdapter::new();
-    let opts = default_opts(state.inner());
-    let result = adapter
-        .core_overview(process.state == CoreProcessState::Running, opts)
-        .await;
+    #[cfg(target_os = "android")]
+    {
+        return crate::mobile_host::android_vpn::core_overview(state.inner()).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let process = core_process::refresh_status(state.inner())?;
+        let adapter = ZeroAdapter::new();
+        let opts = default_opts(state.inner());
+        let result = adapter
+            .core_overview(process.state == CoreProcessState::Running, opts)
+            .await;
 
-    let health = result.health;
-    let config = result.config;
-    let capabilities = result.capabilities;
-    let stats = result.stats;
-    let policy_groups = result.policy_groups;
-    let available = result.available;
-    let last_error = result.last_error;
+        let health = result.health;
+        let config = result.config;
+        let capabilities = result.capabilities;
+        let stats = result.stats;
+        let policy_groups = result.policy_groups;
+        let available = result.available;
+        let last_error = result.last_error;
 
-    Ok(GuiCoreOverview {
-        process,
-        available,
-        health,
-        config,
-        stats,
-        policy_groups,
-        capabilities,
-        last_error,
-    })
+        Ok(GuiCoreOverview {
+            process,
+            available,
+            health,
+            config,
+            stats,
+            policy_groups,
+            capabilities,
+            last_error,
+        })
+    }
 }
 
 #[tauri::command]
@@ -270,10 +314,66 @@ pub async fn gui_select_policy(
 ) -> AppResult<GuiPolicySelectionResult> {
     let _operation = state.runtime_apply_lock().lock().await;
     state.ensure_client_scope(expected_scope.as_ref())?;
+    let policy_tag = policy_tag.trim().to_string();
+    let target_tag = target_tag.trim().to_string();
+    if policy_tag.is_empty() || target_tag.is_empty() {
+        return Err(AppError::invalid_argument(
+            "policyTag and targetTag are required",
+        ));
+    }
+    let active = state
+        .get_active_proxy_config()?
+        .ok_or_else(|| AppError::invalid_argument("无活动配置"))?;
     let opts = default_opts(state.inner());
-    let result = ZeroAdapter::new()
-        .select_policy(policy_tag.clone(), target_tag.clone(), opts)
-        .await?;
+    #[cfg(target_os = "android")]
+    let running = {
+        let observed = crate::mobile_host::android_vpn::owned_profile_for_policy_select().await?;
+        if observed.as_ref().is_some_and(|id| id != &active.id) {
+            return Err(AppError::conflict(
+                "proxy_config",
+                &active.id,
+                "运行配置并非当前选中的配置",
+            ));
+        }
+        observed.is_some()
+    };
+    #[cfg(not(target_os = "android"))]
+    let running = match core_process::refresh_status(state.inner())?.state {
+        CoreProcessState::Running => true,
+        CoreProcessState::Starting => return Err(AppError::internal("内核正在启动，请稍后核对")),
+        _ => false,
+    };
+    let result = if running {
+        ZeroAdapter::new()
+            .select_policy(policy_tag.clone(), target_tag.clone(), opts)
+            .await?
+    } else {
+        let config = active
+            .content
+            .as_ref()
+            .ok_or_else(|| AppError::invalid_argument("配置没有正文"))?;
+        let allowed = config["outbound_groups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|group| {
+                group["tag"].as_str() == Some(&policy_tag)
+                    && group["type"].as_str() == Some("select")
+                    && group["outbounds"].as_array().is_some_and(|members| {
+                        members.iter().any(|m| m.as_str() == Some(&target_tag))
+                    })
+            });
+        if !allowed {
+            return Err(AppError::invalid_argument("策略组不支持该节点的手动选择"));
+        }
+        GuiPolicySelectionResult {
+            policy_tag: policy_tag.clone(),
+            target_tag: target_tag.clone(),
+            selected: Some(target_tag.clone()),
+            accepted: true,
+            message: None,
+        }
+    };
     if result.accepted {
         state.ensure_client_scope(expected_scope.as_ref())?;
         let selected = result.selected.as_deref().unwrap_or(&target_tag);
@@ -341,8 +441,15 @@ pub async fn gui_dns_status(state: State<'_, AppState>) -> AppResult<GuiFeatureS
 
 #[tauri::command]
 pub async fn gui_tun_status(state: State<'_, AppState>) -> AppResult<GuiTunStatus> {
-    let opts = default_opts(state.inner());
-    zero::runtime::tun_status(Some(opts)).await
+    #[cfg(target_os = "android")]
+    {
+        return crate::mobile_host::android_vpn::tun_status(state.inner()).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let opts = default_opts(state.inner());
+        zero::runtime::tun_status(Some(opts)).await
+    }
 }
 
 #[tauri::command]
@@ -350,34 +457,49 @@ pub async fn gui_tun_enable(
     app_handle: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<GuiTunStatus> {
-    let _operation = state.proxy_config_operation().lock().await;
-    let status = crate::services::native_operation::execute_async(
-        state.inner(),
-        "system.tun",
-        "enable",
-        Duration::from_secs(90),
-        async {
-            ensure_core_ready(app_handle.clone(), state.clone()).await?;
-            let (app, active) = state.snapshot_app_and_active()?;
-            let opts = default_opts(state.inner());
-            zero::runtime::enable_tun_params(
-                crate::configuration::compose::build_tun_params_for_profile(&app, active.as_ref())?,
-                Some(opts),
-            )
-            .await
-        },
-    )
-    .await?;
-    state
-        .runtime_host()
-        .remember_tun_state(status.enabled && !status.managed_by_config);
-    crate::capture::dns::wake();
-    crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
-    crate::services::runtime_state::schedule_refresh(
-        &app_handle,
-        crate::services::runtime_state::RefreshScope::Full,
-    );
-    Ok(status)
+    #[cfg(target_os = "android")]
+    {
+        let outcome = crate::mobile_host::android_vpn::tun_enable(app_handle.clone(), state).await;
+        crate::services::runtime_state::schedule_refresh(
+            &app_handle,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
+        outcome
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _operation = state.proxy_config_operation().lock().await;
+        let status = crate::services::native_operation::execute_async(
+            state.inner(),
+            "system.tun",
+            "enable",
+            Duration::from_secs(90),
+            async {
+                ensure_core_ready(app_handle.clone(), state.clone()).await?;
+                let (app, active) = state.snapshot_app_and_active()?;
+                let opts = default_opts(state.inner());
+                zero::runtime::enable_tun_params(
+                    crate::configuration::compose::build_tun_params_for_profile(
+                        &app,
+                        active.as_ref(),
+                    )?,
+                    Some(opts),
+                )
+                .await
+            },
+        )
+        .await?;
+        state
+            .runtime_host()
+            .remember_tun_state(status.enabled && !status.managed_by_config);
+        crate::capture::dns::wake();
+        crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
+        crate::services::runtime_state::schedule_refresh(
+            &app_handle,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
+        Ok(status)
+    }
 }
 
 #[tauri::command]
@@ -410,26 +532,38 @@ pub async fn gui_tun_disable(
     app_handle: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<GuiTunStatus> {
-    let _operation = state.proxy_config_operation().lock().await;
-    state.runtime_host().cancel_tun_restore();
-    let opts = default_opts(state.inner());
-    let result = crate::services::native_operation::execute_async(
-        state.inner(),
-        "system.tun",
-        "disable",
-        Duration::from_secs(90),
-        zero::runtime::disable_tun(Some(opts)),
-    )
-    .await;
-    if result.is_ok() {
-        crate::capture::dns::wake();
-        crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
+    #[cfg(target_os = "android")]
+    {
+        let outcome = crate::mobile_host::android_vpn::tun_disable(app_handle.clone(), state).await;
+        crate::services::runtime_state::schedule_refresh(
+            &app_handle,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
+        outcome
     }
-    crate::services::runtime_state::schedule_refresh(
-        &app_handle,
-        crate::services::runtime_state::RefreshScope::Full,
-    );
-    result
+    #[cfg(not(target_os = "android"))]
+    {
+        let _operation = state.proxy_config_operation().lock().await;
+        state.runtime_host().cancel_tun_restore();
+        let opts = default_opts(state.inner());
+        let result = crate::services::native_operation::execute_async(
+            state.inner(),
+            "system.tun",
+            "disable",
+            Duration::from_secs(90),
+            zero::runtime::disable_tun(Some(opts)),
+        )
+        .await;
+        if result.is_ok() {
+            crate::capture::dns::wake();
+            crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
+        }
+        crate::services::runtime_state::schedule_refresh(
+            &app_handle,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
+        result
+    }
 }
 
 #[tauri::command]
@@ -471,9 +605,13 @@ pub fn gui_config_policy_groups(state: State<'_, AppState>) -> AppResult<Vec<Gui
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GuiDnsSettingsInput {
     pub config: ClientDnsConfig,
+    /// Explicitly disable the client policy or re-enable it. Omission keeps the setting.
+    pub disabled: Option<bool>,
+    /// Optional edit snapshot token; when given, check in the host apply transaction.
+    pub expected_digest: Option<String>,
     #[serde(default)]
     pub dns_hijack: Option<bool>,
     #[serde(default)]
@@ -494,7 +632,7 @@ pub struct GuiDnsSettingsInput {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveProxyDnsInput {
     pub config_id: String,
     pub expected_revision: u64,
@@ -685,6 +823,14 @@ pub(crate) async fn save_proxy_dns_inner(
     }
 
     config.content = Some(content);
+    let app = state.get_app_config()?;
+    let candidate = crate::configuration::compose::build_runtime_config(
+        &app,
+        &config,
+        state.db().data_dir(),
+        None,
+    )?;
+    crate::configuration::compose::validate_kernel_candidate(&candidate)?;
     config.capabilities =
         crate::services::subscription_parser::inspect_capabilities(config.content.as_ref());
     config.updated_at_unix_ms = crate::services::common::now_unix_ms();
@@ -772,6 +918,12 @@ pub async fn gui_apply_dns_config(
     dns_apply::apply(state.inner(), input).await
 }
 
+/// Read unmodified editable DNS, including a previously persisted invalid value.
+#[tauri::command]
+pub async fn gui_dns_edit_snapshot(state: State<'_, AppState>) -> AppResult<serde_json::Value> {
+    dns_apply::edit_snapshot(state.inner()).await
+}
+
 /// Validate a config without applying it.
 #[tauri::command]
 pub async fn gui_validate_config(
@@ -783,6 +935,7 @@ pub async fn gui_validate_config(
     let data_dir = crate::services::data_dir()?;
     let mut temp_proxy = state.get_active_proxy_config()?.unwrap_or_else(|| {
         crate::models::proxy_config::ProxyConfig {
+            preserve_rules: None,
             id: "validate".into(),
             name: "validate".into(),
             position: 0,
@@ -1100,19 +1253,49 @@ pub async fn gui_set_mode(
     mode: String,
     outbound: Option<String>,
 ) -> AppResult<serde_json::Value> {
-    let opts = default_opts(state.inner());
-    let result = crate::services::native_operation::execute_async(
-        state.inner(),
-        "runtime.mode",
-        &mode,
-        Duration::from_secs(30),
-        ZeroAdapter::new().set_mode(mode.clone(), outbound, opts),
-    )
-    .await;
-    if result.is_ok() {
+    #[cfg(target_os = "android")]
+    {
+        // Route Android hot-switches through the authoritative `proxy_mode::set`
+        // service so persisted active profile state and embedded Zero Core runtime
+        // stay strictly synchronized, with readback confirmation and rollback.
+        let parsed_mode = crate::services::proxy_mode::parse_mode_str(&mode)?;
+        let input = crate::models::gui_core::GuiSetProxyModeInput {
+            mode: parsed_mode,
+            global_outbound: outbound,
+            restart_core: Some(false),
+            expected_scope: None,
+        };
+        let status = Box::pin(crate::services::native_operation::execute_async(
+            state.inner(),
+            "runtime.mode",
+            &mode,
+            Duration::from_secs(30),
+            Box::pin(crate::services::proxy_mode::set(
+                app_handle.clone(),
+                state.clone(),
+                input,
+            )),
+        ))
+        .await?;
         crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
+        return Ok(crate::services::proxy_mode::hot_switch_response_from_status(&status));
     }
-    result
+    #[cfg(not(target_os = "android"))]
+    {
+        let opts = default_opts(state.inner());
+        let result = crate::services::native_operation::execute_async(
+            state.inner(),
+            "runtime.mode",
+            &mode,
+            Duration::from_secs(30),
+            ZeroAdapter::new().set_mode(mode.clone(), outbound, opts),
+        )
+        .await;
+        if result.is_ok() {
+            crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
+        }
+        result
+    }
 }
 
 /// DNS lookup diagnostic.
@@ -1266,15 +1449,23 @@ async fn wait_for_core_ready(state: &AppState) -> AppResult<()> {
     Err(last_error.unwrap_or_else(|| AppError::internal("core readiness check timed out")))
 }
 
-/// Detect the host machine's current public IP and geo information.
-/// This GUI-side request does not call the kernel; it follows the host's
-/// current system network and proxy configuration.
+/// Existing diagnostics sample the system network. The home indicator must
+/// instead use the running managed listener and never retry on the host route.
 #[tauri::command]
 pub async fn gui_network_probe(
     state: State<'_, AppState>,
+    managed_exit: Option<bool>,
 ) -> AppResult<crate::services::network_probe::NetworkProbeResult> {
-    let probe_urls = state.get_app_config()?.core.network_probe_urls;
     let capabilities = state.capabilities().clone();
+    if managed_exit == Some(true) {
+        let route = crate::services::proxy_config::managed_http_route(state.inner())?;
+        return tauri::async_runtime::spawn_blocking(move || {
+            crate::services::network_probe::probe_managed_exit(&capabilities, route)
+        })
+        .await
+        .map_err(|e| AppError::internal(format!("exit probe task failed: {e}")))?;
+    }
+    let probe_urls = state.get_app_config()?.core.network_probe_urls;
 
     tauri::async_runtime::spawn_blocking(move || {
         crate::services::network_probe::probe_local_network(&capabilities, &probe_urls)
@@ -1422,6 +1613,7 @@ mod dns_scope_tests {
 
     fn dog_sub_config(id: &str, managed: bool) -> ProxyConfig {
         ProxyConfig {
+            preserve_rules: None,
             id: id.to_string(),
             name: id.to_string(),
             position: 0,
@@ -1583,6 +1775,8 @@ mod dns_scope_tests {
         let preview = inspect_dns_effective_inner(
             &state,
             GuiDnsSettingsInput {
+                disabled: None,
+                expected_digest: None,
                 config: custom_dns,
                 dns_hijack: None,
                 config_id: Some("dog-sub".to_string()),
@@ -1654,6 +1848,8 @@ mod dns_scope_tests {
         let preview_a = inspect_dns_effective_inner(
             &state,
             GuiDnsSettingsInput {
+                disabled: None,
+                expected_digest: None,
                 config: app.dns.clone(),
                 dns_hijack: None,
                 config_id: Some("sub-a".to_string()),
@@ -1688,6 +1884,8 @@ mod dns_scope_tests {
         let preview_a_profile = inspect_dns_effective_inner(
             &state,
             GuiDnsSettingsInput {
+                disabled: None,
+                expected_digest: None,
                 config: app.dns.clone(),
                 dns_hijack: None,
                 config_id: Some("sub-a".to_string()),
@@ -1705,6 +1903,8 @@ mod dns_scope_tests {
         let preview_b = inspect_dns_effective_inner(
             &state,
             GuiDnsSettingsInput {
+                disabled: None,
+                expected_digest: None,
                 config: app.dns.clone(),
                 dns_hijack: None,
                 config_id: Some("sub-b".to_string()),

@@ -2,12 +2,26 @@
 //! Run blocking methods on a worker thread; system controllers outlive page navigation.
 mod app_update;
 pub use app_update::{AppUpdateRequest, AppUpdateSnapshot};
-mod plugin_jobs;
-pub use plugin_jobs::PluginJobsSnapshot;
+mod clipboard;
+pub use clipboard::{
+    ClipboardReadResult, ClipboardReadStatus, ClipboardWriteResult, MAX_CLIPBOARD_BYTES,
+};
+mod permissions;
+pub use permissions::{
+    AppSettingsTarget, OpenAppSettingsResult, RuntimePermission, RuntimePermissionResult,
+    RuntimePermissionStatus,
+};
 mod policy;
+mod system_integration;
+pub use system_integration::{
+    is_valid_hex_bar_color, MobileSystemIntegrationStatus, OpenBatterySettingsResult,
+    OpenSettingsResult, SetAutoStartResult, SettingsOpenTarget,
+};
+#[cfg(any(target_os = "ios", test))]
 mod vault;
 #[cfg(any(test, all(target_os = "ios", debug_assertions)))]
 mod vault_diagnostics;
+mod vpn;
 use policy::{Action, Request};
 pub use policy::{
     Error, ExportOwnership, ExportPurpose, ImportPurpose, PreparedExport, Receipt, ReceiptStatus,
@@ -21,6 +35,15 @@ use tauri::{
 };
 #[cfg(any(test, all(target_os = "ios", debug_assertions)))]
 pub use vault_diagnostics::VaultSmokeDiagnostics;
+pub use vpn::{
+    is_valid_android_package_name, InstalledAppInfo, VpnCoreVersionReceipt, VpnFetchStartReceipt,
+    VpnFetchStartRequest, VpnFetchStopReceipt, VpnNativeSnapshot, VpnProbeStartRequest,
+    VpnStartReceipt, VpnStartRequest, VpnStopReceipt, DEFAULT_ANDROID_FETCH_TTL_SECONDS,
+    DEFAULT_ANDROID_TUN_IPV4, DEFAULT_ANDROID_TUN_IPV6, DEFAULT_ANDROID_TUN_MTU,
+    MAX_ANDROID_FETCH_TTL_SECONDS, MAX_ANDROID_TUN_MTU, MAX_VPN_BYPASS_PACKAGES,
+    MAX_VPN_CONFIG_BYTES, MAX_VPN_CONTROL_JSON_BYTES, MIN_ANDROID_FETCH_TTL_SECONDS,
+    MIN_ANDROID_TUN_MTU,
+};
 
 #[cfg(target_os = "ios")]
 tauri::ios_plugin_binding!(init_plugin_znet_native_io);
@@ -35,16 +58,17 @@ pub struct NativeLicenseResponse {
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg(any(target_os = "ios", test))]
 pub struct HostEnvironment {
     pub platform: String,
     pub device_class: String,
     #[serde(default)]
     pub secure_vault_api: bool,
 }
+#[cfg(any(target_os = "ios", test))]
 impl HostEnvironment {
-    #[cfg(any(target_os = "android", target_os = "ios", test))]
-    fn validated(self, platform: &str) -> Result<Self> {
-        if self.platform != platform || !matches!(self.device_class.as_str(), "phone" | "tablet") {
+    fn validated(self) -> Result<Self> {
+        if self.platform != "ios" || !matches!(self.device_class.as_str(), "phone" | "tablet") {
             return Err(Error::InvalidReceipt("invalid_host_environment"));
         }
         Ok(self)
@@ -73,6 +97,22 @@ impl NativeLicenseResponse {
     }
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeLaunchTraceMark {
+    pub stage: String,
+    pub elapsed_ns: u64,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeLaunchTraceSnapshot {
+    pub launch_id: String,
+    pub process_start_elapsed_ns: u64,
+    pub now_elapsed_ns: u64,
+    pub marks: Vec<NativeLaunchTraceMark>,
+}
+
 pub struct NativeIo<R: Runtime> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     handle: tauri::plugin::PluginHandle<R>,
@@ -89,23 +129,251 @@ impl<R: Runtime, T: Manager<R>> NativeIoExt<R> for T {
     }
 }
 impl<R: Runtime> NativeIo<R> {
-    pub fn plugin_jobs_status(&self) -> Result<PluginJobsSnapshot> {
+    pub fn read_clipboard_text(&self) -> Result<ClipboardReadResult> {
         #[cfg(target_os = "android")]
         {
-            let snapshot: PluginJobsSnapshot = self
+            let response: ClipboardReadResult = self
                 .handle
                 .run_mobile_plugin(
-                    "pluginJobsStatus",
+                    "readClipboardText",
                     std::collections::BTreeMap::<String, String>::new(),
                 )
                 .map_err(|_| Error::BridgeResultUnknown)?;
-            if !snapshot.valid() {
-                return Err(Error::InvalidReceipt("invalid_plugin_job_snapshot"));
-            }
-            Ok(snapshot)
+            response.validated()
         }
         #[cfg(not(target_os = "android"))]
         Err(Error::Unavailable)
+    }
+    pub fn write_clipboard_text(&self, text: &str) -> Result<ClipboardWriteResult> {
+        if text.len() > MAX_CLIPBOARD_BYTES {
+            return Err(Error::InvalidRequest("clipboard_text_exceeds_budget"));
+        }
+        #[cfg(target_os = "android")]
+        {
+            let response: ClipboardWriteResult = self
+                .handle
+                .run_mobile_plugin(
+                    "writeClipboardText",
+                    &clipboard::ClipboardWriteRequest { text },
+                )
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            response.validated()
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = text;
+            Err(Error::Unavailable)
+        }
+    }
+    pub fn check_runtime_permission(
+        &self,
+        permission: RuntimePermission,
+    ) -> Result<RuntimePermissionResult> {
+        #[cfg(target_os = "android")]
+        {
+            let response: RuntimePermissionResult = self
+                .handle
+                .run_mobile_plugin(
+                    "checkRuntimePermission",
+                    &permissions::RuntimePermissionRequest {
+                        permission: permission.as_str(),
+                    },
+                )
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            response.validated(permission)
+        }
+        #[cfg(not(target_os = "android"))]
+        Ok(RuntimePermissionResult::unsupported(permission))
+    }
+    pub fn request_runtime_permission(
+        &self,
+        permission: RuntimePermission,
+    ) -> Result<RuntimePermissionResult> {
+        #[cfg(target_os = "android")]
+        {
+            let response: RuntimePermissionResult = self
+                .handle
+                .run_mobile_plugin(
+                    "requestRuntimePermission",
+                    &permissions::RuntimePermissionRequest {
+                        permission: permission.as_str(),
+                    },
+                )
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            response.validated(permission)
+        }
+        #[cfg(not(target_os = "android"))]
+        Ok(RuntimePermissionResult::unsupported(permission))
+    }
+    pub fn open_app_settings(&self, target: AppSettingsTarget) -> Result<OpenAppSettingsResult> {
+        #[cfg(target_os = "android")]
+        {
+            let response: OpenAppSettingsResult = self
+                .handle
+                .run_mobile_plugin(
+                    "openAppSettings",
+                    &permissions::OpenAppSettingsRequest {
+                        target: target.as_str(),
+                    },
+                )
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            if !response.opened {
+                return Err(Error::InvalidReceipt("app_settings_not_opened"));
+            }
+            Ok(response)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = target;
+            Err(Error::Unavailable)
+        }
+    }
+    pub fn list_installed_apps(&self, force_refresh: bool) -> Result<Vec<InstalledAppInfo>> {
+        #[cfg(target_os = "android")]
+        {
+            let response: vpn::InstalledAppsResponse = self
+                .handle
+                .run_mobile_plugin(
+                    "listInstalledApps",
+                    &vpn::ListInstalledAppsRequest { force_refresh },
+                )
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            Ok(response.validated())
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = force_refresh;
+            Err(Error::Unavailable)
+        }
+    }
+    pub fn mobile_system_integration_status(&self) -> Result<MobileSystemIntegrationStatus> {
+        #[cfg(target_os = "android")]
+        {
+            let status: MobileSystemIntegrationStatus = self
+                .handle
+                .run_mobile_plugin(
+                    "getMobileSystemIntegrationStatus",
+                    std::collections::BTreeMap::<String, String>::new(),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            if !status.valid() {
+                return Err(Error::InvalidReceipt("invalid_system_integration_status"));
+            }
+            Ok(status)
+        }
+        #[cfg(not(target_os = "android"))]
+        Ok(MobileSystemIntegrationStatus::unsupported())
+    }
+    pub fn set_auto_start_enabled(&self, enabled: bool) -> Result<SetAutoStartResult> {
+        #[cfg(target_os = "android")]
+        {
+            let response: SetAutoStartResult = self
+                .handle
+                .run_mobile_plugin(
+                    "setAutoStartEnabled",
+                    &system_integration::SetAutoStartRequest { enabled },
+                )
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            if response.enabled != enabled {
+                return Err(Error::InvalidReceipt("auto_start_state_mismatch"));
+            }
+            Ok(response)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = enabled;
+            Err(Error::Unavailable)
+        }
+    }
+    pub fn open_battery_optimization_settings(&self) -> Result<OpenBatterySettingsResult> {
+        #[cfg(target_os = "android")]
+        {
+            let response: OpenBatterySettingsResult = self
+                .handle
+                .run_mobile_plugin(
+                    "openBatteryOptimizationSettings",
+                    std::collections::BTreeMap::<String, String>::new(),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            if !response.opened {
+                return Err(Error::InvalidReceipt("battery_settings_not_opened"));
+            }
+            Ok(response)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn open_oem_battery_settings(&self) -> Result<OpenBatterySettingsResult> {
+        #[cfg(target_os = "android")]
+        {
+            let response: OpenBatterySettingsResult = self
+                .handle
+                .run_mobile_plugin(
+                    "openOemBatterySettings",
+                    std::collections::BTreeMap::<String, String>::new(),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            if !response.opened {
+                return Err(Error::InvalidReceipt("oem_battery_settings_not_opened"));
+            }
+            Ok(response)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn open_auto_start_settings(&self) -> Result<OpenSettingsResult> {
+        #[cfg(target_os = "android")]
+        {
+            let response: OpenSettingsResult = self
+                .handle
+                .run_mobile_plugin(
+                    "openAutoStartSettings",
+                    std::collections::BTreeMap::<String, String>::new(),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            if !response.opened {
+                return Err(Error::InvalidReceipt("auto_start_settings_not_opened"));
+            }
+            Ok(response)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn set_system_bar_style(
+        &self,
+        dark: bool,
+        bar_color: &str,
+        nav_bar_color: Option<&str>,
+    ) -> Result<()> {
+        let effective_nav_bar_color = nav_bar_color.unwrap_or(bar_color);
+        if !system_integration::is_valid_hex_bar_color(bar_color)
+            || !system_integration::is_valid_hex_bar_color(effective_nav_bar_color)
+        {
+            return Err(Error::InvalidRequest("invalid_bar_color"));
+        }
+        #[cfg(target_os = "android")]
+        {
+            let response: system_integration::SetSystemBarStyleResponse = self
+                .handle
+                .run_mobile_plugin(
+                    "setSystemBarStyle",
+                    &system_integration::SetSystemBarStyleRequest {
+                        dark,
+                        bar_color,
+                        nav_bar_color: effective_nav_bar_color,
+                    },
+                )
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            if !response.applied {
+                return Err(Error::InvalidReceipt("system_bar_style_not_applied"));
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = dark;
+            Ok(())
+        }
     }
     pub fn app_update(&self, request: &AppUpdateRequest) -> Result<AppUpdateSnapshot> {
         if !request.valid() {
@@ -121,6 +389,251 @@ impl<R: Runtime> NativeIo<R> {
                 return Err(Error::InvalidReceipt("invalid_app_update_snapshot"));
             }
             Ok(snapshot)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_core_version(&self) -> Result<VpnCoreVersionReceipt> {
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin(
+                    "vpnCoreVersion",
+                    std::collections::BTreeMap::<String, String>::new(),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_snapshot(&self) -> Result<VpnNativeSnapshot> {
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin(
+                    "vpnSnapshot",
+                    std::collections::BTreeMap::<String, String>::new(),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_start_proxy(&self, request: &VpnStartRequest) -> Result<VpnStartReceipt> {
+        if !request.valid() {
+            return Err(Error::InvalidRequest("invalid_vpn_start_request"));
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin("vpnStartProxy", request)
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_prepare_and_start(&self, request: &VpnStartRequest) -> Result<VpnStartReceipt> {
+        if !request.valid() {
+            return Err(Error::InvalidRequest("invalid_vpn_start_request"));
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin("vpnPrepareAndStart", request)
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_enable_system_proxy(&self, request: &VpnStartRequest) -> Result<VpnStartReceipt> {
+        if !request.valid() {
+            return Err(Error::InvalidRequest("invalid_vpn_start_request"));
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin("vpnEnableSystemProxy", request)
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_disable_system_proxy(&self) -> Result<VpnStopReceipt> {
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin(
+                    "vpnDisableSystemProxy",
+                    std::collections::BTreeMap::<String, String>::new(),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_detach_tun(&self) -> Result<VpnStopReceipt> {
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin(
+                    "vpnDetachTun",
+                    std::collections::BTreeMap::<String, String>::new(),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn launch_trace_snapshot(&self) -> Result<NativeLaunchTraceSnapshot> {
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin(
+                    "launchTraceSnapshot",
+                    std::collections::BTreeMap::<String, String>::new(),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+
+    pub fn vpn_stop(&self) -> Result<VpnStopReceipt> {
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin(
+                    "vpnStop",
+                    std::collections::BTreeMap::<String, String>::new(),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+
+    pub fn vpn_stop_expected(&self, instance: &str, revision: &str) -> Result<VpnStopReceipt> {
+        if instance.trim().is_empty() || revision.trim().is_empty() {
+            return Err(Error::Unavailable);
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin(
+                    "vpnStop",
+                    std::collections::BTreeMap::from([
+                        ("expectedCoreInstanceId", instance),
+                        ("expectedConfigRevision", revision),
+                    ]),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_query(&self, request_json: &str) -> Result<String> {
+        if request_json.trim().is_empty() || request_json.len() > MAX_VPN_CONTROL_JSON_BYTES {
+            return Err(Error::InvalidRequest("invalid_vpn_query_request"));
+        }
+        #[cfg(target_os = "android")]
+        {
+            let response: vpn::VpnControlResponse = self
+                .handle
+                .run_mobile_plugin("vpnQuery", &vpn::VpnControlRequest { request_json })
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            Ok(response.response_json)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_command(&self, request_json: &str) -> Result<String> {
+        if request_json.trim().is_empty() || request_json.len() > MAX_VPN_CONTROL_JSON_BYTES {
+            return Err(Error::InvalidRequest("invalid_vpn_command_request"));
+        }
+        #[cfg(target_os = "android")]
+        {
+            let response: vpn::VpnControlResponse = self
+                .handle
+                .run_mobile_plugin("vpnCommand", &vpn::VpnControlRequest { request_json })
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            Ok(response.response_json)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_probe_start(&self, request: &VpnProbeStartRequest) -> Result<VpnStartReceipt> {
+        if !request.valid() {
+            return Err(Error::InvalidRequest("invalid_vpn_probe_start_request"));
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin("vpnProbeStart", request)
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_probe_command(&self, method: &str, params_json: &str) -> Result<String> {
+        if method.trim() != "diagnostics.probe_outbound"
+            || params_json.trim().is_empty()
+            || params_json.len() > MAX_VPN_CONTROL_JSON_BYTES
+        {
+            return Err(Error::InvalidRequest("invalid_vpn_probe_command_request"));
+        }
+        #[cfg(target_os = "android")]
+        {
+            let response: vpn::VpnControlResponse = self
+                .handle
+                .run_mobile_plugin(
+                    "vpnProbeCommand",
+                    &vpn::VpnProbeCommandRequest {
+                        method,
+                        params_json,
+                    },
+                )
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            Ok(response.response_json)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_probe_stop(&self) -> Result<VpnStopReceipt> {
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin(
+                    "vpnProbeStop",
+                    std::collections::BTreeMap::<String, String>::new(),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_fetch_start(&self, request: &VpnFetchStartRequest) -> Result<VpnFetchStartReceipt> {
+        if !request.valid() {
+            return Err(Error::InvalidRequest("invalid_vpn_fetch_start_request"));
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin("vpnFetchStart", request)
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_fetch_stop(&self, instance: &str) -> Result<VpnFetchStopReceipt> {
+        let instance = instance.trim();
+        if instance.is_empty() || instance.len() > 128 {
+            return Err(Error::InvalidRequest("invalid_vpn_fetch_stop_request"));
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin("vpnFetchStop", &vpn::VpnFetchStopRequest { instance })
+                .map_err(|_| Error::BridgeResultUnknown)
         }
         #[cfg(not(target_os = "android"))]
         Err(Error::Unavailable)
@@ -203,44 +716,31 @@ impl<R: Runtime> NativeIo<R> {
         }
     }
     /// Host-only platform vault key; never registered as a WebView command.
+    #[cfg(target_os = "ios")]
     pub fn plugin_vault_master(&self, create: bool) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        {
-            let response: vault::Response = self
-                .handle
-                .run_mobile_plugin(
-                    "readPluginVaultMaster",
-                    &vault::Request {
-                        create,
-                        smoke_nonce: None,
-                    },
-                )
-                .map_err(|_| Error::BridgeResultUnknown)?;
-            response.take(create)
-        }
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        {
-            let _ = create;
-            Err(Error::Unavailable)
-        }
+        let response: vault::Response = self
+            .handle
+            .run_mobile_plugin(
+                "readPluginVaultMaster",
+                &vault::Request {
+                    create,
+                    smoke_nonce: None,
+                },
+            )
+            .map_err(|_| Error::BridgeResultUnknown)?;
+        response.take(create)
     }
     /// Read system device facts without a picker or permission prompt.
+    #[cfg(target_os = "ios")]
     pub fn host_environment(&self) -> Result<HostEnvironment> {
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        {
-            let response: HostEnvironment = self
-                .handle
-                .run_mobile_plugin(
-                    "readHostEnvironment",
-                    std::collections::BTreeMap::<String, String>::new(),
-                )
-                .map_err(|_| Error::BridgeResultUnknown)?;
-            response.validated(std::env::consts::OS)
-        }
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        {
-            Err(Error::Unavailable)
-        }
+        let response: HostEnvironment = self
+            .handle
+            .run_mobile_plugin(
+                "readHostEnvironment",
+                std::collections::BTreeMap::<String, String>::new(),
+            )
+            .map_err(|_| Error::BridgeResultUnknown)?;
+        response.validated()
     }
     /// Read the fixed packaged license asset. No document picker, path or grant is accepted.
     pub fn license_inventory(&self) -> Result<NativeLicenseResponse> {
@@ -334,23 +834,23 @@ mod license_response_tests {
     #[test]
     fn device_environment_rejects_wrong_os_unknown_shape_and_unexpected_fields() {
         for body in [
-            r#"{"platform":"ios","deviceClass":"phone"}"#,
-            r#"{"platform":"android","deviceClass":"unknown"}"#,
+            r#"{"platform":"android","deviceClass":"phone"}"#,
+            r#"{"platform":"ios","deviceClass":"unknown"}"#,
         ] {
             let value: HostEnvironment = serde_json::from_str(body).unwrap();
-            assert!(value.validated("android").is_err());
+            assert!(value.validated().is_err());
         }
         assert!(serde_json::from_str::<HostEnvironment>(
-            r#"{"platform":"android","deviceClass":"phone","override":true}"#
+            r#"{"platform":"ios","deviceClass":"phone","override":true}"#
         )
         .is_err());
         for shape in ["phone", "tablet"] {
             assert!(HostEnvironment {
-                platform: "android".into(),
+                platform: "ios".into(),
                 device_class: shape.into(),
                 secure_vault_api: false,
             }
-            .validated("android")
+            .validated()
             .is_ok());
         }
     }

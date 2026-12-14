@@ -76,7 +76,9 @@ pub(crate) fn preview(state: &AppState, owner: &str, content: &str) -> AppResult
         ),
         (
             "dns",
-            current.dns != candidate.dns || current.dns_customized != candidate.dns_customized,
+            current.dns != candidate.dns
+                || current.dns_customized != candidate.dns_customized
+                || current.dns_disabled != candidate.dns_disabled,
         ),
     ] {
         if diff {

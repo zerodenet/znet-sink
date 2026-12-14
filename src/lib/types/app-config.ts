@@ -8,6 +8,7 @@ import type { ReleasePreferences } from './mobile-release';
 export interface AppConfig {
   schemaVersion: number;
   activeProxyConfigId: string | null;
+  pendingProxyConfigActivation?: { targetId: string; targetRevision: number; startedAtUnixMs: number } | null;
   ui: AppUiConfig;
   startup: AppStartupConfig;
   core: AppCoreConfig;
@@ -15,6 +16,7 @@ export interface AppConfig {
   update: ReleasePreferences;
   systemProxy: AppSystemProxyConfig;
   dns: DnsConfig;
+  dnsDisabled?: boolean;
   /** Whether the user has explicitly customized client local DNS (P1 > profile P2). */
   dnsCustomized?: boolean;
   hosts?: ClientHostsConfig;
@@ -92,6 +94,12 @@ export interface AppTunConfig {
   includeCidrs: string[];
   dualStack: boolean;
   dnsHijack: boolean;
+  sniff?: boolean;
+  sniffOverrideDestination?: boolean;
+  /** Android per-app VPN routing mode: "all" | "blacklist" | "whitelist". */
+  appBypassMode: 'all' | 'blacklist' | 'whitelist';
+  /** Android package names for per-app VPN routing. */
+  appBypassPackages: string[];
 }
 
 export interface KernelSettingsExportResult {
@@ -109,6 +117,7 @@ export interface AppConfigPatch {
   update?: ReleasePreferences;
   systemProxy?: AppSystemProxyConfigPatch;
   dns?: DnsConfig;
+  dnsDisabled?: boolean;
   dnsCustomized?: boolean;
   hosts?: ClientHostsConfig;
 }
@@ -174,4 +183,8 @@ export interface AppTunConfigPatch {
   includeCidrs?: string[];
   dualStack?: boolean;
   dnsHijack?: boolean;
+  sniff?: boolean;
+  sniffOverrideDestination?: boolean;
+  appBypassMode?: 'all' | 'blacklist' | 'whitelist';
+  appBypassPackages?: string[];
 }

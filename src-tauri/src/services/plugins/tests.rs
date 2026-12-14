@@ -48,6 +48,7 @@ impl ExternalManagedAcceptanceStore {
             return;
         }
         let mut manual = crate::models::proxy_config::ProxyConfig {
+            preserve_rules: None,
             id: "manual-config".into(),
             name: format!(
                 "{} / {}",
@@ -57,8 +58,20 @@ impl ExternalManagedAcceptanceStore {
             position: 0,
             content: Some(serde_json::json!({"outbounds": []})),
             subscription: Some(crate::models::proxy_config::SubscriptionOptions {
+                use_proxy: None,
+                last_resolved_user_agent: None,
+                pending_apply: None,
+                node_filter: None,
+                website_url: None,
+                probe_after_update: None,
+                send_device_id: None,
+                fetch_site_icon: None,
+                site_icon_data_url: None,
+                decrypt_secret: None,
+                has_decrypt_secret: false,
                 url: input.url.clone(),
                 enabled: true,
+                reload_after_update: true,
                 update_interval_secs: 0,
                 format: crate::models::proxy_config::SubscriptionFormat::parse(Some(&input.format)),
                 user_agent: None,

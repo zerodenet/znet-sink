@@ -1,7 +1,6 @@
 use tauri::State;
 
 use crate::errors::AppResult;
-use crate::models::app_config::AppCoreConfig;
 use crate::models::kernel_version::{
     KernelInstallResult, KernelLocalSwitchResult, KernelVersionDetect, KernelVersionList,
 };
@@ -78,12 +77,26 @@ pub async fn kernel_switch_executable(
 
 #[tauri::command]
 pub async fn kernel_detect_version(state: State<'_, AppState>) -> AppResult<KernelVersionDetect> {
-    // Read-only — available in both lite and pro mode
-    let config: AppCoreConfig = state.get_app_config()?.core;
-    // Process spawn — must run on blocking thread to avoid freezing UI
-    tauri::async_runtime::spawn_blocking(move || kernel_manager::detect_installed_version(&config))
+    #[cfg(target_os = "android")]
+    {
+        let _ = state;
+        tauri::async_runtime::spawn_blocking(crate::mobile_host::android_vpn::detect_kernel_version)
+            .await
+            .map_err(|e| {
+                crate::errors::AppError::internal(format!("version detect thread panicked: {e}"))
+            })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        // Read-only — available in both lite and pro mode
+        let config = state.get_app_config()?.core;
+        // Process spawn — must run on blocking thread to avoid freezing UI
+        tauri::async_runtime::spawn_blocking(move || {
+            kernel_manager::detect_installed_version(&config)
+        })
         .await
         .map_err(|e| {
             crate::errors::AppError::internal(format!("version detect thread panicked: {e}"))
         })?
+    }
 }

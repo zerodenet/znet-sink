@@ -48,6 +48,7 @@ pub mod network_probe;
 pub mod node_screen;
 pub mod overview_aggregator;
 pub mod packet_routes;
+#[cfg(not(target_os = "android"))]
 pub mod plugins;
 pub(crate) mod policy_screen;
 pub mod probe;
@@ -79,6 +80,21 @@ pub mod user_rules;
 use crate::errors::{AppError, AppResult};
 use std::path::PathBuf;
 
+#[cfg(test)]
+thread_local! {
+    static TEST_DATA_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_test_data_dir<T>(dir: &std::path::Path, action: impl FnOnce() -> T) -> T {
+    let previous = TEST_DATA_DIR.with(|slot| slot.borrow_mut().replace(dir.to_path_buf()));
+    let result = action();
+    TEST_DATA_DIR.with(|slot| {
+        *slot.borrow_mut() = previous;
+    });
+    result
+}
+
 /// Single source of truth for the application data directory.
 ///
 /// Resolution order:
@@ -90,6 +106,11 @@ use std::path::PathBuf;
 ///    - macOS:   `~/.config/znet-sink`
 ///    - Linux:   `$XDG_CONFIG_HOME/znet-sink` or `~/.config/znet-sink`
 pub(crate) fn data_dir() -> AppResult<PathBuf> {
+    #[cfg(test)]
+    if let Some(dir) = TEST_DATA_DIR.with(|slot| slot.borrow().clone()) {
+        return Ok(dir);
+    }
+
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         return MOBILE_DATA_DIR
@@ -148,3 +169,4 @@ pub(crate) fn install_mobile_data_dir(path: PathBuf) -> AppResult<()> {
         Err(AppError::internal("native app container identity changed"))
     }
 }
+pub mod launch_trace;

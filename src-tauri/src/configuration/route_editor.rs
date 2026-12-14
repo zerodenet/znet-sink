@@ -429,6 +429,7 @@ mod tests {
         let db = AppDatabase::open_in(dir.path()).unwrap();
 
         let mut dog_sub = ProxyConfig {
+            preserve_rules: None,
             id: "dog-sub".to_string(),
             name: "dog-sub".to_string(),
             position: 0,

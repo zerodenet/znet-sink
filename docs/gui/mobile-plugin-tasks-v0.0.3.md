@@ -1,6 +1,6 @@
 # 移动插件任务与结果恢复
 
-2026-10-22：Android 新增[真实系统后台调度](android-plugin-background-v0.0.3.md)，由 JobService 冷启动同一 Rust 服务与插件队列；后台运行与设备验收分别记录。iOS 保留原前台限制并暂停专项。两者都不拥有 VPN、TUN 或内核运行。
+Android 已移除插件宿主和系统后台插件任务。本文描述 iOS 前台插件任务。
 
 ## 执行与暂停
 
@@ -11,7 +11,7 @@
 
 `tasks.schedule` 在可执行的移动前台宿主中允许保存 5 分钟至 7 天的周期意图。每30秒的
 宿主前台检查只是最早发起机会，长任务、暂停和系统终止均可推迟；`nextRunUnixMs` 不承诺
-实际执行时间。后台不运行这条前台轮询。Android 使用独立 OS JobScheduler 作业与真实无界面 VM 链（最短 15 分钟系统周期），显示原生登记/最近执行与停止/未知记录；iOS 继续明确 `foreground-only` 和后台未适配。
+实际执行时间。iOS 仅在前台执行这条轮询。
 
 每次保存生成新的意图 revision。排队固定原审阅、安装 generation、原生代次和本次
 attempt ID；dispatch、状态写入和最终回写均核对原对象。单组件 busy、VM/SDK 预算、

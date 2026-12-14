@@ -222,6 +222,7 @@ mod tests {
     use super::*;
     fn profile() -> ProxyConfig {
         ProxyConfig {
+            preserve_rules: None,
             id: "local".into(),
             name: "Local".into(),
             position: 0,

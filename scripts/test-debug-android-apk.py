@@ -18,6 +18,9 @@ SPEC.loader.exec_module(VERIFIER)
 UNSIGNED_SPEC = importlib.util.spec_from_file_location("unsigned_apk_verifier", pathlib.Path(__file__).with_name("verify-unsigned-android-apk.py"))
 UNSIGNED = importlib.util.module_from_spec(UNSIGNED_SPEC)
 UNSIGNED_SPEC.loader.exec_module(UNSIGNED)
+STAGE_SPEC = importlib.util.spec_from_file_location("stage", pathlib.Path(__file__).with_name("stage-android-release.py"))
+STAGE = importlib.util.module_from_spec(STAGE_SPEC)
+STAGE_SPEC.loader.exec_module(STAGE)
 SHA = "1" * 40
 CERT = "ab" * 32
 SIGNATURE = "\n".join(["Verifies", "Verified using v1 scheme (JAR signing): false", "Verified using v2 scheme (APK Signature Scheme v2): true", "Verified using v3 scheme (APK Signature Scheme v3): false", "Number of signers: 1", "Signer #1 certificate SHA-256 digest: " + CERT])
@@ -29,8 +32,20 @@ MANIFEST = "\n".join([
     '  E: uses-permission (line=3)', '    A: android:name(0x01010003)="android.permission.ACCESS_NETWORK_STATE"',
     '  E: uses-permission (line=3)', '    A: android:name(0x01010003)="android.permission.RECEIVE_BOOT_COMPLETED"',
     '  E: uses-permission (line=4)', '    A: android:name(0x01010003)="android.permission.REQUEST_INSTALL_PACKAGES"',
+    '  E: uses-permission (line=4)', '    A: android:name(0x01010003)="android.permission.FOREGROUND_SERVICE"',
+    '  E: uses-permission (line=4)', '    A: android:name(0x01010003)="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"',
+    '  E: uses-permission (line=4)', '    A: android:name(0x01010003)="android.permission.CAMERA"',
     "  E: application (line=5)", "    A: android:debuggable(0x0101000f)=(type 0x12)0xffffffff",
     "    E: activity (line=6)", '      A: android:name(0x01010003)="org.zerodenet.znetsink.MainActivity"',
+    '    E: service (line=6)', f'      A: android:name(0x01010003)="{VERIFIER.VPN_SERVICE}"',
+    '      A: android:permission(0x01010006)="android.permission.BIND_VPN_SERVICE"',
+    '      A: android:exported(0x01010010)=(type 0x12)0x0',
+    '      A: android:foregroundServiceType(0x01010599)=(type 0x11)0x40000000',
+    '      E: intent-filter (line=6)', '        E: action (line=6)',
+    '          A: android:name(0x01010003)="android.net.VpnService"',
+    '      E: property (line=6)',
+    '        A: android:name(0x01010003)="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"',
+    '        A: android:value(0x01010024)="vpn_tunnel"',
 ] + [line for service in VERIFIER.JOB_SERVICES for line in (
     '    E: service (line=7)', f'      A: android:name(0x01010003)="{service}"',
     '      A: android:permission(0x01010006)="android.permission.BIND_JOB_SERVICE"',
@@ -42,33 +57,65 @@ MANIFEST = "\n".join([
      '          A: android:name(0x01010003)="android.intent.action.MY_PACKAGE_REPLACED"'])
 
 
-def native(abi="arm64-v8a"):
+def native(abi="arm64-v8a", jni_entries=None, loads=(0x4000, 0x4000), *, build_id=True, unwind=True, symtab=False):
+    jni_entries = VERIFIER.JNI_ENTRY_POINTS if jni_entries is None else jni_entries
     target = VERIFIER.target_for_abi(abi)
     header = bytearray(target["elfHeaderBytes"])
     header[:6] = b"\x7fELF" + bytes([target["elfClass"], 1])
     struct.pack_into("<HH", header, 16, 3, target["elfMachine"])
     elf64 = target["elfClass"] == 2
+    program_format = "<IIQQQQQQ" if elf64 else "<IIIIIIII"
+    program_bytes = struct.calcsize(program_format)
+    struct.pack_into("<Q" if elf64 else "<I", header, 32 if elf64 else 28, len(header))
+    struct.pack_into("<HH", header, 54 if elf64 else 42, program_bytes, len(loads) + 1)
+    programs = b""
+    for kind, align in [(1, align) for align in loads] + [(4, 4)]:
+        entry = (kind, 4, 0, 0, 0, len(header), len(header), align) if elf64 else (
+            kind, 0, 0, 0, len(header), len(header), 4, align)
+        programs += struct.pack(program_format, *entry)
     symbol_format = "<IBBHQQ" if elf64 else "<IIIBBH"
     section_format = "<IIQQQQIIQQ" if elf64 else "<IIIIIIIIII"
-    strings = b"\0" + b"\0".join(name.encode() for name in VERIFIER.JNI_ENTRY_POINTS) + b"\0"
+    strings = b"\0" + b"\0".join(name.encode() for name in jni_entries) + b"\0"
     symbols = bytes(struct.calcsize(symbol_format))
-    for index, name in enumerate(VERIFIER.JNI_ENTRY_POINTS):
+    for index, name in enumerate(jni_entries):
         name_offset = strings.index(name.encode())
         symbol = (name_offset, 0x12, 0, 3, 0x1000 + index * 4, 4) if elf64 else (name_offset, 0x1000 + index * 4, 4, 0x12, 0, 3)
         symbols += struct.pack(symbol_format, *symbol)
-    symbol_offset, string_offset = len(header), len(header) + len(symbols)
+    symbol_offset = len(header) + len(programs)
+    string_offset = symbol_offset + len(symbols)
     text_offset = string_offset + len(strings)
-    text = bytes(16)
+    text = bytes(max(16, len(jni_entries) * 4))
     assets = b"/index.html\x00/_app/immutable/entry/app.hash.js\x00/_app/immutable/entry/start.hash.js\x00/_app/immutable/nodes/0.hash.js\x00/_app/immutable/nodes/2.hash.js"
-    section_offset = text_offset + len(text) + len(assets)
+    section_names = b"\0.dynsym\0.dynstr\0.text\0.shstrtab\0.eh_frame\0.note.gnu.build-id\0"
+    arm32 = abi == "armeabi-v7a"
+    if arm32:
+        section_names = section_names.replace(b".eh_frame", b".ARM.exidx")
+    names_offset = text_offset + len(text) + len(assets)
+    if symtab:
+        section_names += b".symtab\0"
+    frame_offset = names_offset + len(section_names)
+    frame = bytes(8 if arm32 else 4) if unwind else b""
+    note_offset = frame_offset + len(frame)
+    note = struct.pack("<III", 4, 20, 3) + b"GNU\0" + b"\x12" * 20 if build_id else b""
+    section_offset = note_offset + len(note)
     struct.pack_into("<Q" if elf64 else "<I", header, 40 if elf64 else 32, section_offset)
-    struct.pack_into("<HH", header, 58 if elf64 else 46, struct.calcsize(section_format), 4)
-    sections = bytes(struct.calcsize(section_format))
-    for section in ((0, 11, 2, 0, symbol_offset, len(symbols), 2, 0, 4, struct.calcsize(symbol_format)),
-                    (0, 3, 0, 0, string_offset, len(strings), 0, 0, 1, 0),
-                    (0, 1, 6, 0x1000, text_offset, len(text), 0, 0, 4, 0)):
-        sections += struct.pack(section_format, *section)
-    return bytes(header) + symbols + strings + text + assets + sections
+    sections = [bytes(struct.calcsize(section_format))]
+    for name, fields in (
+        (b".dynsym", (11, 2, 0, symbol_offset, len(symbols), 2, 0, 4, struct.calcsize(symbol_format))),
+        (b".dynstr", (3, 0, 0, string_offset, len(strings), 0, 0, 1, 0)),
+        (b".text", (1, 6, 0x1000, text_offset, len(text), 0, 0, 4, 0)),
+        (b".shstrtab", (3, 0, 0, names_offset, len(section_names), 0, 0, 1, 0)),
+        (b".ARM.exidx" if arm32 else b".eh_frame",
+         (0x70000001 if arm32 else 1, 2, 0, frame_offset, len(frame), 0, 0, 4, 0)),
+        (b".note.gnu.build-id", (7, 2, 0, note_offset, len(note), 0, 0, 4, 0)),
+    ):
+        if fields[4]:
+            sections.append(struct.pack(section_format, section_names.index(name), *fields))
+    if symtab:
+        sections.append(struct.pack(section_format, section_names.index(b".symtab"), 2, 0, 0,
+                                    symbol_offset, len(symbols), 2, 0, 4, struct.calcsize(symbol_format)))
+    struct.pack_into("<HHH", header, 58 if elf64 else 46, struct.calcsize(section_format), len(sections), 4)
+    return bytes(header) + programs + symbols + strings + text + assets + section_names + frame + note + b"".join(sections)
 
 
 def dex(entries=None):
@@ -107,13 +154,19 @@ class DebugApkTests(unittest.TestCase):
         self.receipt = self.root / "receipt.json"
         self.tools = self.root / "build-tools"
         self.tools.mkdir()
-        self.entries = {"AndroidManifest.xml": b"binary manifest placeholder", "classes.dex": dex(), "lib/arm64-v8a/libgui_lib.so": native(), "assets/tauri.conf.json": json.dumps({"identifier": VERIFIER.TAURI_IDENTIFIER, "build": {"devUrl": None}}).encode()}
+        self.entries = {
+            "AndroidManifest.xml": b"binary manifest placeholder",
+            "classes.dex": dex(),
+            "lib/arm64-v8a/libgui_lib.so": native(),
+            "lib/arm64-v8a/libznet_mobile_runtime.so": native("arm64-v8a", VERIFIER.VPN_RUNTIME_JNI_ENTRY_POINTS),
+            "assets/tauri.conf.json": json.dumps({"identifier": VERIFIER.TAURI_IDENTIFIER, "build": {"devUrl": None}}).encode(),
+        }
         self.write_zip()
         self.tool_outputs = {"signature": SIGNATURE, "badging": BADGING, "manifest": MANIFEST, "exit": 0}
         self.write_tools()
 
-    def write_zip(self):
-        with zipfile.ZipFile(self.apk, "w", compression=zipfile.ZIP_STORED) as archive:
+    def write_zip(self, compression=zipfile.ZIP_STORED):
+        with zipfile.ZipFile(self.apk, "w", compression=compression) as archive:
             for name, data in self.entries.items():
                 archive.writestr(name, data)
 
@@ -147,9 +200,13 @@ class DebugApkTests(unittest.TestCase):
         self.assertEqual(result["signature"]["certificateSha256"], CERT)
         self.assertEqual(result["frontend"]["evidence"], "packaged-asset-keys-only")
         self.assertFalse(result["frontend"]["executionVerified"])
-        self.assertEqual(len(result["nativeEntryPoints"]), 9)
+        self.assertEqual(len(result["nativeEntryPoints"]), len(VERIFIER.ENTRY_POINTS))
         self.assertEqual(result["jniFunctionExports"], list(VERIFIER.JNI_ENTRY_POINTS))
+        self.assertEqual(len(result["jniFunctionExports"]), 24)
+        self.assertEqual(result["vpnRuntimeJniFunctionExports"], list(VERIFIER.VPN_RUNTIME_JNI_ENTRY_POINTS))
+        self.assertTrue(result["nativeVpnRuntimePackaged"])
         self.assertEqual(result["platformManifest"]["jobServicePermission"], "android.permission.BIND_JOB_SERVICE")
+        self.assertEqual(result["platformManifest"]["vpnServicePermission"], "android.permission.BIND_VPN_SERVICE")
         self.assertFalse(result["platformManifest"]["executionVerified"])
 
     def test_android_debug_install_identity_is_distinct_from_base_tauri_and_jni_namespace(self):
@@ -160,9 +217,18 @@ class DebugApkTests(unittest.TestCase):
         self.assertEqual(result["activity"], "org.zerodenet.znetsink.MainActivity")
         self.assertNotEqual(result["androidApplicationId"], result["tauriIdentifier"])
 
+    def test_unwind_table_matches_target(self):
+        for abi in ("armeabi-v7a", "x86_64", "arm64-v8a", "x86"):
+            with self.subTest(abi=abi):
+                self.assertTrue(VERIFIER.verify_elf_build_id_and_unwind(native(abi)))
+                with self.assertRaises(ValueError):
+                    VERIFIER.verify_elf_build_id_and_unwind(native(abi, unwind=False))
+
     def x86_fixture(self):
         del self.entries["lib/arm64-v8a/libgui_lib.so"]
+        del self.entries["lib/arm64-v8a/libznet_mobile_runtime.so"]
         self.entries["lib/x86/libgui_lib.so"] = native("x86")
+        self.entries["lib/x86/libznet_mobile_runtime.so"] = native("x86", VERIFIER.VPN_RUNTIME_JNI_ENTRY_POINTS)
         self.tool_outputs["badging"] = BADGING.replace("'arm64-v8a'", "'x86'")
         self.write_tools()
         self.write_zip()
@@ -212,7 +278,7 @@ class DebugApkTests(unittest.TestCase):
         self.assertFalse(self.receipt.exists())
 
     def test_unadapted_expected_abi_is_rejected(self):
-        for abi in ["x86_64", "armeabi-v7a", "", "../x86"]:
+        for abi in ["riscv64", "armeabi", "", "../x86"]:
             with self.assertRaises(ValueError):
                 VERIFIER.verify_debug(self.apk, self.tools, SHA, self.receipt, abi)
 
@@ -275,6 +341,49 @@ class DebugApkTests(unittest.TestCase):
                 self.denied()
                 self.entries = original
 
+    def test_deflated_libraries_still_prove_alignment_build_id_unwind_and_jni(self):
+        self.write_zip(zipfile.ZIP_DEFLATED)
+        result = self.verify()
+        self.assertEqual(len(result["jniFunctionExports"]), 24)
+        self.assertEqual(len(result["nativeElf"]), 2)
+        for evidence in result["nativeElf"].values():
+            self.assertEqual(evidence, {"loadAlignments": [0x4000, 0x4000],
+                                        "buildId": "12" * 20, "ehFramePresent": True})
+
+    def test_each_deflated_library_rejects_one_misaligned_load_or_missing_metadata(self):
+        for library, exports in (("libgui_lib.so", VERIFIER.JNI_ENTRY_POINTS),
+                                  ("libznet_mobile_runtime.so", VERIFIER.VPN_RUNTIME_JNI_ENTRY_POINTS)):
+            path = f"lib/arm64-v8a/{library}"
+            original = self.entries[path]
+            for options, error in (({"loads": (0x4000, 0x1000)}, "16 KiB"),
+                                   ({"build_id": False}, "GNU Build ID"),
+                                   ({"unwind": False}, "eh_frame")):
+                with self.subTest(library=library, options=options):
+                    self.entries[path] = native(jni_entries=exports, **options)
+                    self.write_zip(zipfile.ZIP_DEFLATED)
+                    with self.assertRaisesRegex(ValueError, error):
+                        self.verify()
+                    self.assertFalse(self.receipt.exists())
+            self.entries[path] = original
+
+    def test_load_alignment_checks_both_elf_classes_and_malformed_headers(self):
+        for abi in ("arm64-v8a", "x86"):
+            with self.subTest(abi=abi):
+                self.assertEqual(VERIFIER.verify_elf_load_alignment(native(abi, loads=(0x4000, 0x10000))),
+                                 [0x4000, 0x10000])
+                for loads in ((), (0x1000,), (0x4000, 0x5000)):
+                    with self.assertRaises(ValueError):
+                        VERIFIER.verify_elf_load_alignment(native(abi, loads=loads))
+                elf64 = abi == "arm64-v8a"
+                invalid = bytearray(native(abi))
+                struct.pack_into("<H", invalid, 56 if elf64 else 44, 0xfffe)
+                with self.assertRaisesRegex(ValueError, "program header table"):
+                    VERIFIER.verify_elf_load_alignment(invalid)
+                incongruent = bytearray(native(abi))
+                struct.pack_into("<Q" if elf64 else "<I", incongruent, 64 + 16 if elf64 else 52 + 8, 0x1000)
+                with self.assertRaisesRegex(ValueError, "16 KiB"):
+                    VERIFIER.verify_elf_load_alignment(incongruent)
+
     def test_entry_points_may_be_split_across_real_multidex_filenames(self):
         self.entries["classes.dex"] = dex(VERIFIER.ENTRY_POINTS[:1])
         self.entries["classes2.dex"] = dex(VERIFIER.ENTRY_POINTS[1:2])
@@ -331,8 +440,9 @@ class DebugApkTests(unittest.TestCase):
             target = VERIFIER.target_for_abi(abi)
             elf64 = target["elfClass"] == 2
             size = 24 if elf64 else 16
-            first = target["elfHeaderBytes"] + size
             original = native(abi)
+            entry_bytes, count = struct.unpack_from("<HH", original, 54 if elf64 else 42)
+            first = target["elfHeaderBytes"] + entry_bytes * count + size
             mutations = []
             missing_name = bytearray(original)
             for index in range(len(VERIFIER.JNI_ENTRY_POINTS)):
@@ -359,6 +469,14 @@ class DebugApkTests(unittest.TestCase):
                 with self.subTest(abi=abi, index=mutations.index(mutation)):
                     with self.assertRaises(ValueError):
                         VERIFIER.verify_jni_exports(mutation)
+
+    def test_unexpected_gui_jni_exports_are_rejected(self):
+        for name in ("nativeRun", "nativeStop"):
+            with self.subTest(name=name):
+                exports = (*VERIFIER.JNI_ENTRY_POINTS,
+                           "Java_org_zerodenet_znetsink_nativeio_NativePluginJobs_" + name)
+                with self.assertRaisesRegex(ValueError, "Unexpected GUI JNI export"):
+                    VERIFIER.verify_jni_exports(native(jni_entries=exports))
 
     def test_dex_strings_or_references_do_not_prove_class_definitions(self):
         value = bytearray(dex())
@@ -450,6 +568,45 @@ class DebugApkTests(unittest.TestCase):
         calls = [json.loads(line) for line in (self.root / "calls.jsonl").read_text().splitlines()]
         self.assertEqual(calls, [["aapt", "dump", "xmltree", str(self.apk), "AndroidManifest.xml"]])
 
+    def test_release_archives_only_selected_abis_and_matches_package(self):
+        self.unsigned_fixture()
+        symbols = self.root / 'symbols'
+        for abi in ('arm64-v8a', 'x86'):
+            directory = self.root / 'jniLibs' / abi
+            directory.mkdir(parents=True)
+            (directory / 'libgui_lib.so').write_bytes(native(abi, symtab=True))
+        runtime = 'libznet_mobile_runtime.so'
+        (directory.parent / 'arm64-v8a' / runtime).write_bytes(native(symtab=True))
+        STAGE.stage(self.root, symbols, ['arm64-v8a'])
+        self.assertFalse((symbols / 'x86').exists())
+        with self.assertRaises(FileNotFoundError):
+            STAGE.stage(self.root, symbols, ['arm64-v8a', 'x86'])
+        (directory / runtime).write_bytes(native('x86', symtab=True))
+        STAGE.stage(self.root, symbols, ['arm64-v8a', 'x86'])
+        self.assertTrue(list((symbols / 'x86').glob('*/' + runtime)))
+        history = symbols / 'arm64-v8a' / 'old'
+        history.mkdir()
+        (history / runtime).write_bytes(b'old')
+        UNSIGNED.verify_unsigned(self.apk, self.tools, symbols)
+        archive = next((symbols / 'arm64-v8a').glob('*/libgui_lib.so'))
+        archive.write_bytes(native())
+        with self.assertRaisesRegex(ValueError, 'Invalid symbol archive'):
+            UNSIGNED.verify_unsigned(self.apk, self.tools, symbols)
+        with self.assertRaisesRegex(ValueError, 'Conflicting archive'):
+            STAGE.stage(self.root, symbols, ['arm64-v8a'])
+        self.assertEqual((history / runtime).read_bytes(), b'old')
+
+    def test_unsigned_release_rejects_either_unstripped_library(self):
+        self.unsigned_fixture()
+        for name, exports in (("libgui_lib.so", VERIFIER.JNI_ENTRY_POINTS),
+                              ("libznet_mobile_runtime.so", VERIFIER.VPN_RUNTIME_JNI_ENTRY_POINTS)):
+            with self.subTest(name=name), patch.dict(self.entries, {
+                f"lib/arm64-v8a/{name}": native(jni_entries=exports, symtab=True)
+            }):
+                self.write_zip()
+                with self.assertRaisesRegex(ValueError, f"{name}: Release APK contains unstripped"):
+                    UNSIGNED.verify_unsigned(self.apk, self.tools)
+
     def test_unsigned_release_cannot_accept_debug_manifest_or_signed_sidecar_or_v1_signature(self):
         self.unsigned_fixture()
         self.tool_outputs["manifest"] = self.tool_outputs["manifest"].replace("android:debuggable(0x0101000f)=(type 0x12)0x0", "android:debuggable(0x0101000f)=(type 0x12)0xffffffff")
@@ -466,6 +623,33 @@ class DebugApkTests(unittest.TestCase):
         self.write_zip()
         with self.assertRaises(ValueError):
             UNSIGNED.verify_unsigned(self.apk, self.tools)
+
+    def test_vpn_service_manifest_and_runtime_library_jni_exports_are_enforced(self):
+        invalid_manifests = [
+            MANIFEST.replace("android.permission.BIND_VPN_SERVICE", "android.permission.INTERNET"),
+            MANIFEST.replace("0x40000000", "0x00000001"),
+            MANIFEST.replace('android:value(0x01010024)="vpn_tunnel"', 'android:value(0x01010024)="other"'),
+            MANIFEST.replace("android.net.VpnService", "android.intent.action.VIEW"),
+            MANIFEST.replace(
+                f'      A: android:name(0x01010003)="{VERIFIER.VPN_SERVICE}"',
+                f'      A: android:name(0x01010003)="{VERIFIER.VPN_SERVICE}"\n      A: android:process(0x01010011)=":vpn"',
+            ),
+            MANIFEST.replace('  E: uses-permission (line=4)\n    A: android:name(0x01010003)="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"\n', ""),
+        ]
+        for value in invalid_manifests:
+            with self.assertRaises(ValueError):
+                VERIFIER.verify_platform_manifest(value)
+
+        # Missing VPN runtime library or missing any VPN JNI export symbol must reject.
+        del self.entries["lib/arm64-v8a/libznet_mobile_runtime.so"]
+        self.write_zip()
+        self.denied()
+
+        self.entries["lib/arm64-v8a/libznet_mobile_runtime.so"] = native(
+            "arm64-v8a", VERIFIER.VPN_RUNTIME_JNI_ENTRY_POINTS[:-1]
+        )
+        self.write_zip()
+        self.denied()
 
     def test_unsafe_paths_and_symlink_entries_reject(self):
         for name, symlink in [("../outside", False), ("assets/link", True)]:

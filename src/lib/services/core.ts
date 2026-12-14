@@ -79,12 +79,55 @@ export async function getNodeScreenSnapshot(reason?: string): Promise<NodeScreen
   return invoke('gui_node_screen_snapshot', { reason });
 }
 
+export interface MobileBootstrapSnapshot {
+  revision: number;
+  scope: ClientScope;
+  generation: number;
+  platform: import('$lib/features/mobile/runtime').MobilePlatformSnapshot;
+  activeProfileId: string | null;
+  profiles: import('$lib/types/gui-api').MobileBootstrapProfile[];
+  appConfig: AppConfig;
+  configNodes: ConfigProxyNode[];
+  configPolicyGroups: PolicyGroup[];
+  runtimePolicyGroups: PolicyGroup[];
+  runtimeAvailable: boolean;
+  probeHistory: {
+    scope: ClientScope;
+    observations: import('$lib/types/gui-api').ProbeObservation[];
+  };
+  proxyMode: ProxyModeStatus | null;
+  connectionStatus: ConnectionStatus | null;
+  tunStatus: import('$lib/types/tun').GuiManagedTunStatus | null;
+  launchTrace?: import('$lib/features/mobile-v2/launch-trace').HostLaunchTraceSnapshot | null;
+}
+
+export async function getMobileBootstrapSnapshot(reason?: string): Promise<MobileBootstrapSnapshot> {
+  const raw = await invoke<Omit<MobileBootstrapSnapshot, 'proxyMode' | 'connectionStatus' | 'configPolicyGroups' | 'runtimePolicyGroups' | 'tunStatus'> & {
+    proxyMode: Record<string, unknown> | null;
+    connectionStatus: Record<string, unknown> | null;
+    configPolicyGroups: Record<string, unknown>[];
+    runtimePolicyGroups: Record<string, unknown>[];
+    tunStatus: GuiTunStatus | null;
+  }>('mobile_bootstrap_snapshot', { reason });
+  return { ...raw,
+    proxyMode: raw.proxyMode ? mapProxyModeStatus(raw.proxyMode) : null,
+    connectionStatus: raw.connectionStatus ? mapConnectionStatus(raw.connectionStatus) : null,
+    configPolicyGroups: mapPolicyGroups(raw.configPolicyGroups),
+    runtimePolicyGroups: mapPolicyGroups(raw.runtimePolicyGroups),
+    tunStatus: raw.tunStatus ? enrichHostTunStatus(raw.tunStatus, raw.appConfig.systemProxy.tun.enabled) : null,
+  };
+}
+
 export async function getCoreProcessStatus(): Promise<CoreProcessStatus> {
   return invoke('core_process_status');
 }
 
 export async function startCoreProcess(): Promise<import('$lib/types/core').CoreProcessTransitionResult> {
   return invoke('core_process_start');
+}
+
+export async function stopCoreProcess(): Promise<CoreProcessStatus> {
+  return invoke('core_process_stop');
 }
 
 export async function restartCoreProcess(): Promise<import('$lib/types/core').CoreProcessTransitionResult> {
@@ -487,6 +530,10 @@ export async function guiApplyDnsConfig(input: DnsSettingsInput): Promise<unknow
   return invoke('gui_apply_dns_config', { input });
 }
 
+export async function getDnsEditSnapshot(): Promise<import('$lib/types/dns').DnsEditSnapshot> {
+  return invoke('gui_dns_edit_snapshot');
+}
+
 export async function guiValidateConfig(config: Record<string, unknown>): Promise<unknown> {
   return invoke('gui_validate_config', { config });
 }
@@ -612,6 +659,12 @@ export async function guiNetworkProbe(): Promise<NetworkProbeResult> {
   return invoke('gui_network_probe');
 }
 
+/** Sample only the managed listener's route to the HTTPS lookup service. */
+export async function guiManagedExitProbe(): Promise<string> {
+  const { ip } = await invoke<Pick<NetworkProbeResult, 'ip'>>('gui_network_probe', { managedExit: true });
+  return ip;
+}
+
 // Log paths
 
 export interface GuiLogPaths {
@@ -720,6 +773,7 @@ function mapConnectionStatus(raw: Record<string, unknown>): ConnectionStatus {
 
   return {
     state: connected ? 'connected' : stageToState(stage),
+    stage,
     message: stringFrom(raw, ['last_error', 'lastError', 'message']) ?? (connected ? undefined : stage),
     uptimeMs: uptimeFromProcess(process),
     startedAtUnixMs: numberFrom(process, ['started_at_unix_ms', 'startedAtUnixMs']),
@@ -739,12 +793,16 @@ function mapConnectionStatus(raw: Record<string, unknown>): ConnectionStatus {
   };
 }
 
-function mapProxyModeStatus(raw: Record<string, unknown>): ProxyModeStatus {
+export function mapProxyModeStatus(raw: Record<string, unknown>): ProxyModeStatus {
+  const rawMode = stringFrom(raw, ['mode', 'current_mode', 'currentMode']);
+  const currentMode: ProxyMode | null =
+    rawMode === 'global' || rawMode === 'rule' || rawMode === 'direct' ? rawMode : null;
   return {
-    currentMode: (stringFrom(raw, ['mode']) as ProxyMode) ?? 'rule',
+    currentMode,
     availableModes: ['global', 'rule', 'direct'],
     globalOutbound: stringFrom(raw, ['global_outbound', 'globalOutbound']),
-    message: stringFrom(raw, ['reason']),
+    requiresReconnect: boolFrom(raw, ['requires_reconnect', 'requiresReconnect']),
+    message: stringFrom(raw, ['reason', 'message']),
   };
 }
 

@@ -91,10 +91,6 @@ pub(crate) enum HostOutcome {
 pub(crate) enum PluginAction {
     Run,
     Uninstall,
-    ManagedSubscriptionApply,
-    ManagedSubscriptionMetadata,
-    ManagedSubscriptionSync,
-    ManagedSubscriptionRemove,
     ProtectedMaterialLoad,
     ScheduledComponentAction,
     ComponentAction,

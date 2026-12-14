@@ -1,6 +1,6 @@
 # 普通订阅的条件 HTTP 同步
 
-普通 URL 订阅复用 `znet-client-capabilities::network::get_conditional`，不新增网络执行器或 UI 队列。手动同步、桌面自动同步、移动原生前台到期协调共用同一 per-ID claim；启停自动参与不会禁止明确的手动同步。托管订阅继续由插件来源处理，不共享普通订阅的 validator。
+普通 URL 订阅复用 `znet-client-capabilities::network::get_conditional`，不新增网络执行器或 UI 队列。手动同步、桌面自动同步、移动原生前台到期协调共用同一 per-ID claim。用户关闭自动同步后仍可手动同步。
 
 ## 200 和 304 的确认边界
 
@@ -34,4 +34,4 @@
 
 没有持久 confirmed 回执的历史操作、确认落盘前崩溃、当前实例/版本、AppConfig 或独立 typed 规则集组合改变，仍没有安全解除证据。完整解除需可关联原操作的权威结果或稳定运行摘要；不能通过手动下载、删除错误或清日志冒充。接口与存储限制见[普通订阅核对与有限恢复](./ordinary-subscription-reconciliation-v0.0.3.md)。
 
-损坏条件记录的修正使用显式宿主操作 `reset_conditional_cache(id, expectedUpdatedAtUnixMs)`，返回 `{ cleared }`。它取得同一 per-ID claim，拒绝托管来源，核对当前来源版本，然后读取私有原始记录的 SQLite revision 并执行 CAS Delete；不要求能解码损坏记录，不盲删、不请求网络、不提交运行配置。仅删除当前普通订阅的 validator 行，源、配置材料、客户端覆盖、lastSync、lastError 和固定未知屏障均保持原值。空记录返回 `cleared: false`；来源/行版本变化要求重新确认。清除条件记录可让下一次已获准的普通同步重新获取正文，但不是未知运行结果的解除操作。
+损坏条件记录的修正使用显式宿主操作 `reset_conditional_cache(id, expectedUpdatedAtUnixMs)`，返回 `{ cleared }`。它取得同一 per-ID claim，核对当前来源版本，然后读取私有原始记录的 SQLite revision 并执行 CAS Delete；不要求能解码损坏记录，不盲删、不请求网络、不提交运行配置。仅删除当前普通订阅的 validator 行，源、配置材料、客户端覆盖、lastSync、lastError 和固定未知屏障均保持原值。空记录返回 `cleared: false`；来源/行版本变化要求重新确认。清除条件记录可让下一次已获准的普通同步重新获取正文，但不是未知运行结果的解除操作。

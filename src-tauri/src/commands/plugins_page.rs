@@ -275,12 +275,7 @@ async fn page_sdk_execute(
             let use_plugin = plugin_id.clone();
             blocking(app.clone(), move |state| {
                 use_binding.check_lease(&use_lease, Some(&use_request))?;
-                let network_proxy = state.get_app_config().ok().map(|app_cfg| {
-                    format!(
-                        "http://{}:{}",
-                        app_cfg.system_proxy.local_proxy.host, app_cfg.system_proxy.local_proxy.port
-                    )
-                });
+                let network_proxy = crate::services::system_proxy::plugin_network_proxy_url(state);
                 let value = state.plugins().sdk_call_with_lease(
                     state.capabilities(),
                     &use_plugin,

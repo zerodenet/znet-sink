@@ -61,6 +61,15 @@ export interface ProbeTargetResult {
   message?: string;
   source: ProbeObservationSource;
   observedAtUnixMs: number;
+  failureStage?: 'resolve_node' | 'connect_socket' | 'tls' | 'protocol' | 'http' | 'protect';
+  dialOperation?: 'resolve_node' | 'resolve_direct_target' | 'select_egress' | 'validate_dial_policy'
+    | 'create_socket' | 'protect_socket' | 'bind_source' | 'bind_interface' | 'connect_socket'
+    | 'configure_socket' | 'connect_timeout' | 'target_capacity';
+  dialIoKind?: 'connection_refused' | 'connection_reset' | 'connection_aborted' | 'not_connected'
+    | 'addr_in_use' | 'addr_not_available' | 'broken_pipe' | 'would_block' | 'invalid_input'
+    | 'invalid_data' | 'timed_out' | 'interrupted' | 'unsupported' | 'unexpected_eof'
+    | 'permission_denied' | 'not_found' | 'already_exists' | 'host_unreachable'
+    | 'network_unreachable' | 'network_down' | 'other';
 }
 
 export interface ProbeObservation extends ProbeTargetResult {
@@ -68,6 +77,11 @@ export interface ProbeObservation extends ProbeTargetResult {
   jobKind: ProbeJobKind;
   policyTag?: string;
   selectedTag?: string;
+}
+
+export interface ProbeHistorySnapshot {
+  scope: ClientScope;
+  observations: ProbeObservation[];
 }
 
 export interface ProbeJobSnapshot {
@@ -216,6 +230,19 @@ export interface NodeGroupSnapshot {
   reason?: string;
 }
 
+/** Explicit first-screen allowlist; never a persisted ProxyConfig or subscription row. */
+export interface MobileBootstrapProfile {
+  id: string;
+  name: string;
+  kind: 'local' | 'subscription';
+  nodeCount: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+  active: boolean;
+  hasContent: boolean;
+  hasDecryptPassword: boolean;
+}
+
 export interface NodeScreenSnapshot {
   revision: number;
   scope: ClientScope;
@@ -227,6 +254,7 @@ export interface NodeScreenSnapshot {
 
 export interface ConnectionStatus {
   state: ConnectionState;
+  stage?: string;
   message?: string;
   uptimeMs?: number;
   startedAtUnixMs?: number;
@@ -248,9 +276,10 @@ export interface ConnectionStatus {
 }
 
 export interface ProxyModeStatus {
-  currentMode: ProxyMode;
+  currentMode: ProxyMode | null;
   availableModes: ProxyMode[];
   globalOutbound?: string;
+  requiresReconnect?: boolean;
   message?: string;
 }
 
@@ -330,7 +359,7 @@ export interface ConfigProxyNode {
 export interface PolicyOutbound {
   tag: string;
   type: string;
-  delayMs?: number;
+  delayMs?: number | null;
   alive?: boolean;
   lastCheckedUnixMs?: number;
   lastError?: string;

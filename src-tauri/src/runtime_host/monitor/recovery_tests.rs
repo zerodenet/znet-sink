@@ -36,6 +36,8 @@ fn fixture(tun: bool, proxy: bool) -> (AppState, u64, CaptureIntent) {
             name: "watchdog test".into(),
             content: serde_json::json!({"route":{"rules":[],"final":{"type":"direct"}}}),
             activate: true,
+            preserve_rules: None,
+            dns_preference: None,
         },
     ))
     .unwrap();

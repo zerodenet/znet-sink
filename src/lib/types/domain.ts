@@ -1,15 +1,26 @@
 // Mirror of Rust v2 unified models::proxy_config, rule_set, route_editor, runtime_apply
 
-export type SubscriptionFormat = 'auto' | 'zero-base64-json' | 'clash-yaml';
+export type SubscriptionFormat = 'auto' | 'zero-base64-json' | 'clash-yaml' | 'uri';
 
 export type ProxyDnsPreference = 'auto' | 'use-client' | 'use-profile';
 
 export interface SubscriptionOptions {
   url: string;
   enabled: boolean;
+  reloadAfterUpdate?: boolean;
+  pendingApply?: { candidateRevision: number; startedAtUnixMs: number } | null;
   updateIntervalSecs: number;
   format: SubscriptionFormat;
   userAgent?: string | null;
+  useProxy?: boolean | null;
+  nodeFilter?: string | null;
+  websiteUrl?: string | null;
+  probeAfterUpdate?: boolean | null;
+  sendDeviceId?: boolean | null;
+  fetchSiteIcon?: boolean | null;
+  siteIconDataUrl?: string | null;
+  lastResolvedUserAgent?: string | null;
+  hasDecryptPassword?: boolean;
 
   etag?: string | null;
   lastModified?: string | null;
@@ -93,6 +104,8 @@ export interface ProxyConfig {
   id: string;
   name: string;
   position: number;
+  preserveRules?: boolean | null;
+
   content?: unknown;
   subscription?: SubscriptionOptions | null;
   selections: Record<string, string>;
@@ -109,6 +122,8 @@ export interface ProxyConfig {
 export interface CreateProxyConfigInput {
   name: string;
   content: unknown;
+  preserveRules?: boolean | null;
+  dnsPreference?: ProxyDnsPreference;
   activate?: boolean;
 }
 
@@ -116,15 +131,26 @@ export interface ImportProxyConfigInput {
   name: string;
   content?: string | null;
   path?: string | null;
+  preserveRules?: boolean;
+  dnsPreference?: ProxyDnsPreference;
   activate?: boolean;
 }
 
 export interface SubscriptionOptionsPatch {
   url?: string;
   enabled?: boolean;
+  reloadAfterUpdate?: boolean;
   updateIntervalSecs?: number;
   format?: string;
   userAgent?: string | null;
+  useProxy?: boolean | null;
+  nodeFilter?: string | null;
+  websiteUrl?: string | null;
+  probeAfterUpdate?: boolean | null;
+  sendDeviceId?: boolean | null;
+  fetchSiteIcon?: boolean | null;
+  decryptPassword?: string;
+  clearDecryptPassword?: boolean;
 }
 
 export interface UpdateProxyConfigInput {
@@ -132,22 +158,36 @@ export interface UpdateProxyConfigInput {
   expectedRevision?: number;
   name?: string;
   content?: unknown;
+  preserveRules?: boolean | null;
+  dnsPreference?: ProxyDnsPreference;
   subscription?: SubscriptionOptionsPatch;
 }
 
 export interface AddSubscriptionInput {
   name: string;
   url: string;
+  preserveRules?: boolean | null;
+  dnsPreference?: ProxyDnsPreference;
   enabled?: boolean;
   updateIntervalSecs?: number;
+  reloadAfterUpdate?: boolean;
   format?: string;
   userAgent?: string | null;
+  useProxy?: boolean | null;
+  nodeFilter?: string | null;
+  websiteUrl?: string | null;
+  probeAfterUpdate?: boolean | null;
+  sendDeviceId?: boolean | null;
+  fetchSiteIcon?: boolean | null;
+  decryptPassword?: string;
   activate?: boolean;
 }
 
 export interface RemoveProxyConfigInput {
   id: string;
   replacementId?: string | null;
+  expectedRevision?: number;
+  expectedActive?: boolean;
 }
 
 export interface RemoveProxyConfigOutcome {

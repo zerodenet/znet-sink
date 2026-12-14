@@ -48,30 +48,22 @@ fn sdk_dispatcher(
         plugin_id,
         component_id,
         Arc::new(AtomicBool::new(false)),
-        None,
     )
 }
 
-/// The same SDK dispatcher is used by the native OS worker and interactive UI.
-/// A background permit is deliberately scoped to this callback's thread: it
-/// cannot make unrelated UI calls admissible while a system job is running.
+/// Interactive calls and the supported foreground scheduler share this dispatcher.
 fn sdk_dispatcher_with_context(
     state: crate::state::app_state::AppState,
     app: Option<tauri::AppHandle>,
     plugin_id: &str,
     component_id: &str,
     cancelled: Arc<AtomicBool>,
-    admission: Option<super::platform::BackgroundPermit>,
 ) -> runtime::HostSdkDispatcher {
     let plugin_id = plugin_id.to_owned();
     let component_id = component_id.to_owned();
     Arc::new(move |lease, input| {
         let mut observed_method = None;
         let result = (|| -> AppResult<serde_json::Value> {
-            let _admission = admission
-                .as_ref()
-                .map(|permit| permit.enter())
-                .transpose()?;
             check_execution_context(&state, &cancelled)?;
             let call: Call = serde_json::from_str(input)
                 .map_err(|_| AppError::invalid_argument("插件 SDK 请求格式无效"))?;
@@ -142,12 +134,7 @@ fn sdk_dispatcher_with_context(
                 )
                 .and_then(|outcome| serde_json::to_value(outcome).map_err(io::failure));
             }
-            let network_proxy = state.get_app_config().ok().map(|app_cfg| {
-                format!(
-                    "http://{}:{}",
-                    app_cfg.system_proxy.local_proxy.host, app_cfg.system_proxy.local_proxy.port
-                )
-            });
+            let network_proxy = crate::services::system_proxy::plugin_network_proxy_url(&state);
             let value = state.plugins().sdk_call_with_lease(
                 state.capabilities(),
                 &plugin_id,
@@ -748,13 +735,7 @@ impl Host {
             .state::<crate::state::app_state::AppState>()
             .inner()
             .clone();
-        self.invoke_scheduled_with_context(
-            state,
-            Some(app),
-            due,
-            Arc::new(AtomicBool::new(false)),
-            None,
-        )
+        self.invoke_scheduled_with_context(state, Some(app), due, Arc::new(AtomicBool::new(false)))
     }
 
     /// Run the actual reviewed VM from a service-owned native execution window.
@@ -766,14 +747,9 @@ impl Host {
         app: Option<tauri::AppHandle>,
         due: &super::scheduler::DueTask,
         cancelled: Arc<AtomicBool>,
-        admission: Option<super::platform::BackgroundPermit>,
     ) -> AppResult<serde_json::Value> {
         let plugin_id = due.task.plugin_id.as_str();
         let component_id = due.task.component_id.as_str();
-        let _admission = admission
-            .as_ref()
-            .map(|permit| permit.enter())
-            .transpose()?;
         check_execution_context(&state, &cancelled)?;
         let _activity = self.activity_checked(state.capabilities(), plugin_id)?;
 
@@ -822,7 +798,6 @@ impl Host {
             plugin_id,
             component_id,
             cancelled.clone(),
-            admission,
         );
         let receipt = executor
             .execute_reviewed(
@@ -1481,7 +1456,6 @@ mod headless_tests {
                 None,
                 &due,
                 Arc::new(AtomicBool::new(false)),
-                None,
             )
             .unwrap();
         assert_eq!(result["observed"]["ok"], true);
@@ -1528,7 +1502,6 @@ mod headless_tests {
                 None,
                 &due,
                 Arc::new(AtomicBool::new(true)),
-                None,
             )
             .unwrap_err();
         assert_eq!(error.code, "plugin_host_suspended");
@@ -1556,7 +1529,6 @@ mod headless_tests {
                 None,
                 &due,
                 Arc::new(AtomicBool::new(false)),
-                None,
             )
             .unwrap_err();
         assert!(!serde_json::to_string(&error)

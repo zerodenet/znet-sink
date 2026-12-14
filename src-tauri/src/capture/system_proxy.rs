@@ -94,9 +94,12 @@ fn enable_locked(host: &str, port: u16, bypass: &[String]) -> AppResult<()> {
         match read_marker(&path) {
             Ok(mut marker) => {
                 let status = system_proxy::status_fresh()?;
-                if status.enabled && status.host == marker.host && status.port == marker.port {
+                if status.enabled
+                    && hosts_match(&status.host, &marker.host)
+                    && status.port == marker.port
+                {
                     let extended = system_proxy::complete_bypass_backup(&mut marker.previous)?;
-                    if marker.host == host
+                    if hosts_match(&marker.host, host)
                         && marker.port == port
                         && marker.bypass == bypass
                         && marker.bypass_version == 1
@@ -246,7 +249,7 @@ fn retarget_locked(path: &PathBuf, host: &str, port: u16, bypass: &[String]) -> 
         crate::errors::AppError::internal(format!("failed to read proxy marker: {error}"))
     })?;
     let status = system_proxy::status_fresh()?;
-    if !status.enabled || status.host != marker.host || status.port != marker.port {
+    if !status.enabled || !hosts_match(&status.host, &marker.host) || status.port != marker.port {
         return Ok(());
     }
     let extended = system_proxy::complete_bypass_backup(&mut marker.previous)?;
@@ -273,7 +276,7 @@ fn retarget_with_ops(
     mut apply: impl FnMut(&str, u16, &[String]) -> AppResult<()>,
     mut matches_bypass: impl FnMut(&[String]) -> AppResult<bool>,
 ) -> AppResult<()> {
-    if marker.host == host
+    if hosts_match(&marker.host, host)
         && marker.port == port
         && marker.bypass == bypass
         && marker.bypass_version == 1
@@ -411,8 +414,21 @@ fn disable_after_panic() -> AppResult<()> {
     cleanup::clear_owned(None)
 }
 
+fn normalize_proxy_host(raw: &str) -> String {
+    let stripped = system_proxy::strip_ipv6_brackets(raw);
+    if let Ok(ip) = stripped.parse::<std::net::IpAddr>() {
+        ip.to_string()
+    } else {
+        stripped.to_ascii_lowercase()
+    }
+}
+
+fn hosts_match(a: &str, b: &str) -> bool {
+    normalize_proxy_host(a) == normalize_proxy_host(b)
+}
+
 fn owns_endpoint(enabled: bool, host: &str, port: u16, owned_host: &str, owned_port: u16) -> bool {
-    enabled && host == owned_host && port == owned_port
+    enabled && hosts_match(host, owned_host) && port == owned_port
 }
 #[cfg(test)]
 #[path = "system_proxy_tests.rs"]

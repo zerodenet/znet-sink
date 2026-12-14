@@ -9,10 +9,212 @@ use crate::client_core::{
 use crate::errors::AppResult;
 use crate::kernel::adapter::KernelAdapter;
 use crate::kernel::zero::ZeroAdapter;
-use crate::models::gui_core::{ConfigProxyNode, GuiPolicyGroup, GuiPolicyMember};
+use crate::models::gui_core::{
+    ConfigProxyNode, GuiPolicyGroup, GuiPolicyMember, GuiProxyMode, GuiProxyModeStatus,
+};
 use crate::models::logs::LogLevel;
 use crate::services::{core_config, logs};
 use crate::state::app_state::AppState;
+
+/// One revision-guarded IPC for the mobile first screen; heavyweight rules hydrate after paint.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileBootstrapProfile {
+    id: String,
+    name: String,
+    kind: &'static str,
+    node_count: usize,
+    created_at_ms: u64,
+    updated_at_ms: u64,
+    active: bool,
+    has_content: bool,
+    #[serde(rename = "hasDecryptPassword")]
+    has_decrypt_secret: bool,
+}
+
+fn bootstrap_profile(
+    config: &crate::models::proxy_config::ProxyConfig,
+    active_id: Option<&str>,
+    node_count: usize,
+) -> MobileBootstrapProfile {
+    MobileBootstrapProfile {
+        id: config.id.clone(),
+        name: config.name.clone(),
+        kind: if config.subscription.is_some() {
+            "subscription"
+        } else {
+            "local"
+        },
+        node_count,
+        created_at_ms: config.created_at_unix_ms,
+        updated_at_ms: config.updated_at_unix_ms,
+        active: active_id == Some(config.id.as_str()),
+        has_content: config.content.is_some(),
+        has_decrypt_secret: config
+            .subscription
+            .as_ref()
+            .is_some_and(|sub| sub.has_decrypt_secret || sub.decrypt_secret.is_some()),
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileBootstrapSnapshot {
+    pub revision: crate::client_core::SnapshotRevision,
+    pub scope: crate::client_core::ClientScope,
+    pub generation: u64,
+    pub platform: crate::mobile_host::MobilePlatformSnapshot,
+    pub active_profile_id: Option<String>,
+    pub profiles: Vec<MobileBootstrapProfile>,
+    pub app_config: crate::models::app_config::AppConfig,
+    pub config_nodes: Vec<ConfigProxyNode>,
+    pub config_policy_groups: Vec<GuiPolicyGroup>,
+    pub runtime_policy_groups: Vec<GuiPolicyGroup>,
+    pub runtime_available: bool,
+    pub probe_history: crate::services::probe_history::ProbeHistorySnapshot,
+    pub proxy_mode: Option<crate::models::gui_core::GuiProxyModeStatus>,
+    pub connection_status: Option<crate::models::gui_core::GuiConnectionStatus>,
+    pub tun_status: Option<crate::models::zero_runtime::GuiTunStatus>,
+    pub launch_trace: crate::services::launch_trace::HostLaunchTraceSnapshot,
+}
+
+pub async fn mobile_bootstrap_snapshot(
+    state: &AppState,
+    _reason: Option<&str>,
+) -> AppResult<MobileBootstrapSnapshot> {
+    use crate::services::{launch_trace, probe_history};
+    launch_trace::mark("bootstrap_ipc_enter");
+    let client = state.client_core_snapshot();
+    let app_config = state.get_app_config()?;
+    let active_profile_id = app_config.active_proxy_config_id.clone();
+    let adapter = ZeroAdapter::new();
+    let mut profiles = Vec::new();
+    for config in state.get_proxy_configs()? {
+        let node_count = config
+            .content
+            .as_ref()
+            .map(|content| adapter.proxy_nodes_from_config(content))
+            .transpose()?
+            .map_or(0, |nodes| nodes.len());
+        // Only explicit first-screen fields cross IPC; persisted private material stays in the host.
+        profiles.push(bootstrap_profile(
+            &config,
+            active_profile_id.as_deref(),
+            node_count,
+        ));
+    }
+    let active_content = crate::configuration::user_endpoints::active_source(state)?;
+    let config_nodes = active_content
+        .as_ref()
+        .map(|content| adapter.proxy_nodes_from_config(content))
+        .transpose()?
+        .unwrap_or_default();
+    let config_policy_groups = active_content
+        .as_ref()
+        .map(|content| adapter.policy_groups_from_config(content))
+        .transpose()?
+        .unwrap_or_default();
+    let probe_history = probe_history::snapshot_for_bootstrap(state);
+    let mut runtime_policy_groups = Vec::new();
+    let mut runtime_available = false;
+    let mut connection_status = None;
+    let mut tun_status = None;
+    let mut proxy_mode = Some(build_offline_proxy_mode_status(
+        active_profile_id.as_deref(),
+        active_content.as_ref(),
+        false,
+    ));
+    let mut generation = 0;
+    #[cfg(target_os = "android")]
+    let platform = {
+        let native =
+            tauri::async_runtime::spawn_blocking(crate::mobile_host::android_vpn::native_snapshot)
+                .await
+                .map_err(|_| {
+                    crate::errors::AppError::internal("mobile platform snapshot task failed")
+                })??;
+        generation = native.network_generation;
+        let platform = crate::mobile_host::android_vpn::reconcile_native_snapshot(&native);
+        if native.proxy_running {
+            let options = core_config::ipc_options_from_app_config(&app_config.core);
+            runtime_policy_groups = adapter.policy_groups(options).await?;
+            runtime_available = true;
+            connection_status =
+                Some(crate::mobile_host::android_vpn::connection_status(state).await?);
+            tun_status = Some(crate::mobile_host::android_vpn::tun_status(state).await?);
+            proxy_mode = Some(crate::services::proxy_mode::status(state).await?);
+        }
+        platform
+    };
+    #[cfg(not(target_os = "android"))]
+    let platform = crate::mobile_host::snapshot();
+    state.ensure_client_scope_generation(&client.scope, client.scope_generation.0)?;
+    launch_trace::mark("bootstrap_ipc_exit");
+    Ok(MobileBootstrapSnapshot {
+        revision: client.revision,
+        scope: client.scope,
+        generation,
+        platform,
+        active_profile_id,
+        profiles,
+        app_config,
+        config_nodes,
+        config_policy_groups,
+        runtime_policy_groups,
+        runtime_available,
+        probe_history,
+        proxy_mode,
+        connection_status,
+        tun_status,
+        launch_trace: launch_trace::snapshot(),
+    })
+}
+
+fn build_offline_proxy_mode_status(
+    active_profile_id: Option<&str>,
+    content: Option<&serde_json::Value>,
+    system_proxy_enabled: bool,
+) -> GuiProxyModeStatus {
+    let Some(profile_id) = active_profile_id else {
+        return GuiProxyModeStatus {
+            mode: None,
+            active_proxy_config_id: None,
+            global_outbound: None,
+            rule_count: 0,
+            has_route: false,
+            exported: false,
+            core_running: false,
+            restarted_core: false,
+            system_proxy_enabled,
+            requires_reconnect: false,
+            reason: Some("no active proxy config".to_string()),
+        };
+    };
+    let route = content.and_then(|c| c.get("route"));
+    let detected = content.and_then(crate::services::proxy_mode::detect_route_mode);
+    let mode = detected
+        .as_ref()
+        .map(|d| d.mode.clone())
+        .unwrap_or(GuiProxyMode::Rule);
+    let reason = detected.and_then(|d| d.reason);
+    let rule_count = route
+        .and_then(|r| r.get("rules"))
+        .and_then(serde_json::Value::as_array)
+        .map_or(0, Vec::len);
+    GuiProxyModeStatus {
+        mode: Some(mode),
+        active_proxy_config_id: Some(profile_id.to_owned()),
+        global_outbound: content.and_then(crate::services::proxy_mode::route_global_outbound),
+        rule_count,
+        has_route: route.is_some(),
+        exported: false,
+        core_running: false,
+        restarted_core: false,
+        system_proxy_enabled,
+        requires_reconnect: false,
+        reason,
+    }
+}
 
 pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeScreenSnapshot> {
     let started = Instant::now();
@@ -57,7 +259,7 @@ pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeS
 
     let options = core_config::ipc_options_from_app_config(&state.get_app_config()?.core);
     let (runtime_groups, runtime_available, runtime_error_code, runtime_error_message) =
-        match if cfg!(any(target_os = "android", target_os = "ios")) {
+        match if cfg!(target_os = "ios") {
             Err(crate::mobile_host::unavailable("gui_policy_groups"))
         } else {
             adapter.policy_groups(options).await
@@ -529,7 +731,9 @@ mod tests {
     use crate::client_core::{
         ClientScope, ConfigRevision, CoreInstanceId, NodeSnapshot, ProfileId, SourceStatus,
     };
-    use crate::models::gui_core::{ConfigProxyNode, GuiPolicyGroup, GuiPolicyMember};
+    use crate::models::gui_core::{
+        ConfigProxyNode, GuiPolicyGroup, GuiPolicyMember, GuiProxyMode, GuiProxyModeStatus,
+    };
 
     fn scope() -> ClientScope {
         ClientScope {
@@ -898,3 +1102,7 @@ mod diagnostic_tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "node_screen_bootstrap_tests.rs"]
+mod bootstrap_tests;

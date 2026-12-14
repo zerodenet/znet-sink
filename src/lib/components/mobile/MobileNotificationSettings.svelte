@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { Button } from '$lib/components/ui/button';
   import { notificationOperation,permissionLabel,type NotificationSnapshot } from '$lib/services/mobile-notifications';
+  import { openAppSettings } from '$lib/services/mobile-permissions';
   import { getAppErrorMessage } from '$lib/services/core';
   let snapshot=$state<NotificationSnapshot|null>(null);
   let busy=$state(false);
@@ -32,6 +33,9 @@
   {#if message}<p role="status">{message}</p>{/if}
   <Button variant="outline" disabled={busy||!snapshot||preferenceUnconfirmed} onclick={()=>perform('mobile_notification_preference')}>保存可选通知偏好为{snapshot?.enabled ? '关闭' : '开启'}</Button>
   <Button variant="outline" disabled={busy||!snapshot||snapshot.permission==='unknown'||snapshot.permission==='unsupported'||snapshot.permission==='granted'} onclick={()=>perform('mobile_notification_request')}>请求系统通知授权</Button>
+  {#if snapshot?.permission==='denied'}
+    <Button variant="outline" disabled={busy} onclick={()=>void openAppSettings('notifications').catch(()=>{message='无法打开系统通知设置，请在系统设置中手动调整。';})}>前往系统通知设置</Button>
+  {/if}
   <Button variant="outline" disabled={busy} onclick={()=>perform('mobile_notification_status')}>{busy ? '正在核对…' : '重新核对偏好与系统授权'}</Button>
 </div>
 <style>

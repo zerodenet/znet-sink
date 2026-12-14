@@ -1,5 +1,6 @@
+import { subscriptionHost } from './subscription-host';
 import builtinCatalog from '../fixtures/builtin-rule-sets.json';
-import { mobileLocationProfiles, mobileLocationNodes, mobileLocationClientSnapshot } from './mobile-location';
+import { mobileLocationActiveProfileId, mobileLocationProfiles, mobileLocationNodes, mobileLocationClientSnapshot } from './mobile-location';
 import { nodeRecoverySnapshot } from './node-recovery';
 // In-memory fixture only: the UI suite must never call Tauri, DNS or a kernel.
 import type {
@@ -19,6 +20,7 @@ import type {
   UserRuleSet,
   UserRuleSetLibrary,
 } from '../../src/lib/types/domain';
+import type { AppConfig, AppConfigPatch } from '../../src/lib/types/app-config';
 import type { CoreKernelInfo } from '../../src/lib/types/core';
 
 const builtinRuleSets: BuiltinRuleSet[] = [
@@ -91,15 +93,16 @@ export const getAppErrorMessage = (error: unknown, fallback: string) => (error a
 export const getAppErrorInfo = (error: unknown, fallback: string) => ({ code: (error as { code?: string })?.code, message: getAppErrorMessage(error, fallback) });
 export const handleAppError = (_error: unknown, _fallback: string) => {};
 import { applyFixtureTun, getTunConfig, store } from './tun-state.svelte';
-export { applyFixtureTun as applyTunSettings } from './tun-state.svelte';
-const endpointConfig = () => ({ systemProxy: { localProxy: {
+const endpointConfig = () => ({ localProxy: {
   host: '127.0.0.2', port: 8899,
-} } });
+  sourceProxyConfigId: new URLSearchParams(location.search).has('custom') ? 'custom-profile' : null,
+} });
 let precedenceOverrides = {listener:false,dns:false,tun:false,urlTest:false,bypass:false,rules:false};
 let menuUi: { uiMode: string; hiddenMenuKeys: string[]; endpointsMenuVisible?: boolean } = {
   uiMode: 'pro', hiddenMenuKeys: new URLSearchParams(location.search).has('menu-hidden') ? ['endpoints'] : [],
 };
 const dnsEndpointFixture = () => new URLSearchParams(location.search).has('dns-endpoints');
+let savedSettings: AppConfig | undefined;
 let fixtureDnsCustomized: boolean | null = null;
 let fixtureProxyDnsPreference: import('../../src/lib/types/domain').ProxyDnsPreference | null = null;
 const dnsSealedFixture = () => new URLSearchParams(location.search).has('dns-sealed');
@@ -107,6 +110,12 @@ const dnsRichShowcaseFixture = () => new URLSearchParams(location.search).has('d
 export const getAppConfig = async () => {
   const params = new URLSearchParams(location.search);
   const panel = params.get('panel');
+  if (panel === 'subscriptions' && params.get('mode') === 'pending-sync') {
+    return { ...(await getTunConfig()), activeProxyConfigId };
+  }
+  if (params.get('fixture') === 'mobile-location') {
+    return { ...(await getTunConfig()), activeProxyConfigId: mobileLocationActiveProfileId() };
+  }
   if (panel === 'endpoints-shell' && dnsEndpointFixture()) return { userEndpoints: [{ tag: 'Starters', enabled: true, directions: { inbound: false, outbound: true }, dns: { servers: ['192.168.1.180'], use_as_default: false } }] };
   if (panel === 'dns') {
     const dnsCustomized = fixtureDnsCustomized ?? params.has('dns-customized');
@@ -162,20 +171,25 @@ export const getAppConfig = async () => {
       ] };
   }
   if (panel === 'settings' || panel === 'logs') {
-    const base = await getTunConfig();
+    const app = await getTunConfig();
     return {
-      ...base,
-      core: { ...base.core, urlTest: { url: 'http://www.gstatic.com/generate_204', toleranceMs: 50 } },
-      startup: { ...base.startup, autoStart: true, autoConnect: true },
-      ui: new URLSearchParams(location.search).get('mode') === 'endpoint-menu' ? structuredClone(menuUi) : { ...base.ui, uiMode: 'pro', hiddenMenuKeys: [] },
+      ...app,
+      startup: { ...app.startup, autoStart: true, autoConnect: true },
+      ui: params.get('mode') === 'endpoint-menu' ? { ...app.ui, ...structuredClone(menuUi) } : app.ui,
     };
   }
-  if (panel === 'url-test') return { core: { urlTest: { url: 'http://www.gstatic.com/generate_204', toleranceMs: 50 } } };
   if (panel === 'runtime-network') return {runtime: {udpUpstreamIdleTimeoutSeconds: 30}};
-  if (panel === 'endpoint') return endpointConfig();
+  if (savedSettings && (panel === 'endpoint' || panel === 'url-test')) return structuredClone(savedSettings);
+  if (panel === 'endpoint') {
+    const app = await getTunConfig();
+    return { ...app, systemProxy: { ...app.systemProxy, ...endpointConfig() } };
+  }
   if (panel === 'desktop-guide') return { ...(await getTunConfig()), activeProxyConfigId, core:{kernel:'zero',executablePath:'/fixture/zero',networkProbeUrls:[],autoConnect:false}, ui:{uiMode:'lite',hiddenMenuKeys:[]},localProxy:{host:'127.0.0.1',port:7890,bypass:[]} };
   if (panel === 'kernel') return { core: { kernel: 'zero', executablePath: '/fixture/zero', networkProbeUrls: ['https://example.test'] } };
-  return { ...(await getTunConfig()), activeProxyConfigId };
+  if (panel === 'profiles' || panel === 'profiles-shell' || panel === 'mode-overview') {
+    return { ...(await getTunConfig()), activeProxyConfigId };
+  }
+  return getTunConfig();
 };
 import { getFixtureKernelState } from './kernel-version';
 export const getCoreConfigSnapshot = async (): Promise<CoreKernelInfo> => {
@@ -208,13 +222,19 @@ export const updateAppConfig = async (input?: unknown) => {
     window.dispatchEvent(new CustomEvent('fixture-save',{detail:input}));
     return getAppConfig();
   }
-  if (new URLSearchParams(location.search).get('panel') === 'tun') {
-    const tunPatch = (input as { systemProxy?: { tun?: import('../../src/lib/types/app-config').AppTunConfigPatch } })?.systemProxy?.tun ?? {};
-    return applyFixtureTun(tunPatch);
-  }
-  if (['endpoint', 'url-test'].includes(new URLSearchParams(location.search).get('panel') ?? '')) {
+  const panel = new URLSearchParams(location.search).get('panel');
+  const patch = input as AppConfigPatch;
+  if (panel === 'tun' && patch.systemProxy?.tun) return applyFixtureTun(patch.systemProxy.tun);
+  if (panel === 'endpoint' || panel === 'url-test') {
+    const app = (await getAppConfig()) as AppConfig;
+    if (panel === 'endpoint' && patch.systemProxy?.localProxy) {
+      Object.assign(app.systemProxy.localProxy, patch.systemProxy.localProxy);
+    } else if (panel === 'url-test' && patch.core?.urlTest) {
+      Object.assign(app.core.urlTest, patch.core.urlTest);
+    } else throw new Error('Unexpected settings patch');
+    savedSettings = structuredClone(app);
     window.dispatchEvent(new CustomEvent('fixture-save', { detail: input }));
-    return input;
+    return app;
   }
   window.dispatchEvent(new Event('fixture-unexpected-config-write'));
   throw new Error('Install must not write app settings a second time');
@@ -229,6 +249,7 @@ export const getRuntimePerformanceSnapshot = async () => ({ core: null });
 export const getGuiStackStatus = async () => ({ key: 'stack', supported: true, enabled: true });
 
 import { proxyConfigSignal } from '../../src/lib/services/proxy-config-signal.svelte';
+import { checkApply } from '../../src/lib/services/apply-outcome';
 let activeProxyConfigId: string | null = 'main';
 const profiles: ProxyConfig[] = ['main', 'work'].map((id, i) => ({
   id,
@@ -242,6 +263,71 @@ const profiles: ProxyConfig[] = ['main', 'work'].map((id, i) => ({
   updatedAtUnixMs: 1,
   capabilities: { hasProxyNodes: true, hasProxyGroups: true, hasRouteRules: false, hasRuleSets: false, hasSelector: true, hasUrlTest: true, featureKeys: [] },
 }));
+const catalogParams = new URLSearchParams(location.search);
+const catalogMode = catalogParams.get('mode');
+if (catalogParams.has('unsafe-content')) {
+  // Model the existing IPC object boundary, not a lossless string channel.
+  profiles[0].content = JSON.parse('{"runtime":{"udp_upstream_idle_timeout_seconds":18446744073709551615}}');
+}
+if (['profiles', 'profiles-shell', 'workspace', 'desktop-guide'].includes(catalogParams.get('panel') ?? '')) {
+  Object.assign(window, { readCatalogRows: () => listProxyConfigs() });
+}
+const managedSource = { pluginId: 'fixture', providerId: 'fixture', remoteSubscriptionId: 'managed', sourceName: '狗梯', sealed: true };
+const subscription = { url: 'https://example.test/sub', enabled: true, updateIntervalSecs: 3600, format: 'auto' as const };
+if (catalogParams.get('panel') === 'workspace' && catalogParams.has('live-source')) {
+  workspaceFixture.onSourceChange = (withheld) => {
+    const active = profiles[0];
+    // Same timestamp, different revision. Notify only after changing the backing row.
+    active.revision++;
+    active.content = withheld
+      ? { marker: 'sealed-body-canary', limit: '18446744073709551615' }
+      : { route: { final: { type: 'reject' } } };
+    if (withheld) active.managedSource = managedSource;
+  };
+}
+function addProfile(id: string, name: string, fields: Partial<ProxyConfig> = {}) {
+  profiles.push({ ...structuredClone(profiles[0]), id, name, position: profiles.length, ...fields });
+}
+if (catalogParams.get('panel') === 'subscriptions' && catalogMode === 'managed-usage') {
+  const lastUpdatedAtUnixMs = Date.now() - 86_400_000;
+  const managed = {
+    ...subscription, enabled: false, updateIntervalSecs: 0, usedBytes: 375, totalBytes: 1000,
+    lastUpdatedAtUnixMs, expireAtUnixMs: Date.now() + 7 * 86_400_000,
+  };
+  addProfile('managed-connect', '狗梯 / Developer Licenses', {
+    managedSource: { ...managedSource, pluginId: 'org.zerodenet.connect.znet-sink' },
+    subscription: managed,
+  });
+  window.addEventListener('fixture-subscription-synced', event => {
+    managed.lastUpdatedAtUnixMs = (event as CustomEvent<number>).detail;
+  });
+}
+if (catalogParams.get('panel') === 'subscriptions' && catalogMode === 'quota-facts') {
+  addProfile('paused', '自动暂停仍可手动', { subscription: { ...subscription, enabled: false } });
+  const quota = { ...subscription, totalBytes: 100 };
+  addProfile('missing', '额度已提供但用量未知', { subscription: quota });
+  addProfile('partial', '只有上传已采样', { subscription: { ...quota, uploadBytes: 10 } });
+  addProfile('unsafe', '数值无法确认', { subscription: {
+    ...quota, usedBytes: Number.MAX_SAFE_INTEGER + 1, uploadBytes: 2, downloadBytes: 3,
+    lastError: '结果未知 private-canary',
+  } });
+  addProfile('overflow', '合计越界', { subscription: { ...quota, uploadBytes: Number.MAX_SAFE_INTEGER, downloadBytes: 1 } });
+  addProfile('zero', '明确的零用量', { subscription: { ...quota, usedBytes: 0 } });
+}
+const subscriptionClient = catalogParams.get('panel') === 'subscriptions' && catalogParams.has('receipt')
+  ? subscriptionHost(profiles, subscription, catalogParams.get('receipt')!).client : null;
+const pendingSync = catalogParams.get('panel') === 'subscriptions' && catalogMode === 'pending-sync';
+if (pendingSync) {
+  profiles[0].subscription = { ...subscription, reloadAfterUpdate: true };
+}
+if (catalogParams.get('panel') === 'mode-overview') {
+  if (catalogMode === 'managed-config') Object.assign(profiles[0], { name: '狗梯 - company', managedSource });
+  if (catalogMode === 'local-with-subscriptions') profiles[1].subscription = subscription;
+  if (catalogMode === 'unsynced-source') {
+    addProfile('disabled', '停用订阅', { content: null, subscription: { ...subscription, enabled: false } });
+    addProfile('pending', '新订阅', { content: null, subscription });
+  }
+}
 const isDesktopGuideFixture = () => new URLSearchParams(location.search).get('panel') === 'desktop-guide';
 if (isDesktopGuideFixture() && !new URLSearchParams(location.search).has('existing-profile')) {
   profiles.splice(0);
@@ -377,8 +463,46 @@ const buildCountProfiles = (count: number): ProxyConfig[] => {
   }
   return result;
 };
+if (['profiles', 'profiles-shell'].includes(catalogParams.get('panel') ?? '') && catalogMode?.startsWith('unified')) {
+  profiles[1].subscription = { ...subscription, url: 'https://example.test/work', userAgent: 'Custom-UA' };
+  if (catalogMode === 'unified-detach') {
+    profiles[1].content = { route: { final: { type: 'direct' } } };
+    addProfile('managed', '托管配置', { managedSource, subscription: { ...subscription } });
+    // Exercise the real client adapter; only the host boundary is simulated.
+    Object.assign(window, {
+      __TAURI_INTERNALS__: {
+        async invoke(command: string, args: { id: string }) {
+          window.dispatchEvent(new CustomEvent('fixture-ipc', { detail: [command, args] }));
+          if (command !== 'proxy_config_detach_subscription') throw new Error(command);
+          return detachRow(args.id);
+        },
+      },
+    });
+  }
+  addProfile('pending', '待同步来源', { content: null, subscription: { ...subscription, url: 'https://example.test/pending' } });
+  if (catalogMode === 'unified-mixed' || catalogMode === 'unified-preview') {
+    addProfile('managed', '托管配置', { managedSource });
+  }
+  if (catalogMode === 'unified-mixed') {
+    addProfile('unknown', '未知结果配置', { content: null, subscription: { ...subscription, pendingApply: { candidateRevision: 1, startedAtUnixMs: Date.now() } } });
+  }
+  if (catalogMode === 'unified-preview') {
+    const zero = catalogParams.has('zero');
+    addProfile('travel', '旅行备用');
+    addProfile('office', '办公专线', { subscription: {
+      ...subscription, enabled: !catalogParams.has('manual-update'),
+      uploadBytes: zero ? 0 : 4 * 1024 ** 3, downloadBytes: zero ? 0 : 14.5 * 1024 ** 3,
+      totalBytes: 80 * 1024 ** 3, expireAtUnixMs: Date.now() + (zero ? -1 : 1) * 86400000,
+    } });
+  }
+}
+function recordCardCommand(...detail: [string, string] | ['add', string, number]) {
+  window.dispatchEvent(new CustomEvent('fixture-card-command', { detail }));
+}
 export const listProxyConfigs = async (): Promise<ProxyConfig[]> => {
+  if (subscriptionClient) return (await subscriptionClient()).listProxyConfigs();
   void proxyConfigSignal.revision;
+  if (pendingSync) window.dispatchEvent(new Event('fixture-subscription-list'));
   const params = new URLSearchParams(location.search);
   if (params.get('fixture') === 'mobile-location') return mobileLocationProfiles();
   const countParam = Number(params.get('profile-count'));
@@ -390,6 +514,9 @@ export const listProxyConfigs = async (): Promise<ProxyConfig[]> => {
 export const getProxyConfig = async (id: string): Promise<ProxyConfig> => {
   const params = new URLSearchParams(location.search);
   const profile = structuredClone(profiles.find((profile) => profile.id === id) ?? profiles[0]);
+  if (params.get('panel') === 'workspace') {
+    window.dispatchEvent(new CustomEvent('fixture-read', { detail: [id, profile.revision] }));
+  }
   if (dnsEndpointFixture() || dnsRichShowcaseFixture()) {
     profile.name = params.has('dns-long-name')
       ? 'ZBoard 亚洲高速专线订阅（超长名称防挤压验证）'
@@ -508,9 +635,8 @@ export const getProxyConfig = async (id: string): Promise<ProxyConfig> => {
   return profile;
 };
 export const setActiveProxyConfig = async (id: string | null): Promise<ApplyOutcome> => {
-  if (new URLSearchParams(location.search).get('mode') === 'source-failure') {
-    throw new Error('切换配置失败');
-  }
+  if (catalogMode === 'source-failure') throw new Error('切换配置失败');
+  if (id) recordCardCommand('activate', id);
   activeProxyConfigId = id;
   proxyConfigSignal.markChanged(true);
   return { status: 'succeeded', trigger: 'switch-config', profileId: id };
@@ -529,48 +655,112 @@ export const createProxyConfig = async (input: CreateProxyConfigInput): Promise<
     capabilities: { hasProxyNodes: false, hasProxyGroups: false, hasRouteRules: false, hasRuleSets: false, hasSelector: false, hasUrlTest: false, featureKeys: [] },
   };
   profiles.push(created);
+  if (input.activate) activeProxyConfigId = created.id;
   proxyConfigSignal.markChanged(Boolean(input.activate));
   return [structuredClone(created), null];
 };
 export const importProxyConfig = async (input: ImportProxyConfigInput): Promise<[ProxyConfig, ApplyOutcome | null]> =>
   createProxyConfig({ name: input.name, content: {}, activate: input.activate });
 export const updateProxyConfig = async (input: UpdateProxyConfigInput): Promise<[ProxyConfig, ApplyOutcome | null]> => {
-  const existing = profiles.find((p) => p.id === input.id) ?? profiles[0];
+  if (subscriptionClient) return (await subscriptionClient()).updateProxyConfig(input);
+  const existing = profiles.find((p) => p.id === input.id);
+  if (!existing) throw new Error('未找到配置');
+  recordCardCommand('update', input.id);
+  window.dispatchEvent(new CustomEvent('fixture-update-fields', { detail: Object.keys(input).sort() }));
+  if (catalogParams.has('external-update')) existing.revision++;
+  if (input.expectedRevision != null && input.expectedRevision !== existing.revision) {
+    throw new Error('配置版本冲突，请重新读取');
+  }
+  if (input.subscription && existing.subscription) {
+    const { url, enabled, updateIntervalSecs, userAgent, useProxy } = input.subscription;
+    const sub = existing.subscription;
+    if (url !== undefined) sub.url = url;
+    if (enabled !== undefined) sub.enabled = enabled;
+    if (updateIntervalSecs !== undefined) sub.updateIntervalSecs = updateIntervalSecs;
+    if (userAgent !== undefined) sub.userAgent = userAgent;
+    if (useProxy !== undefined) sub.useProxy = useProxy;
+  }
   if (input.name) existing.name = input.name;
+  const workspace = catalogParams.get('panel') === 'workspace' ? workspaceFixture : null;
+  if (workspace?.holdSave) await new Promise<void>(resolve => { workspace.releaseSave = resolve; });
   if (input.content !== undefined) existing.content = input.content;
   existing.revision += 1;
+  if (input.content !== undefined && existing.id === activeProxyConfigId &&
+      (workspace?.loseApply || catalogParams.has('unknown-edit'))) {
+    proxyConfigSignal.markChanged(false);
+    checkApply({ status: 'unknown', trigger: 'config-edited', profileId: existing.id });
+  }
   proxyConfigSignal.markChanged(existing.id === activeProxyConfigId);
-  return [structuredClone(existing), null];
+  const outcome: ApplyOutcome | null = workspace && catalogParams.has('confirmed-edit')
+    ? { status: 'succeeded', trigger: 'config-edited', profileId: existing.id }
+    : null;
+  return [structuredClone(existing), outcome];
 };
 export const removeProxyConfig = async (input: RemoveProxyConfigInput): Promise<RemoveProxyConfigOutcome> => {
   const idx = profiles.findIndex((p) => p.id === input.id);
-  if (idx >= 0) profiles.splice(idx, 1);
+  if (idx < 0) throw new Error('未找到配置');
+  recordCardCommand('remove', input.id);
+  if (catalogParams.get('panel') === 'profiles' && catalogMode === 'unified') {
+    window.dispatchEvent(new CustomEvent('fixture-removal-input', { detail: input }));
+  }
+  if (catalogParams.has('external-update')) profiles[idx].revision++;
   const wasActive = activeProxyConfigId === input.id;
+  if ((input.expectedRevision != null && input.expectedRevision !== profiles[idx].revision) ||
+      (input.expectedActive != null && input.expectedActive !== wasActive)) {
+    throw new Error('配置已变化，请重新确认删除范围');
+  }
+  profiles.splice(idx, 1);
   if (wasActive) activeProxyConfigId = input.replacementId ?? null;
   proxyConfigSignal.markChanged(wasActive);
   return { removedId: input.id, wasActive, nextActiveId: activeProxyConfigId, stoppedRuntime: wasActive && !activeProxyConfigId };
 };
 export const addSubscriptionConfig = async (input: AddSubscriptionInput): Promise<SyncProxyConfigOutcome> => {
-  const [created] = await createProxyConfig({ name: input.name, content: {}, activate: input.activate });
+  const failed = catalogParams.has('initial-update-failure');
+  const [created] = await createProxyConfig({ name: input.name, content: failed ? null : {}, activate: input.activate });
   created.subscription = { url: input.url, enabled: input.enabled ?? true, updateIntervalSecs: input.updateIntervalSecs ?? 3600, format: 'auto' };
-  return { config: created, contentUpdated: true, ruleSetsUpdated: 0, applyOutcome: null };
+  if (failed) created.subscription.lastError = '下载失败';
+  const saved = profiles.find(profile => profile.id === created.id)!;
+  saved.subscription = created.subscription;
+  recordCardCommand('add', saved.id, saved.subscription.updateIntervalSecs);
+  return { config: created, contentUpdated: !failed, ruleSetsUpdated: 0, applyOutcome: null };
 };
-export const syncSubscriptionConfig = async (id: string): Promise<SyncProxyConfigOutcome> => ({
-  config: await getProxyConfig(id),
-  contentUpdated: true,
-  ruleSetsUpdated: 0,
-  applyOutcome: null,
-});
-export const syncAllSubscriptionConfigs = async (): Promise<SyncAllOutcome> => ({
-  total: 0,
-  succeeded: 0,
-  failed: 0,
-  errors: [],
-});
+export const syncSubscriptionConfig = async (id: string): Promise<SyncProxyConfigOutcome> => {
+  if (subscriptionClient) return (await subscriptionClient()).syncSubscriptionConfig(id);
+  const config = profiles.find(profile => profile.id === id);
+  if (!config?.subscription) throw new Error('未找到订阅配置');
+  recordCardCommand('sync', id);
+  if (pendingSync && id === activeProxyConfigId) {
+    // The host marked the candidate but could not finalize the returned receipt.
+    config.revision++;
+    config.subscription.pendingApply = { candidateRevision: config.revision, startedAtUnixMs: Date.now() };
+    config.revision++;
+    throw { code: 'config_apply_uncertain', message: '运行回执已返回，但订阅保存结果未能确认；不会自动重试' };
+  }
+  config.subscription.lastError = null;
+  config.content ??= { route: { final: { type: 'direct' } } };
+  config.revision++;
+  proxyConfigSignal.markChanged(id === activeProxyConfigId);
+  return { config: structuredClone(config), contentUpdated: true, ruleSetsUpdated: 0, applyOutcome: null };
+};
+export const syncAllSubscriptionConfigs = async (): Promise<SyncAllOutcome> => {
+  recordCardCommand('sync-all', 'all');
+  return { total: 0, succeeded: 0, failed: 0, errors: [] };
+};
+function detachRow(id: string): ProxyConfig {
+  recordCardCommand('detach', id);
+  const row = profiles.find(profile => profile.id === id);
+  if (!row?.subscription || row.managedSource) throw new Error('不能取消订阅');
+  row.subscription = null;
+  row.updatedAtUnixMs = Date.now();
+  row.revision++;
+  return structuredClone(row);
+}
 export const detachSubscriptionConfig = async (id: string): Promise<ProxyConfig> => {
-  const cfg = await getProxyConfig(id);
-  cfg.subscription = null;
-  return cfg;
+  if (catalogMode === 'unified-detach') {
+    const client = await import('../../src/lib/services/config');
+    return client.detachSubscriptionConfig(id);
+  }
+  return detachRow(id);
 };
 export const getConfigTargetCatalog = async (configId?: string | null) => {
   const app = await getAppConfig();
@@ -811,7 +1001,12 @@ export const getCoreRuntime = async () => null;
 export const getCoreStats = async () => null;
 export const getGuiDeviceLoad = async () => null;
 export const getGuiRecentDnsQueries = async () => [];
-export const guiValidateConfig = async () => ({ valid: true, errors: [] });
+export const guiValidateConfig = async () => {
+  if (catalogParams.get('document') === 'validate') {
+    await new Promise<void>(resolve => window.addEventListener('finish-validation', () => resolve(), { once: true }));
+  }
+  return { valid: true, errors: [] };
+};
 export const guiApplyConfig = async () => ({ accepted: true });
 export const guiPlanApplyConfig = async () => ({ hotReload: [], requiresRestart: [] });
 export const guiApplyDnsConfig = async () => { throw new Error('No kernel in UI fixture'); };
@@ -937,7 +1132,7 @@ export async function getGuiDebugFrames(query: import('../../src/lib/types/debug
 
 // The dedicated workspace panel owns the offline/u64 scenarios. Other settings
 // panels retain the source/override/effective baseline used by shared regressions.
-import { getConfigWorkspaceSnapshot as getDedicatedWorkspaceSnapshot } from './workspace-core';
+import { getConfigWorkspaceSnapshot as getDedicatedWorkspaceSnapshot, workspaceFixture } from './workspace-core';
 export async function getConfigWorkspaceSnapshot(): Promise<import('../../src/lib/types/gui-api').ConfigWorkspaceSnapshot> {
   if (new URLSearchParams(location.search).get('panel') === 'workspace') return getDedicatedWorkspaceSnapshot();
   return {

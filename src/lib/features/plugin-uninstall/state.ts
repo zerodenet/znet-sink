@@ -11,15 +11,12 @@ function preview(value: PluginUninstallPreview, pluginId: string) {
   if (!value || value.pluginId !== pluginId || !text(value.planId,256) || !text(value.pluginId,256) || !text(value.pluginName)
     || !text(value.version,256) || !text(value.packageDigest,256) || !text(value.publisherId,256) || !text(value.publisherFingerprint,512)
     || !text(value.hostSessionId,256) || !text(value.binding,512) || !u64(value.expiresAtUnixMs) || typeof value.canExecute !== 'boolean'
-    || typeof value.requiresManualSwitch !== 'boolean' || value.requiresStop !== false || typeof value.notice !== 'string' || value.notice.length > 8192
+    || typeof value.notice !== 'string' || value.notice.length > 8192
     || !Array.isArray(value.blockedReasons) || value.blockedReasons.length > 128 || !value.blockedReasons.every(v=>text(v))
-    || !(value.activeProfile === null || (text(value.activeProfile.id,256) && text(value.activeProfile.name)))
-    || !Array.isArray(value.replacementCandidates) || value.replacementCandidates.length > 128 || !value.replacementCandidates.every(v=>text(v.id,256) && text(v.name))
-    || new Set(value.replacementCandidates.map(v=>v.id)).size !== value.replacementCandidates.length
     || !Array.isArray(value.resources) || !value.resources.length || value.resources.length > 128
     || !value.resources.every(v=>text(v.resourceId,256) && text(v.kind,128) && text(v.name)
-      && ['verified-package','exact-managed-source','verified-component','publisher-namespace'].includes(v.ownership)
-      && Array.isArray(v.dependencies) && v.dependencies.length <= 128 && v.dependencies.every(d=>text(d)) && nullableText(v.protectedReason))
+      && ['verified-package','verified-component','publisher-namespace'].includes(v.ownership)
+      && Array.isArray(v.dependencies) && v.dependencies.length <= 128 && v.dependencies.every(d=>text(d)))
     || new Set(value.resources.map(v=>v.resourceId)).size !== value.resources.length) throw Error('invalid preview');
   return structuredClone(value);
 }
@@ -73,7 +70,7 @@ export class PluginUninstallSession {
   get busy() { return ['loading','submitting','checking'].includes(this.view.phase); }
   get unresolved() { return !!this.view.operationId && this.view.status?.state !== 'completed'; }
   get canExecute() { const p=this.view.preview; return this.view.phase === 'review' && !this.view.operationId && this.view.acknowledged
-    && !!p?.canExecute && !p.requiresManualSwitch && !p.blockedReasons.length && !p.resources.some(r=>r.protectedReason !== null); }
+    && !!p?.canExecute && !p.blockedReasons.length; }
   expired(now=Date.now()) { const deadline=this.view.preview?.expiresAtUnixMs; return !deadline || BigInt(deadline) <= BigInt(now); }
   acknowledge(value:boolean) { if(this.view.phase === 'review' && !this.view.operationId) { this.view.acknowledged=value; this.emit(); } }
   async open(pluginId:string) {

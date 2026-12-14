@@ -177,7 +177,16 @@ pub(super) fn build_catalog(
     response_status: u16,
     checked_at: u64,
 ) -> AppResult<MobileReleaseCatalog> {
-    let releases = parse_catalog(bytes, source, channel)?;
+    let mut releases = parse_catalog(bytes, source, channel)?;
+    if cfg!(target_os = "android") && source == MobileReleaseSource::Client {
+        for release in &mut releases {
+            // The running host's ABI is supported on this device. Do not offer
+            // packages for another ABI or guess the contents of unlabelled APKs.
+            release
+                .android_assets
+                .retain(|asset| android_asset_matches_host(&asset.name, std::env::consts::ARCH));
+        }
+    }
     Ok(MobileReleaseCatalog {
         source,
         channel,
@@ -195,12 +204,33 @@ pub(super) fn build_catalog(
         target_reason: if source == MobileReleaseSource::Kernel {
             "默认内核随应用更新；独立移动内核安装不开放。目录版本不代表已接入随包产物。"
         } else {
-            "Android 仅允许具有 GitHub SHA-256 摘要的 APK 候选；下载后还须核对包身份、版本、设备与已安装签名，并经系统确认。无可信 APK 时不能安装。其他平台安装适配仍未完成。"
+            "Android 仅提供具有 GitHub SHA-256 摘要且标明通用或匹配当前客户端架构的 APK 候选；下载后还须核对包身份、版本、设备与已安装签名，并经系统确认。其他平台安装适配仍未完成。"
         },
         request_id,
         response_status,
         reused_validated_cache: response_status == 304,
     })
+}
+
+fn android_asset_matches_host(name: &str, host_arch: &str) -> bool {
+    let name = name.to_ascii_lowercase().replace("x86-64", "x86_64");
+    let mut target = None;
+    for part in name.split(['-', '.']) {
+        let arch = match part {
+            "debug" | "unsigned" | "split" | "testonly" => return false,
+            "universal" => "universal",
+            "arm64" | "aarch64" | "arm64_v8a" => "aarch64",
+            "arm" | "armv7" | "armeabi" | "armeabi_v7a" => "arm",
+            "x86" | "i686" => "x86",
+            "x86_64" => "x86_64",
+            _ => continue,
+        };
+        if target.is_some_and(|t| t != arch) {
+            return false;
+        }
+        target = Some(arch);
+    }
+    target.is_some_and(|t| t == "universal" || t == host_arch)
 }
 
 fn parse_catalog(

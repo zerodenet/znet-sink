@@ -6,6 +6,12 @@ on:
   push:
     branches: [develop, main, feat/mobile-v0.0.3]
   workflow_dispatch:
+    inputs:
+      zero_core_ref:
+        description: 'Zero Core branch, tag, or commit to check out alongside znet-sink'
+        required: false
+        default: 'feat/android-mobile-core'
+        type: string
 
 permissions:
   contents: read
@@ -21,13 +27,25 @@ jobs:
     name: Android arm64 installable Debug host (minimum API 24)
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: znet-sink
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_BUILD_JOBS: '2'
       CARGO_TARGET_DIR: ${{ github.workspace }}/target/android-debug-host
       ZNET_PRODUCT_FEATURES: tool-dns,tool-route,tool-node-probe
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out znet-sink
+        uses: actions/checkout@v4
+        with:
+          path: znet-sink
+      - name: Check out sibling Zero Core
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/core
+          ref: ${{ inputs.zero_core_ref || 'feat/android-mobile-core' }}
+          path: core
       - uses: pnpm/action-setup@v4
         with:
           version: '10'
@@ -35,6 +53,7 @@ jobs:
         with:
           node-version: '22'
           cache: pnpm
+          cache-dependency-path: znet-sink/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
@@ -67,7 +86,9 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
       - name: Fetch locked Rust dependencies
-        run: cargo fetch --manifest-path src-tauri/Cargo.toml --locked
+        run: |
+          cargo fetch --manifest-path src-tauri/Cargo.toml --locked
+          cargo fetch --manifest-path src-tauri/crates/mobile-runtime/Cargo.toml --locked
       - name: Build and verify the actual Debug application host
         # The shared build helper runs test-debug-android-apk.py and the actual
         # signing/package/native/license checks once; this workflow owns setup only.
@@ -76,7 +97,7 @@ jobs:
         if: always()
         with:
           name: android-debug-host-evidence
-          path: android-debug-host-evidence/
+          path: znet-sink/android-debug-host-evidence/
           if-no-files-found: warn
       - name: Remove ephemeral development signing and Gradle data
         if: always()

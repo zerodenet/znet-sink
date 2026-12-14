@@ -56,12 +56,13 @@ pub fn publish(
                 .ok_or(Error::InvalidRequest)?,
             target.id
         ));
+        // Only clean up a staging file this invocation actually created.
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|_| Error::Transport)?;
         let result = (|| {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)
-                .map_err(|_| Error::Transport)?;
             let mut offset = 0;
             for chunk in bytes.chunks(64 * 1024) {
                 lease.check(None)?;
@@ -74,33 +75,16 @@ pub fn publish(
             if written != bytes || offset != bytes.len() {
                 return Err(Error::Transport);
             }
-            let backup = parent.join(format!(
-                ".{}.{}.backup",
-                target
-                    .path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .ok_or(Error::InvalidRequest)?,
-                target.id
-            ));
-            let had_previous = match std::fs::symlink_metadata(&target.path) {
-                Ok(metadata) if metadata.file_type().is_file() => {
-                    std::fs::rename(&target.path, &backup).map_err(|_| Error::Transport)?;
-                    true
-                }
+            match std::fs::symlink_metadata(&target.path) {
+                Ok(metadata) if metadata.file_type().is_file() => {}
                 Ok(_) => return Err(Error::InvalidRequest),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => return Err(Error::Transport),
-            };
-            if std::fs::rename(&temporary, &target.path).is_err() {
-                if had_previous {
-                    let _ = std::fs::rename(&backup, &target.path);
-                }
-                return Err(Error::Transport);
             }
-            if had_previous {
-                let _ = std::fs::remove_file(&backup);
-            }
+            // A single same-directory rename keeps the old generation visible
+            // until replacement and leaves it in place if replacement fails.
+            lease.check(None)?;
+            std::fs::rename(&temporary, &target.path).map_err(|_| Error::Transport)?;
             if let Ok(directory) = std::fs::File::open(parent) {
                 let _ = directory.sync_all();
             }
@@ -112,6 +96,7 @@ pub fn publish(
         result
     })
 }
+
 impl Selection {
     /// Native UI/file-picker adapter only. Pure selection, no IO before authorization.
     pub fn from_user_path(path: PathBuf) -> Self {
@@ -164,4 +149,34 @@ pub fn read(
         let size = bytes.len();
         Ok((bytes, size))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staging_collision_keeps_the_existing_artifact_and_foreign_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rules.zrs");
+        let target = Publication::from_host_path(path.clone());
+        let staging = dir.path().join(format!(".rules.zrs.{}.tmp", target.id));
+        std::fs::write(&path, b"previous").unwrap();
+        std::fs::write(&staging, b"other").unwrap();
+        let lease = crate::host::operation(
+            &Default::default(),
+            "builtin.rules",
+            target.permission(),
+            1,
+            64,
+            std::time::Duration::from_secs(30),
+        )
+        .unwrap();
+        assert!(matches!(
+            publish(&lease, &target, b"next", 64),
+            Err(Error::Transport)
+        ));
+        assert_eq!(std::fs::read(path).unwrap(), b"previous");
+        assert_eq!(std::fs::read(staging).unwrap(), b"other");
+    }
 }

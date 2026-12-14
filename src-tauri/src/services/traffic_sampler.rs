@@ -136,6 +136,7 @@ pub(crate) fn handle_stats_sample(
         snapshot
     };
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if rate_snapshot.stable {
         crate::desktop::tray::update_rate(
             app,
@@ -229,7 +230,8 @@ pub(crate) fn clear_runtime_traffic_state(app: &AppHandle) {
     let state = app.state::<AppState>();
     if let Ok(mut sample) = state.traffic_sample().lock() {
         *sample = None;
-    }
+    };
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     crate::desktop::tray::clear_rate(app);
 }
 

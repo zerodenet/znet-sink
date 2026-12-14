@@ -7,7 +7,7 @@
   import { getAppConfig, getAppErrorMessage, updateAppConfigWithOutcome } from '$lib/services/core';
   import type { AppConfig } from '$lib/types/app-config';
 
-  const DEFAULT_URL = 'http://www.gstatic.com/generate_204';
+  const DEFAULT_URL = 'https://cp.cloudflare.com/generate_204';
   const DEFAULT_TOLERANCE_MS = 50;
 
   let url = $state(DEFAULT_URL);
@@ -123,7 +123,7 @@
         <span class="label-text">公共测速地址</span>
         <span class="label-desc">节点延迟测试使用的默认 URL。</span>
       </div>
-      <Input class="w-full max-w-sm font-mono" bind:value={url} oninput={() => (saved = false)} disabled={saving} aria-label="公共测速地址" placeholder="http://www.gstatic.com/generate_204" />
+      <Input class="w-full max-w-sm font-mono" bind:value={url} oninput={() => (saved = false)} disabled={saving} aria-label="公共测速地址" placeholder="https://cp.cloudflare.com/generate_204" />
     </div>
     <div class="config-row">
       <div class="config-row-label">

@@ -1,4 +1,4 @@
-use super::{exchange_diagnosed, Options, Request, Response, Route};
+use super::{exchange_diagnosed, Options, Request, Response, Route, TargetAddressPolicy};
 use std::{fmt, io, time::Duration};
 use znet_client_core::capability::{Error, Lease, Resource};
 
@@ -85,6 +85,7 @@ pub fn get_with_diagnostics(
             response_headers,
             follow: true,
             route: Route::System,
+            target_policy: TargetAddressPolicy::Any,
         },
         Some(timeout),
         &mut transport,

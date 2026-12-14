@@ -51,6 +51,9 @@ impl TestHost {
         self.core.advance_snapshot();
         o
     }
+    pub fn dispatch_probe(&mut self, id: ProbeJobId, tag: &str, t: u64) -> bool {
+        self.jobs.dispatch_probe(id, tag, t)
+    }
     pub fn timeout_probe(&mut self, id: ProbeJobId, t: u64) -> Option<ProbeJobSnapshot> {
         let o = self.jobs.timeout_probe(id, t);
         self.flush();

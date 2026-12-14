@@ -204,6 +204,7 @@ test('real save service publishes its owner without swallowing active-config not
   const { checkApply } = loadService('src/lib/services/apply-outcome.ts');
   let outcome = { configId: 'main', revision: 4, applied: true, applyOutcome: { status: 'succeeded' } };
   const service = loadService('src/lib/services/config.ts', {
+    '@tauri-apps/api/event': { listen: async () => () => {} },
     './apply-outcome': { checkApply }, '@tauri-apps/api/core': { invoke: async () => outcome },
     './core-events.svelte': { coreEvents: {} }, './proxy-config-signal.svelte': { proxyConfigSignal },
     './rule-set-signal.svelte': { ruleSetSignal: { markChanged() {} } }, './tun': {},

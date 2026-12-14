@@ -37,6 +37,32 @@ fn sample_zero_config(node_tag: &str) -> serde_json::Value {
 }
 
 #[tokio::test]
+async fn selected_file_import_persists_only_valid_inactive_profiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::open_in_dir(dir.path()).unwrap();
+    let path = dir.path().join("selected.json");
+    let input = || gui_lib::models::proxy_config::ImportProxyConfigInput {
+        name: "Selected".into(),
+        content: None,
+        path: Some(path.to_string_lossy().into_owned()),
+        preserve_rules: true,
+        dns_preference: None,
+        activate: false,
+    };
+    assert!(proxy_config::import(&state, input()).await.is_err());
+    std::fs::write(&path, sample_zero_config("test").to_string()).unwrap();
+    let (saved, applied) = proxy_config::import(&state, input()).await.unwrap();
+    assert!(applied.is_none());
+    std::fs::write(&path, b"{").unwrap();
+    assert!(proxy_config::import(&state, input()).await.is_err());
+    let reopened = AppState::open_in_dir(dir.path()).unwrap();
+    assert!(reopened.get_active_proxy_config().unwrap().is_none());
+    assert_eq!(reopened.get_proxy_configs().unwrap().len(), 1);
+    let persisted = reopened.get_proxy_config(&saved.id).unwrap().unwrap();
+    assert_eq!(persisted.content, saved.content);
+}
+
+#[tokio::test]
 async fn singleton_app_config_and_independent_proxy_configs_persist_across_restart() {
     let dir = tempfile::tempdir().unwrap();
     let state = AppState::open_in_dir(dir.path()).unwrap();
@@ -44,6 +70,8 @@ async fn singleton_app_config_and_independent_proxy_configs_persist_across_resta
     let (cfg_a, _) = proxy_config::create(
         &state,
         CreateProxyConfigInput {
+            preserve_rules: None,
+            dns_preference: None,
             name: "Profile A".into(),
             content: sample_zero_config("hk-1"),
             activate: true,
@@ -55,6 +83,8 @@ async fn singleton_app_config_and_independent_proxy_configs_persist_across_resta
     let (cfg_b, _) = proxy_config::create(
         &state,
         CreateProxyConfigInput {
+            preserve_rules: None,
+            dns_preference: None,
             name: "Profile B".into(),
             content: sample_zero_config("us-1"),
             activate: false,
@@ -108,6 +138,8 @@ async fn detach_subscription_and_delete_matrix_follow_v2_invariants() {
     let (cfg_a, _) = proxy_config::create(
         &state,
         CreateProxyConfigInput {
+            preserve_rules: None,
+            dns_preference: None,
             name: "Active Config".into(),
             content: sample_zero_config("jp-1"),
             activate: true,
@@ -119,6 +151,8 @@ async fn detach_subscription_and_delete_matrix_follow_v2_invariants() {
     let (mut cfg_b, _) = proxy_config::create(
         &state,
         CreateProxyConfigInput {
+            preserve_rules: None,
+            dns_preference: None,
             name: "Sub Config".into(),
             content: sample_zero_config("sg-1"),
             activate: false,
@@ -127,8 +161,20 @@ async fn detach_subscription_and_delete_matrix_follow_v2_invariants() {
     .await
     .unwrap();
     cfg_b.subscription = Some(SubscriptionOptions {
+        use_proxy: None,
+        last_resolved_user_agent: None,
+        pending_apply: None,
+        node_filter: None,
+        website_url: None,
+        probe_after_update: None,
+        send_device_id: None,
+        fetch_site_icon: None,
+        site_icon_data_url: None,
+        decrypt_secret: None,
+        has_decrypt_secret: false,
         url: "https://example.invalid/sub".into(),
         enabled: true,
+        reload_after_update: true,
         update_interval_secs: 3600,
         format: SubscriptionFormat::Auto,
         user_agent: None,
@@ -161,6 +207,8 @@ async fn detach_subscription_and_delete_matrix_follow_v2_invariants() {
     let rm_inactive = proxy_config::remove(
         &state,
         RemoveProxyConfigInput {
+            expected_revision: None,
+            expected_active: None,
             id: cfg_b.id.clone(),
             replacement_id: None,
         },
@@ -177,6 +225,8 @@ async fn detach_subscription_and_delete_matrix_follow_v2_invariants() {
     let rm_last = proxy_config::remove(
         &state,
         RemoveProxyConfigInput {
+            expected_revision: None,
+            expected_active: None,
             id: cfg_a.id.clone(),
             replacement_id: None,
         },
@@ -201,6 +251,8 @@ async fn direct_route_editing_isolates_configs_and_compose_is_pure_and_determini
     let (cfg_a, _) = proxy_config::create(
         &state,
         CreateProxyConfigInput {
+            preserve_rules: None,
+            dns_preference: None,
             name: "Route A".into(),
             content: sample_zero_config("hk-1"),
             activate: true,
@@ -211,6 +263,8 @@ async fn direct_route_editing_isolates_configs_and_compose_is_pure_and_determini
     let (cfg_b, _) = proxy_config::create(
         &state,
         CreateProxyConfigInput {
+            preserve_rules: None,
+            dns_preference: None,
             name: "Route B".into(),
             content: sample_zero_config("us-1"),
             activate: false,
@@ -277,8 +331,11 @@ fn content_addressed_rule_artifacts_deduplicate_and_gc_safely() {
         rule_artifact::compile_rule_payload(&ir_bytes, "zero-rule-ir-v1", "test-rules", true)
             .unwrap();
 
-    let meta_1 = rule_artifact::store_verified_zrs(&db, dir.path(), &zrs_bytes).unwrap();
-    let meta_2 = rule_artifact::store_verified_zrs(&db, dir.path(), &zrs_bytes).unwrap();
+    let manager = znet_client_core::capability::Manager::default();
+    let meta_1 = rule_artifact::store_verified_zrs(&db, &manager, &zrs_bytes).unwrap();
+    let meta_2 = rule_artifact::store_verified_zrs(&db, &manager, &zrs_bytes).unwrap();
+    assert_eq!(manager.operations().len(), 1);
+    assert_eq!(manager.operations()[0].capability, "file.publish");
 
     // Identical content shares the exact same SHA-256 content-addressed artifact
     assert_eq!(meta_1.sha256, meta_2.sha256);

@@ -78,6 +78,15 @@ export interface DnsSettingsDraft {
 export interface DnsSettingsInput {
   config: DnsConfig;
   dnsHijack?: boolean;
+  disabled?: boolean;
+  expectedDigest?: string;
+}
+
+export interface DnsEditSnapshot {
+  config: DnsConfig;
+  dnsHijack: boolean;
+  disabled: boolean;
+  digest: string;
 }
 
 export interface DnsDraftIssue {

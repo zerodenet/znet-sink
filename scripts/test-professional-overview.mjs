@@ -348,6 +348,7 @@ test('Zero v2 TUN lifecycle, generation reconciliation, outbound devices, passiv
   assert.deepEqual(legacy.findings, []);
 
   // Reconciled TUN generation + healthy outbound device + fresh device load -> clean good state.
+  const controlLink = { phase: 'connected', consecutiveFailures: 0, activeSubscription: 'main' };
   const healthyV2 = buildOverview({
     ...baseline(),
     tun: {
@@ -360,6 +361,7 @@ test('Zero v2 TUN lifecycle, generation reconciliation, outbound devices, passiv
     },
     core: {
       coreState: 'running',
+      controlLink,
       outboundDevices: [
         { tag: 'Starters', peerIndex: 0, state: 'reachable', lastHandshakeAgeMs: 5000, endpointResolutionFailed: false },
       ],
@@ -377,6 +379,8 @@ test('Zero v2 TUN lifecycle, generation reconciliation, outbound devices, passiv
       { policyTag: 'Auto', memberTag: 'JP', target: 'example.com', port: 443, state: 'healthy' },
     ],
   });
+  assert.equal(legacy.controlLink, undefined);
+  assert.deepEqual(healthyV2.controlLink, controlLink);
   assert.equal(healthyV2.tone, 'good');
   assert.equal(healthyV2.tunLifecyclePhase, '运行中');
   assert.equal(healthyV2.tunReconciling, false);

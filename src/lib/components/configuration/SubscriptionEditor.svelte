@@ -28,6 +28,7 @@
     { value: 'auto', label: '自动检测' },
     { value: 'zero-base64-json', label: 'Zero' },
     { value: 'clash-yaml', label: 'Clash' },
+    { value: 'uri', label: '节点链接 (URI)' },
   ];
 
   let name = $state('');
@@ -37,6 +38,8 @@
   let intervalUnit = $state('3600');
   let userAgent = $state('');
   let enabled = $state(true);
+  let useProxy = $state(false);
+  let useProxyTouched = $state(false);
   const interval = $derived(intervalUnit === '0' ? 0 : (intervalAmount ?? NaN) * Number(intervalUnit));
   let saving = $state(false);
   let error = $state('');
@@ -52,6 +55,8 @@
     intervalUnit = fields.unit;
     userAgent = sub?.userAgent ?? '';
     enabled = sub?.enabled ?? true;
+    useProxy = sub?.useProxy ?? false;
+    useProxyTouched = false;
   });
 
   async function save() {
@@ -65,6 +70,7 @@
       }
       const updateIntervalSecs = intervalUnit === '0' ? 0 : interval;
       const existingId = config?.id ?? savedConfigId;
+      const useProxyPatch = !config || config.subscription?.useProxy != null || useProxyTouched ? useProxy : undefined;
 
       if (!existingId) {
         const outcome = await addSubscriptionConfig({
@@ -74,6 +80,7 @@
           enabled,
           updateIntervalSecs,
           userAgent: userAgent.trim() || null,
+          useProxy: useProxyPatch,
         });
         savedConfigId = outcome.config.id;
         if (outcome.config.subscription?.lastError) {
@@ -82,8 +89,10 @@
           return;
         }
       } else {
+        if (config && !Number.isSafeInteger(config.revision)) throw new Error('修订无法确认，请刷新配置列表');
         await updateProxyConfig({
           id: existingId,
+          expectedRevision: config?.revision,
           name: name.trim(),
           subscription: {
             url: url.trim(),
@@ -91,6 +100,7 @@
             enabled,
             updateIntervalSecs,
             userAgent: userAgent.trim() || null,
+            useProxy: useProxyPatch,
           },
         });
         if (!config) {
@@ -148,6 +158,9 @@
       <label class="flex gap-2">
         <Choice bind:checked={enabled} disabled={saving} />参与自动更新（关闭后仍可手动更新）
       </label>
+      <div class="contents" onchange={() => { useProxyTouched = true; }}>
+        <label class="flex gap-2"><Choice bind:checked={useProxy} disabled={saving} />使用代理拉取订阅（关闭则直连）</label>
+      </div>
       <label class="grid gap-2">
         User-Agent
         <Input bind:value={userAgent} disabled={saving} aria-describedby="source-user-agent-help" />

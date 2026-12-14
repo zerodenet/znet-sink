@@ -137,19 +137,19 @@ impl RecoveryIntent {
     }
 }
 
-/// Mobile adapters must never fall through to a desktop process, proxy,
-/// arbitrary executable, filesystem-path authorization, or raw IPC transport.
-/// Local profile editing and offline reads stay independently available.
-pub fn requires_desktop_host(command: &str) -> bool {
+/// Desktop-only host commands that must ALWAYS be denied on every mobile
+/// platform (both Android and iOS): desktop process spawning, raw IPC sockets,
+/// desktop OS HTTP proxy, system tray, desktop updaters, binary kernel
+/// installation, desktop filesystem reveals, and unscoped plugin channels.
+pub fn is_desktop_only_command(command: &str) -> bool {
     command.starts_with("core_ipc_")
         || command.starts_with("core_process_")
         || command.starts_with("core_get_")
         || command.starts_with("core_events_")
-        || command.starts_with("gui_traffic_")
         || command.starts_with("gui_endpoint_")
         || command.starts_with("gui_packet_route")
         || command.starts_with("gui_events_")
-        || command.starts_with("system_proxy_")
+        || command == "system_proxy_reset"
         || command.starts_with("tray_")
         || command.starts_with("app_install_")
         || command.starts_with("app_download_")
@@ -160,8 +160,47 @@ pub fn requires_desktop_host(command: &str) -> bool {
                 | "core_select_policy"
                 | "core_probe_policy"
                 | "core_close_flow"
+                | "gui_close_connection"
                 | "core_validate_config"
-                | "gui_core_overview"
+                | "gui_close_packet_route"
+                | "gui_packet_ledger_inspect"
+                | "gui_config_workspace_snapshot"
+                | "gui_workspace_storage_inspect"
+                | "gui_route_editor_snapshot"
+                | "gui_dns_migration_snapshot"
+                | "gui_rule_migration_snapshot"
+                | "gui_runtime_network_snapshot"
+                | "gui_config_workspace_plan"
+                | "gui_config_workspace_apply"
+                | "gui_tun_recover"
+                | "core_download_latest"
+                | "kernel_install_version"
+                | "kernel_switch_executable"
+                | "platform_open_path"
+                | "platform_reveal_path"
+                // Mobile guests use reviewed document channels, not raw
+                // component IDs, desktop paths or unscoped storage commands.
+                | "plugins_supported"
+                | "plugins_invoke"
+                | "plugins_sdk_call"
+                | "plugins_protected_load"
+                | "plugins_page_protected_load"
+                | "plugins_preview_install"
+                | "plugins_install"
+                | "plugins_uninstall"
+                | "plugins_storage_get"
+                | "plugins_storage_put"
+                | "plugins_storage_delete"
+        )
+}
+
+/// Runtime commands adapted to the embedded Zero Core Android VpnService bridge.
+/// Still rejected on unadapted mobile platforms (such as iOS).
+pub fn is_android_adapted_runtime_command(command: &str) -> bool {
+    command.starts_with("gui_traffic_")
+        || matches!(
+            command,
+            "gui_core_overview"
                 | "gui_core_health"
                 | "gui_network_probe"
                 | "gui_self_test_snapshot"
@@ -175,16 +214,12 @@ pub fn requires_desktop_host(command: &str) -> bool {
                 | "gui_connections"
                 | "gui_connection_detail"
                 | "gui_recent_connections"
-                | "gui_close_connection"
-                | "gui_close_packet_route"
                 | "gui_dns_status"
                 | "gui_tun_status"
                 | "gui_stack_status"
                 | "gui_rule_status"
                 | "gui_validate_config"
                 | "gui_validate_dns_config"
-                | "gui_config_workspace_plan"
-                | "gui_config_workspace_apply"
                 | "gui_dns_lookup"
                 | "gui_dns_cache"
                 | "gui_fakeip_lookup"
@@ -199,26 +234,35 @@ pub fn requires_desktop_host(command: &str) -> bool {
                 | "gui_disconnect"
                 | "gui_tun_enable"
                 | "gui_tun_disable"
-                | "gui_tun_recover"
-                | "core_download_latest"
-                | "kernel_install_version"
-                | "kernel_switch_executable"
+                | "system_proxy_enable"
+                | "system_proxy_disable"
+                | "system_proxy_status"
                 | "kernel_detect_version"
-                | "platform_open_path"
-                | "platform_reveal_path"
-                // Mobile guests use reviewed document channels, not raw
-                // component IDs, desktop paths or unscoped storage commands.
-                | "plugins_invoke"
-                | "plugins_sdk_call"
-                | "plugins_protected_load"
-                | "plugins_page_protected_load"
-                | "plugins_preview_install"
-                | "plugins_install"
-                | "plugins_uninstall"
-                | "plugins_storage_get"
-                | "plugins_storage_put"
-                | "plugins_storage_delete"
         )
+}
+
+/// Mobile adapters must never fall through to a desktop process, proxy,
+/// arbitrary executable, filesystem-path authorization, or raw IPC transport.
+/// Local profile editing and offline reads stay independently available.
+///
+/// For unadapted mobile targets (e.g. iOS), both desktop-only and runtime
+/// commands require a desktop host. Use [`requires_desktop_host_on_platform`]
+/// to account for Android's adapted native VPN runtime.
+pub fn requires_desktop_host(command: &str) -> bool {
+    is_desktop_only_command(command) || is_android_adapted_runtime_command(command)
+}
+
+/// Platform-aware command admission for mobile hosts:
+/// - `"android"`: denies all desktop-only commands while admitting commands
+///   backed by the native `ZNetVpnService` + `NativeVpnRuntime` bridge.
+/// - `"ios"` (and any other unadapted mobile target): denies all runtime and
+///   desktop-only commands identically to [`requires_desktop_host`].
+pub fn requires_desktop_host_on_platform(platform: &str, command: &str) -> bool {
+    if platform == "android" {
+        is_desktop_only_command(command)
+    } else {
+        requires_desktop_host(command)
+    }
 }
 
 /// Desktop capture effects are optional steps of a local publication, not

@@ -73,6 +73,7 @@ fn proxy_with(content: serde_json::Value) -> crate::models::proxy_config::ProxyC
         endpoint_preferences: Default::default(),
         dns_preference: Default::default(),
         managed_source: None,
+        preserve_rules: None,
         revision: 1,
         created_at_unix_ms: 0,
         updated_at_unix_ms: 0,
@@ -185,7 +186,7 @@ fn preflight_merges_global_user_endpoints_and_enforces_directions_and_conflicts(
                 "default_server": "alidns",
                 "policy": { "node_server": "alidns" },
                 "dispatch": [{
-                    "condition": { "type": "domain_suffix", "values": ["corp.example.com"] },
+                    "condition": { "type": "domain", "values": ["corp.example.com"] },
                     "server": "office-internal"
                 }]
             }

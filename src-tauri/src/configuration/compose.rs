@@ -61,6 +61,12 @@ pub fn build_runtime_config(
     }
 
     let mut config = raw.clone();
+    let preserve_rules = proxy_config.preserve_rules != Some(false);
+    if !preserve_rules {
+        crate::services::proxy_config::subscription_options::strip_imported_route_rules(
+            &mut config,
+        );
+    }
 
     // 1. Merge client-maintained user endpoints (e.g., WireGuard/Tailscale)
     //    alongside the proxy configuration's own endpoints, then apply per-config
@@ -72,34 +78,29 @@ pub fn build_runtime_config(
 
     // 2. Ensure a local proxy inbound exists and extract effective listener.
     let (proxy_host, proxy_port) = ensure_local_inbound(&mut config, app)?;
+    let (sniff, override_destination) = resolve_tun_sniff(&app.system_proxy.tun, Some(raw));
+    apply_listener_sniff(&mut config, sniff, override_destination);
 
     // 3. Remove `/runtime/tun` from Zero JSON (TUN is managed via `tun.start` IPC).
     strip_runtime_tun(&mut config);
 
-    // 4. Reconcile DNS according to P1/P2/P3 precedence and per-profile
-    //    `dns_preference`, preserve profile `runtime.dns.hosts` for hosts
-    //    composition, resolve detours, project endpoint DNS/domain splits,
-    //    and layer static hosts (profile < mounted files < manual overrides).
-    let profile_dns_hosts = config.pointer("/runtime/dns/hosts").cloned();
-    dns::reconcile_dns(
-        &mut config,
-        &app.dns,
-        app.dns_customized,
-        proxy_config.dns_preference,
-    )?;
-    endpoint_dns::apply(&mut config, &effective_endpoints)?;
-    hosts::apply_hosts_with_profile_dns_hosts(&mut config, app, profile_dns_hosts.as_ref())?;
+    // 4. Compose base DNS, endpoint projections and static hosts.
+    compose_dns_layers(&mut config, app, Some(proxy_config), &effective_endpoints)?;
 
     // 5. Fill default url_test and UDP idle timeout only where absent.
     apply_runtime_defaults(&mut config, app);
 
     // 6. Apply saved selector choices from `ProxyConfig.selections`.
-    apply_selections(&mut config, &proxy_config.selections);
+    apply_selections(&mut config, &proxy_config.selections)?;
 
     // 7. Materialize verified content-addressed `.zrs` paths into `/route/rule_sets`.
     materialize_rule_sets(
         &mut config,
-        &proxy_config.rule_sets,
+        if preserve_rules {
+            &proxy_config.rule_sets
+        } else {
+            &[]
+        },
         &app.user_rule_sets,
         &app.user_route_rules,
         data_dir,
@@ -142,6 +143,27 @@ pub fn build_runtime_config(
     })
 }
 
+pub(crate) fn validate_kernel_candidate(bundle: &RuntimeConfigBundle) -> AppResult<()> {
+    zero_config::RuntimeConfig::parse(&bundle.kernel_config.to_string()).map_err(|error| {
+        let reason = match error {
+            zero_config::ConfigError::ParseConfig(_) => "kernel_config_schema",
+            zero_config::ConfigError::InvalidDns(_) => "kernel_dns_validation",
+            _ => "kernel_config_validation",
+        };
+        let message = if reason == "kernel_dns_validation" {
+            "组合后的 DNS 配置未通过内核校验。请核对 DNS 设置后重试。"
+        } else {
+            "组合后的配置未通过内核校验。请编辑配置或选择其他可用配置。"
+        };
+        AppError {
+            code: "invalid_argument",
+            message: message.into(),
+            details: Some(serde_json::json!({ "reason": reason })),
+        }
+    })?;
+    Ok(())
+}
+
 /// Shared pure DNS composition pipeline used by runtime generation, DNS
 /// inspection, and OS DNS-capture preflight so all three resolve the exact
 /// same endpoint + preference + detour target set.
@@ -162,21 +184,51 @@ pub(crate) fn compose_effective_dns(
     if let Some(cfg) = proxy_config {
         apply_endpoint_preferences(&mut config, &cfg.endpoint_preferences)?;
     }
-    let profile_dns_hosts = config.pointer("/runtime/dns/hosts").cloned();
-    dns::reconcile_dns(
-        &mut config,
-        &app.dns,
-        app.dns_customized,
-        proxy_config
-            .map(|cfg| cfg.dns_preference)
-            .unwrap_or_default(),
-    )?;
-    endpoint_dns::apply(&mut config, &effective_endpoints)?;
-    hosts::apply_hosts_with_profile_dns_hosts(&mut config, app, profile_dns_hosts.as_ref())?;
+    compose_dns_layers(&mut config, app, proxy_config, &effective_endpoints)?;
     config
         .pointer("/runtime/dns")
         .cloned()
         .ok_or_else(|| AppError::internal("当前内核配置未启用独立 DNS，未修改系统解析入口"))
+}
+
+pub(crate) fn profile_dns_wins(app: &AppConfig, profile: Option<&ProxyConfig>) -> bool {
+    let has_profile_dns = profile
+        .and_then(|cfg| cfg.content.as_ref())
+        .and_then(|v| v.pointer("/runtime/dns"))
+        .is_some_and(|value| !value.is_null());
+    dns::select_base_dns_source(
+        profile.map(|cfg| cfg.dns_preference).unwrap_or_default(),
+        app.dns_customized,
+        has_profile_dns,
+    )
+    .uses_profile()
+}
+
+fn compose_dns_layers(
+    config: &mut Value,
+    app: &AppConfig,
+    profile: Option<&ProxyConfig>,
+    endpoints: &[Value],
+) -> AppResult<()> {
+    let profile_dns_hosts = config.pointer("/runtime/dns/hosts").cloned();
+    // Explicit off suppresses only the client resolver, including client fallback.
+    if app.dns_disabled && !profile_dns_wins(app, profile) {
+        if let Some(runtime) = config.get_mut("runtime") {
+            runtime
+                .as_object_mut()
+                .ok_or_else(|| AppError::invalid_argument("runtime must be a JSON object"))?
+                .remove("dns");
+        }
+    } else {
+        dns::reconcile_dns(
+            config,
+            &app.dns,
+            app.dns_customized,
+            profile.map(|cfg| cfg.dns_preference).unwrap_or_default(),
+        )?;
+    }
+    endpoint_dns::apply(config, endpoints)?;
+    hosts::apply_hosts_with_profile_dns_hosts(config, app, profile_dns_hosts.as_ref())
 }
 
 /// Build runtime config from an ephemeral/protected raw JSON payload (used by
@@ -188,6 +240,7 @@ pub fn build_protected_runtime_config(
     managed_log_path: Option<&Path>,
 ) -> AppResult<RuntimeConfigBundle> {
     let ephemeral = ProxyConfig {
+        preserve_rules: None,
         id: "protected-runtime".to_string(),
         name: "Protected Runtime".to_string(),
         position: 0,
@@ -226,6 +279,15 @@ pub fn build_tun_params_for_profile(
     params.insert("strict_route".into(), json!(true));
     params.insert("dual_stack".into(), json!(tun.dual_stack));
     params.insert("dns_hijack".into(), json!(tun.dns_hijack));
+    let (sniff, override_destination) = resolve_tun_sniff(
+        tun,
+        proxy_config.and_then(|profile| profile.content.as_ref()),
+    );
+    params.insert("sniff".into(), json!(sniff));
+    params.insert(
+        "sniff_override_destination".into(),
+        json!(override_destination),
+    );
     if let Some(name) = tun.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         params.insert("name".into(), json!(name));
     }
@@ -290,6 +352,22 @@ pub(crate) fn apply_endpoint_preferences(
         }
     }
     Ok(())
+}
+
+pub(crate) fn effective_local_proxy(
+    app: &AppConfig,
+    profile: &ProxyConfig,
+) -> AppResult<(String, u16)> {
+    let source = profile
+        .content
+        .as_ref()
+        .and_then(Value::as_object)
+        .ok_or_else(|| AppError::invalid_argument("代理配置没有可用的内容"))?;
+    let mut listener = json!({});
+    if let Some(inbounds) = source.get("inbounds") {
+        listener["inbounds"] = inbounds.clone();
+    }
+    ensure_local_inbound(&mut listener, app)
 }
 
 fn ensure_local_inbound(config: &mut Value, app: &AppConfig) -> AppResult<(String, u16)> {
@@ -363,6 +441,42 @@ fn ensure_local_inbound(config: &mut Value, app: &AppConfig) -> AppResult<(Strin
     Ok((target_host.clone(), target_port))
 }
 
+fn resolve_tun_sniff(
+    tun: &crate::models::app_config::AppTunConfig,
+    content: Option<&Value>,
+) -> (bool, bool) {
+    let resolve = |setting: Option<bool>, field: &str| {
+        setting
+            .or_else(|| {
+                content
+                    .and_then(|v| v.pointer(field))
+                    .and_then(Value::as_bool)
+            })
+            .unwrap_or(true)
+    };
+    (
+        resolve(tun.sniff, "/runtime/tun/sniff"),
+        resolve(
+            tun.sniff_override_destination,
+            "/runtime/tun/sniff_override_destination",
+        ),
+    )
+}
+
+fn apply_listener_sniff(config: &mut Value, sniff: bool, override_destination: bool) {
+    if let Some(inbounds) = config.get_mut("inbounds").and_then(Value::as_array_mut) {
+        for inbound in inbounds {
+            if matches!(
+                inbound.pointer("/protocol/type").and_then(Value::as_str),
+                Some("mixed" | "http" | "socks5")
+            ) {
+                inbound["sniff"] = json!(sniff);
+                inbound["sniff_override_destination"] = json!(override_destination);
+            }
+        }
+    }
+}
+
 fn strip_runtime_tun(config: &mut Value) {
     if let Some(runtime) = config.get_mut("runtime").and_then(Value::as_object_mut) {
         runtime.remove("tun");
@@ -403,15 +517,33 @@ fn apply_runtime_defaults(config: &mut Value, app: &AppConfig) {
     }
 }
 
-pub fn apply_selections(config: &mut Value, selections: &BTreeMap<String, String>) {
+pub(crate) fn apply_selections(
+    config: &mut Value,
+    selections: &BTreeMap<String, String>,
+) -> AppResult<()> {
     if selections.is_empty() {
-        return;
+        return Ok(());
+    }
+    // Own the keys so the composed copy can be mutated below. An ambiguous tag
+    // is never a valid fallback, even when only one declaration is enabled.
+    let mut targets = BTreeMap::<String, (usize, bool)>::new();
+    for kind in ["outbounds", "outbound_groups", "endpoints"] {
+        for row in config[kind].as_array().into_iter().flatten() {
+            let Some(tag) = row["tag"].as_str().filter(|tag| !tag.is_empty()) else {
+                continue;
+            };
+            let endpoint_usable = row["enabled"].as_bool() != Some(false)
+                && row.pointer("/directions/outbound").and_then(Value::as_bool) != Some(false);
+            let entry = targets.entry(tag.to_owned()).or_default();
+            entry.0 += 1;
+            entry.1 = kind != "endpoints" || endpoint_usable;
+        }
     }
     let Some(groups) = config
         .get_mut("outbound_groups")
         .and_then(Value::as_array_mut)
     else {
-        return;
+        return Ok(());
     };
     for group in groups {
         let Some(obj) = group.as_object_mut() else {
@@ -430,18 +562,28 @@ pub fn apply_selections(config: &mut Value, selections: &BTreeMap<String, String
         let Some(selected) = selections.get(tag) else {
             continue;
         };
-        let has_member = obj
+        let error = || {
+            AppError::invalid_argument(format!("selector '{tag}' has no unambiguous usable member"))
+        };
+        if !matches!(targets.get(tag), Some((1, _))) {
+            return Err(error());
+        }
+        let mut usable = obj
             .get("outbounds")
             .and_then(Value::as_array)
-            .is_some_and(|members| {
-                members
-                    .iter()
-                    .any(|m| m.as_str() == Some(selected.as_str()))
-            });
-        if has_member {
-            obj.insert("selected".to_string(), Value::String(selected.clone()));
-        }
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|member| *member != tag && targets.get(*member) == Some(&(1, true)));
+        let first = usable.next().ok_or_else(error)?;
+        let effective = if first == selected || usable.any(|member| member == selected) {
+            selected.as_str()
+        } else {
+            first
+        };
+        obj.insert("selected".into(), Value::String(effective.to_owned()));
     }
+    Ok(())
 }
 
 fn materialize_rule_sets(
@@ -589,6 +731,7 @@ mod tests {
 
     fn sample_proxy_config() -> ProxyConfig {
         ProxyConfig {
+            preserve_rules: None,
             id: "cfg-1".into(),
             name: "Main".into(),
             position: 0,
@@ -673,6 +816,43 @@ mod tests {
     }
 
     #[test]
+    fn selector_refresh_retains_choice_and_temporarily_falls_back_in_group_order() {
+        let mut profile = sample_proxy_config();
+        let source = profile.content.as_mut().unwrap();
+        source["outbound_groups"] = json!([
+            {"tag":"Proxy","type":"selector","outbounds":["missing","Auto","hk-1"],"selected":"hk-1"},
+            {"tag":"Auto","type":"urltest","outbounds":["hk-1"],"selected":"hk-1"}
+        ]);
+        profile.selections.insert("Auto".into(), "ignored".into());
+        let mut effective = source.clone();
+        apply_selections(&mut effective, &profile.selections).unwrap();
+        assert_eq!(effective["outbound_groups"][0]["selected"], "Auto");
+        assert_eq!(effective["outbound_groups"][1]["selected"], "hk-1");
+        assert_eq!(profile.selections["Proxy"], "jp-1");
+        assert_eq!(source["outbound_groups"][0]["selected"], "hk-1");
+
+        source["outbound_groups"][0]["outbounds"] = json!(["Auto", "jp-1"]);
+        source["outbounds"][3]["protocol"]["port"] = json!(9443);
+        let mut effective = source.clone();
+        apply_selections(&mut effective, &profile.selections).unwrap();
+        assert_eq!(effective["outbound_groups"][0]["selected"], "jp-1");
+    }
+
+    #[test]
+    fn selector_does_not_guess_when_all_members_are_missing_or_ambiguous() {
+        let profile = sample_proxy_config();
+        let mut config = profile.content.unwrap();
+        config["outbound_groups"][0]["outbounds"] = json!(["missing", "jp-1"]);
+        config["outbounds"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"tag":"jp-1"}));
+        let error = apply_selections(&mut config, &profile.selections).unwrap_err();
+        assert!(error.message.contains("no unambiguous usable member"));
+        assert!(config["outbound_groups"][0].get("selected").is_none());
+    }
+
+    #[test]
     fn build_runtime_config_preserves_proxy_config_dns_and_resolves_rule_artifacts() {
         let dir = tempfile::tempdir().unwrap();
         let db = AppDatabase::open_in(dir.path()).unwrap();
@@ -683,7 +863,7 @@ mod tests {
             true,
         )
         .unwrap();
-        let meta = rule_artifact::store_verified_zrs(&db, dir.path(), &zrs).unwrap();
+        let meta = rule_artifact::store_verified_zrs(&db, &Default::default(), &zrs).unwrap();
 
         let mut cfg = sample_proxy_config();
         cfg.content.as_mut().unwrap()["runtime"] = json!({
@@ -735,6 +915,37 @@ mod tests {
             .and_then(Value::as_str)
             .unwrap();
         assert!(rs_path.ends_with(&format!("{}.zrs", meta.sha256)));
+    }
+
+    #[test]
+    fn disabled_client_dns_respects_profile_preference_and_suppresses_fallback() {
+        use crate::models::proxy_config::ProxyDnsPreference;
+
+        let dir = tempfile::tempdir().unwrap();
+        let app = AppConfig {
+            dns_customized: true,
+            dns_disabled: true,
+            ..Default::default()
+        };
+        let mut cfg = sample_proxy_config();
+        cfg.content.as_mut().unwrap()["runtime"] = json!({"dns": {
+            "servers": {"profile": {"type": "udp", "host": "192.0.2.53", "port": 53}},
+            "default_server": "profile"
+        }});
+        let runtime_dns = |cfg: &ProxyConfig| {
+            build_runtime_config(&app, cfg, dir.path(), None)
+                .unwrap()
+                .kernel_config
+                .pointer("/runtime/dns")
+                .cloned()
+        };
+        assert_eq!(runtime_dns(&cfg), None);
+        cfg.dns_preference = ProxyDnsPreference::UseProfile;
+        let dns = compose_effective_dns(&app, Some(&cfg)).unwrap();
+        assert_eq!(dns["default_server"], "profile");
+        assert_eq!(runtime_dns(&cfg), Some(dns));
+        cfg.content.as_mut().unwrap()["runtime"] = json!({});
+        assert_eq!(runtime_dns(&cfg), None);
     }
 
     #[test]
@@ -857,7 +1068,8 @@ mod tests {
             true,
         )
         .unwrap();
-        let sub_meta = rule_artifact::store_verified_zrs(&db, dir.path(), &sub_zrs).unwrap();
+        let publisher = Default::default();
+        let sub_meta = rule_artifact::store_verified_zrs(&db, &publisher, &sub_zrs).unwrap();
         let user_zrs = rule_artifact::compile_rule_payload(
             b"payload:\n  - DOMAIN-SUFFIX,user.example\n",
             "clash-classical-yaml",
@@ -865,7 +1077,7 @@ mod tests {
             true,
         )
         .unwrap();
-        let user_meta = rule_artifact::store_verified_zrs(&db, dir.path(), &user_zrs).unwrap();
+        let user_meta = rule_artifact::store_verified_zrs(&db, &publisher, &user_zrs).unwrap();
 
         let mut cfg = sample_proxy_config();
         cfg.content.as_mut().unwrap()["inbounds"] = json!([
@@ -933,4 +1145,24 @@ mod tests {
             "expected client user_rule_sets artifact to override same-tag profile rule_set, got {rs_path}"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn tun_sniff_inherits_profile_until_explicitly_overridden_and_only_touches_local_listeners() {
+    let mut app = AppConfig::default();
+    let source = json!({"runtime":{"tun":{"sniff":false,"sniff_override_destination":false}}});
+    let tun = &mut app.system_proxy.tun;
+    assert_eq!(resolve_tun_sniff(tun, Some(&source)), (false, false));
+    assert_eq!(resolve_tun_sniff(tun, None), (true, true));
+    tun.sniff = Some(true);
+    let (sniff, destination) = resolve_tun_sniff(tun, Some(&source));
+    assert_eq!((sniff, destination), (true, false));
+    let mut config = json!({"inbounds":[
+        {"protocol":{"type":"mixed"}}, {"protocol":{"type":"tun"}}
+    ]});
+    apply_listener_sniff(&mut config, sniff, destination);
+    assert_eq!(config["inbounds"][0]["sniff"], true);
+    assert_eq!(config["inbounds"][0]["sniff_override_destination"], false);
+    assert!(config["inbounds"][1].get("sniff").is_none());
 }

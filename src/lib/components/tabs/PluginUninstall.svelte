@@ -4,7 +4,6 @@
   import { Button } from '$lib/components/ui/button';
   import { Choice } from '$lib/components/ui/choice';
   import { optionalMobileNavigation, optionalMobileRoute } from '$lib/features/mobile/context';
-  import { store } from '$lib/services/store.svelte';
   import { pluginUninstallSession as session } from '$lib/features/plugin-uninstall/session';
   import { itemStateLabel, uninstallTime } from '$lib/features/plugin-uninstall/state';
   import type { PluginUninstallView } from '$lib/features/plugin-uninstall/types';
@@ -18,7 +17,7 @@
   let wasOpen=false;
   let closing=false;
   const busy=$derived(['loading','submitting','checking'].includes(view.phase));
-  const ownershipLabels={ 'verified-package':'已核验插件包','exact-managed-source':'精确托管来源','verified-component':'已核验组件','publisher-namespace':'发布者隔离空间' };
+  const ownershipLabels={ 'verified-package':'已核验插件包','verified-component':'已核验组件','publisher-namespace':'发布者隔离空间' };
   const current=$derived(view.status);
   const canSubmit=$derived(view.phase==='review' && view.acknowledged && session.canExecute);
   const receiptComplete=$derived(current?.state==='completed' && current.items.length>0 && current.items.every(item=>item.state==='completed'));
@@ -40,12 +39,6 @@
   function escape(event:KeyboardEvent){event.preventDefault();requestClose();}
   async function execute(){await session.execute();await onChanged();}
   async function check(){await session.check();await onChanged();}
-  function goProfiles(){
-    if(busy || view.operationId)return;
-    session.cancelUnsubmitted();closing=true;onClose();
-    if(navigation)navigation.open('profiles');
-    else store.activeTab='profiles';
-  }
   onMount(()=>{
     const stop=session.subscribe(value=>view=value);
     const removeGuard=navigation?.guardBeforeLeave(next=>{
@@ -62,7 +55,7 @@
   <Dialog.Content class="plugin-uninstall-dialog" showCloseButton={false} onEscapeKeydown={escape} onInteractOutside={event=>{event.preventDefault();requestClose();}}>
     <Dialog.Header>
       <Dialog.Title>{view.phase==='records'?'卸载记录':'卸载插件'}</Dialog.Title>
-      <Dialog.Description>先核对插件及其托管的订阅、关联配置和规则。这里只处理宿主确认归属的固定资源，不按同名删除普通用户资源。</Dialog.Description>
+      <Dialog.Description>先核对插件归属的固定资源。这里只处理宿主确认归属的资源，不按同名删除普通用户资源。</Dialog.Description>
     </Dialog.Header>
     <Dialog.Body>
       <div class="uninstall-body">
@@ -78,23 +71,14 @@
           </section>
           <p>{preview.notice}</p>
           {#if preview.blockedReasons.length}<section aria-label="卸载受限原因"><h3>暂不能执行</h3><ul>{#each preview.blockedReasons as reason}<li>{reason}</li>{/each}</ul></section>{/if}
-          {#if preview.requiresManualSwitch || preview.activeProfile}
-            <section aria-label="当前配置与手动处理">
-              <h3>先处理当前使用的配置</h3>
-              {#if preview.activeProfile}<p>当前选择：{preview.activeProfile.name}（{preview.activeProfile.id}）。此入口不会自动切换、停止 VPN 或假定替代配置已经运行。</p>{/if}
-              {#if preview.replacementCandidates.length}<p>可到配置管理核对以下候选；此处没有默认选择：</p><ul>{#each preview.replacementCandidates as candidate}<li>{candidate.name}（{candidate.id}）</li>{/each}</ul>{:else}<p>未提供可用替代。请先到配置管理添加并明确选择有效替代，再重新预览；单纯断开 VPN 不会清除当前配置选择。</p>{/if}
-              <Button variant="outline" onclick={goProfiles}>前往配置管理</Button>
-            </section>
-          {/if}
           <section aria-label="固定归属资源"><h3>本次固定资源 · {preview.resources.length} 项</h3>
             <ol>{#each preview.resources as resource (resource.resourceId)}<li>
               <strong>{resource.name}</strong><p>{resource.kind} · {ownershipLabels[resource.ownership]}</p>
               {#if resource.dependencies.length}<p>依赖与关联：</p><ul>{#each resource.dependencies as dependency}<li>{dependency}</li>{/each}</ul>{/if}
-              {#if resource.protectedReason}<p role="alert">受保护，不能执行：{resource.protectedReason}</p>{/if}
               <details><summary>核对资源身份</summary><p>{resource.resourceId}</p></details>
             </li>{/each}</ol>
           </section>
-          <label class="uninstall-ack"><Choice type="checkbox" checked={view.acknowledged} disabled={!preview.canExecute || preview.requiresManualSwitch || preview.blockedReasons.length>0 || preview.resources.some(r=>r.protectedReason!==null)} onchange={event=>session.acknowledge(event.currentTarget.checked)} aria-label="确认仅清理以上固定归属资源" /><span>我已核对，仅清理以上固定归属资源</span></label>
+          <label class="uninstall-ack"><Choice type="checkbox" checked={view.acknowledged} disabled={!preview.canExecute || preview.blockedReasons.length>0} onchange={event=>session.acknowledge(event.currentTarget.checked)} aria-label="确认仅清理以上固定归属资源" /><span>我已核对，仅清理以上固定归属资源</span></label>
           <p>确认后按原预览提交一次。结果未知时保留原编号；不因安装列表为空就认定全部完成。</p>
         {/if}
         {#if current && view.phase!=='records' && view.operationId}

@@ -65,6 +65,15 @@ namespace ZnetSinkTestManifest {
 
 $manifest = [ZnetSinkTestManifest.Reader]::Read($exe)
 if ($null -eq $manifest) {
+    # Cargo can launch the runner before Python consumes build-finished.
+    # Release publishes the complete allowlist by renaming the pending file.
+    if ($env:ZNET_CARGO_MANIFEST_WRITER) {
+        $pending = [IO.Path]::ChangeExtension($env:ZNET_CARGO_TEST_ARTIFACTS, '.pending')
+        while ([IO.File]::Exists($pending)) {
+            Get-Process -Id $env:ZNET_CARGO_MANIFEST_WRITER -ErrorAction Stop | Out-Null
+            Start-Sleep -Milliseconds 20
+        }
+    }
     $artifacts = Get-Content -Raw -LiteralPath $env:ZNET_CARGO_TEST_ARTIFACTS | ConvertFrom-Json
     if ($artifacts -notcontains $exe) {
         throw "Refusing to modify a file outside Cargo's reported test executables: $exe"

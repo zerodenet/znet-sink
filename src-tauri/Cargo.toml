@@ -39,6 +39,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = "0.9"
 semver = "1"
 base64 = "0.22"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 minisign-verify = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "stream", "system-proxy"] }
 rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled", "cache", "hooks", "limits"] }
@@ -50,6 +51,16 @@ ring = "0.17"
 ed25519-dalek = "2"
 hpke = { version = "=0.14.1", default-features = false, features = ["alloc", "chacha", "getrandom", "hkdfsha2", "x25519"] }
 tempfile = "3"
+tauri-plugin-dialog = "2.7.1"
+tauri-plugin-notification = "2"
+dirs = "6.0.0"
+zero-rule = { git = "https://github.com/zerodenet/core.git", rev = "7f733f915015074b2c630fecadc6416681cc0e02" }
+zero-api = { git = "https://github.com/zerodenet/core.git", rev = "7f733f915015074b2c630fecadc6416681cc0e02" }
+zero-config = { git = "https://github.com/zerodenet/core.git", rev = "7f733f915015074b2c630fecadc6416681cc0e02" }
+tauri-plugin-clipboard-manager = { version = "2", default-features = false }
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_NetworkManagement_IpHelper",
@@ -63,14 +74,6 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_ProcessStatus",
   "Win32_System_Threading",
 ] }
-tauri-plugin-dialog = "2.7.1"
-tauri-plugin-notification = "2"
-dirs = "6.0.0"
-zero-rule = { git = "https://github.com/zerodenet/core.git", rev = "7f733f915015074b2c630fecadc6416681cc0e02" }
-zero-api = { git = "https://github.com/zerodenet/core.git", rev = "7f733f915015074b2c630fecadc6416681cc0e02" }
-zero-config = { git = "https://github.com/zerodenet/core.git", rev = "7f733f915015074b2c630fecadc6416681cc0e02" }
-tauri-plugin-clipboard-manager = { version = "2", default-features = false }
-libc = "0.2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "test-util", "macros"] }

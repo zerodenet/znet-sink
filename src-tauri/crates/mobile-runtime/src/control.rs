@@ -9,16 +9,32 @@ pub(crate) enum Operation {
         CommandRequest,
         oneshot::Sender<Result<CommandResponse, Error>>,
     ),
+    NotifyNetworkChanged(oneshot::Sender<u64>),
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    AttachExternalTun {
+        protector: Arc<dyn crate::SocketProtector>,
+        external_tun: crate::ExternalTunSpec,
+        reply: oneshot::Sender<Result<crate::RuntimeEvidenceSnapshot, Error>>,
+    },
+    DetachExternalTun {
+        reply: oneshot::Sender<Result<crate::RuntimeEvidenceSnapshot, Error>>,
+    },
 }
+
 pub(crate) struct Request {
-    pub expected: Identity,
+    pub expected: Option<Identity>,
     pub operation: Operation,
 }
+
 impl Request {
     pub(crate) fn abandoned(&self) -> bool {
         match &self.operation {
             Operation::Query(_, reply) => reply.is_closed(),
             Operation::Command(_, reply) => reply.is_closed(),
+            Operation::NotifyNetworkChanged(reply) => reply.is_closed(),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            Operation::AttachExternalTun { reply, .. } => reply.is_closed(),
+            Operation::DetachExternalTun { reply } => reply.is_closed(),
         }
     }
     pub(crate) fn reject(self, error: Error) {
@@ -29,18 +45,33 @@ impl Request {
             Operation::Command(_, reply) => {
                 let _ = reply.send(Err(error));
             }
+            Operation::NotifyNetworkChanged(_) => {}
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            Operation::AttachExternalTun { reply, .. } => {
+                let _ = reply.send(Err(error));
+            }
+            Operation::DetachExternalTun { reply } => {
+                let _ = reply.send(Err(error));
+            }
         }
     }
 }
+
 #[derive(Clone)]
 pub struct ControlHandle {
     pub(crate) shared: Arc<crate::owner::Shared>,
     pub(crate) requests: mpsc::Sender<Request>,
 }
+
 impl ControlHandle {
     pub fn status(&self) -> Status {
         self.shared.status.borrow().clone()
     }
+
+    pub fn evidence(&self) -> crate::RuntimeEvidenceSnapshot {
+        self.shared.evidence_snapshot()
+    }
+
     /// This handle cannot stop or restart the runtime. The native owner remains
     /// alive independently of how many UI handles exist.
     pub async fn query(
@@ -54,11 +85,12 @@ impl ControlHandle {
         }
         let (reply, receive) = oneshot::channel();
         self.submit(Request {
-            expected: expected.clone(),
+            expected: Some(expected.clone()),
             operation: Operation::Query(request, reply),
         })?;
         receive.await.map_err(|_| Error::ResultUnknown)?
     }
+
     pub async fn command(
         &self,
         expected: &Identity,
@@ -88,11 +120,50 @@ impl ControlHandle {
         }
         let (reply, receive) = oneshot::channel();
         self.submit(Request {
-            expected: expected.clone(),
+            expected: Some(expected.clone()),
             operation: Operation::Command(request, reply),
         })?;
         receive.await.map_err(|_| Error::ResultUnknown)?
     }
+
+    pub(crate) async fn notify_network_changed(&self) -> Result<u64, Error> {
+        let (reply, receive) = oneshot::channel();
+        self.submit(Request {
+            expected: None,
+            operation: Operation::NotifyNetworkChanged(reply),
+        })?;
+        receive.await.map_err(|_| Error::ResultUnknown)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) async fn attach_external_tun(
+        &self,
+        protector: Arc<dyn crate::SocketProtector>,
+        external_tun: crate::ExternalTunSpec,
+    ) -> Result<crate::RuntimeEvidenceSnapshot, Error> {
+        let (reply, receive) = oneshot::channel();
+        self.submit(Request {
+            expected: None,
+            operation: Operation::AttachExternalTun {
+                protector,
+                external_tun,
+                reply,
+            },
+        })?;
+        receive.await.map_err(|_| Error::ResultUnknown)?
+    }
+
+    pub(crate) async fn detach_external_tun(
+        &self,
+    ) -> Result<crate::RuntimeEvidenceSnapshot, Error> {
+        let (reply, receive) = oneshot::channel();
+        self.submit(Request {
+            expected: None,
+            operation: Operation::DetachExternalTun { reply },
+        })?;
+        receive.await.map_err(|_| Error::ResultUnknown)?
+    }
+
     fn submit(&self, request: Request) -> Result<(), Error> {
         if self.status().phase != crate::Phase::Spawned {
             return Err(Error::NotSubmitted);

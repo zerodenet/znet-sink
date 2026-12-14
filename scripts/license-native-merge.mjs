@@ -10,6 +10,7 @@ export function mergeInventories(gradle,cargo,frontend,compilerMessages=[],profi
   for(const input of [gradle,cargo,frontend])if(input.schemaVersion!==1||!Array.isArray(input.entries)||!Array.isArray(input.texts))throw new Error('Invalid inventory schema');
   if(!['debug','release'].includes(profile)||gradle.target?.platform!=='android'||cargo.target?.platform!=='android'||
     cargo.target.triple!==gradle.target.triple||
+    (profile==='release'&&gradle.target.triple!=='aarch64-linux-android')||
     gradle.target.profile!==profile||cargo.target.profile!==profile||frontend.target?.platform!=='frontend')throw new Error('Mismatched native inventory target/profile');
   androidInventoryTarget(gradle.target.triple, profile);
   if(JSON.stringify([...cargo.target.features].sort())!==JSON.stringify([...frontend.target.features].sort()))throw new Error('Frontend/native inventory feature mismatch');

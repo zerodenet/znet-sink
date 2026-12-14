@@ -7,7 +7,10 @@ pub(crate) fn clear_matching(endpoints: &[(String, u16)]) -> AppResult<()> {
 }
 
 fn matches(host: &str, port: u16, endpoints: &[(String, u16)]) -> bool {
-    endpoints.iter().any(|(h, p)| host == h && port == *p)
+    let host = strip_ipv6_brackets(host);
+    endpoints
+        .iter()
+        .any(|(h, p)| host == strip_ipv6_brackets(h) && port == *p)
 }
 
 #[cfg(target_os = "macos")]

@@ -25,40 +25,44 @@ pub async fn system_proxy_enable(
     app_handle: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<SystemProxyStatus> {
-    let _operation = state.proxy_config_operation().lock().await;
-    state.runtime_host().revise_proxy_intent();
-    let status = crate::services::native_operation::execute_async(
-        state.inner(),
-        "system.proxy",
-        "enable",
-        Duration::from_secs(30),
-        async {
-            crate::capture::connection::ensure_active_proxy_config(state.inner())?;
-            ensure_core_ready(app_handle.clone(), state.clone()).await?;
-            let (cfg, active) = state.snapshot_app_and_active()?;
-            let host = cfg.system_proxy.local_proxy.host.clone();
-            let port = cfg.system_proxy.local_proxy.port;
-            let bypass =
-                crate::services::bypass::system_proxy_bypass_for_profile(&cfg, active.as_ref())?;
-            tauri::async_runtime::spawn_blocking(move || {
-                local_proxy::wait_until_listening(&host, port)?;
-                system_proxy_guard::enable_with_guard_and_bypass(&host, port, &bypass)?;
-                system_proxy::status_fresh()
-            })
-            .await
-            .map_err(|e| {
-                crate::errors::AppError::internal(format!("system proxy thread panicked: {e}"))
-            })?
-        },
-    )
-    .await?;
+    #[cfg(target_os = "android")]
+    {
+        return crate::mobile_host::android_vpn::system_proxy_enable(app_handle, state).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _operation = state.proxy_config_operation().lock().await;
+        state.runtime_host().revise_proxy_intent();
+        let status = crate::services::native_operation::execute_async(
+            state.inner(),
+            "system.proxy",
+            "enable",
+            Duration::from_secs(30),
+            async {
+                crate::capture::connection::ensure_active_proxy_config(state.inner())?;
+                ensure_core_ready(app_handle.clone(), state.clone()).await?;
+                let (host, port, bypass) =
+                    crate::capture::connection::live_proxy_settings(state.inner())?;
+                tauri::async_runtime::spawn_blocking(move || {
+                    local_proxy::wait_until_listening(&host, port)?;
+                    system_proxy_guard::enable_with_guard_and_bypass(&host, port, &bypass)?;
+                    system_proxy::status_fresh()
+                })
+                .await
+                .map_err(|e| {
+                    crate::errors::AppError::internal(format!("system proxy thread panicked: {e}"))
+                })?
+            },
+        )
+        .await?;
 
-    network_probe::emit_host_network_changed(&app_handle, "system_proxy.enabled");
-    crate::services::runtime_state::schedule_refresh(
-        &app_handle,
-        crate::services::runtime_state::RefreshScope::Full,
-    );
-    Ok(status)
+        network_probe::emit_host_network_changed(&app_handle, "system_proxy.enabled");
+        crate::services::runtime_state::schedule_refresh(
+            &app_handle,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
+        Ok(status)
+    }
 }
 
 #[tauri::command]
@@ -66,41 +70,57 @@ pub async fn system_proxy_disable(
     app_handle: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<SystemProxyStatus> {
-    let _operation = state.proxy_config_operation().lock().await;
-    state.runtime_host().revise_proxy_intent();
-    let status = crate::services::native_operation::execute_async(
-        state.inner(),
-        "system.proxy",
-        "disable",
-        Duration::from_secs(30),
-        async {
-            tauri::async_runtime::spawn_blocking(|| {
-                system_proxy_guard::disable_with_guard()?;
-                system_proxy::status_fresh()
-            })
+    #[cfg(target_os = "android")]
+    {
+        return crate::mobile_host::android_vpn::system_proxy_disable(app_handle, state).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _operation = state.proxy_config_operation().lock().await;
+        state.runtime_host().revise_proxy_intent();
+        let status = crate::services::native_operation::execute_async(
+            state.inner(),
+            "system.proxy",
+            "disable",
+            Duration::from_secs(30),
+            async {
+                tauri::async_runtime::spawn_blocking(|| {
+                    system_proxy_guard::disable_with_guard()?;
+                    system_proxy::status_fresh()
+                })
+                .await
+                .map_err(|e| {
+                    crate::errors::AppError::internal(format!("system proxy thread panicked: {e}"))
+                })?
+            },
+        )
+        .await?;
+
+        network_probe::emit_host_network_changed(&app_handle, "system_proxy.disabled");
+        crate::services::runtime_state::schedule_refresh(
+            &app_handle,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
+        Ok(status)
+    }
+}
+
+#[tauri::command]
+pub async fn system_proxy_status(
+    #[allow(unused_variables)] state: State<'_, AppState>,
+) -> AppResult<SystemProxyStatus> {
+    #[cfg(target_os = "android")]
+    {
+        return crate::mobile_host::android_vpn::system_proxy_status(state.inner()).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        tauri::async_runtime::spawn_blocking(system_proxy::status)
             .await
             .map_err(|e| {
                 crate::errors::AppError::internal(format!("system proxy thread panicked: {e}"))
             })?
-        },
-    )
-    .await?;
-
-    network_probe::emit_host_network_changed(&app_handle, "system_proxy.disabled");
-    crate::services::runtime_state::schedule_refresh(
-        &app_handle,
-        crate::services::runtime_state::RefreshScope::Full,
-    );
-    Ok(status)
-}
-
-#[tauri::command]
-pub async fn system_proxy_status() -> AppResult<SystemProxyStatus> {
-    tauri::async_runtime::spawn_blocking(system_proxy::status)
-        .await
-        .map_err(|e| {
-            crate::errors::AppError::internal(format!("system proxy thread panicked: {e}"))
-        })?
+    }
 }
 
 #[tauri::command]
@@ -204,6 +224,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = AppState::open_in_dir(dir.path()).unwrap();
         let mut config = ProxyConfig {
+            preserve_rules: None,
             id: "active".to_string(),
             name: "Active".to_string(),
             position: 0,

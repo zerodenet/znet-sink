@@ -563,7 +563,7 @@
     await startMobileProbe(lastProbeJob.kind, targets);
   }
 
-  let previousMode: string | undefined;
+  let previousMode: string | null | undefined;
   $effect(() => {
     const mode = guiState.proxyMode?.currentMode;
     if (mode !== previousMode) {

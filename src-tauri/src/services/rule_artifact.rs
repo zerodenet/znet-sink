@@ -18,6 +18,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -25,6 +26,7 @@ use zero_rule::protocol::{decode_json, encode_json};
 use zero_rule::zrs::{encode, verify, RuleSetMetadata, VerifyMode};
 use zero_rule::RuleSetCompiler;
 use znet_client_capabilities::network::Validators;
+use znet_client_capabilities::{files, host};
 use znet_client_core::capability::Manager as CapabilityManager;
 
 use crate::errors::{AppError, AppResult};
@@ -88,7 +90,7 @@ pub fn verify_cached_artifact(data_dir: &Path, sha256: &str) -> AppResult<PathBu
 /// reuses it immediately without rewriting.
 pub fn store_verified_zrs(
     db: &AppDatabase,
-    data_dir: &Path,
+    capabilities: &CapabilityManager,
     zrs_bytes: &[u8],
 ) -> AppResult<RuleArtifactMeta> {
     if zrs_bytes.len() > MAX_RULE_INPUT_BYTES {
@@ -100,42 +102,36 @@ pub fn store_verified_zrs(
         AppError::invalid_argument(format!("ZRS artifact verification failed: {e}"))
     })?;
     let digest = sha256_hex(zrs_bytes);
-    let target = artifact_path(data_dir, &digest);
-
-    if target.exists() {
-        if verify_cached_artifact(data_dir, &digest).is_ok() {
-            let meta = RuleArtifactMeta {
-                sha256: digest,
-                file_size: metadata.file_size,
-                crc32: metadata.body_checksum,
-                major_version: metadata.major_version,
-                minor_version: metadata.minor_version,
-                entry_count: metadata.entry_count(),
-                created_at_unix_ms: now_unix_ms(),
-            };
-            db.upsert_rule_artifact(&meta)?;
-            return Ok(meta);
-        }
-    }
-
-    let dir = artifacts_dir(data_dir);
-    fs::create_dir_all(&dir).map_err(|e| {
-        AppError::internal(format!("failed to create rule-artifacts directory: {e}"))
-    })?;
-    let tmp = dir.join(format!(".{digest}.{}.tmp", now_unix_ms()));
-    fs::write(&tmp, zrs_bytes)
-        .map_err(|e| AppError::internal(format!("failed to write temporary ZRS artifact: {e}")))?;
-    if let Err(error) = fs::rename(&tmp, &target) {
-        let _ = fs::remove_file(&tmp);
-        // Another thread may have atomically published the identical SHA-256 concurrently.
-        if verify_cached_artifact(data_dir, &digest).is_err() {
-            return Err(AppError::internal(format!(
+    let data_dir = db.data_dir();
+    if verify_cached_artifact(data_dir, &digest).is_err() {
+        let target = files::Publication::from_host_path(artifact_path(data_dir, &digest));
+        let failure = |error| {
+            AppError::internal(format!(
                 "failed to publish ZRS artifact '{digest}': {error}"
-            )));
+            ))
+        };
+        let lease = host::operation(
+            capabilities,
+            "builtin.rules",
+            target.permission(),
+            1,
+            zrs_bytes.len(),
+            Duration::from_secs(30),
+        )
+        .map_err(failure)?;
+        match files::publish(&lease, &target, zrs_bytes, MAX_RULE_INPUT_BYTES) {
+            Ok(resource) => {
+                resource.take(&lease).map_err(failure)?;
+                verify_cached_artifact(data_dir, &digest)?;
+            }
+            // A concurrent writer may have won. Never mask a denied lease.
+            Err(error @ znet_client_core::capability::Error::Transport) => {
+                lease.check(None).map_err(failure)?;
+                verify_cached_artifact(data_dir, &digest).map_err(|_| failure(error))?;
+            }
+            Err(error) => return Err(failure(error)),
         }
     }
-    // Re-verify persisted file before publishing metadata.
-    verify_cached_artifact(data_dir, &digest)?;
 
     let meta = RuleArtifactMeta {
         sha256: digest,
@@ -281,6 +277,24 @@ pub async fn refresh_remote_rule_set(
     db: Arc<AppDatabase>,
     rule_set: &mut ProxyRuleSet,
 ) -> AppResult<bool> {
+    refresh_remote_rule_set_routed(capabilities, db, rule_set, None).await
+}
+
+pub(crate) async fn refresh_subscription_rule_set(
+    capabilities: CapabilityManager,
+    db: Arc<AppDatabase>,
+    rule_set: &mut ProxyRuleSet,
+    route: super::proxy_config::RouteResolver,
+) -> AppResult<bool> {
+    refresh_remote_rule_set_routed(capabilities, db, rule_set, Some(route)).await
+}
+
+async fn refresh_remote_rule_set_routed(
+    capabilities: CapabilityManager,
+    db: Arc<AppDatabase>,
+    rule_set: &mut ProxyRuleSet,
+    route: Option<super::proxy_config::RouteResolver>,
+) -> AppResult<bool> {
     let (url, format, user_agent) = match &rule_set.source {
         ProxyRuleSetSource::Remote {
             url,
@@ -323,6 +337,7 @@ pub async fn refresh_remote_rule_set(
         .to_string();
     let tag = rule_set.tag.clone();
 
+    let publisher = capabilities.clone();
     let response = tokio::task::spawn_blocking(move || {
         let lease = znet_client_capabilities::subscription::web_read(
             &capabilities,
@@ -330,16 +345,35 @@ pub async fn refresh_remote_rule_set(
             MAX_RULE_INPUT_BYTES,
         )
         .map_err(|e| AppError::internal(format!("rule fetch capability unavailable: {e}")))?;
-        let response = znet_client_capabilities::network::get_conditional(
-            &lease,
-            &url,
-            &ua,
-            MAX_RULE_INPUT_BYTES,
-            &["etag", "last-modified"],
-            &validator,
-        )
-        .and_then(|res| res.take(&lease))
-        .map_err(|e| AppError::internal(format!("failed to download rule set '{tag}': {e}")))?;
+        use znet_client_capabilities::network;
+        let response = if let Some(route) = route {
+            network::get_conditional_in_batch_with_route_resolver_headers_and_policy(
+                &lease,
+                &url,
+                &ua,
+                MAX_RULE_INPUT_BYTES,
+                &["etag", "last-modified"],
+                &validator,
+                &Default::default(),
+                network::TargetAddressPolicy::PublicDomainsAllowProxied,
+                None,
+                |hop| route(hop),
+            )
+            .map_err(|_| AppError::internal(format!("failed to download rule set '{tag}'")))?
+        } else {
+            network::get_conditional(
+                &lease,
+                &url,
+                &ua,
+                MAX_RULE_INPUT_BYTES,
+                &["etag", "last-modified"],
+                &validator,
+            )
+            .map_err(|_| AppError::internal(format!("failed to download rule set '{tag}'")))?
+        };
+        let response = response
+            .take(&lease)
+            .map_err(|_| AppError::internal(format!("failed to read rule set '{tag}'")))?;
         Ok::<_, AppError>(response)
     })
     .await
@@ -352,6 +386,11 @@ pub async fn refresh_remote_rule_set(
     let last_modified = response.headers.get("last-modified").cloned();
 
     if response.status == 304 {
+        if !has_valid_existing || !response.sent_conditional_headers {
+            return Err(AppError::invalid_argument(
+                "rule set returned an unverified 304 response",
+            ));
+        }
         if etag.is_some() {
             rule_set.etag = etag;
         }
@@ -371,7 +410,7 @@ pub async fn refresh_remote_rule_set(
     }
 
     let zrs_bytes = compile_rule_payload(&response.body, &format, &rule_set.name, true)?;
-    let meta = store_verified_zrs(&db, &data_dir, &zrs_bytes)?;
+    let meta = store_verified_zrs(&db, &publisher, &zrs_bytes)?;
     let changed = rule_set.artifact_sha256.as_deref() != Some(meta.sha256.as_str());
     rule_set.etag = etag;
     rule_set.last_modified = last_modified;
@@ -381,6 +420,13 @@ pub async fn refresh_remote_rule_set(
     rule_set.last_updated_at_unix_ms = Some(now);
     rule_set.last_error = None;
     Ok(changed)
+}
+
+// Validators, raw digests and fallback artifacts all belong to one source.
+fn same_remote_source(entry: &ProxyRuleSet, remote: &RemoteRuleSetRef) -> bool {
+    entry.tag == remote.tag
+        && matches!(&entry.source, ProxyRuleSetSource::Remote { url, format, .. }
+            if url == &remote.url && format == &remote.format)
 }
 
 /// Synchronize all remote rule sets declared by a parsed subscription against
@@ -393,13 +439,28 @@ pub async fn sync_remote_rule_sets_for_config(
     refs: &[RemoteRuleSetRef],
     existing: &[ProxyRuleSet],
 ) -> AppResult<(Vec<ProxyRuleSet>, usize)> {
+    sync_remote_rule_sets_for_config_observed(capabilities, db, refs, existing, &|_, _| {}, None)
+        .await
+}
+
+pub(crate) async fn sync_remote_rule_sets_for_config_observed(
+    capabilities: CapabilityManager,
+    db: Arc<AppDatabase>,
+    refs: &[RemoteRuleSetRef],
+    existing: &[ProxyRuleSet],
+    progress: &(dyn Fn(usize, usize) + Sync),
+    route: Option<super::proxy_config::RouteResolver>,
+) -> AppResult<(Vec<ProxyRuleSet>, usize)> {
     let mut result = Vec::with_capacity(refs.len());
+    if !refs.is_empty() {
+        progress(0, refs.len());
+    }
     let mut updated_count = 0usize;
 
     for remote in refs {
         let mut entry = existing
             .iter()
-            .find(|item| item.tag == remote.tag)
+            .find(|item| same_remote_source(item, remote))
             .cloned()
             .unwrap_or_else(|| ProxyRuleSet {
                 tag: remote.tag.clone(),
@@ -420,7 +481,6 @@ pub async fn sync_remote_rule_sets_for_config(
                 last_updated_at_unix_ms: None,
                 last_error: None,
             });
-        // Always sync source URL / format / interval from latest subscription declaration.
         entry.source = ProxyRuleSetSource::Remote {
             url: remote.url.clone(),
             format: remote.format.clone(),
@@ -429,7 +489,14 @@ pub async fn sync_remote_rule_sets_for_config(
         };
         entry.read_only = true;
 
-        match refresh_remote_rule_set(capabilities.clone(), db.clone(), &mut entry).await {
+        match refresh_remote_rule_set_routed(
+            capabilities.clone(),
+            db.clone(),
+            &mut entry,
+            route.clone(),
+        )
+        .await
+        {
             Ok(changed) => {
                 if changed {
                     updated_count += 1;
@@ -450,6 +517,7 @@ pub async fn sync_remote_rule_sets_for_config(
             }
         }
         result.push(entry);
+        progress(result.len(), refs.len());
     }
 
     Ok((result, updated_count))
@@ -509,6 +577,46 @@ mod tests {
     }
 
     #[test]
+    fn same_bytes_cannot_reuse_text_validation_for_zrs_or_a_new_url() {
+        let raw = sample_clash_yaml();
+        let mut remote = RemoteRuleSetRef {
+            tag: "ads".into(),
+            url: "https://example.invalid/rules".into(),
+            format: "clash-classical-yaml".into(),
+            update_interval_secs: None,
+        };
+        let zrs = compile_rule_payload(raw, &remote.format, "ads", true).unwrap();
+        let cached = ProxyRuleSet {
+            tag: remote.tag.clone(),
+            name: remote.tag.clone(),
+            source: ProxyRuleSetSource::Remote {
+                url: remote.url.clone(),
+                format: remote.format.clone(),
+                update_interval_secs: None,
+                user_agent: None,
+            },
+            read_only: true,
+            etag: Some("old".into()),
+            last_modified: None,
+            raw_sha256: Some(sha256_hex(raw)),
+            artifact_sha256: Some(sha256_hex(&zrs)),
+            entry_count: None,
+            last_checked_at_unix_ms: None,
+            last_updated_at_unix_ms: None,
+            last_error: None,
+        };
+        remote.update_interval_secs = Some(3600);
+        assert!(same_remote_source(&cached, &remote));
+        remote.format = "zrs".into();
+        assert!(!same_remote_source(&cached, &remote));
+        assert!(compile_rule_payload(raw, &remote.format, "ads", true).is_err());
+        assert!(compile_rule_payload(&zrs, &remote.format, "ads", true).is_ok());
+        remote.format = "clash-classical-yaml".into();
+        remote.url.push_str("-new");
+        assert!(!same_remote_source(&cached, &remote));
+    }
+
+    #[test]
     fn sha256_content_addressing_deduplicates_across_configs() {
         let dir = tempfile::tempdir().unwrap();
         let db = AppDatabase::open_in(dir.path()).unwrap();
@@ -517,12 +625,59 @@ mod tests {
             compile_rule_payload(sample_clash_yaml(), "clash-classical-yaml", "ads", true).unwrap();
         let zrs_b =
             compile_rule_payload(sample_clash_yaml(), "clash-classical-yaml", "ads", true).unwrap();
-        let meta_a = store_verified_zrs(&db, dir.path(), &zrs_a).unwrap();
-        let meta_b = store_verified_zrs(&db, dir.path(), &zrs_b).unwrap();
+        let manager = CapabilityManager::default();
+        let meta_a = store_verified_zrs(&db, &manager, &zrs_a).unwrap();
+        let meta_b = store_verified_zrs(&db, &manager, &zrs_b).unwrap();
+        assert_eq!(manager.operations().len(), 1);
+        assert_eq!(manager.operations()[0].capability, "file.publish");
 
         assert_eq!(meta_a.sha256, meta_b.sha256);
         assert!(artifact_path(dir.path(), &meta_a.sha256).exists());
         assert_eq!(db.list_rule_artifacts().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cache_rejects_bad_bytes_and_denied_publication_then_repairs_corruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+        let manager = CapabilityManager::default();
+        let zrs = compile_rule_payload(sample_clash_yaml(), "clash", "ads", true).unwrap();
+        let digest = sha256_hex(&zrs);
+        let target = artifact_path(dir.path(), &digest);
+        let mut damaged = zrs.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        assert!(store_verified_zrs(&db, &manager, &damaged).is_err());
+        assert!(manager.operations().is_empty());
+        assert!(db.list_rule_artifacts().unwrap().is_empty());
+
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, &damaged).unwrap();
+        let closed = CapabilityManager::default();
+        closed.shutdown();
+        assert!(store_verified_zrs(&db, &closed, &zrs).is_err());
+        assert_eq!(fs::read(&target).unwrap(), damaged);
+        assert!(db.list_rule_artifacts().unwrap().is_empty());
+
+        store_verified_zrs(&db, &manager, &zrs).unwrap();
+        assert_eq!(verify_cached_artifact(dir.path(), &digest).unwrap(), target);
+        assert_eq!(fs::read(&target).unwrap(), zrs);
+        assert_eq!(db.list_rule_artifacts().unwrap()[0].sha256, digest);
+        assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn failed_publication_cleans_staging_without_recording_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+        let manager = CapabilityManager::default();
+        let zrs = compile_rule_payload(sample_clash_yaml(), "clash", "ads", true).unwrap();
+        let target = artifact_path(dir.path(), &sha256_hex(&zrs));
+        fs::create_dir_all(&target).unwrap();
+        assert!(store_verified_zrs(&db, &manager, &zrs).is_err());
+        assert_eq!(manager.operations()[0].capability, "file.publish");
+        assert!(target.is_dir());
+        assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 1);
+        assert!(db.list_rule_artifacts().unwrap().is_empty());
     }
 
     #[test]
@@ -532,9 +687,10 @@ mod tests {
 
         let zrs = compile_rule_payload(sample_clash_yaml(), "clash-classical-yaml", "shared", true)
             .unwrap();
-        let meta = store_verified_zrs(&db, dir.path(), &zrs).unwrap();
+        let meta = store_verified_zrs(&db, &Default::default(), &zrs).unwrap();
 
         let remaining_config = ProxyConfig {
+            preserve_rules: None,
             id: "cfg-b".into(),
             name: "B".into(),
             position: 0,

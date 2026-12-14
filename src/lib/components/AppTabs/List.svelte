@@ -30,7 +30,7 @@
   }
 
   :global(
-    [data-slot='tabs-list'].znet-tabs-list[data-variant='default']
+    [data-slot='tabs-list'].znet-tabs-list:not(.znet-tabs-list-transparent)[data-variant='default']
       [data-slot='tabs-trigger'].znet-tabs-trigger:is([data-state='active'], [data-active])
   ) {
     background: var(--segment-active-bg);

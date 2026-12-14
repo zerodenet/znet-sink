@@ -1,10 +1,11 @@
 use super::{
-    normalize_outbound_probe_failure, policy_completion_is_fresh, policy_completion_matches_job,
-    policy_probe_summary, policy_probe_timeout_ms,
+    normalize_outbound_probe_failure, normalize_start_request, outbound_probe_timeout_ms,
+    policy_completion_is_fresh, policy_completion_matches_job, policy_probe_summary,
+    policy_probe_timeout_ms,
 };
 use crate::client_core::{
     ClientScope, ConfigRevision, CoreInstanceId, ProbeJobId, ProbeJobKind, ProbeJobSnapshot,
-    ProbeJobState, ProfileId,
+    ProbeJobState, ProfileId, StartProbeRequest,
 };
 use crate::models::gui_core::{GuiPolicyMember, GuiPolicyProbeCompletedEvent};
 use crate::state::app_state::AppState;
@@ -117,6 +118,78 @@ fn policy_timeout_scales_for_large_groups_and_keeps_a_ten_minute_cap() {
 }
 
 #[test]
+fn android_single_probe_delivery_is_bounded_by_operation_and_remaining_job_time() {
+    use std::time::Duration;
+    let (timeout, slots) = crate::mobile_host::android_vpn::android_probe_limits(None).unwrap();
+    let ready = outbound_probe_timeout_ms(1, slots, timeout);
+    assert_eq!(ready, 15_000);
+    for (remaining, expected) in [(ready, 10_000), (3_000, 3_000), (0, 0)] {
+        assert_eq!(
+            super::outbound_operation_timeout(Duration::from_millis(remaining), timeout),
+            Duration::from_millis(expected)
+        );
+    }
+    for (count, limit) in [(1024, 8), (128, 1)] {
+        assert_eq!(outbound_probe_timeout_ms(count, limit, timeout), 1_285_000);
+    }
+}
+
+#[test]
+fn android_probe_waves_use_the_instance_limit_not_owner_command_slots() {
+    use crate::mobile_host::android_vpn::android_probe_limits;
+    for (runtime, expected) in [
+        (serde_json::json!({}), 35_000),
+        (serde_json::json!({"diagnostic_max_operations":8}), 35_000),
+        (serde_json::json!({"diagnostic_max_operations":1}), 245_000),
+    ] {
+        let (timeout, slots) = android_probe_limits(runtime.as_object()).unwrap();
+        assert_eq!(outbound_probe_timeout_ms(24, slots, timeout), expected);
+    }
+}
+
+#[test]
+fn outbound_timeout_scales_by_waves_with_separate_startup_budget() {
+    assert_eq!(outbound_probe_timeout_ms(1, 24, 5000), 15_000);
+    assert_eq!(outbound_probe_timeout_ms(24, 24, 5000), 15_000);
+    assert_eq!(outbound_probe_timeout_ms(25, 24, 5000), 25_000);
+    assert_eq!(outbound_probe_timeout_ms(115, 24, 5000), 55_000);
+    assert_eq!(outbound_probe_timeout_ms(115, 12, 3000), 85_000);
+
+    let state = AppState::default();
+    let tags: Vec<String> = (1..=32).map(|i| format!("node-{i}")).collect();
+    let (normalized, budget) = normalize_start_request(
+        &state,
+        StartProbeRequest {
+            kind: ProbeJobKind::Outbound,
+            target_tags: tags,
+            timeout_ms: None,
+        },
+        true,
+    )
+    .unwrap();
+    let ready = if cfg!(target_os = "android") {
+        45_000
+    } else {
+        25_000
+    };
+    assert_eq!(normalized.timeout_ms, Some(ready + 30_000));
+    assert_eq!(budget.unwrap().ready_timeout_ms, ready);
+
+    // Duplicate tags do not inflate wave count, and explicit longer timeouts are preserved.
+    let (deduped, _) = normalize_start_request(
+        &state,
+        StartProbeRequest {
+            kind: ProbeJobKind::Outbound,
+            target_tags: vec!["node-1".into(), "node-1".into(), "  ".into()],
+            timeout_ms: Some(90_000),
+        },
+        false,
+    )
+    .unwrap();
+    assert_eq!(deduped.timeout_ms, Some(90_000));
+}
+
+#[test]
 fn timestamp_free_legacy_completion_has_deterministic_compatibility_fallback() {
     assert!(policy_completion_is_fresh(
         &event(None, None, None),
@@ -188,4 +261,39 @@ fn legacy_completion_without_selected_uses_best_healthy_latency() {
     assert!(reachable);
     assert_eq!(latency_ms, Some(40));
     assert_eq!(failed, 0);
+}
+#[tokio::test]
+async fn cancelling_after_one_probe_completes_only_drains_remaining_tasks() {
+    let (cancel, mut cancelled) = tokio::sync::watch::channel(false);
+    let (release, waiting) = tokio::sync::oneshot::channel();
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn(async {});
+    tasks.spawn(async { waiting.await.unwrap() });
+    assert!(matches!(
+        super::next_probe_completion(&mut tasks, &mut cancelled).await,
+        super::ProbeCompletion::Joined(Some(Ok(())))
+    ));
+    cancel.send(true).unwrap();
+    assert!(matches!(
+        super::next_probe_completion(&mut tasks, &mut cancelled).await,
+        super::ProbeCompletion::Cancelled
+    ));
+    assert_eq!(tasks.len(), 1);
+    release.send(()).unwrap();
+    assert!(tasks.join_next().await.unwrap().is_ok());
+    assert!(tasks.join_next().await.is_none());
+}
+
+#[tokio::test]
+async fn last_lease_closes_channel_without_discarding_its_probe_result() {
+    let (sender, mut cancelled) = tokio::sync::watch::channel(false);
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn(async move {
+        drop(sender);
+        43
+    });
+    assert!(matches!(
+        super::next_probe_completion(&mut tasks, &mut cancelled).await,
+        super::ProbeCompletion::Joined(Some(Ok(43)))
+    ));
 }

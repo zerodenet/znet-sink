@@ -37,6 +37,8 @@ pub struct ProxyConfig {
     /// Optional per-configuration endpoint enablement/direction preferences.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub endpoint_preferences: BTreeMap<String, EndpointPreference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preserve_rules: Option<bool>,
     /// Persisted per-configuration DNS source preference (`auto` | `use-client`
     /// | `use-profile`). Stored outside `content` so subscription refreshes and
     /// plugin-managed syncs preserve user intent.
@@ -91,6 +93,7 @@ pub enum SubscriptionFormat {
     Auto,
     ZeroBase64Json,
     ClashYaml,
+    Uri,
 }
 
 impl SubscriptionFormat {
@@ -98,8 +101,21 @@ impl SubscriptionFormat {
         match raw.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
             "zero" | "zero-base64-json" | "base64-json" => Self::ZeroBase64Json,
             "clash" | "clash-yaml" | "yaml" | "clash-base64-yaml" => Self::ClashYaml,
+            "uri" => Self::Uri,
             _ => Self::Auto,
         }
+    }
+}
+
+/// Decryption input is stored with the private configuration row; never debug-log it.
+/// IPC callers get a redacted copy, not this value.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct SubscriptionSecret(pub String);
+
+impl std::fmt::Debug for SubscriptionSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[REDACTED]")
     }
 }
 
@@ -110,6 +126,13 @@ pub struct SubscriptionOptions {
     /// Whether scheduled automatic refresh is enabled.
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Apply refreshed material only when this configuration is still active.
+    #[serde(default = "default_true")]
+    pub reload_after_update: bool,
+    /// The host persisted intent before attempting an active refresh. This is
+    /// not a runtime receipt and cannot be cleared by reading current identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_apply: Option<SubscriptionApplyPending>,
     /// Refresh interval in seconds. `0` means manual refresh only; otherwise `>= 60`.
     #[serde(default)]
     pub update_interval_secs: u64,
@@ -117,6 +140,34 @@ pub struct SubscriptionOptions {
     pub format: SubscriptionFormat,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_proxy: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_filter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub website_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_after_update: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_device_id: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_site_icon: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_icon_data_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_resolved_user_agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "decryptPassword"
+    )]
+    pub decrypt_secret: Option<SubscriptionSecret>,
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        rename = "hasDecryptPassword"
+    )]
+    pub has_decrypt_secret: bool,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub etag: Option<String>,
@@ -144,6 +195,13 @@ pub struct SubscriptionOptions {
     pub total_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expire_at_unix_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SubscriptionApplyPending {
+    pub candidate_revision: u64,
+    pub started_at_unix_ms: u64,
 }
 
 /// Plugin ownership metadata attached to a `ProxyConfig`.
@@ -253,65 +311,124 @@ pub struct ProxyConfigCapabilities {
 // ── Operation Request / Response DTOs ──
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateProxyConfigInput {
     pub name: String,
     pub content: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preserve_rules: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_preference: Option<ProxyDnsPreference>,
     #[serde(default)]
     pub activate: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateProxyConfigInput {
     pub id: String,
     pub name: Option<String>,
     pub content: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preserve_rules: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_preference: Option<ProxyDnsPreference>,
     pub subscription: Option<SubscriptionOptionsPatch>,
     pub expected_revision: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImportProxyConfigInput {
     pub name: String,
     pub content: Option<String>,
     pub path: Option<String>,
+    #[serde(default = "default_true")]
+    pub preserve_rules: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_preference: Option<ProxyDnsPreference>,
     #[serde(default)]
     pub activate: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AddSubscriptionInput {
     pub name: String,
     pub url: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub reload_after_update: bool,
     #[serde(default)]
     pub update_interval_secs: u64,
     #[serde(default)]
     pub format: Option<String>,
     #[serde(default)]
     pub user_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_proxy: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_filter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub website_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_after_update: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_device_id: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_site_icon: Option<bool>,
+    #[serde(rename = "decryptPassword")]
+    pub decrypt_secret: Option<SubscriptionSecret>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preserve_rules: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_preference: Option<ProxyDnsPreference>,
     #[serde(default)]
     pub activate: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SubscriptionOptionsPatch {
     pub url: Option<String>,
     pub enabled: Option<bool>,
+    pub reload_after_update: Option<bool>,
     pub update_interval_secs: Option<u64>,
     pub format: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_nullable_user_agent")]
     pub user_agent: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_proxy: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_filter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub website_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_after_update: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_device_id: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetch_site_icon: Option<bool>,
+    #[serde(rename = "decryptPassword")]
+    pub decrypt_secret: Option<SubscriptionSecret>,
+    #[serde(rename = "clearDecryptPassword")]
+    pub clear_decrypt_secret: Option<bool>,
+}
+
+fn deserialize_nullable_user_agent<'de, D>(value: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(value).map(Some)
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RemoveProxyConfigInput {
     pub id: String,
+    pub expected_revision: Option<u64>,
+    pub expected_active: Option<bool>,
     /// When removing the active config, optionally specify which remaining
     /// config to switch to. If `None`, runtime is stopped and
     /// `active_proxy_config_id` becomes `None`.
@@ -409,4 +526,44 @@ fn default_true() -> bool {
 
 fn default_rule_format() -> String {
     "auto".to_string()
+}
+
+#[cfg(test)]
+mod subscription_option_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn v2_subscription_reload_distinguishes_omitted_and_explicit_off() {
+        let default: AddSubscriptionInput = serde_json::from_value(json!({
+            "name": "Example", "url": "https://example.invalid/sub"
+        }))
+        .unwrap();
+        assert!(default.reload_after_update);
+        let input: AddSubscriptionInput = serde_json::from_value(json!({
+            "name": "Example", "url": "https://example.invalid/sub", "reloadAfterUpdate": false
+        }))
+        .unwrap();
+        assert!(!input.reload_after_update);
+        let absent: SubscriptionOptionsPatch = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(absent.reload_after_update, None);
+        let off: SubscriptionOptionsPatch =
+            serde_json::from_value(json!({"reloadAfterUpdate": false})).unwrap();
+        assert_eq!(off.reload_after_update, Some(false));
+        let opts: SubscriptionOptions = serde_json::from_value(json!({"url": input.url})).unwrap();
+        assert!(opts.reload_after_update);
+    }
+
+    #[test]
+    fn v2_options_distinguish_clearing_ua_and_reject_old_target_binding() {
+        let absent: SubscriptionOptionsPatch = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(absent.user_agent, None);
+        let cleared: SubscriptionOptionsPatch =
+            serde_json::from_value(json!({"userAgent": null})).unwrap();
+        assert_eq!(cleared.user_agent, Some(None));
+        assert!(serde_json::from_value::<AddSubscriptionInput>(json!({
+            "url": "https://example.invalid/source", "name": "X", "targetProxyConfigId": "legacy"
+        }))
+        .is_err());
+    }
 }

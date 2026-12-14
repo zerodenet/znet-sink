@@ -28,26 +28,48 @@ ENTRY_POINTS = (
     b"Lorg/zerodenet/znetsink/nativeio/NativeIoPlugin;",
     b"Lorg/zerodenet/znetsink/nativeio/NativeIoFileProvider;",
     b"Lorg/zerodenet/znetsink/nativeio/ShareSelectionReceiver;",
-    b"Lorg/zerodenet/znetsink/nativeio/NativePluginJobs;",
-    b"Lorg/zerodenet/znetsink/nativeio/NativePluginJobService;",
     b"Lorg/zerodenet/znetsink/nativeio/NativeAppUpdateDownloadJob;",
     b"Lorg/zerodenet/znetsink/nativeio/NativeAppUpdateReceiver;",
     b"Lorg/zerodenet/znetsink/nativeio/NativeAppUpdateReplacedReceiver;",
+    b"Lorg/zerodenet/znetsink/nativeio/ZNetVpnService;",
+    b"Lorg/zerodenet/znetsink/nativeio/NativeVpnRuntime;",
 )
 JNI_ENTRY_POINTS = (
-    "Java_org_zerodenet_znetsink_nativeio_NativePluginJobs_nativeRun",
-    "Java_org_zerodenet_znetsink_nativeio_NativePluginJobs_nativeStop",
+    "Java_app_tauri_plugin_PluginManager_handlePluginResponse",
+    "Java_app_tauri_plugin_PluginManager_sendChannelData",
+    *(
+        "Java_org_zerodenet_znetsink_Rust_" + name for name in (
+            "assetLoaderDomain", "create", "handleReceivedTitle", "handleRequest", "ipc",
+            "onActivityCreate", "onActivityDestroy", "onActivityLowMemory",
+            "onActivitySaveInstanceState", "onEval", "onNewIntent", "onPageLoaded",
+            "onPageLoading", "onWebviewDestroy", "onWindowFocusChanged", "pause", "resume",
+            "shouldOverride", "start", "stop", "withAssetLoader", "wryCreate",
+        )
+    ),
+)
+VPN_RUNTIME_JNI_ENTRY_POINTS = (
+    "Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeCoreVersion",
+    "Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeStart",
+    "Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeStop",
+    "Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeNotifyNetworkChanged",
+    "Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeSnapshot",
+    "Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeQuery",
+    "Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeCommand",
 )
 NATIVE_PREFIX = "org.zerodenet.znetsink.nativeio."
-JOB_SERVICES = (NATIVE_PREFIX + "NativePluginJobService", NATIVE_PREFIX + "NativeAppUpdateDownloadJob")
+VPN_SERVICE = NATIVE_PREFIX + "ZNetVpnService"
+JOB_SERVICES = (NATIVE_PREFIX + "NativeAppUpdateDownloadJob",)
 UPDATE_RECEIVERS = (NATIVE_PREFIX + "NativeAppUpdateReceiver", NATIVE_PREFIX + "NativeAppUpdateReplacedReceiver")
 PERMISSION_PURPOSES = {
     "android.permission.ACCESS_NETWORK_STATE": "Required normal permission for network-constrained JobScheduler on target API34+; no system setting changes",
-    "android.permission.INTERNET": "Existing proxy/plugin networking and bounded HTTPS update download",
-    "android.permission.RECEIVE_BOOT_COMPLETED": "Persisted Android JobScheduler intents after reboot and existing notification restoration; no exact-time promise",
+    "android.permission.INTERNET": "Existing proxy networking and bounded HTTPS update download",
+    "android.permission.RECEIVE_BOOT_COMPLETED": "Persisted app-update download jobs and existing notification restoration after reboot",
     "android.permission.REQUEST_INSTALL_PACKAGES": "Explicit user-reviewed app update through Android PackageInstaller; no unknown-source setting changes",
     "android.permission.WAKE_LOCK": "Existing notification plugin dependency; no unrestricted plugin wake lock",
     "android.permission.POST_NOTIFICATIONS": "Existing optional application notifications, separately subject to system permission",
+    "android.permission.FOREGROUND_SERVICE": "Required for low-disturbance foreground VpnService notification while the Android VPN tunnel is active",
+    "android.permission.FOREGROUND_SERVICE_SPECIAL_USE": "Required for specialUse foreground VpnService (vpn_tunnel) on target API 34-36",
+    "android.permission.CAMERA": "Optional camera access for in-app QR subscription scanning via WebView getUserMedia; hardware not required",
 }
 MAX_APK = 1024 * 1024 * 1024
 TARGETS = json.loads(pathlib.Path(__file__).with_name("android-build-targets.json").read_text())
@@ -153,26 +175,106 @@ def verify_debuggable(output):
     return True
 
 
-def verify_jni_exports(native):
-    """Inspect defined ELF dynamic function symbols, not arbitrary matching strings."""
+def elf_class(native):
     if len(native) < 52 or native[:4] != b"\x7fELF" or native[5] != 1:
-        raise ValueError("JNI export evidence requires a little-endian ELF")
-    elf_class = native[4]
-    if elf_class == 1:
-        section_offset = struct.unpack_from("<I", native, 32)[0]
-        section_bytes, section_count = struct.unpack_from("<HH", native, 46)
-        section_format, symbol_format = "<IIIIIIIIII", "<IIIBBH"
-    elif elf_class == 2 and len(native) >= 64:
-        section_offset = struct.unpack_from("<Q", native, 40)[0]
-        section_bytes, section_count = struct.unpack_from("<HH", native, 58)
-        section_format, symbol_format = "<IIQQQQIIQQ", "<IBBHQQ"
+        raise ValueError("Native evidence requires a little-endian ELF")
+    if native[4] == 1 or (native[4] == 2 and len(native) >= 64):
+        return native[4]
+    raise ValueError("Unsupported ELF class for native evidence")
+
+
+def verify_elf_load_alignment(native):
+    """Require every file-backed/program LOAD mapping to support 16 KiB pages."""
+    is_64 = elf_class(native) == 2
+    if is_64:
+        offset = struct.unpack_from("<Q", native, 32)[0]
+        entry_bytes, count = struct.unpack_from("<HH", native, 54)
+        entry_format = "<IIQQQQQQ"
     else:
-        raise ValueError("Unsupported ELF class for JNI export evidence")
+        offset = struct.unpack_from("<I", native, 28)[0]
+        entry_bytes, count = struct.unpack_from("<HH", native, 42)
+        entry_format = "<IIIIIIII"
+    if (not 0 < count < 0xffff or entry_bytes != struct.calcsize(entry_format)
+            or offset < (64 if is_64 else 52) or offset + count * entry_bytes > len(native)):
+        raise ValueError("Invalid ELF program header table")
+    alignments = []
+    for index in range(count):
+        entry = struct.unpack_from(entry_format, native, offset + index * entry_bytes)
+        if entry[0] != 1:  # PT_LOAD
+            continue
+        file_offset, vaddr, file_size, memory_size = (
+            (entry[2], entry[3], entry[5], entry[6]) if is_64
+            else (entry[1], entry[2], entry[4], entry[5])
+        )
+        align = entry[7]
+        if (align < 0x4000 or align & (align - 1) or (vaddr - file_offset) % align
+                or file_size > memory_size or file_offset + file_size > len(native)):
+            raise ValueError(f"ELF PT_LOAD #{index} cannot be mapped at 16 KiB (p_align={align:#x})")
+        alignments.append(align)
+    if not alignments:
+        raise ValueError("ELF program header table lacks PT_LOAD segments")
+    return alignments
+
+
+def elf_sections(native):
+    if elf_class(native) == 1:
+        section_offset = struct.unpack_from("<I", native, 32)[0]
+        section_bytes, section_count, names_index = struct.unpack_from("<HHH", native, 46)
+        section_format = "<IIIIIIIIII"
+        header_bytes = 52
+    else:
+        section_offset = struct.unpack_from("<Q", native, 40)[0]
+        section_bytes, section_count, names_index = struct.unpack_from("<HHH", native, 58)
+        section_format = "<IIQQQQIIQQ"
+        header_bytes = 64
     if (not section_count or section_bytes != struct.calcsize(section_format)
-            or section_offset < (64 if elf_class == 2 else 52) or section_offset + section_count * section_bytes > len(native)):
-        raise ValueError("Invalid ELF section table for JNI export evidence")
+            or section_offset < header_bytes or section_offset + section_count * section_bytes > len(native)):
+        raise ValueError("Invalid ELF section table")
     sections = [struct.unpack_from(section_format, native, section_offset + index * section_bytes)
                 for index in range(section_count)]
+    return sections, names_index
+
+
+def verify_elf_build_id_and_unwind(native):
+    sections, names_index = elf_sections(native)
+    if not 0 < names_index < len(sections):
+        raise ValueError("Invalid ELF section names table index")
+    names = sections[names_index]
+    if names[1] != 3 or names[5] > 16 * 1024 * 1024 or names[4] + names[5] > len(native):
+        raise ValueError("Invalid ELF section names table")
+    names = native[names[4]:names[4] + names[5]]
+    # ARM EHABI uses SHT_ARM_EXIDX tables with 8-byte entries on 32-bit ARM.
+    arm32 = elf_class(native) == 1 and struct.unpack_from("<H", native, 18)[0] == 40
+    unwind = b".ARM.exidx\0" if arm32 else b".eh_frame\0"
+    targets = {}
+    for section in sections:
+        for name in (unwind, b".note.gnu.build-id\0"):
+            if names.startswith(name, section[0]):
+                if name in targets or not section[2] & 2 or not section[5] or section[4] + section[5] > len(native):
+                    raise ValueError("Invalid ELF Build ID or unwind section bounds")
+                targets[name] = section
+    frame = targets.get(unwind)
+    if arm32:
+        if frame is None or frame[1] != 0x70000001 or frame[5] % 8:
+            raise ValueError("ELF lacks a valid allocatable .ARM.exidx section")
+    elif frame is None or frame[1] not in (1, 0x70000001):  # PROGBITS / X86_64_UNWIND
+        raise ValueError("ELF lacks a nonempty allocatable .eh_frame section")
+    note = targets.get(b".note.gnu.build-id\0")
+    if note is None or note[1] != 7 or not 16 <= note[5] <= 4096:  # SHT_NOTE
+        raise ValueError("ELF lacks a GNU Build ID note")
+    offset = note[4]
+    name_size, desc_size, kind = struct.unpack_from("<III", native, offset)
+    if (name_size != 4 or kind != 3 or not 0 < desc_size <= note[5] - 16
+            or native[offset + 12:offset + 16] != b"GNU\0"):
+        raise ValueError("Invalid ELF GNU Build ID note")
+    return native[offset + 16:offset + 16 + desc_size].hex()
+
+
+def verify_jni_exports(native, expected_entries=JNI_ENTRY_POINTS):
+    """Inspect defined ELF dynamic function symbols, not arbitrary matching strings."""
+    is_64 = elf_class(native) == 2
+    symbol_format = "<IBBHQQ" if is_64 else "<IIIBBH"
+    sections, _ = elf_sections(native)
     dynamic = [section for section in sections if section[1] == 11]  # SHT_DYNSYM
     if len(dynamic) != 1:
         raise ValueError("Exactly one ELF dynamic symbol table is required")
@@ -186,20 +288,23 @@ def verify_jni_exports(native):
         raise ValueError("Invalid ELF symbol string table")
     names = native[strings[4]:strings[4] + strings[5]]
     found = set()
-    expected = {entry.encode("ascii") for entry in JNI_ENTRY_POINTS}
+    expected = {entry.encode("ascii") for entry in expected_entries}
     for position in range(offset, offset + size, entry_bytes):
         symbol = struct.unpack_from(symbol_format, native, position)
         name_offset = symbol[0]
-        info, visibility, section_index = (symbol[3], symbol[4], symbol[5]) if elf_class == 1 else (symbol[1], symbol[2], symbol[3])
+        info, visibility, section_index = (symbol[1], symbol[2], symbol[3]) if is_64 else (symbol[3], symbol[4], symbol[5])
         if name_offset >= len(names):
             raise ValueError("ELF dynamic symbol name is outside its string table")
         end = names.find(b"\0", name_offset, min(len(names), name_offset + 4096))
         if end < 0:
             raise ValueError("Unterminated ELF dynamic symbol name")
         name = bytes(names[name_offset:end])
+        if (expected_entries == JNI_ENTRY_POINTS and name.startswith(b"Java_")
+                and section_index != 0 and name not in expected):
+            raise ValueError("Unexpected GUI JNI export")
         if name in expected:
             # GLOBAL DEFAULT FUNC, with an actual definition (SHN_UNDEF=0).
-            value, function_size = (symbol[1], symbol[2]) if elf_class == 1 else (symbol[4], symbol[5])
+            value, function_size = (symbol[4], symbol[5]) if is_64 else (symbol[1], symbol[2])
             if info != 0x12 or visibility & 3 or not 0 < section_index < len(sections):
                 raise ValueError("JNI entry point is not a defined public ELF function")
             implementation = sections[section_index]
@@ -209,9 +314,9 @@ def verify_jni_exports(native):
                     or value + function_size > implementation[3] + implementation[5]):
                 raise ValueError("JNI function definition is outside its executable section")
             found.add(name.decode("ascii"))
-    if found != set(JNI_ENTRY_POINTS):
-        raise ValueError("Native library lacks headless JobScheduler JNI exports")
-    return list(JNI_ENTRY_POINTS)
+    if found != set(expected_entries):
+        raise ValueError("Native library lacks required JNI exports")
+    return list(expected_entries)
 
 
 def dex_defined_entries(dex):
@@ -340,13 +445,27 @@ def verify_platform_manifest(output, application_id=APP_ID):
             if name in permission_names:
                 raise ValueError("Duplicate manifest permission")
             permission_names.append(name)
-            if name in {"android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "android.permission.RECEIVE_BOOT_COMPLETED", "android.permission.REQUEST_INSTALL_PACKAGES"} and "android:maxSdkVersion" in node["attributes"]:
+            if name in {
+                "android.permission.INTERNET",
+                "android.permission.ACCESS_NETWORK_STATE",
+                "android.permission.RECEIVE_BOOT_COMPLETED",
+                "android.permission.REQUEST_INSTALL_PACKAGES",
+                "android.permission.FOREGROUND_SERVICE",
+                "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+            } and "android:maxSdkVersion" in node["attributes"]:
                 raise ValueError("Required platform permission cannot be SDK-limited")
     own_permission = application_id + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
     allowed = set(PERMISSION_PURPOSES) | {own_permission}
-    required = {"android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "android.permission.RECEIVE_BOOT_COMPLETED", "android.permission.REQUEST_INSTALL_PACKAGES"}
+    required = {
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+    }
     if not required.issubset(permission_names) or not set(permission_names).issubset(allowed):
-        raise ValueError("Unexpected Android permission scope or missing job/installer permission")
+        raise ValueError("Unexpected Android permission scope or missing job/installer/vpn permission")
     declared = [node for node in root["children"] if node["tag"] == "permission"]
     if declared:
         if (len(declared) != 1 or manifest_string(declared[0], "android:name") != own_permission
@@ -363,6 +482,28 @@ def verify_platform_manifest(output, application_id=APP_ID):
         return matches[0]
 
     component("activity", ACTIVITY)
+    vpn_service = component("service", VPN_SERVICE)
+    if manifest_string(vpn_service, "android:permission") != "android.permission.BIND_VPN_SERVICE":
+        raise ValueError("VPN service must be guarded by BIND_VPN_SERVICE")
+    manifest_boolean(vpn_service, "android:exported", False)
+    fgs_raw = vpn_service["attributes"].get("android:foregroundServiceType", "")
+    fgs_match = re.match(r"^\(type 0x11\)0x([0-9a-fA-F]+)$", fgs_raw)
+    if not fgs_match or (int(fgs_match.group(1), 16) & 0x40000000) == 0:
+        raise ValueError("VPN service must declare foregroundServiceType specialUse")
+    vpn_actions = [
+        manifest_string(action, "android:name")
+        for group in vpn_service["children"] if group["tag"] == "intent-filter"
+        for action in group["children"] if action["tag"] == "action"
+    ]
+    if vpn_actions != ["android.net.VpnService"]:
+        raise ValueError("VPN service must declare android.net.VpnService intent filter")
+    vpn_subtype_props = [
+        manifest_string(prop, "android:value")
+        for prop in vpn_service["children"]
+        if prop["tag"] == "property" and manifest_string(prop, "android:name") == "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+    ]
+    if vpn_subtype_props != ["vpn_tunnel"]:
+        raise ValueError("VPN service must declare specialUse subtype vpn_tunnel")
     for name in JOB_SERVICES:
         service = component("service", name)
         if manifest_string(service, "android:permission") != "android.permission.BIND_JOB_SERVICE":
@@ -379,14 +520,22 @@ def verify_platform_manifest(output, application_id=APP_ID):
         if actions != expected:
             raise ValueError("Unexpected update receiver intent scope")
     purposes = {name: PERMISSION_PURPOSES.get(name, "Existing AndroidX signature-private dynamic receiver dispatch") for name in permission_names}
-    return {"jobServices": list(JOB_SERVICES), "privateUpdateReceivers": list(UPDATE_RECEIVERS),
+    return {"vpnService": VPN_SERVICE, "vpnServicePermission": "android.permission.BIND_VPN_SERVICE",
+            "vpnForegroundServiceType": "specialUse",
+            "jobServices": list(JOB_SERVICES), "privateUpdateReceivers": list(UPDATE_RECEIVERS),
             "sameProcess": application_id, "jobServicePermission": "android.permission.BIND_JOB_SERVICE",
             "permissionPurposes": purposes, "executionVerified": False}
 
 
-def verify_contents(apk, expected_abi="arm64-v8a"):
+def has_static_symbols(native):
+    sections, _ = elf_sections(native)
+    return any(section[1] == 2 for section in sections)  # SHT_SYMTAB
+
+
+def verify_contents(apk, expected_abi="arm64-v8a", *, require_stripped=False):
     target = target_for_abi(expected_abi)
     host_library = f"lib/{expected_abi}/libgui_lib.so"
+    vpn_runtime_library = f"lib/{expected_abi}/libznet_mobile_runtime.so"
     with zipfile.ZipFile(apk) as archive:
         entries = archive.infolist()
         names = [entry.filename for entry in entries]
@@ -400,7 +549,7 @@ def verify_contents(apk, expected_abi="arm64-v8a"):
                 raise ValueError("Unsafe APK ZIP entry")
         if sum(entry.file_size for entry in entries) > MAX_APK:
             raise ValueError("Expanded APK exceeds budget")
-        required = {"AndroidManifest.xml", "classes.dex", host_library, "assets/tauri.conf.json"}
+        required = {"AndroidManifest.xml", "classes.dex", host_library, vpn_runtime_library, "assets/tauri.conf.json"}
         if not required.issubset(names) or archive.testzip() is not None:
             raise ValueError("Incomplete or corrupt APK ZIP")
         libraries = [name for name in names if name.startswith("lib/") and name.endswith(".so")]
@@ -418,9 +567,23 @@ def verify_contents(apk, expected_abi="arm64-v8a"):
             raise ValueError("APK DEX contents exceed budget")
         defined = set().union(*(dex_defined_entries(archive.read(name)) for name in dex_names))
         if not set(ENTRY_POINTS).issubset(defined):
-            raise ValueError("APK lacks required activity, document, job or installer entry points")
+            raise ValueError("APK lacks required activity, document, job, vpn or installer entry points")
         native = archive.read(host_library)
-        jni_exports = verify_jni_exports(native)
+        vpn_runtime_native = archive.read(vpn_runtime_library)
+        elf_evidence = {}
+        for library, payload in ((host_library, native), (vpn_runtime_library, vpn_runtime_native)):
+            try:
+                if require_stripped and has_static_symbols(payload):
+                    raise ValueError("Release APK contains unstripped native library")
+                elf_evidence[library] = {
+                    "loadAlignments": verify_elf_load_alignment(payload),
+                    "buildId": verify_elf_build_id_and_unwind(payload),
+                    "ehFramePresent": True,
+                }
+            except ValueError as error:
+                raise ValueError(f"{library}: {error}") from error
+        jni_exports = verify_jni_exports(native, JNI_ENTRY_POINTS)
+        vpn_runtime_jni_exports = verify_jni_exports(vpn_runtime_native, VPN_RUNTIME_JNI_ENTRY_POINTS)
         try:
             config = json.loads(archive.read("assets/tauri.conf.json"))
         except (ValueError, UnicodeError) as error:
@@ -446,8 +609,13 @@ def verify_contents(apk, expected_abi="arm64-v8a"):
                 raise ValueError("Bundled production frontend asset keys are missing")
             keys.append(found[0].decode("ascii"))
         return {"abi": expected_abi, "targetTriple": target["triple"], "nativeLibrarySha256": hashlib.sha256(native).hexdigest(),
+                "vpnRuntimeLibrarySha256": hashlib.sha256(vpn_runtime_native).hexdigest(),
                 "nativeDocumentsPackaged": True, "nativeBackgroundJobsPackaged": True, "nativeAppInstallerPackaged": True,
-                "jniFunctionExports": jni_exports, "jniEvidence": "defined-public-ELF-dynamic-functions-only",
+                "nativeVpnRuntimePackaged": True,
+                "jniFunctionExports": jni_exports,
+                "vpnRuntimeJniFunctionExports": vpn_runtime_jni_exports,
+                "nativeElf": elf_evidence,
+                "jniEvidence": "defined-public-ELF-dynamic-functions-only",
                 "dexEvidence": "defined-class-identity-through-DEX-class-type-string-tables",
                 "nativeEntryPoints": [entry.decode("ascii") for entry in ENTRY_POINTS],
                 "frontend": {"storage": "tauri-native-embedded-assets", "index": "/index.html",

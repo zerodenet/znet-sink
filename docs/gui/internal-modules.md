@@ -210,7 +210,7 @@ ConnectionInspectorWorkspace
 
 - `pnpm verify:frontend` 全量通过；最后补充 invoke 响应丢失用例后，`pnpm test:config-workspace` 7 项通过，`pnpm check` 零错误/零警告，`pnpm build` 通过。
 - 最终代码的 `pnpm verify:backend` 通过：517 项通过、0 失败、6 项忽略。保留原有 6 个 Rust 编译警告；忽略项包含需要外部二进制的真实内核测试。
-- 使用已安装的 `/Users/higanbana/.config/znet-sink/core/zero` 显式运行上述隔离配置应用测试：1 项通过。此结果覆盖实际 Zero IPC 热应用契约，不代表 TUN、系统接管或安装包端到端验证完成。
+- 使用已安装的 `zero`（已安装的内核可执行文件） 显式运行上述隔离配置应用测试：1 项通过。此结果覆盖实际 Zero IPC 热应用契约，不代表 TUN、系统接管或安装包端到端验证完成。
 - `git diff --check` 通过；没有创建 merge commit、提交或推送本批改动。
 
 完整产品裁剪、平台托管适配和其他工具的状态收敛仍属于 P3—P4。以上模块已经接入现有执行路径，不引入动态插件加载、公共 adapter SPI 或第二套内核控制 API。

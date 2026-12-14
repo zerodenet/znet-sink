@@ -43,6 +43,21 @@ struct ManifestAsset {
     entry_count: u64,
 }
 
+pub(crate) const SUBSCRIPTION_TAG_PRIVATE_IP: &str = "znet-builtin-private-ip";
+pub(crate) const SUBSCRIPTION_TAG_CN_IP: &str = "znet-builtin-cn-ip";
+pub(crate) const SUBSCRIPTION_TAG_CN_DOMAIN: &str = "znet-builtin-cn-domain";
+pub(crate) const SUBSCRIPTION_TAG_GFW_DOMAIN: &str = "znet-builtin-gfw-domain";
+
+pub(crate) fn builtin_id_for_subscription_tag(tag: &str) -> Option<&'static str> {
+    match tag {
+        SUBSCRIPTION_TAG_PRIVATE_IP => Some("builtin-private-ip"),
+        SUBSCRIPTION_TAG_CN_IP => Some("builtin-cn-ip"),
+        SUBSCRIPTION_TAG_CN_DOMAIN => Some("builtin-cn-domain"),
+        SUBSCRIPTION_TAG_GFW_DOMAIN => Some("builtin-gfw-domain"),
+        _ => None,
+    }
+}
+
 /// Return the expected verified SHA-256 for an embedded built-in rule set ID,
 /// allowing pure runtime composition to materialize explicitly referenced
 /// built-in rule sets on demand without injecting them globally.
@@ -57,7 +72,10 @@ pub fn embedded_artifact_sha256(id: &str) -> Option<String> {
 
 /// Verify and install all embedded built-in ZRS assets into the content-addressed
 /// artifact cache, returning the read-only catalog.
-pub fn install_embedded_catalog(db: &AppDatabase) -> AppResult<Vec<BuiltinRuleSet>> {
+pub fn install_embedded_catalog(
+    db: &AppDatabase,
+    capabilities: &znet_client_core::capability::Manager,
+) -> AppResult<Vec<BuiltinRuleSet>> {
     let manifest: Manifest = serde_json::from_str(MANIFEST_JSON)
         .map_err(|error| AppError::internal(format!("invalid built-in rule manifest: {error}")))?;
     if manifest.schema != "znet.builtin-rules/v1" || manifest.version != 2 {
@@ -68,7 +86,7 @@ pub fn install_embedded_catalog(db: &AppDatabase) -> AppResult<Vec<BuiltinRuleSe
     for asset in &manifest.assets {
         let zrs_bytes = embedded_file(&asset.zrs_file)?;
         validate_asset(zrs_bytes, asset)?;
-        let meta = rule_artifact::store_verified_zrs(db, db.data_dir(), zrs_bytes)?;
+        let meta = rule_artifact::store_verified_zrs(db, capabilities, zrs_bytes)?;
         catalog.push(BuiltinRuleSet {
             id: asset.id.clone(),
             name: asset.name.clone(),

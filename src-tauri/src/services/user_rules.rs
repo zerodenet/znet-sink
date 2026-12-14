@@ -312,6 +312,7 @@ pub async fn refresh_remote_user_rule_set(
     let tag = rule_set.tag.clone();
     let ua = DEFAULT_USER_AGENT.to_string();
 
+    let publisher = capabilities.clone();
     let response = tokio::task::spawn_blocking(move || {
         let lease = znet_client_capabilities::subscription::web_read(
             &capabilities,
@@ -360,7 +361,7 @@ pub async fn refresh_remote_user_rule_set(
 
     let zrs_bytes =
         rule_artifact::compile_rule_payload(&response.body, &format, &rule_set.name, true)?;
-    let meta = rule_artifact::store_verified_zrs(&db, &data_dir, &zrs_bytes)?;
+    let meta = rule_artifact::store_verified_zrs(&db, &publisher, &zrs_bytes)?;
     let changed = rule_set.artifact_sha256.as_deref() != Some(meta.sha256.as_str());
     rule_set.etag = etag;
     rule_set.last_modified = last_modified;
@@ -412,7 +413,7 @@ pub async fn save_rule_set(
         UserRuleSetSource::Local { rules_text } => {
             let ir = parse_local_rules_text(&rules_text, &name)?;
             let zrs = rule_artifact::compile_ir_to_zrs(&ir)?;
-            let meta = rule_artifact::store_verified_zrs(state.db(), state.db().data_dir(), &zrs)?;
+            let meta = rule_artifact::store_verified_zrs(state.db(), state.capabilities(), &zrs)?;
             let now = now_unix_ms();
             UserRuleSet {
                 tag: tag.clone(),
@@ -1151,6 +1152,7 @@ mod tests {
             endpoint_preferences: BTreeMap::new(),
             dns_preference: Default::default(),
             managed_source: None,
+            preserve_rules: None,
             revision: 1,
             created_at_unix_ms: 1,
             updated_at_unix_ms: 1,

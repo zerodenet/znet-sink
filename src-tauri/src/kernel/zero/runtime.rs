@@ -31,7 +31,7 @@ pub async fn enable_tun(
     tun: AppTunConfig,
     options: Option<CoreIpcOptions>,
 ) -> AppResult<GuiTunStatus> {
-    enable_tun_params(build_tun_start_params(tun), options).await
+    enable_tun_params(build_tun_start_params(tun)?, options).await
 }
 
 pub(crate) async fn enable_tun_params(
@@ -107,10 +107,10 @@ pub async fn disable_tun(options: Option<CoreIpcOptions>) -> AppResult<GuiTunSta
     Ok(status)
 }
 
-pub(crate) fn build_tun_start_params(tun: AppTunConfig) -> Value {
+pub(crate) fn build_tun_start_params(tun: AppTunConfig) -> AppResult<Value> {
     let mut app = crate::models::app_config::AppConfig::default();
     app.system_proxy.tun = tun;
-    crate::configuration::compose::build_tun_params(&app).unwrap_or_else(|_| json!({}))
+    crate::configuration::compose::build_tun_params(&app)
 }
 
 pub(crate) fn parse_tun_status(value: &Value) -> AppResult<GuiTunStatus> {
@@ -291,9 +291,12 @@ mod tests {
             include_cidrs: vec!["0.0.0.0/0".to_string()],
             dual_stack: true,
             dns_hijack: true,
+            sniff: Some(false),
+            sniff_override_destination: Some(false),
+            ..AppTunConfig::default()
         };
 
-        let params = build_tun_start_params(tun);
+        let params = build_tun_start_params(tun).unwrap();
         assert_eq!(params["name"], "CustomTun");
         assert_eq!(params["addr"], "10.88.0.1/24");
         assert_eq!(params["mask"], "255.255.255.0");
@@ -305,6 +308,8 @@ mod tests {
         assert_eq!(params["strict_route"], true);
         assert_eq!(params["dual_stack"], true);
         assert_eq!(params["dns_hijack"], true);
+        assert_eq!(params["sniff"], false);
+        assert_eq!(params["sniff_override_destination"], false);
     }
 
     #[test]
@@ -315,7 +320,7 @@ mod tests {
             ..AppTunConfig::default()
         };
 
-        let params = build_tun_start_params(tun);
+        let params = build_tun_start_params(tun).unwrap();
         assert!(params.get("secondary_addr").is_none());
         assert_eq!(params["dual_stack"], false);
     }

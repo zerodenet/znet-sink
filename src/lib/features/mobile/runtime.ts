@@ -9,6 +9,7 @@ export interface MobilePlatformSnapshot {
   bundledKernelAvailable?: boolean;
   adaptationState: string;
   vpnSupported: boolean;
+  systemProxySupported?: boolean;
   reason: string | null;
   kernelState: string;
   vpnState: string;
@@ -30,6 +31,67 @@ export interface MobileUnsupportedCapability {
 
 export function getMobilePlatformSnapshot(): Promise<MobilePlatformSnapshot> {
   return invoke('gui_mobile_platform_snapshot');
+}
+
+export interface MobileSystemIntegrationStatus {
+  autoStartSupported: boolean;
+  autoStartEnabled: boolean;
+  autoStartBackgroundLaunchRestricted?: boolean;
+  batteryOptimizationSupported: boolean;
+  ignoringBatteryOptimizations: boolean;
+  oemAutoStartSettingsSupported?: boolean;
+  oemBatterySettingsSupported?: boolean;
+  oemLabel?: string | null;
+  systemDarkMode?: boolean;
+}
+
+export type SettingsOpenTarget = 'oem' | 'system_battery' | 'app_details';
+
+export interface SetAutoStartResult {
+  enabled: boolean;
+}
+
+export interface OpenBatterySettingsResult {
+  opened: boolean;
+  ignoring: boolean;
+  target: SettingsOpenTarget;
+}
+
+export interface OpenSettingsResult {
+  opened: boolean;
+  target: SettingsOpenTarget;
+}
+
+export function getMobileSystemIntegrationStatus(): Promise<MobileSystemIntegrationStatus> {
+  return invoke('get_mobile_system_integration_status');
+}
+
+export function setNativeAutoStartEnabled(enabled: boolean): Promise<SetAutoStartResult> {
+  return invoke('set_auto_start_enabled', { enabled });
+}
+
+export function openNativeBatteryOptimizationSettings(): Promise<OpenBatterySettingsResult> {
+  return invoke('open_battery_optimization_settings');
+}
+
+export function openNativeOemBatterySettings(): Promise<OpenBatterySettingsResult> {
+  return invoke('open_oem_battery_settings');
+}
+
+export function openNativeAutoStartSettings(): Promise<OpenSettingsResult> {
+  return invoke('open_auto_start_settings');
+}
+
+export function setMobileSystemBarStyle(
+  dark: boolean,
+  barColor: string,
+  navBarColor?: string,
+): Promise<void> {
+  return invoke('set_mobile_system_bar_style', {
+    dark,
+    barColor,
+    navBarColor: navBarColor ?? barColor,
+  });
 }
 
 export interface MobileSubscriptionScheduleSnapshot {

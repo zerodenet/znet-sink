@@ -1,7 +1,6 @@
 #[tauri::command]
 pub fn plugins_supported() -> bool {
     cfg!(any(
-        target_os = "android",
         target_os = "ios",
         target_os = "macos",
         target_os = "windows",
@@ -9,6 +8,7 @@ pub fn plugins_supported() -> bool {
     ))
 }
 
+#[cfg(not(target_os = "android"))]
 mod host {
     use crate::models::logs::PluginAction;
     use crate::{
@@ -544,12 +544,7 @@ mod host {
         let log_plugin_id = plugin_id.clone();
         let log_component_id = component_id.clone();
         let result = blocking(app.clone(), move |state| {
-            let network_proxy = state.get_app_config().ok().map(|app_cfg| {
-                format!(
-                    "http://{}:{}",
-                    app_cfg.system_proxy.local_proxy.host, app_cfg.system_proxy.local_proxy.port
-                )
-            });
+            let network_proxy = crate::services::system_proxy::plugin_network_proxy_url(state);
             state.plugins().sdk_call_with_network_proxy(
                 state.capabilities(),
                 &plugin_id,
@@ -1045,4 +1040,5 @@ mod host {
         }
     }
 }
+#[cfg(not(target_os = "android"))]
 pub use host::*;

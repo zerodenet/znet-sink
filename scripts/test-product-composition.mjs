@@ -26,6 +26,28 @@ test('trimmed tools are absent from imports and rejected if reached through anot
   }
 });
 
+test('mobile presentation uses only selected product clients', async () => {
+  const previous = process.env.ZNET_PRODUCT;
+  try {
+    for (const name of ['desktop', 'desktop-dns', 'desktop-node-probe', 'desktop-route', 'desktop-base']) {
+      process.env.ZNET_PRODUCT = name;
+      const plugin = productComposition();
+      const source = plugin.load(plugin.resolveId('virtual:znet-mobile-tools'));
+      const {features} = resolveProduct(name);
+      assert.equal(source.includes('features/dns/client'), features.includes('tool-dns'));
+      assert.equal(source.includes('features/node-probes/client'), features.includes('tool-node-probe'));
+      if (!features.length) {
+        const client = await import('data:text/javascript,' + encodeURIComponent(source));
+        await assert.rejects(client.guiDnsLookup('example.org'), /tool-dns unavailable/);
+        await assert.rejects(client.startProbeJob({}), /tool-node-probe unavailable/);
+      }
+    }
+  } finally {
+    if (previous === undefined) delete process.env.ZNET_PRODUCT;
+    else process.env.ZNET_PRODUCT = previous;
+  }
+});
+
 test('backend tool diagnostic reader follows the selected composition even without a node page', () => {
   const previous = process.env.ZNET_PRODUCT;
   try {

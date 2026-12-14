@@ -49,30 +49,48 @@ fn owner(lease: &Lease) -> Result<&str, Error> {
     }
     Ok(value)
 }
-fn db<T>(result: rusqlite::Result<T>) -> Result<T, Error> {
-    result.map_err(|_| Error::Transport)
+fn db_for<T>(dir: &Path, result: rusqlite::Result<T>) -> Result<T, Error> {
+    result.map_err(|_| {
+        invalidate_verified_database(dir);
+        Error::Transport
+    })
 }
 /// Host chooses the database directory; adapters never accept it from guests.
 pub(crate) fn get(dir: &Path, lease: &Lease, key: &str) -> Result<Resource<Option<Entry>>, Error> {
+    get_with(lease, key, || AppDatabase::open_in(dir))
+}
+
+// Resolve the host's connection inside the lease, whether it is already open or not.
+pub(crate) fn get_with<D: std::borrow::Borrow<AppDatabase>>(
+    lease: &Lease,
+    key: &str,
+    database: impl FnOnce() -> AppResult<D>,
+) -> Result<Resource<Option<Entry>>, Error> {
     let permission = Permission::new("storage.read", "self");
     lease.execute(&permission, || {
         if !valid_key(key) {
             return Err(Error::InvalidRequest);
         }
-        let connection = open(dir).map_err(|_| Error::Transport)?;
+        let database = database().map_err(|_| Error::Transport)?;
+        let db = database.borrow();
+        let dir = db.data_dir();
+        let connection = db.lock_conn().map_err(|_| Error::Transport)?;
         lease.check(Some(&permission))?;
-        let entry = db(connection
-            .query_row(
-                "SELECT revision, value FROM capability_values WHERE owner=?1 AND key=?2",
-                params![owner(lease)?, key],
-                |row| {
-                    Ok(Entry {
-                        revision: row.get(0)?,
-                        value: row.get(1)?,
-                    })
-                },
-            )
-            .optional())?;
+        let entry = db_for(
+            dir,
+            connection
+                .query_row(
+                    "SELECT revision, value FROM capability_values WHERE owner=?1 AND key=?2",
+                    params![owner(lease)?, key],
+                    |row| {
+                        Ok(Entry {
+                            revision: row.get(0)?,
+                            value: row.get(1)?,
+                        })
+                    },
+                )
+                .optional(),
+        )?;
         let bytes = entry.as_ref().map_or(0, |v| v.value.len() + 8);
         Ok((entry, bytes))
     })
@@ -84,12 +102,23 @@ pub(crate) fn change(
     lease: &Lease,
     changes: &[Change],
 ) -> Result<Resource<Vec<i64>>, Error> {
+    change_with(lease, changes, || AppDatabase::open_in(dir))
+}
+
+pub(crate) fn change_with<D: std::borrow::Borrow<AppDatabase>>(
+    lease: &Lease,
+    changes: &[Change],
+    database: impl FnOnce() -> AppResult<D>,
+) -> Result<Resource<Vec<i64>>, Error> {
     let permission = Permission::new("storage.write", "self");
     lease.execute(&permission, || {
         if changes.is_empty() || changes.len() > 32 { return Err(Error::BudgetExceeded); }
         let namespace = owner(lease)?;
-        let mut connection = open(dir).map_err(|_| Error::Transport)?;
-        let tx = db(connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        let database = database().map_err(|_| Error::Transport)?;
+        let db = database.borrow();
+        let dir = db.data_dir();
+        let mut connection = db.lock_conn().map_err(|_| Error::Transport)?;
+        let tx = db_for(dir, connection.transaction_with_behavior(TransactionBehavior::Immediate))?;
         let mut seen = HashSet::new();
         let mut revisions = Vec::new();
         for change in changes {
@@ -101,22 +130,22 @@ pub(crate) fn change(
             if !valid_key(key) || !seen.insert(key) || expected.is_some_and(|n| n <= 0) {
                 return Err(Error::InvalidRequest);
             }
-            let current: Option<i64> = db(tx.query_row(
+            let current: Option<i64> = db_for(dir, tx.query_row(
                 "SELECT revision FROM capability_values WHERE owner=?1 AND key=?2",
                 params![namespace, key], |row| row.get(0),
             ).optional())?;
             if current != expected { return Err(Error::Busy); }
-            let previous: i64 = db(tx.query_row("SELECT revision FROM capability_storage_clock WHERE id=1", [], |r| r.get(0)))?;
+            let previous: i64 = db_for(dir, tx.query_row("SELECT revision FROM capability_storage_clock WHERE id=1", [], |r| r.get(0)))?;
             let revision = previous.checked_add(1).ok_or(Error::BudgetExceeded)?;
-            db(tx.execute("UPDATE capability_storage_clock SET revision=?1 WHERE id=1", [revision]))?;
+            db_for(dir, tx.execute("UPDATE capability_storage_clock SET revision=?1 WHERE id=1", [revision]))?;
             revisions.push(revision);
             match change {
                 Change::Put { value, .. } => {
                     if value.len() > 65536 { return Err(Error::BudgetExceeded); }
-                    db(tx.execute("INSERT INTO capability_values(owner,key,value,revision) VALUES(?1,?2,?3,?4) ON CONFLICT(owner,key) DO UPDATE SET value=excluded.value,revision=excluded.revision", params![namespace, key, value, revision]))?;
+                    db_for(dir, tx.execute("INSERT INTO capability_values(owner,key,value,revision) VALUES(?1,?2,?3,?4) ON CONFLICT(owner,key) DO UPDATE SET value=excluded.value,revision=excluded.revision", params![namespace, key, value, revision]))?;
                 }
                 Change::Delete { .. } => {
-                    db(tx.execute("DELETE FROM capability_values WHERE owner=?1 AND key=?2", params![namespace, key]))?;
+                    db_for(dir, tx.execute("DELETE FROM capability_values WHERE owner=?1 AND key=?2", params![namespace, key]))?;
                 }
             }
         }
@@ -124,7 +153,7 @@ pub(crate) fn change(
             ("SELECT coalesce(sum(length(CAST(key AS BLOB))+length(value)),0),count(*) FROM capability_values WHERE owner=?1", namespace, OWNER_BYTES, OWNER_ITEMS),
             ("SELECT coalesce(sum(length(CAST(owner AS BLOB))+length(CAST(key AS BLOB))+length(value)),0),count(*) FROM capability_values WHERE ?1 IS NOT NULL", namespace, GLOBAL_BYTES, GLOBAL_ITEMS),
         ] {
-            let (used, items): (i64, i64) = db(tx.query_row(sql, [parameter], |r| Ok((r.get(0)?, r.get(1)?))))?;
+            let (used, items): (i64, i64) = db_for(dir, tx.query_row(sql, [parameter], |r| Ok((r.get(0)?, r.get(1)?))))?;
             if used > bytes || items > count { return Err(Error::BudgetExceeded); }
         }
         lease.check(Some(&permission))?;

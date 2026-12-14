@@ -4,8 +4,8 @@ import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {execFileSync} from 'node:child_process';
-import {sha256} from './license-common.mjs';
-import {rustPackageInventory} from './license-rust.mjs';
+import {sha256,serializeInventory} from './license-common.mjs';
+import {rustPackageInventory,mergeExtraRustMetadata} from './license-rust.mjs';
 import {reviewedRegistryBinding,collectRegistryMaterials,archiveMaterial} from './license-rust-source-materials.mjs';
 import {applyPackageMaterialCache} from './license-materials.mjs';
 
@@ -83,5 +83,27 @@ test('tag fallback rejects source drift even when version-specific tag name appe
   writeFileSync(join(tagRoot,'LICENSE'),'Synthetic Apache fixture\nVersion 2.0, January 2004\n');const tag=join(f.dir,'tag.tar.gz');execFileSync('tar',['-czf',tag,'-C',join(f.dir,'tag'),`tao-${revision}`]);
   const binding={identity:{},expected:{}};assert.equal(taoTaggedMaterials(f.pkg,binding,readFileSync(tag)).acquisition.compared.length,6);
   writeFileSync(join(tagRoot,'tao-macros/src/lib.rs'),'changed upstream file');execFileSync('tar',['-czf',tag,'-C',join(f.dir,'tag'),`tao-${revision}`]);assert.throws(()=>taoTaggedMaterials(f.pkg,binding,readFileSync(tag)),/comparison failed/);
+ }finally{f.close();}
+});
+test('mergeExtraRustMetadata incorporates standalone mobile-runtime dependency graph alongside gui and unions resolvedFeatures',()=>{
+ const f=fixture();try{
+  const base=rustPackageInventory(metadata(f));
+  const extraDir=join(f.dir,'mobile-runtime');mkdirSync(extraDir);
+  writeFileSync(join(extraDir,'Cargo.toml'),'[package]\nname="znet-mobile-runtime"\nversion="0.0.3"\nlicense="MPL-2.0"\n');
+  writeFileSync(join(extraDir,'LICENSE'),'Synthetic mobile runtime terms\n');
+  const mobileRoot={id:'path+mobile',name:'znet-mobile-runtime',version:'0.0.3',manifest_path:join(extraDir,'Cargo.toml'),license:'MPL-2.0',source:null,targets:[{kind:['cdylib']}]};
+  const extraDep={...f.pkg,id:'extra-dep',name:'extra-dep',version:'0.9.0'};
+  // Share the exact same `f.pkg` in the second graph with a distinct feature set AND build-tool evidence.
+  const extraMeta={workspace_root:extraDir,workspace_members:[mobileRoot.id],packages:[mobileRoot,f.pkg,extraDep],resolve:{nodes:[{id:mobileRoot.id,features:['dns'],deps:[{pkg:f.pkg.id,dep_kinds:[{kind:'build'}]},{pkg:extraDep.id,dep_kinds:[{kind:null}]}]},{id:f.pkg.id,features:['mobile-only-feature','chosen-target-feature'],deps:[]},{id:extraDep.id,features:[],deps:[]}]}};
+  const merged=mergeExtraRustMetadata({schemaVersion:1,target:{platform:'android',triple:'aarch64-linux-android',profile:'debug',features:[]},provenance:{kind:'cargo-target-resolve',inputs:[]},...base},extraMeta);
+  const finalized=JSON.parse(serializeInventory(merged));
+  assert(finalized.entries.some(e=>e.name==='gui'));
+  assert(finalized.entries.some(e=>e.name==='znet-mobile-runtime'));
+  assert(finalized.entries.some(e=>e.name==='extra-dep'));
+  const sharedFixtureRows=finalized.entries.filter(e=>e.name==='fixture');
+  assert.equal(sharedFixtureRows.length,1,'shared package id must be deduplicated in final serialized inventory');
+  assert.deepEqual(sharedFixtureRows[0].resolvedFeatures,['chosen-target-feature','mobile-only-feature']);
+  assert(sharedFixtureRows[0].evidence.some(ev=>ev.kind==='resolved-target'));
+  assert(sharedFixtureRows[0].evidence.some(ev=>ev.kind==='build-tool'));
  }finally{f.close();}
 });

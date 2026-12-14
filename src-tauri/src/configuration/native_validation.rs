@@ -464,10 +464,9 @@ fn validate_text_inner(
         || has_rule_sets
         || (allow_https_probe_urls && has_https_probe_url(&typed));
     if !needs_shadow {
-        // At pinned zero-config e74561f, these are the complete filesystem-read
-        // sources reachable from RuntimeConfig::parse. TLS, env credentials,
-        // mutable output files and compiled protocol support are runtime concerns;
-        // acceptance here deliberately makes no claim about them.
+        // No authorized file dependency or compatibility projection needs a
+        // parse shadow. This validates schema and references, not runtime
+        // permissions, credentials, or compiled protocol support.
         let runtime = zero_config::RuntimeConfig::parse(text).map_err(native_error)?;
         return Ok((value, runtime));
     }
@@ -544,6 +543,8 @@ fn failure(path: &'static str, reason: &'static str, position: Option<(usize, us
         }
     } else if reason == "text_budget_exceeded" {
         "配置文本超过16MiB预算，草稿保留"
+    } else if reason == "invalid_api" && path == "api.control" {
+        "源配置的 api.control 字段无效。若由客户端管理控制入口，请移除该字段。草稿已保留。"
     } else {
         "Zero 原生配置的语法、字段、类型或引用不合法，草稿保留"
     };
@@ -577,6 +578,9 @@ fn native_error(error: zero_config::ConfigError) -> AppError {
         InvalidOutbound(_) => ("outbounds", "invalid_outbound"),
         InvalidOutboundGroup(_) => ("outbound_groups", "invalid_outbound_group"),
         InvalidRuntime(_) => ("runtime", "invalid_runtime"),
+        InvalidApi(reason) if reason.contains("api.control") || reason.contains("api control") => {
+            ("api.control", "invalid_api")
+        }
         InvalidApi(_) => ("api", "invalid_api"),
         InvalidMode(_) => ("mode", "invalid_mode"),
         InvalidDns(_) => ("runtime.dns", "invalid_dns"),

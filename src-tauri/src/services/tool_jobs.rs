@@ -40,6 +40,7 @@ pub(crate) struct ToolRuntime {
     dns: Arc<tokio::sync::Semaphore>,
     route: Arc<tokio::sync::Semaphore>,
     mutation: Arc<tokio::sync::Semaphore>,
+    restored: std::sync::OnceLock<crate::errors::AppResult<()>>,
     storage_revision: Mutex<Option<i64>>,
 }
 
@@ -52,6 +53,7 @@ impl Default for ToolRuntime {
             dns: Arc::new(tokio::sync::Semaphore::new(DNS_CONCURRENCY)),
             route: Arc::new(tokio::sync::Semaphore::new(ROUTE_CONCURRENCY)),
             mutation: Arc::new(tokio::sync::Semaphore::new(MUTATION_CONCURRENCY)),
+            restored: Default::default(),
             storage_revision: Mutex::new(None),
         }
     }
@@ -85,6 +87,7 @@ struct ToolKindRuntimeSnapshot {
 
 impl ToolRuntime {
     pub(crate) fn restore(&self, snapshots: Vec<ToolJobSnapshot>, revision: Option<i64>, now: u64) {
+        let mut stored_revision = self.lock_revision();
         let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
         let mut maximum_id = self.next_id.load(Ordering::SeqCst);
         for mut job in snapshots.into_iter().take(MAX_RETAINED_JOBS) {
@@ -103,21 +106,57 @@ impl ToolRuntime {
         }
         prune(&mut jobs);
         self.next_id.store(maximum_id, Ordering::SeqCst);
-        *self
-            .storage_revision
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = revision;
+        *stored_revision = revision;
+    }
+
+    // First admission and maintenance share this store's revision barrier.
+    pub(crate) fn ensure_restored(
+        &self,
+        manager: &crate::client_core::capability::Manager,
+    ) -> crate::errors::AppResult<()> {
+        self.restored
+            .get_or_init(|| {
+                let (jobs, revision) = crate::services::tool_job_store::load(manager)?;
+                let had_history = !jobs.is_empty();
+                self.restore(jobs, revision, crate::services::common::now_unix_ms());
+                if had_history {
+                    self.persist(manager)?;
+                }
+                Ok(())
+            })
+            .clone()
     }
 
     pub(crate) fn checkpoint(
         &self,
         manager: &crate::client_core::capability::Manager,
     ) -> AppResult<()> {
-        let snapshots = self.list(None);
-        let mut revision = self
-            .storage_revision
+        self.restored
+            .get()
+            .ok_or_else(|| crate::errors::AppError::internal("任务历史尚未恢复"))?
+            .clone()?;
+        self.persist(manager)
+    }
+
+    fn lock_revision(&self) -> std::sync::MutexGuard<'_, Option<i64>> {
+        self.storage_revision
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn persist(&self, manager: &crate::client_core::capability::Manager) -> AppResult<()> {
+        self.persist_with(manager, || self.lock_revision())
+    }
+
+    fn persist_with<'a>(
+        &'a self,
+        manager: &crate::client_core::capability::Manager,
+        acquire: impl FnOnce() -> std::sync::MutexGuard<'a, Option<i64>>,
+    ) -> AppResult<()> {
+        // Serialize snapshot selection with the revision it will replace. The
+        // jobs lock is released by list() before any storage I/O.
+        let mut revision = acquire();
+        let snapshots = self.list(None);
         crate::services::tool_job_store::save(manager, &snapshots, &mut revision)
     }
 
@@ -589,6 +628,44 @@ mod tests {
             runtime.get(core.id).unwrap().state,
             ToolJobState::InvalidatedByCoreRestart
         );
+    }
+
+    #[test]
+    fn delayed_checkpoint_cannot_revert_a_completed_dns_job_on_reopen() {
+        use crate::state::app_state::AppState;
+
+        let dir = tempfile::tempdir().unwrap();
+        crate::services::with_test_data_dir(dir.path(), || {
+            let state = AppState::open_in_dir(dir.path()).unwrap();
+            let runtime = state.tool_runtime();
+            let manager = state.capabilities();
+            runtime.ensure_restored(manager).unwrap();
+            let start = || {
+                let job = runtime
+                    .start(scope(), request(ToolJobKind::DnsLookup), 100)
+                    .unwrap();
+                runtime.mark_running(job.id, 101).unwrap().id
+            };
+            let (a, b) = (start(), start());
+            runtime.checkpoint(manager).unwrap();
+            runtime.complete(a, Ok(Value::Null), 102).unwrap();
+            runtime
+                .persist_with(manager, || {
+                    // B finishes and commits while A waits to acquire the revision.
+                    runtime.complete(b, Ok(Value::Null), 103).unwrap();
+                    runtime.checkpoint(manager).unwrap();
+                    runtime.lock_revision()
+                })
+                .unwrap();
+            drop(state);
+
+            let reopened = AppState::open_in_dir(dir.path()).unwrap();
+            let restored = reopened.tool_runtime();
+            restored.ensure_restored(reopened.capabilities()).unwrap();
+            for id in [a, b] {
+                assert_eq!(restored.get(id).unwrap().state, ToolJobState::Completed);
+            }
+        });
     }
 
     #[test]

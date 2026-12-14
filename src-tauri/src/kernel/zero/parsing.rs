@@ -538,6 +538,13 @@ pub fn parse_policy_selection(
 #[cfg(feature = "tool-node-probe")]
 pub fn parse_target_probe(value: &Value, target_tag: String) -> GuiTargetProbeResult {
     let result = nested_value(value, &["result"]).unwrap_or(value);
+    let token = |key: &str, allowed: &[&str]| {
+        result
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|candidate| allowed.contains(candidate))
+            .map(str::to_owned)
+    };
     GuiTargetProbeResult {
         target_tag: string_at(result, &["target_tag", "targetTag"]).unwrap_or(target_tag),
         reachable: bool_at(result, &["reachable", "healthy", "available"]).unwrap_or(false),
@@ -548,7 +555,87 @@ pub fn parse_target_probe(value: &Value, target_tag: String) -> GuiTargetProbeRe
         server: string_at(result, &["server", "address", "host"]),
         port: u64_at(result, &["port"]),
         message: string_at(result, &["message", "reason", "error"]),
+        latency_kind: string_at(result, &["latency_kind", "latencyKind"])
+            .filter(|kind| matches!(kind.as_str(), "unified" | "end_to_end")),
+        cold_latency_ms: u64_at(result, &["cold_latency_ms", "coldLatencyMs"]),
+        transport_setup_ms: u64_at(result, &["transport_setup_ms", "transportSetupMs"]),
+        admission_wait_ms: u64_at(result, &["admission_wait_ms", "admissionWaitMs"]),
+        diagnostics: crate::client_core::ProbeDialDiagnostics {
+            failure_stage: token(
+                "failure_stage",
+                &[
+                    "resolve_node",
+                    "connect_socket",
+                    "tls",
+                    "protocol",
+                    "http",
+                    "protect",
+                ],
+            ),
+            dial_operation: token(
+                "dial_operation",
+                &[
+                    "resolve_node",
+                    "resolve_direct_target",
+                    "select_egress",
+                    "validate_dial_policy",
+                    "create_socket",
+                    "protect_socket",
+                    "bind_source",
+                    "bind_interface",
+                    "connect_socket",
+                    "configure_socket",
+                    "connect_timeout",
+                    "target_capacity",
+                ],
+            ),
+            dial_io_kind: token(
+                "dial_io_kind",
+                &[
+                    "connection_refused",
+                    "connection_reset",
+                    "connection_aborted",
+                    "not_connected",
+                    "addr_in_use",
+                    "addr_not_available",
+                    "broken_pipe",
+                    "would_block",
+                    "invalid_input",
+                    "invalid_data",
+                    "timed_out",
+                    "interrupted",
+                    "unsupported",
+                    "unexpected_eof",
+                    "permission_denied",
+                    "not_found",
+                    "already_exists",
+                    "host_unreachable",
+                    "network_unreachable",
+                    "network_down",
+                    "other",
+                ],
+            ),
+        },
     }
+}
+
+#[cfg(all(test, feature = "tool-node-probe"))]
+#[test]
+fn probe_dial_diagnostics_only_forward_contract_tokens() {
+    let probe = parse_target_probe(
+        &serde_json::json!({"result": {
+            "failure_stage": "connect_socket",
+            "dial_operation": "https://canary.example:443",
+            "dial_io_kind": "connection_refused",
+        }}),
+        "probe".into(),
+    );
+    let wire = serde_json::to_value(probe).unwrap();
+    assert_eq!(wire["failureStage"], "connect_socket");
+    assert_eq!(wire["dialIoKind"], "connection_refused");
+    assert!(wire.get("dialOperation").is_none());
+    let probe = parse_target_probe(&serde_json::json!({"dial_operation": null}), "probe".into());
+    assert_eq!(probe.diagnostics, Default::default());
 }
 
 pub fn parse_connection_list(value: &Value, limit: u32) -> GuiConnectionList {
@@ -935,8 +1022,14 @@ fn parse_network_address(value: &Value) -> Option<String> {
 
 fn endpoint_display(host: Option<&str>, port: Option<u64>) -> Option<String> {
     match (host, port) {
-        (Some(host), Some(port)) if host.contains(':') => Some(format!("[{host}]:{port}")),
-        (Some(host), Some(port)) => Some(format!("{host}:{port}")),
+        (Some(host), Some(port)) => {
+            let host = crate::services::system_proxy::strip_ipv6_brackets(host);
+            if host.contains(':') && !host.starts_with('[') {
+                Some(format!("[{host}]:{port}"))
+            } else {
+                Some(format!("{host}:{port}"))
+            }
+        }
         (Some(host), None) => Some(host.to_owned()),
         (None, Some(port)) => Some(port.to_string()),
         (None, None) => None,
@@ -1300,3 +1393,34 @@ mod compatibility_tests;
 #[cfg(test)]
 #[path = "flow_close_parsing_tests.rs"]
 mod flow_close_tests;
+
+#[cfg(test)]
+mod endpoint_display_tests {
+    use super::endpoint_display;
+
+    #[test]
+    fn endpoint_display_never_double_brackets_ipv6_hosts() {
+        assert_eq!(
+            endpoint_display(Some("[::1]"), Some(7890)).as_deref(),
+            Some("[::1]:7890")
+        );
+        assert_eq!(
+            endpoint_display(Some(" [2001:db8::1] "), Some(443)).as_deref(),
+            Some("[2001:db8::1]:443")
+        );
+        assert_eq!(
+            endpoint_display(Some("::1"), Some(7890)).as_deref(),
+            Some("[::1]:7890")
+        );
+        assert_eq!(
+            endpoint_display(Some("127.0.0.1"), Some(7890)).as_deref(),
+            Some("127.0.0.1:7890")
+        );
+        assert_eq!(
+            endpoint_display(Some("[::1]"), None).as_deref(),
+            Some("[::1]")
+        );
+        assert_eq!(endpoint_display(None, Some(443)).as_deref(), Some("443"));
+        assert_eq!(endpoint_display(None, None), None);
+    }
+}

@@ -559,6 +559,7 @@ mod tests {
     }
     fn transient_profile() -> crate::models::proxy_config::ProxyConfig {
         crate::models::proxy_config::ProxyConfig {
+            preserve_rules: None,
             id: "transient".into(),
             name: "fixture".into(),
             position: 0,
@@ -825,7 +826,7 @@ mod tests {
                 Event::NodeProbe(ProbeEvent::Unreachable),
                 Event::PreviousConnectionCleanupIncomplete,
                 Event::Plugin {
-                    action: PluginAction::ManagedSubscriptionApply,
+                    action: PluginAction::ComponentAction,
                     outcome: HostOutcome::Failed,
                 },
             ] {

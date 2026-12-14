@@ -40,13 +40,7 @@ export default function () {
 
 组件 manifest 的 `source_sha256` 是入口文件**原始字节**的 SHA-256；每次修改入口后必须重算。根清单的文件索引另行覆盖导入模块和 UI 文件。组件 manifest 还需声明 `requires_host`、`api_version: 1`、`minimum_isolation: "vm"`、`targets`、`required`、`optional` 与 `limits`；精确示例见仓库样本。早期 `javascript-v1` 单脚本只用于旧插件过渡，不是新插件模板。
 
-组件若依赖某个具体 SDK 方法，还必须在 `requires_methods` 中列出 snake_case 方法名，例如 `"subscription_metadata_update"`。宿主在安装时反序列化并校验这些方法，且要求它们对应的 capability 同时出现在 `required` 或 `optional` 权限声明中。旧客户端因 manifest 拒绝未知字段而不会安装带此声明的新包，当前客户端也会拒绝未知方法或缺少匹配权限的包；因此方法缺失会在安装期暴露，而不是运行到同步流程后才失败。`requires_host` 仍用于声明最低产品版本，两者应同时维护。
-
-## 托管订阅只读元数据
-
-拥有 `{ "capability": "subscriptions.manage", "scope": "self" }` 且在 manifest 声明 `requires_methods: ["subscription_metadata_update"]` 的组件，可以独立更新自己命名空间下已有托管订阅的服务元数据。管理页面调用 `znetPlugin.subscriptions.updateMetadata(componentId, providerId, remoteSubscriptionId, usage)`；组件 VM 使用同名 SDK method，Rust SDK 使用 `Client::update_subscription_metadata`，TypeScript SDK 使用 `subscriptions.updateMetadata`。`usage` 仅包含 `usedBytes`、`totalBytes`、`expireAtUnixMs`；`usedBytes` 是服务端报告的累计总用量，不会被拆成上传/下载。
-
-宿主从已验证会话推导插件身份，并以 `plugin_id + provider_id + remote_subscription_id` 查找目标。此方法不会接收订阅内容、重建配置、改变活动配置或覆盖策略选择。失败对象只公开 `code`、`message`、可选 `field_path`、`diagnostics` 和 `retry_after_ms`。
+组件若依赖某个具体 SDK 方法，还必须在 `requires_methods` 中列出 snake_case 方法名，例如 `"log_write"`。宿主在安装时校验方法名，并要求对应的 capability 同时出现在 `required` 或 `optional` 权限声明中。未知方法或缺少匹配权限的包会被拒绝。`requires_host` 用于声明最低产品版本。
 
 ## 管理页面
 
@@ -65,7 +59,3 @@ znet-plugin pack APP_ROOT PRIVATE_SEED_FILE PACKAGE_OUT METADATA_OUT [REGISTRATI
 交接给客户端验收时提供 `.zspkg`、元数据 JSON、发布者登记/公钥、预期 `plugin_id` 和所需权限。客户端对真实插件的安装、授权、页面 RPC、后台任务和业务操作仍需单独端到端验收；打包成功不等于运行验收通过。
 
 包上限 16 MiB、256 个文件、单文件 4 MiB、总解压 32 MiB；模块源码最多 64 个文件/4 MiB，入口源码最多 256 KiB；页面 CSS/JS 最多各 8 个，单项 512 KiB、单页合计 2 MiB。旧 JSON 包仅作读取和 `pack-legacy` 过渡，不能声明模块运行时。
-
-### 托管订阅的成功检查
-
-`subscription_sync_complete` 使用 `subscriptions.manage/self`，只接受 `{ providerId, remoteSubscriptionId, revision }`。远端确认内容未变化且 revision 与宿主已有订阅一致时，插件可记录一次成功同步。宿主校验可信插件身份、来源命名空间、已应用版本和有效授权后，以宿主时间持久化 `lastSyncAtUnixMs` 并清除同步错误；不接收插件自报时间，不写入配置或用量。插件须在 `requires_methods` 声明该方法，旧客户端会在安装时拒绝未知方法。内容应用、用量写入和成功检查记录均在持久化后发送 `subscriptions:updated`，页面可订阅以刷新显示。

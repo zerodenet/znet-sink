@@ -68,11 +68,37 @@ fn start(runtime: &ProbeRuntime, tags: &[&str]) -> ProbeJobId {
 }
 
 #[tokio::test]
+async fn smaller_instance_budget_is_shared_across_jobs_until_drain() {
+    let runtime = ProbeRuntime::default();
+    let first = start(&runtime, &["a"]);
+    let second = start(&runtime, &["b"]);
+    let running = runtime.acquire_limited(first, "a", 1).await.unwrap();
+    runtime.cancel_execution(first);
+    let waiting = runtime.acquire_limited(second, "b", 1);
+    tokio::pin!(waiting);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut waiting)
+            .await
+            .is_err()
+    );
+    drop(running);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
 async fn cancelling_queued_work_wakes_waiters_without_releasing_submitted_capacity() {
     let runtime = ProbeRuntime::default();
     let id = start(&runtime, &["sent", "queued"]);
     let running = runtime.acquire(id, "sent").await.unwrap();
-    let occupied = runtime.semaphore().try_acquire_many_owned(7).unwrap();
+    let occupied = runtime
+        .semaphore()
+        .try_acquire_many_owned((MAX_CONCURRENT_PROBES - 1) as u32)
+        .unwrap();
     let waiting = runtime.acquire(id, "queued");
     tokio::pin!(waiting);
     assert!(
@@ -102,7 +128,7 @@ async fn cancelling_queued_work_wakes_waiters_without_releasing_submitted_capaci
 #[test]
 fn queue_admission_is_bounded_deduplicated_and_refilled_after_cancel() {
     let runtime = ProbeRuntime::default();
-    let tags: Vec<_> = (0..MAX_PENDING_TARGETS)
+    let tags: Vec<_> = (0..MAX_TARGETS_PER_JOB)
         .map(|n| format!("node-{n}"))
         .collect();
     let first = runtime.start(&scope(), request(tags.clone()), 1).unwrap();
@@ -114,6 +140,25 @@ fn queue_admission_is_bounded_deduplicated_and_refilled_after_cancel() {
             .unwrap()
             .created
     );
+    // The current owner bounds targets per job and active jobs independently.
+    let too_many = (0..=MAX_TARGETS_PER_JOB)
+        .map(|n| format!("large-{n}"))
+        .collect();
+    assert_eq!(
+        runtime
+            .start(&scope(), request(too_many), 2)
+            .unwrap_err()
+            .code,
+        "probe_job_too_large"
+    );
+    for n in 1..MAX_ACTIVE_JOBS {
+        assert!(
+            runtime
+                .start(&scope(), request(vec![format!("other-{n}")]), 2)
+                .unwrap()
+                .created
+        );
+    }
     let error = runtime
         .start(&scope(), request(vec!["extra".into()]), 2)
         .unwrap_err();
@@ -126,7 +171,7 @@ fn queue_admission_is_bounded_deduplicated_and_refilled_after_cancel() {
             .unwrap()
             .created
     );
-    assert_eq!(runtime.snapshot().queued, 1);
+    assert_eq!(runtime.snapshot().queued, MAX_ACTIVE_JOBS);
 }
 
 #[tokio::test]
@@ -142,14 +187,20 @@ async fn config_invalidation_stops_queue_but_preserves_inflight_operation_until_
     drop(lease);
     assert_eq!(runtime.expected(id, "sent"), None);
     assert_eq!(runtime.snapshot().jobs, 0);
-    assert_eq!(runtime.semaphore().available_permits(), 8);
+    assert_eq!(
+        runtime.semaphore().available_permits(),
+        MAX_CONCURRENT_PROBES
+    );
 }
 
 #[tokio::test]
 async fn dropping_waiter_reclaims_queue_and_core_loss_retires_policy_wait() {
     let runtime = ProbeRuntime::default();
     let id = start(&runtime, &["pending"]);
-    let occupied = runtime.semaphore().try_acquire_many_owned(8).unwrap();
+    let occupied = runtime
+        .semaphore()
+        .try_acquire_many_owned(MAX_CONCURRENT_PROBES as u32)
+        .unwrap();
     assert!(tokio::time::timeout(
         std::time::Duration::from_millis(10),
         runtime.acquire(id, "pending")
@@ -181,6 +232,7 @@ fn host() -> (tempfile::TempDir, AppState) {
     let dir = tempfile::tempdir().unwrap();
     let state = AppState::open_in_dir(dir.path()).unwrap();
     let mut profile = crate::models::proxy_config::ProxyConfig {
+        preserve_rules: None,
         id: "test".into(),
         name: "test".into(),
         position: 0,
@@ -227,6 +279,7 @@ async fn host_lifecycle_invalidates_owned_jobs_and_does_not_reuse_old_scope() {
         message: None,
         source: crate::client_core::ProbeObservationSource::ManualOutbound,
         observed_at_unix_ms: crate::services::common::now_unix_ms(),
+        diagnostics: Default::default(),
     };
     assert!(state
         .record_client_probe_result(first.id, &first.scope, late)
@@ -286,4 +339,95 @@ fn delayed_acknowledgement_cannot_resurrect_completed_or_disconnected_policy_wor
     runtime.invalidate(ProbeJobState::InvalidatedByCoreRestart, 10);
     runtime.acknowledge(id, "auto", "late-id".into());
     assert_eq!(runtime.expected(id, "auto"), None);
+}
+
+#[tokio::test]
+async fn startup_failure_does_not_publish_fake_node_results_or_override_cancel() {
+    let (_dir, state) = host();
+    let req = || request((0..1024).map(|i| format!("node-{i}")).collect());
+    let first = state.start_client_probe(req()).unwrap().job;
+    let failed = state.fail_client_probe_start(first.id).unwrap();
+    assert_eq!(failed.state, ProbeJobState::Failed);
+    assert_eq!(failed.completed, 0);
+    assert!(failed.results.is_empty());
+    assert_eq!(state.probe_runtime().snapshot().jobs, 0);
+    let next = state.start_client_probe(req()).unwrap().job;
+    let cancelled = state.cancel_client_probe(next.id).unwrap();
+    assert!(state.fail_client_probe_start(next.id).is_none());
+    assert_eq!(state.get_client_probe_job(next.id).unwrap(), cancelled);
+    assert!(state.current_client_probe_history().1.is_empty());
+}
+
+#[tokio::test]
+async fn thousand_node_timeout_persists_only_transport_dispatches() {
+    let (dir, state) = host();
+    let tags = (0..1024).map(|i| format!("node-{i}")).collect();
+    let mut req = request(tags);
+    req.timeout_ms = Some(1_315_000);
+    let job = state.start_client_probe(req).unwrap().job;
+    assert_eq!(job.deadline_at_unix_ms - job.started_at_unix_ms, 600_000);
+    let runtime = state.probe_runtime();
+    let _reserved = runtime.acquire(job.id, "node-0").await.unwrap();
+    let sent = runtime.acquire(job.id, "node-1").await.unwrap();
+    assert!(runtime
+        .jobs
+        .lock()
+        .unwrap()
+        .dispatch_probe(job.id, "node-1", job.started_at_unix_ms));
+    drop(sent); // Worker finished but the consumer has not joined it yet.
+    let timeout = state.timeout_client_probe(job.id).unwrap();
+    assert_eq!(timeout.state, ProbeJobState::TimedOut);
+    assert_eq!((timeout.completed, timeout.failed), (0, 0));
+    let rows = crate::services::probe_history::load_from_dir(dir.path()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].target_tag, "node-1");
+    assert!(!rows[0].reachable);
+}
+
+#[test]
+fn host_probe_cursor_returns_only_new_results_and_current_history() {
+    let (_dir, state) = host();
+    let job = state
+        .start_client_probe(request(vec!["a".into(), "b".into()]))
+        .unwrap()
+        .job;
+    assert_eq!(
+        state.client_probe_job_state(job.id),
+        Some(ProbeJobState::Running)
+    );
+    for (index, target) in ["a", "b"].into_iter().enumerate() {
+        let result = crate::client_core::ProbeTargetResult {
+            target_tag: target.into(),
+            reachable: true,
+            latency_ms: Some(1),
+            message: None,
+            source: crate::client_core::ProbeObservationSource::ManualOutbound,
+            observed_at_unix_ms: crate::services::common::now_unix_ms(),
+            diagnostics: Default::default(),
+        };
+        assert!(state
+            .record_client_probe_result_in_memory(job.id, &job.scope, result)
+            .is_some());
+        let delta = state.get_client_probe_job_since(job.id, index).unwrap();
+        assert_eq!(delta.results.len(), 1);
+        assert_eq!(delta.results[0].target_tag, target);
+        assert_eq!(delta.completed, index + 1);
+        assert!(state
+            .get_client_probe_job_since(job.id, index + 1)
+            .unwrap()
+            .results
+            .is_empty());
+    }
+    assert!(state
+        .get_client_probe_job_since(job.id, usize::MAX)
+        .unwrap()
+        .results
+        .is_empty());
+    assert_eq!(state.get_client_probe_job(job.id).unwrap().results.len(), 2);
+    let (scope, history, misses) = state.current_client_probe_history();
+    assert_eq!(scope, job.scope);
+    assert_eq!(history.len(), 2);
+    assert_eq!(misses, (0, 0));
+    assert!(state.client_probe_job_state(job.id).unwrap().is_terminal());
+    assert!(state.client_probe_job_state(ProbeJobId(u64::MAX)).is_none());
 }

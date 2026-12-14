@@ -1,37 +1,26 @@
 //! Fixed inactive-plugin retirement. This owner never sends runtime commands,
 //! selects a replacement, retries an unknown delete or infers success from absence.
 mod files;
-mod resources;
 pub(super) mod storage;
+#[cfg(test)]
+mod tests;
 use super::*;
 use crate::{
     client_core::ClientScope,
-    models::{
-        app_config::AppConfig,
-        plugin_uninstall::{Item, Preview, Profile, Resource, Status},
-        proxy_config::ProxyConfig,
-    },
+    models::plugin_uninstall::{Item, Preview, Resource, Status},
     services::common::now_unix_ms,
     state::app_state::AppState,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     sync::MutexGuard,
     time::{Duration, Instant},
 };
 use znet_plugin_sandbox::distribution::store::{UninstallReceipt, UninstallReview};
-const NOTICE: &str = "仅卸载本次列出的已核对插件登记、托管配置和独立数据；不切换配置或停止VPN。内容寻址ZRS缓存、包缓存、共享主密钥和公共目录保留。";
+const NOTICE:&str="仅卸载本次列出的已核对插件登记和独立数据；不切换配置或停止VPN。配置、订阅、规则、包缓存、共享主密钥和公共目录保留。逐项结果以原操作回执为准，未知不会自动重试";
 const TTL: Duration = Duration::from_secs(300);
-
-#[derive(Clone, Serialize)]
-struct UninstallBinding {
-    host_session_id: String,
-    scope: ClientScope,
-    generation: u64,
-    graph_digest: String,
-    app_digest: String,
-}
 #[derive(Default)]
 pub(super) struct Owner {
     plans: Mutex<BTreeMap<String, Prepared>>,
@@ -53,21 +42,21 @@ impl Owner {
 struct Prepared {
     native_generation: Option<String>,
     preview: Preview,
-    binding: UninstallBinding,
+    binding: Binding,
     root_epoch: storage::Epoch,
     registration: Registration,
     store: UninstallReview,
     components: Vec<String>,
     authorities: Vec<String>,
     policies: String,
-    resources: resources::ResourcePlan,
     files: Vec<files::FilePlan>,
     deadline: Instant,
 }
-struct Context {
-    profiles: Vec<ProxyConfig>,
-    app: AppConfig,
-    binding: UninstallBinding,
+#[derive(Clone, Serialize)]
+struct Binding {
+    host_session_id: String,
+    scope: ClientScope,
+    generation: u64,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -127,9 +116,6 @@ fn valid_receipt(record: &Record, item: &Item) -> bool {
                                 .is_some_and(|s| r.resource_ids.iter().any(|id| id == s))
                         })
                 })
-        }
-        "profile" => {
-            p.as_object().is_some_and(|o| o.len() == 2) && h("beforeGraph") && h("afterGraph")
         }
         "package_registration" => {
             serde_json::from_value::<UninstallReceipt>(p.clone()).is_ok_and(|r| {
@@ -200,9 +186,8 @@ fn id(v: &str) -> AppResult<()> {
     }
 }
 fn digest(v: &impl Serialize) -> AppResult<String> {
-    use sha2::{Digest, Sha256};
     let bytes = serde_json::to_vec(v).map_err(|_| storage::error())?;
-    Ok(format!("{:x}", Sha256::digest(&bytes)))
+    Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 fn ledger_path(root: &Path) -> PathBuf {
     root.join("uninstall-records.json")
@@ -346,24 +331,15 @@ fn unresolved(root: &Path, plugin: &str) -> AppResult<bool> {
         .iter()
         .any(|r| r.status.plugin_id == plugin && r.status.state != "completed"))
 }
-fn context(state: &AppState) -> AppResult<Context> {
-    let profiles = state.get_proxy_configs()?;
-    let app = state.get_app_config()?;
+fn context(state: &AppState) -> AppResult<Binding> {
     let snapshot = state.client_core_snapshot();
     if snapshot.scope_generation.0 == 0 || snapshot.scope_generation.0 > 9_007_199_254_740_991 {
         return Err(preflight());
     }
-    let b = UninstallBinding {
+    Ok(Binding {
         host_session_id: state.host_session_id()?.into(),
         scope: snapshot.scope,
         generation: snapshot.scope_generation.0,
-        graph_digest: digest(&profiles)?,
-        app_digest: digest(&app)?,
-    };
-    Ok(Context {
-        profiles,
-        app,
-        binding: b,
     })
 }
 pub(super) struct OperationGuard<'a> {
@@ -484,35 +460,7 @@ impl Host {
             .map(|c| c.manifest().component_id.clone())
             .collect();
         let (policies, authorities) = component_policy(state.capabilities(), plugin, &package)?;
-        let selected = resources::collect(&c.profiles, &c.app, plugin, &components)?;
-        let mut reasons: Vec<String> = selected
-            .blockers
-            .iter()
-            .map(|b| {
-                let name = match b.kind {
-                    "profile" => c
-                        .profiles
-                        .iter()
-                        .find(|p| p.id == b.id)
-                        .map(|p| p.name.as_str()),
-                    _ => None,
-                }
-                .map(|s| public_text(s, 96))
-                .unwrap_or_else(|| {
-                    if b.id.len() <= 160
-                        && !b.id.is_empty()
-                        && b.id
-                            .bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-                    {
-                        public_text(&b.id, 96)
-                    } else {
-                        "未匹配的记录".into()
-                    }
-                });
-                format!("{}：{}", name, blocker_text(b.reason_code))
-            })
-            .collect();
+        let mut reasons = Vec::new();
         if state
             .capabilities()
             .component_snapshots()
@@ -554,15 +502,6 @@ impl Host {
                 "verified-component",
             ));
         }
-        for p in &selected.profile_ids {
-            let name = c
-                .profiles
-                .iter()
-                .find(|v| &v.id == p)
-                .map(|p| p.name.as_str())
-                .unwrap_or("托管配置");
-            rows.push(resource("profile", p, name, "exact-managed-source"));
-        }
         for f in &files {
             rows.push(resource(
                 &f.kind,
@@ -578,22 +517,10 @@ impl Host {
         if rows.len() > 128 {
             return Err(preflight());
         }
-        dependencies(&mut rows, &selected, &c, plugin);
-        if rows.iter().any(|r| r.protected_reason.is_some()) && reasons.is_empty() {
-            reasons.push("原资源的依赖尚未解除，不能卸载".into());
-        }
-        let active = selected
-            .active_profile_id
-            .as_ref()
-            .and_then(|id| c.profiles.iter().find(|p| &p.id == id))
-            .map(|p| Profile {
-                id: p.id.clone(),
-                name: public_text(&p.name, 128),
-            });
         let plan_id = storage::random()?;
         let epoch = guard.epoch()?;
         let binding = digest(&(
-            &c.binding,
+            &c,
             &epoch,
             &store,
             digest(&registration)?,
@@ -602,7 +529,6 @@ impl Host {
                 .iter()
                 .map(|f| (&f.key, &f.before))
                 .collect::<Vec<_>>(),
-            &selected,
         ))?;
         let preview = Preview {
             plan_id: plan_id.clone(),
@@ -612,23 +538,11 @@ impl Host {
             package_digest: package.digest,
             publisher_id: registration.publisher.id.clone(),
             publisher_fingerprint: publisher,
-            host_session_id: c.binding.host_session_id.clone(),
+            host_session_id: c.host_session_id.clone(),
             binding,
             expires_at_unix_ms: now_unix_ms().saturating_add(300_000).to_string(),
             can_execute: reasons.is_empty(),
             blocked_reasons: reasons,
-            active_profile: active.clone(),
-            replacement_candidates: selected
-                .replacements
-                .iter()
-                .filter(|r| r.eligible)
-                .map(|r| Profile {
-                    id: r.id.clone(),
-                    name: public_text(&r.name, 128),
-                })
-                .collect(),
-            requires_manual_switch: active.is_some(),
-            requires_stop: false,
             resources: rows,
             notice: NOTICE.into(),
         };
@@ -642,14 +556,13 @@ impl Host {
             Prepared {
                 native_generation: self.platform.review_generation(),
                 preview: preview.clone(),
-                binding: c.binding,
+                binding: c,
                 root_epoch: epoch,
                 registration,
                 store,
                 components,
                 authorities,
                 policies,
-                resources: selected,
                 files,
                 deadline: Instant::now() + TTL,
             },
@@ -695,51 +608,6 @@ fn public_text(value: &str, max: usize) -> String {
     }
     result
 }
-fn blocker_text(code: &str) -> &'static str {
-    match code {
-        "active_profile_requires_switch" => {
-            "当前仍使用此托管配置，请先在配置管理明确切换或断开并重新核对"
-        }
-        "active_identity_ambiguous" => "当前配置身份不唯一，不能选择默认替代",
-        "shared_resource" => "其他配置或覆盖仍引用此资源",
-        "ownership_collision" | "ownership_invalid" | "identity_invalid" => {
-            "资源身份或所有权无法核对，不能按名称或前缀删除"
-        }
-        "protected_source" | "source_uninspectable" => {
-            "来源受保护或材料不可检查，不能把缺少引用信息视为无引用"
-        }
-        "unsupported_source" | "source_schema_invalid" => "来源格式无法在此范围安全核对",
-        "metadata_invalid" | "orphan_metadata" => "客户端覆盖或孤立归属无法核对",
-        "resource_budget_exceeded" => "资源范围超出此卸载计划预算，未截断目标",
-        _ => "原插件材料或组件状态无法完整核对，请保留资源并先处理相关来源",
-    }
-}
-fn dependencies(
-    rows: &mut [Resource],
-    selected: &resources::ResourcePlan,
-    _c: &Context,
-    plugin: &str,
-) {
-    for row in rows {
-        let profile_id = selected
-            .profile_ids
-            .iter()
-            .find(|id| resource("profile", id, "", "").resource_id == row.resource_id);
-        if row.kind == "component" {
-            row.dependencies
-                .push(format!("原已验证插件：{}", public_text(plugin, 96)));
-        }
-        for b in &selected.blockers {
-            if profile_id.is_some_and(|id| id == &b.id) {
-                row.protected_reason = Some(blocker_text(b.reason_code).into());
-            }
-        }
-        if row.dependencies.len() > 128 {
-            row.dependencies.truncate(128);
-            row.protected_reason = Some("依赖数量超出预览预算；未授予删除权限".into());
-        }
-    }
-}
 fn resource(kind: &str, id: &str, name: &str, owner: &str) -> Resource {
     Resource {
         resource_id: format!("{kind}:{}", storage::hash(id.as_bytes())),
@@ -747,7 +615,6 @@ fn resource(kind: &str, id: &str, name: &str, owner: &str) -> Resource {
         name: public_text(name, 128),
         ownership: owner.into(),
         dependencies: vec![],
-        protected_reason: None,
     }
 }
 fn component_policy(
@@ -782,8 +649,7 @@ fn component_policy(
 }
 
 impl Host {
-    /// Caller holds proxy_config_operation. The same Host/root reservation spans
-    /// review, every mutation and receipt checkpoint; no nested operation mutex.
+    /// The same Host/root reservation spans review, mutation and receipt checkpoints.
     pub(crate) fn uninstall_execute(
         &self,
         state: &AppState,
@@ -826,7 +692,7 @@ impl Host {
             storage::Activity::acquire(&root, &prepared.preview.plugin_id, true)
                 .map_err(|_| preflight())?;
         let current = context(state)?;
-        if digest(&current.binding)? != digest(&prepared.binding)?
+        if digest(&current)? != digest(&prepared.binding)?
             || root_guard.epoch()? != prepared.root_epoch
         {
             return Err(preflight());
@@ -844,18 +710,6 @@ impl Host {
             return Err(preflight());
         }
         files::verify(&root, &prepared.files)?;
-        let selected = resources::collect(
-            &current.profiles,
-            &current.app,
-            &prepared.preview.plugin_id,
-            &prepared.components,
-        )?;
-        if digest(&selected)? != digest(&prepared.resources)?
-            || !selected.blockers.is_empty()
-            || selected.active_profile_id.is_some()
-        {
-            return Err(preflight());
-        }
         let mut record = Record {
             schema: 1,
             status: Status {
@@ -897,7 +751,6 @@ impl Host {
             )?,
             receipts: BTreeMap::new(),
         };
-        let mut graph_changed = false;
         let result = state.with_client_scope_generation(
             &prepared.binding.scope,
             prepared.binding.generation,
@@ -915,69 +768,57 @@ impl Host {
                     .remove(plan);
                 record.status.state = "executing".into();
                 record_write(&root, &record)?;
+                let plugin_id = &prepared.preview.plugin_id;
                 let component_items = items_of(&record, &["component"]);
                 self.perform(&root, &root_guard, &mut record, &component_items, || {
-                    for c in &prepared.authorities {
-                        let key = format!("{}/{c}", prepared.preview.plugin_id);
-                        if !state.capabilities().remove_component(&key) {
+                    for component in &prepared.authorities {
+                        if !state
+                            .capabilities()
+                            .remove_component(&format!("{plugin_id}/{component}"))
+                        {
                             return Err(preflight());
                         }
                     }
-                    self.callbacks.cancel_plugin(&prepared.preview.plugin_id);
-                    self.sensitive.clear_plugin(&prepared.preview.plugin_id);
-                    if state.capabilities().component_snapshots().iter().any(|p| {
-                        p.running
-                            && prepared
-                                .components
-                                .iter()
-                                .any(|c| p.key == format!("{}/{c}", prepared.preview.plugin_id))
-                    }) {
+                    self.callbacks.cancel_plugin(plugin_id);
+                    self.sensitive.clear_plugin(plugin_id);
+                    if state
+                        .capabilities()
+                        .component_snapshots()
+                        .iter()
+                        .any(|snapshot| {
+                            snapshot.running
+                                && prepared.components.iter().any(|component| {
+                                    snapshot.key == format!("{plugin_id}/{component}")
+                                })
+                        })
+                    {
                         return Err(preflight());
                     }
-                    {
-                        let mut loaded = self.state.lock().map_err(|_| storage::error())?;
-                        loaded.loaded.retain(|_, l| {
-                            l.component.manifest().plugin_id != prepared.preview.plugin_id
-                        });
-                        loaded.pages.remove(&prepared.preview.plugin_id);
-                    }
+                    let mut loaded = self.state.lock().map_err(|_| storage::error())?;
+                    loaded
+                        .loaded
+                        .retain(|_, item| item.component.manifest().plugin_id != *plugin_id);
+                    loaded.pages.remove(plugin_id);
                     Ok(serde_json::json!({
-                        "retiredComponents": component_items.clone(),
+                        "retiredComponents": component_items,
                         "originalPolicyDigest": prepared.policies,
                     }))
                 })?;
-                let domain_items = items_of(&record, &["profile"]);
-                if !domain_items.is_empty() {
-                    let before_graph = prepared.binding.graph_digest.clone();
-                    self.perform(&root, &root_guard, &mut record, &domain_items, || {
-                        for id in &selected.profile_ids {
-                            state.sync_registry().cancel(id);
-                            state.db().delete_proxy_config(id, None)?;
-                        }
-                        let after_loaded = state.db().load_all()?;
-                        let after_graph = digest(&after_loaded.proxy_configs)?;
-                        graph_changed = true;
-                        Ok(serde_json::json!({
-                            "beforeGraph": before_graph,
-                            "afterGraph": after_graph,
-                        }))
-                    })?;
-                }
+                // Keep the receipt discoverable if later plugin file removal fails.
                 let package_items = items_of(&record, &["package_registration"]);
                 self.perform(&root, &root_guard, &mut record, &package_items, || {
-                    let receipt: UninstallReceipt = Store::open_existing(&root)
+                    let receipt = Store::open_existing(&root)
                         .map_err(|_| storage::error())?
                         .uninstall_checked(&prepared.registration, &prepared.store)
                         .map_err(|_| storage::error())?;
-                    self.callbacks.cancel_plugin(&prepared.preview.plugin_id);
-                    self.sensitive.clear_plugin(&prepared.preview.plugin_id);
-                    {
-                        let mut loaded = self.state.lock().map_err(|_| storage::error())?;
-                        loaded.loaded.retain(|_, l| {
-                            l.component.manifest().plugin_id != prepared.preview.plugin_id
-                        });
-                        loaded.pages.remove(&prepared.preview.plugin_id);
-                    }
+                    // Device/isolation-blocked packages also have plugin metadata and pages.
+                    self.callbacks.cancel_plugin(plugin_id);
+                    self.sensitive.clear_plugin(plugin_id);
+                    let mut loaded = self.state.lock().map_err(|_| storage::error())?;
+                    loaded
+                        .loaded
+                        .retain(|_, item| item.component.manifest().plugin_id != *plugin_id);
+                    loaded.pages.remove(plugin_id);
                     serde_json::to_value(receipt).map_err(|_| storage::error())
                 })?;
                 for file in &prepared.files {
@@ -986,20 +827,21 @@ impl Host {
                         files::apply(&root, file)
                     })?;
                 }
-                if record.status.items.iter().any(|i| i.state != "completed") {
+                if record
+                    .status
+                    .items
+                    .iter()
+                    .any(|item| item.state != "completed")
+                {
                     return Err(storage::error());
                 }
                 record.status.state = "completed".into();
                 record.status.finished_at_unix_ms = Some(now_unix_ms().to_string());
                 record.status.reason =
                     Some("本次固定项目均取得本地回执；运行接管状态未更改，保留项见说明".into());
-                record_write(&root, &record)?;
-                Ok(())
+                record_write(&root, &record)
             },
         );
-        if graph_changed {
-            let _ = state.sync_memory_from_db();
-        }
         if result.is_err() {
             // Do not publish an in-memory success if its checkpoint failed. Reload the
             // durable record: executing is projected unknown, never retried.

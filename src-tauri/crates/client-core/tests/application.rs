@@ -20,6 +20,7 @@ fn request(tags: &[&str]) -> StartProbeRequest {
 
 fn result(tag: &str, reachable: bool, at: u64) -> ProbeTargetResult {
     ProbeTargetResult {
+        diagnostics: Default::default(),
         target_tag: tag.to_string(),
         reachable,
         latency_ms: reachable.then_some(42),
@@ -262,9 +263,16 @@ fn restored_probe_history_never_replays_running_work() {
 #[test]
 fn timeout_marks_only_missing_targets_and_late_results_are_ignored() {
     let mut core = core();
-    let job = core.start_probe(request(&["a", "b"]), 100).unwrap().job;
+    let job = core
+        .start_probe(request(&["a", "b", "queued"]), 100)
+        .unwrap()
+        .job;
+    assert!(core.dispatch_probe(job.id, "a", 100));
+    assert!(core.dispatch_probe(job.id, "b", 100));
+    assert!(!core.dispatch_probe(job.id, "b", 101));
     core.record_probe_result(job.id, &job.scope, result("a", true, 101));
 
+    assert!(!core.dispatch_probe(job.id, "queued", 10_100));
     let timed_out = core.timeout_probe(job.id, 10_100).unwrap();
     assert_eq!(timed_out.state, ProbeJobState::TimedOut);
     assert_eq!(
@@ -276,12 +284,100 @@ fn timeout_marks_only_missing_targets_and_late_results_are_ignored() {
         .is_none());
 
     let observations = core.observations_for_config(&job.scope);
+    assert_eq!(observations.len(), 2);
+    assert!(observations
+        .iter()
+        .any(|o| o.target_tag == "a" && o.reachable));
+    assert!(!observations.iter().any(|o| o.target_tag == "queued"));
     let missing = observations
         .iter()
         .find(|observation| observation.target_tag == "b")
         .unwrap();
     assert!(!missing.reachable);
     assert_eq!(missing.message.as_deref(), Some("probe job timed out"));
+}
+
+#[test]
+fn capped_waves_preserve_only_dispatched_history() {
+    let scope = core().snapshot().scope;
+    for (count, slots, startup, completed, pending) in [
+        (1024, 8, 0, 992, 8), // wave 125 races the deadline; timeout wins
+        (1024, 8, 1_000, 992, 8),
+        (128, 1, 1_000, 124, 1),
+        (8, 8, 1_000, 8, 0),
+    ] {
+        let mut jobs = ProbeJobs::default();
+        let mut req = request(&[]);
+        req.target_tags = (0..count).map(|n| format!("node-{n}")).collect();
+        req.timeout_ms = Some(if count == 8 { 45_000 } else { 1_315_000 });
+        let job = jobs.start_probe(&scope, req, 0).unwrap().job;
+        let deadline = job.deadline_at_unix_ms;
+        assert_eq!(deadline, if count == 8 { 45_000 } else { 600_000 });
+        let mut now = startup;
+        for wave in job.target_tags.chunks(slots) {
+            for tag in wave {
+                assert!(jobs.dispatch_probe(job.id, tag, now));
+            }
+            now += 4_800;
+            if now >= deadline {
+                break;
+            }
+            for tag in wave {
+                let mut success = result(tag, true, now);
+                success.latency_ms = Some(4_800);
+                jobs.record_host_probe_result_state(job.id, &scope, success)
+                    .unwrap();
+            }
+        }
+        let done = jobs.timeout_probe(job.id, deadline).unwrap();
+        assert_eq!(
+            done.state,
+            if pending == 0 {
+                ProbeJobState::Completed
+            } else {
+                ProbeJobState::TimedOut
+            }
+        );
+        assert_eq!(
+            (done.completed, done.succeeded, done.failed),
+            (completed, completed, 0)
+        );
+        let rows = jobs.take_observations();
+        assert_eq!(rows.len(), completed + pending);
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row.target_tag, job.target_tags[i]);
+            assert_eq!(row.reachable, i < completed);
+        }
+        jobs.timeout_probe(job.id, deadline + 1).unwrap();
+        assert!(jobs.take_observations().is_empty());
+    }
+}
+
+#[test]
+fn host_preparation_failure_is_not_a_node_measurement() {
+    let scope = core().snapshot().scope;
+    for kind in [ProbeJobKind::Outbound, ProbeJobKind::ManualPolicy] {
+        let mut jobs = ProbeJobs::default();
+        let mut req = request(&["local", "sent", "waiting", "queued"]);
+        req.kind = kind;
+        let id = jobs.start_probe(&scope, req, 0).unwrap().job.id;
+        assert!(jobs.dispatch_probe(id, "sent", 1));
+        assert!(jobs.dispatch_probe(id, "waiting", 1));
+        for tag in ["local", "sent"] {
+            let mut failure = result(tag, false, 2);
+            failure.source = kind.observation_source();
+            jobs.record_host_probe_result_state(id, &scope, failure)
+                .unwrap();
+        }
+        assert_eq!(jobs.timeout_probe(id, 10_000).unwrap().failed, 2);
+        let rows = jobs.take_observations();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].target_tag, "sent");
+        assert_eq!(rows[1].target_tag, "waiting");
+        assert!(rows
+            .iter()
+            .all(|row| !row.reachable && row.source == kind.observation_source()));
+    }
 }
 
 #[test]
@@ -454,4 +550,58 @@ fn lifecycle_generation_detects_unobserved_config_aba_without_treating_observati
         core.snapshot().scope_generation.0,
         started.scope_generation.0 + 1
     );
+}
+
+#[test]
+fn probe_jobs_trim_only_older_terminal_payloads_while_preserving_running_jobs_and_observations() {
+    let mut core = core();
+    let scope = core.snapshot().scope;
+
+    // Complete 3 terminal jobs + keep 1 running job in flight.
+    let job1 = core.start_probe(request(&["n1", "n2"]), 100).unwrap().job;
+    core.record_probe_result(job1.id, &scope, result("n1", true, 101));
+    core.record_probe_result(job1.id, &scope, result("n2", false, 102));
+
+    let running = core.start_probe(request(&["r1", "r2"]), 110).unwrap().job;
+    core.record_probe_result(running.id, &scope, result("r1", true, 111));
+
+    let job2 = core.start_probe(request(&["n3"]), 120).unwrap().job;
+    core.record_probe_result(job2.id, &scope, result("n3", true, 121));
+
+    let job3 = core.start_probe(request(&["n4"]), 130).unwrap().job;
+    core.record_probe_result(job3.id, &scope, result("n4", true, 131));
+
+    // Oldest terminal job (job1) has its heavy result/target vectors trimmed,
+    // while retaining its summary counters and terminal state.
+    let trimmed = core.get_probe_job(job1.id).unwrap();
+    assert_eq!(trimmed.state, ProbeJobState::PartiallyFailed);
+    assert_eq!(trimmed.completed, 2);
+    assert_eq!(trimmed.succeeded, 1);
+    assert_eq!(trimmed.failed, 1);
+    assert!(trimmed.results.is_empty());
+    assert!(trimmed.target_tags.is_empty());
+
+    // Newest 2 terminal jobs (job2, job3) retain full results.
+    assert_eq!(core.get_probe_job(job2.id).unwrap().results.len(), 1);
+    assert_eq!(core.get_probe_job(job3.id).unwrap().results.len(), 1);
+
+    // Running job is NEVER trimmed and still accepts its remaining target.
+    let still_running = core.get_probe_job(running.id).unwrap();
+    assert_eq!(still_running.state, ProbeJobState::Running);
+    assert_eq!(still_running.results.len(), 1);
+    assert_eq!(still_running.target_tags.len(), 2);
+    let finished = core
+        .record_probe_result(running.id, &scope, result("r2", true, 140))
+        .unwrap();
+    assert_eq!(finished.state, ProbeJobState::Completed);
+    assert_eq!(finished.results.len(), 2);
+
+    // Observations in ClientCore remain completely untouched for cold-start backfill.
+    let obs = core.observations_for_config(&scope);
+    assert!(obs.iter().any(|o| o.target_tag == "n1"));
+    assert!(obs.iter().any(|o| o.target_tag == "n2"));
+    assert!(obs.iter().any(|o| o.target_tag == "n3"));
+    assert!(obs.iter().any(|o| o.target_tag == "n4"));
+    assert!(obs.iter().any(|o| o.target_tag == "r1"));
+    assert!(obs.iter().any(|o| o.target_tag == "r2"));
 }

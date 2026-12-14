@@ -7,9 +7,15 @@ interface Ports {
  getConfigPolicyGroups(): Promise<PolicyGroup[]>;
  getGuiPolicyGroups(): Promise<PolicyGroup[]>;
  errorMessage(error: unknown): string;
+ onProxyModeChange?: () => void;
 }
 export class PolicyState {
-  proxyMode = $state<ProxyModeStatus | null>(null);
+  private _proxyMode = $state<ProxyModeStatus | null>(null);
+  get proxyMode(): ProxyModeStatus | null { return this._proxyMode; }
+  set proxyMode(value: ProxyModeStatus | null) {
+    this._proxyMode = value;
+    this.ports.onProxyModeChange?.();
+  }
   policyGroups = $state.raw<PolicyGroup[]>([]);
   policyGroupsUpdatedAt = $state(0);
   policyGroupsError = $state<string | null>(null);
@@ -119,7 +125,7 @@ export class PolicyState {
         tag: member.tag,
         type: member.type ?? previous?.type ?? 'unknown',
         alive: member.alive,
-        delayMs: member.alive === false ? undefined : member.delayMs,
+        delayMs: member.alive === false ? null : (member.delayMs ?? null),
         lastCheckedUnixMs: checked,
         lastError: member.alive === true ? undefined : member.lastError,
         failureKind: member.alive === true ? undefined : member.failureKind,

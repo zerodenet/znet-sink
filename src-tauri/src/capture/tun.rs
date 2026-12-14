@@ -52,11 +52,20 @@ pub(crate) async fn restore_app_tun(
     if !desired {
         return Ok(());
     }
+    let (mut app_for_tun, active) = state.snapshot_app_and_active()?;
+    if !active
+        .as_ref()
+        .and_then(|profile| profile.content.as_ref())
+        .is_some_and(serde_json::Value::is_object)
+    {
+        return Err(crate::errors::AppError::invalid_argument(
+            "当前没有可用的活动配置，拒绝恢复 TUN",
+        ));
+    }
 
     let start_generation = state.runtime_host().generation();
     let start_owned = state.runtime_host().owned_endpoint();
     let timeout = restoration_timeout(&options)?;
-    let (mut app_for_tun, active) = state.snapshot_app_and_active()?;
     app_for_tun.system_proxy.tun = tun;
     let params =
         crate::configuration::compose::build_tun_params_for_profile(&app_for_tun, active.as_ref())?;

@@ -179,9 +179,9 @@ fn unadapted_runtime_reads_and_writes_cannot_fall_back_to_desktop_ipc() {
     for command in [
         "gui_client_core_snapshot",
         "gui_node_screen_snapshot",
+        "mobile_bootstrap_snapshot",
         "gui_proxy_nodes",
         "gui_config_policy_groups",
-        "gui_config_workspace_snapshot",
         "gui_inspect_dns_effective_config",
         "gui_apply_dns_config",
         "gui_probe_job_list",
@@ -212,4 +212,79 @@ fn offline_mobile_publication_skips_the_unavailable_desktop_effect() {
     });
     assert_eq!(desktop, Err("native desktop proxy read failed"));
     assert!(attempted);
+}
+
+#[test]
+fn android_admits_native_vpn_runtime_commands_while_denying_desktop_only_commands() {
+    for desktop_only in [
+        "core_process_start",
+        "core_ipc_request",
+        "core_get_runtime",
+        "system_proxy_reset",
+        "kernel_install_version",
+        "tray_update_status",
+        "app_install_update",
+        "platform_open_path",
+        "platform_reveal_path",
+        "plugins_invoke",
+        "gui_close_connection",
+        "gui_endpoint_catalog",
+        "gui_packet_routes_snapshot",
+        "gui_packet_ledger_inspect",
+        "gui_config_workspace_snapshot",
+        "gui_workspace_storage_inspect",
+        "gui_route_editor_snapshot",
+        "gui_dns_migration_snapshot",
+        "gui_rule_migration_snapshot",
+        "gui_runtime_network_snapshot",
+        "gui_events_start",
+        "gui_tun_recover",
+        "core_download_latest",
+        "plugins_supported",
+    ] {
+        assert!(
+            requires_desktop_host_on_platform("android", desktop_only),
+            "Android must strictly deny desktop-only command: {desktop_only}"
+        );
+        assert!(
+            requires_desktop_host_on_platform("ios", desktop_only),
+            "iOS must strictly deny desktop-only command: {desktop_only}"
+        );
+    }
+
+    for android_adapted in [
+        "gui_connect",
+        "gui_disconnect",
+        "gui_connection_status",
+        "gui_policy_groups",
+        "gui_select_policy",
+        "gui_set_proxy_mode",
+        "gui_proxy_mode_status",
+        "gui_connections",
+        "gui_dns_status",
+        "gui_dns_lookup",
+        "gui_tun_status",
+        "gui_tun_enable",
+        "gui_tun_disable",
+        "system_proxy_enable",
+        "system_proxy_disable",
+        "system_proxy_status",
+        "gui_core_health",
+        "gui_core_overview",
+        "gui_self_test_snapshot",
+        "gui_probe_job_start",
+        "gui_network_probe",
+        "gui_traffic_stats",
+        "gui_traffic_snapshot",
+        "kernel_detect_version",
+    ] {
+        assert!(
+            !requires_desktop_host_on_platform("android", android_adapted),
+            "Android adapted runtime command should be admitted: {android_adapted}"
+        );
+        assert!(
+            requires_desktop_host_on_platform("ios", android_adapted),
+            "iOS remains unadapted and must still deny: {android_adapted}"
+        );
+    }
 }

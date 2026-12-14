@@ -1,10 +1,11 @@
 //! Secret bridge values have no Debug/Serialize/event/UI implementation.
 use crate::{Error, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use zeroize::Zeroizing;
 
-#[derive(Serialize)]
+#[cfg(target_os = "ios")]
+#[derive(serde::Serialize)]
 pub(super) struct Request {
     pub create: bool,
     #[serde(rename = "smokeNonce", skip_serializing_if = "Option::is_none")]

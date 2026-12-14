@@ -18,6 +18,11 @@ const HEALTH_WAIT_INITIAL_DELAY: Duration = Duration::from_millis(300);
 const HEALTH_WAIT_INTERVAL: Duration = Duration::from_millis(100);
 
 pub async fn status(state: &AppState) -> AppResult<GuiConnectionStatus> {
+    #[cfg(target_os = "android")]
+    {
+        return crate::mobile_host::android_vpn::connection_status(state).await;
+    }
+    #[cfg(not(target_os = "android"))]
     build_status(state, "status", None).await
 }
 
@@ -25,120 +30,128 @@ pub async fn connect(
     app_handle: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<GuiConnectionStatus> {
-    let _operation = state.proxy_config_operation().lock().await;
-    if state.is_shutting_down() {
-        return Err(AppError::internal("application is shutting down"));
+    #[cfg(target_os = "android")]
+    {
+        return crate::mobile_host::android_vpn::connect(app_handle, state).await;
     }
-    state.runtime_host().revise_proxy_intent();
-    let active_proxy_config_id = active_proxy_config_id(state.inner())?;
+    #[cfg(not(target_os = "android"))]
+    {
+        let _operation = state.proxy_config_operation().lock().await;
+        if state.is_shutting_down() {
+            return Err(AppError::internal("application is shutting down"));
+        }
+        state.runtime_host().revise_proxy_intent();
+        ensure_active_proxy_config(state.inner())?;
+        let active_proxy_config_id = active_proxy_config_id(state.inner())?;
 
-    let managed_running =
-        core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
+        let managed_running =
+            core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
 
-    if managed_running {
-        // We already manage a running core — no need to start another one.
-    } else {
-        let start_app = app_handle.clone();
-        let process = tauri::async_runtime::spawn_blocking(move || {
-            let state = start_app.state::<AppState>();
-            core_process::start(start_app.clone(), state)
+        if managed_running {
+            // We already manage a running core — no need to start another one.
+        } else {
+            let start_app = app_handle.clone();
+            let process = tauri::async_runtime::spawn_blocking(move || {
+                let state = start_app.state::<AppState>();
+                core_process::start(start_app.clone(), state)
+            })
+            .await
+            .map_err(|error| AppError::internal(format!("core start task failed: {error}")))??;
+            if process.state != CoreProcessState::Running {
+                return Err(AppError::internal(
+                    "core process did not enter running state",
+                ));
+            }
+        }
+
+        let health = match wait_for_health(state.inner()).await {
+            Ok(health) => health,
+            Err(error) => {
+                cleanup_failed_connect(state.clone());
+                return Err(AppError::internal(format!(
+                    "core readiness check failed: {}",
+                    error.message
+                )));
+            }
+        };
+        if !health.healthy {
+            cleanup_failed_connect(state.clone());
+            return Err(AppError::internal("core health check reported unhealthy"));
+        }
+
+        let (host, port, bypass) = live_proxy_settings(state.inner())?;
+        if let Err(error) = tauri::async_runtime::spawn_blocking({
+            let host = host.clone();
+            move || local_proxy::wait_until_listening(&host, port)
         })
         .await
-        .map_err(|error| AppError::internal(format!("core start task failed: {error}")))??;
-        if process.state != CoreProcessState::Running {
-            return Err(AppError::internal(
-                "core process did not enter running state",
-            ));
-        }
-    }
-
-    let health = match wait_for_health(state.inner()).await {
-        Ok(health) => health,
-        Err(error) => {
+        .map_err(|error| {
+            AppError::internal(format!("local proxy probe thread panicked: {error}"))
+        })? {
             cleanup_failed_connect(state.clone());
             return Err(AppError::internal(format!(
-                "core readiness check failed: {}",
+                "local proxy endpoint is not ready: {}",
                 error.message
             )));
         }
-    };
-    if !health.healthy {
-        cleanup_failed_connect(state.clone());
-        return Err(AppError::internal("core health check reported unhealthy"));
-    }
 
-    let (app_cfg, active) = state.snapshot_app_and_active()?;
-    let host = app_cfg.system_proxy.local_proxy.host.clone();
-    let port = app_cfg.system_proxy.local_proxy.port;
-    let bypass =
-        crate::services::bypass::system_proxy_bypass_for_profile(&app_cfg, active.as_ref())?;
-    if let Err(error) = tauri::async_runtime::spawn_blocking({
-        let host = host.clone();
-        move || local_proxy::wait_until_listening(&host, port)
-    })
-    .await
-    .map_err(|error| AppError::internal(format!("local proxy probe thread panicked: {error}")))?
-    {
-        cleanup_failed_connect(state.clone());
-        return Err(AppError::internal(format!(
-            "local proxy endpoint is not ready: {}",
-            error.message
-        )));
-    }
-
-    if let Err(error) = system_proxy_guard::enable_with_guard_and_bypass(&host, port, &bypass) {
-        cleanup_failed_connect(state.clone());
-        return Err(AppError::internal(format!(
-            "failed to enable system proxy: {}",
-            error.message
-        )));
-    }
-
-    let status = match build_status(state.inner(), "connected", None).await {
-        Ok(status) => GuiConnectionStatus {
-            active_proxy_config_id,
-            ..status
-        },
-        Err(error) => {
+        if let Err(error) = system_proxy_guard::enable_with_guard_and_bypass(&host, port, &bypass) {
             cleanup_failed_connect(state.clone());
-            return Err(error);
+            return Err(AppError::internal(format!(
+                "failed to enable system proxy: {}",
+                error.message
+            )));
         }
-    };
-    if !status.connected {
-        cleanup_failed_connect(state.clone());
-        return Err(AppError::internal(
-            status.last_error.clone().unwrap_or_else(|| {
-                "system proxy did not enter the managed connected state".to_string()
-            }),
-        ));
-    }
 
-    network_probe::emit_host_network_changed(&app_handle, "system_proxy.enabled");
-    crate::services::runtime_state::schedule_refresh(
-        &app_handle,
-        crate::services::runtime_state::RefreshScope::Full,
-    );
-    Ok(status)
+        let status = build_status(state.inner(), "connected", None)
+            .await
+            .map(|status| GuiConnectionStatus {
+                active_proxy_config_id,
+                ..status
+            })?;
+        if !status.connected {
+            cleanup_failed_connect(state.clone());
+            return Err(AppError::internal(
+                status.last_error.clone().unwrap_or_else(|| {
+                    "system proxy did not enter the managed connected state".to_string()
+                }),
+            ));
+        }
+
+        network_probe::emit_host_network_changed(&app_handle, "system_proxy.enabled");
+        crate::services::runtime_state::schedule_refresh(
+            &app_handle,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
+        Ok(status)
+    }
 }
 
 pub async fn disconnect(
     app_handle: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<GuiConnectionStatus> {
-    let _operation = state.proxy_config_operation().lock().await;
-    state.runtime_host().revise_proxy_intent();
-    // Disconnect is intentionally proxy-only. The managed kernel remains
-    // available so Lite can reconnect quickly; kernel lifecycle is not tied
-    // to the big proxy switch.
-    system_proxy_guard::disable_with_guard()?;
+    #[cfg(target_os = "android")]
+    {
+        return crate::mobile_host::android_vpn::disconnect(app_handle, state).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _operation = state.proxy_config_operation().lock().await;
+        state.runtime_host().revise_proxy_intent();
+        // Disconnect is intentionally proxy-only. The managed kernel remains
+        // available so Lite can reconnect quickly; kernel lifecycle is not tied
+        // to the big proxy switch.
+        system_proxy_guard::disable_with_guard()?;
 
-    let status = build_status(state.inner(), "disconnected", None).await?;
-    network_probe::emit_host_network_changed(&app_handle, "system_proxy.disabled");
-    crate::services::runtime_state::schedule_refresh(
-        &app_handle,
-        crate::services::runtime_state::RefreshScope::Full,
-    );
-    Ok(status)
+        let status = build_status(state.inner(), "disconnected", None).await?;
+        network_probe::emit_host_network_changed(&app_handle, "system_proxy.disabled");
+        crate::services::runtime_state::schedule_refresh(
+            &app_handle,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
+        Ok(status)
+    }
 }
 
 async fn build_status(
@@ -330,12 +343,22 @@ fn active_proxy_config_id(state: &AppState) -> AppResult<Option<String>> {
     Ok(state.get_app_config()?.active_proxy_config_id)
 }
 
+pub(crate) fn live_proxy_settings(state: &AppState) -> AppResult<(String, u16, Vec<String>)> {
+    let (host, port) = local_proxy_endpoint(state)?;
+    let (app, active) = state.snapshot_app_and_active()?;
+    let bypass = crate::services::bypass::system_proxy_bypass_for_profile(&app, active.as_ref())?;
+    Ok((host, port, bypass))
+}
+
 fn local_proxy_endpoint(state: &AppState) -> AppResult<(String, u16)> {
-    let app = state.get_app_config()?;
-    Ok((
-        app.system_proxy.local_proxy.host,
-        app.system_proxy.local_proxy.port,
-    ))
+    if let Some(running) = state.runtime_host().running_local_proxy_endpoint() {
+        return Ok(running);
+    }
+    let (app, active) = state.snapshot_app_and_active()?;
+    Ok(match active {
+        Some(config) => crate::configuration::compose::effective_local_proxy(&app, &config)?,
+        None => (String::new(), 0),
+    })
 }
 
 fn default_ipc_opts(state: &AppState) -> crate::models::core::CoreIpcOptions {

@@ -35,3 +35,7 @@ pub(super) fn restore_platform(_backup: &ProxyBackup) -> AppResult<()> {
 pub(super) fn local_bypass_configured_platform() -> Option<bool> {
     None
 }
+
+pub(super) fn http_proxy_for_url_platform(_target: &reqwest::Url) -> Option<String> {
+    None
+}

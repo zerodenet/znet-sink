@@ -16,6 +16,7 @@ const commandRegistry = read('src-tauri/src/application/commands.rs');
 const model = read('src-tauri/src/models/app_config.rs');
 const migration = read('src-tauri/src/services/kernel_settings.rs');
 const compose = read('src-tauri/src/configuration/compose.rs');
+const appConfigService = read('src-tauri/src/services/app_config.rs');
 const tunRuntime = read('src-tauri/src/kernel/zero/runtime.rs');
 const tunPanel = read('src/lib/components/settings/TunSettingsPanel.svelte');
 
@@ -85,4 +86,13 @@ assert.ok(
   'v2 portable settings must reject oversized/unknown schemas and feed the single deterministic runtime generator',
 );
 
+assert.ok(migration.includes('prepare_update(current, patch)'));
+assert.ok(appConfigService.includes('compose::build_runtime_config('));
+assert.ok(appConfigService.includes('compose::validate_kernel_candidate(&bundle)'));
+assert.ok(compose.includes('compose_dns_layers(&mut config, app, Some(proxy_config), &effective_endpoints)'));
+for (const key of ['dns_customized', 'dns_disabled']) {
+  assert.ok(migration.includes(`${key}: config.${key},`));
+  assert.ok(migration.includes(`${key}: Some(bundle.${key}),`));
+}
+assert.ok(compose.includes('apply_runtime_defaults(&mut config, app)'));
 console.log('kernel-settings: ok');

@@ -68,7 +68,7 @@ export function publicFailure(reason: unknown): PublicFailure {
     code,
     message: messages[code],
     ...(typeof path === 'string' &&
-    /^(?:arguments\.)?(?:usage\.(?:usedBytes|totalBytes|expireAtUnixMs)|request\.(?:scope|capability)|budget\.(?:timeout_ms|max_result_bytes))$/.test(
+    /^(?:arguments\.)?(?:request\.(?:scope|capability)|budget\.(?:timeout_ms|max_result_bytes))$/.test(
       path,
     )
       ? { field_path: path }

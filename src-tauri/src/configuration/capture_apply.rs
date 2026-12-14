@@ -75,16 +75,39 @@ impl Backend for Live<'_> {
             .is_ok_and(|caps| capabilities_support_live_reload_under_tun(&caps))
     }
     async fn apply(&self, config: &Value) -> AppResult<KernelRuntimeIdentity> {
+        let _config_apply_guard = self.state.runtime_host().lock_config_apply().await;
         let pinned = &self.pinned;
         let expected = pinned.expected()?;
-        let receipt = super::apply::apply_with_bound_identity(
+        let endpoint = pinned.control.endpoint_path();
+        let suspended = self
+            .state
+            .runtime_host()
+            .suspend_managed_http_proxy_if_changing(Some(endpoint), config);
+        let receipt = match super::apply::apply_with_bound_identity(
             self.state.capabilities(),
             config.clone(),
             pinned.control.clone(),
             &expected,
         )
-        .await?;
+        .await
+        {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                self.state
+                    .runtime_host()
+                    .restore_suspended_managed_http_proxy(suspended, &error);
+                return Err(error);
+            }
+        };
         pinned.advance(&receipt)?;
+        self.state
+            .runtime_host()
+            .update_managed_http_proxy_for_endpoint(
+                endpoint,
+                Some(receipt.core_instance_id.as_str()),
+                None,
+                config,
+            );
         Ok(receipt)
     }
     async fn stop(&self) -> AppResult<()> {
@@ -165,7 +188,7 @@ pub(crate) fn is_proven_unapplied(error: &AppError) -> bool {
             .is_some_and(|d| d["captureRollback"]["succeeded"] == true)
 }
 
-fn pre_side_effect(mut error: AppError) -> AppError {
+pub(super) fn pre_side_effect(mut error: AppError) -> AppError {
     error.details = Some(match error.details.take() {
         Some(Value::Object(mut map)) => {
             map.insert("preSideEffect".into(), json!(true));
@@ -184,9 +207,13 @@ pub(crate) async fn apply_bundle(
     config: &Value,
     tun_params: &Value,
     options: CoreIpcOptions,
+    expected_core_instance_id: Option<&str>,
 ) -> AppResult<KernelRuntimeIdentity> {
     let control = BoundControl::connect(options).await?;
     let identity = control.identity().await?;
+    if expected_core_instance_id.is_some_and(|expected| expected != identity.core_instance_id) {
+        return Err(pre_side_effect(conflict()));
+    }
     let previous = crate::services::common::lock(&state.last_applied, "last_applied")?
         .clone()
         .filter(|bundle| bundle.identity == identity);
@@ -580,7 +607,7 @@ mod tests {
                     },
                     "default_server": "alidns",
                     "dispatch": [{
-                        "condition": {"type": "domain_suffix", "values": ["starmerx.com"]},
+                        "condition": {"type": "domain", "values": ["starmerx.com"]},
                         "server": "corp"
                     }]
                 }

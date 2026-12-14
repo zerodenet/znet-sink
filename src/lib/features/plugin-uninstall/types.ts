@@ -3,9 +3,8 @@ export interface PluginUninstallResource {
   resourceId: string;
   kind: string;
   name: string;
-  ownership: 'verified-package' | 'exact-managed-source' | 'verified-component' | 'publisher-namespace';
+  ownership: 'verified-package' | 'verified-component' | 'publisher-namespace';
   dependencies: string[];
-  protectedReason: string | null;
 }
 export interface PluginUninstallPreview {
   planId: string;
@@ -20,10 +19,6 @@ export interface PluginUninstallPreview {
   expiresAtUnixMs: string;
   canExecute: boolean;
   blockedReasons: string[];
-  activeProfile: { id: string; name: string } | null;
-  replacementCandidates: { id: string; name: string }[];
-  requiresManualSwitch: boolean;
-  requiresStop: false;
   resources: PluginUninstallResource[];
   notice: string;
 }
