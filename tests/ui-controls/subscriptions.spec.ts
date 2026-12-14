@@ -51,6 +51,7 @@ test('unknown inspection fixes source and preserves uncertainty without synchron
 
   // The mobile check is a read of current state, never an acknowledgement or retry.
   const log = await mobileDetail(page, { enabled: false, nodeCount: 11 }, 480);
+  expect((await log.jsonValue()).revision).toBe(2);
   await expect(page.getByText('11 个节点', { exact: true })).toBeVisible();
   const update = page.getByRole('button', { name: '立即更新' });
   await update.click();
@@ -59,6 +60,7 @@ test('unknown inspection fixes source and preserves uncertainty without synchron
   expect((await check.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await expect(page.locator('body')).toContainText('订阅结果未确认');
   const before = await log.jsonValue();
+  expect(before.revision).toBe(3);
   expect(before.writes).toEqual([['proxy_config_sync_subscription', 'prof-1']]);
   await check.click();
   await expect(page.getByText('17 个节点', { exact: true })).toBeVisible();
@@ -219,6 +221,7 @@ test('320px subscription quota stays unknown for missing and unsafe usage, while
     ['zero', { usedBytes: 0 }],
   ] as const) {
     const log = await mobileDetail(page, { totalBytes: 100, enabled: false, ...fields });
+    expect((await log.jsonValue()).revision).toBe(2);
     const card = page.locator('[data-slot="card"]').filter({ hasText: '订阅流量' });
     await expect(card).toContainText(kind === 'zero' ? '0 B / 100 B' : '用量未知 / 100 B');
     if (kind === 'zero') {

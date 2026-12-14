@@ -10,11 +10,16 @@ export async function mobileDetail(page: Page, fields: Record<string, unknown>, 
       __mobileUiPolishFixture: { openPage(page: string, params: { profileId: string }): void };
     };
     const invoke = bridge.invoke;
-    const rows = await invoke('proxy_config_list') as Array<Record<string, unknown>>;
+    // Each detail scenario owns a snapshot; hydration is not a host write.
+    const rows = structuredClone(await invoke('proxy_config_list')) as Array<{
+      id: string; revision: number; subscription?: Record<string, unknown>;
+    }>;
+    const target = rows.find(row => row.id === 'prof-1');
+    if (!target) throw new Error('Missing mobile subscription fixture profile');
     const sub = { enabled: true, updateIntervalSecs: 3600, format: 'auto',
       url: new URL('/sample', location.origin).href, ...fields };
-    Object.assign(rows[0], { revision: 1, subscription: sub });
-    const log = { writes: [] as unknown[], reads: 0 };
+    target.subscription = sub;
+    const log = { writes: [] as unknown[], reads: 0, revision: target.revision };
     bridge.invoke = async (command, args) => {
       if (command === 'proxy_config_list') {
         log.reads++;
@@ -23,16 +28,18 @@ export async function mobileDetail(page: Page, fields: Record<string, unknown>, 
       if (command === 'proxy_config_get') return structuredClone(rows.find(row => row.id === args?.id));
       if (command.startsWith('proxy_config_')) {
         log.writes.push([command, args?.id]);
-        if (command === 'proxy_config_sync_subscription') {
-          Object.assign(sub, { nodeCount: 17, pendingApply: { candidateRevision: 2, startedAtUnixMs: 100 } });
-          rows[0].revision = 3;
+        if (command === 'proxy_config_sync_subscription' && args?.id === target.id) {
+          const candidateRevision = target.revision;
+          Object.assign(sub, { nodeCount: 17, pendingApply: { candidateRevision, startedAtUnixMs: 100 } });
+          target.revision++;
+          log.revision = target.revision;
           throw { code: 'config_apply_uncertain', message: '结果未知 private-canary' };
         }
         throw new Error(command);
       }
       return invoke(command, args);
     };
-    shell.openPage('profile-detail', { profileId: 'prof-1' });
+    shell.openPage('profile-detail', { profileId: target.id });
     return log;
   }, fields);
   await expect(page.locator('[data-active-route="profile-detail"]')).toBeVisible();
