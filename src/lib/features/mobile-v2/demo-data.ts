@@ -33,6 +33,9 @@ export interface MobileProfileItem {
   url?: string;
   nodeCount: number;
   autoUpdateHours?: number;
+  autoUpdatePaused?: boolean;
+  subscriptionPending?: boolean;
+  usedBytes?: number;
   userAgent?: string;
   lastResolvedUserAgent?: string;
   useProxy?: boolean;

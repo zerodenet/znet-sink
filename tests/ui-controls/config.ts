@@ -1,3 +1,4 @@
+import { subscriptionHost } from './subscription-host';
 import builtinCatalog from '../fixtures/builtin-rule-sets.json';
 import { mobileLocationActiveProfileId, mobileLocationProfiles, mobileLocationNodes, mobileLocationClientSnapshot } from './mobile-location';
 import { nodeRecoverySnapshot } from './node-recovery';
@@ -231,6 +232,13 @@ const profiles: ProxyConfig[] = ['main', 'work'].map((id, i) => ({
 }));
 const catalogParams = new URLSearchParams(location.search);
 const catalogMode = catalogParams.get('mode');
+if (catalogParams.has('unsafe-content')) {
+  // Model the existing IPC object boundary, not a lossless string channel.
+  profiles[0].content = JSON.parse('{"runtime":{"udp_upstream_idle_timeout_seconds":18446744073709551615}}');
+}
+if (['profiles', 'profiles-shell', 'workspace'].includes(catalogParams.get('panel') ?? '')) {
+  Object.assign(window, { readCatalogRows: () => listProxyConfigs() });
+}
 const managedSource = { pluginId: 'fixture', providerId: 'fixture', remoteSubscriptionId: 'managed', sourceName: '狗梯', sealed: true };
 const subscription = { url: 'https://example.test/sub', enabled: true, updateIntervalSecs: 3600, format: 'auto' as const };
 if (catalogParams.get('panel') === 'workspace' && catalogParams.has('live-source')) {
@@ -273,6 +281,8 @@ if (catalogParams.get('panel') === 'subscriptions' && catalogMode === 'quota-fac
   addProfile('overflow', '合计越界', { subscription: { ...quota, uploadBytes: Number.MAX_SAFE_INTEGER, downloadBytes: 1 } });
   addProfile('zero', '明确的零用量', { subscription: { ...quota, usedBytes: 0 } });
 }
+const subscriptionClient = catalogParams.get('panel') === 'subscriptions' && catalogParams.has('receipt')
+  ? subscriptionHost(profiles, subscription, catalogParams.get('receipt')!).client : null;
 const pendingSync = catalogParams.get('panel') === 'subscriptions' && catalogMode === 'pending-sync';
 if (pendingSync) {
   profiles[0].subscription = { ...subscription, reloadAfterUpdate: true };
@@ -427,7 +437,6 @@ if (['profiles', 'profiles-shell'].includes(catalogParams.get('panel') ?? '') &&
     addProfile('managed', '托管配置', { managedSource, subscription: { ...subscription } });
     // Exercise the real client adapter; only the host boundary is simulated.
     Object.assign(window, {
-      readCatalogRows: () => listProxyConfigs(),
       __TAURI_INTERNALS__: {
         async invoke(command: string, args: { id: string }) {
           window.dispatchEvent(new CustomEvent('fixture-ipc', { detail: [command, args] }));
@@ -458,6 +467,7 @@ function recordCardCommand(...detail: [string, string] | ['add', string, number]
   window.dispatchEvent(new CustomEvent('fixture-card-command', { detail }));
 }
 export const listProxyConfigs = async (): Promise<ProxyConfig[]> => {
+  if (subscriptionClient) return (await subscriptionClient()).listProxyConfigs();
   void proxyConfigSignal.revision;
   if (pendingSync) window.dispatchEvent(new Event('fixture-subscription-list'));
   const params = new URLSearchParams(location.search);
@@ -471,6 +481,9 @@ export const listProxyConfigs = async (): Promise<ProxyConfig[]> => {
 export const getProxyConfig = async (id: string): Promise<ProxyConfig> => {
   const params = new URLSearchParams(location.search);
   const profile = structuredClone(profiles.find((profile) => profile.id === id) ?? profiles[0]);
+  if (params.get('panel') === 'workspace') {
+    window.dispatchEvent(new CustomEvent('fixture-read', { detail: [id, profile.revision] }));
+  }
   if (dnsEndpointFixture()) {
     profile.name = 'dog-sub';
     profile.content = {runtime:{dns:{servers:{alidns:{type:'udp',host:'223.5.5.5',port:53}},default_server:'alidns'}}};
@@ -597,6 +610,7 @@ export const createProxyConfig = async (input: CreateProxyConfigInput): Promise<
 export const importProxyConfig = async (input: ImportProxyConfigInput): Promise<[ProxyConfig, ApplyOutcome | null]> =>
   createProxyConfig({ name: input.name, content: {}, activate: input.activate });
 export const updateProxyConfig = async (input: UpdateProxyConfigInput): Promise<[ProxyConfig, ApplyOutcome | null]> => {
+  if (subscriptionClient) return (await subscriptionClient()).updateProxyConfig(input);
   const existing = profiles.find((p) => p.id === input.id);
   if (!existing) throw new Error('未找到配置');
   recordCardCommand('update', input.id);
@@ -625,7 +639,10 @@ export const updateProxyConfig = async (input: UpdateProxyConfigInput): Promise<
     checkApply({ status: 'unknown', trigger: 'config-edited', profileId: existing.id });
   }
   proxyConfigSignal.markChanged(existing.id === activeProxyConfigId);
-  return [structuredClone(existing), null];
+  const outcome: ApplyOutcome | null = workspace && catalogParams.has('confirmed-edit')
+    ? { status: 'succeeded', trigger: 'config-edited', profileId: existing.id }
+    : null;
+  return [structuredClone(existing), outcome];
 };
 export const removeProxyConfig = async (input: RemoveProxyConfigInput): Promise<RemoveProxyConfigOutcome> => {
   const idx = profiles.findIndex((p) => p.id === input.id);
@@ -634,8 +651,13 @@ export const removeProxyConfig = async (input: RemoveProxyConfigInput): Promise<
   if (catalogParams.get('panel') === 'profiles' && catalogMode === 'unified') {
     window.dispatchEvent(new CustomEvent('fixture-removal-input', { detail: input }));
   }
-  profiles.splice(idx, 1);
+  if (catalogParams.has('external-update')) profiles[idx].revision++;
   const wasActive = activeProxyConfigId === input.id;
+  if ((input.expectedRevision != null && input.expectedRevision !== profiles[idx].revision) ||
+      (input.expectedActive != null && input.expectedActive !== wasActive)) {
+    throw new Error('配置已变化，请重新确认删除范围');
+  }
+  profiles.splice(idx, 1);
   if (wasActive) activeProxyConfigId = input.replacementId ?? null;
   proxyConfigSignal.markChanged(wasActive);
   return { removedId: input.id, wasActive, nextActiveId: activeProxyConfigId, stoppedRuntime: wasActive && !activeProxyConfigId };
@@ -651,6 +673,7 @@ export const addSubscriptionConfig = async (input: AddSubscriptionInput): Promis
   return { config: created, contentUpdated: !failed, ruleSetsUpdated: 0, applyOutcome: null };
 };
 export const syncSubscriptionConfig = async (id: string): Promise<SyncProxyConfigOutcome> => {
+  if (subscriptionClient) return (await subscriptionClient()).syncSubscriptionConfig(id);
   const config = profiles.find(profile => profile.id === id);
   if (!config?.subscription) throw new Error('未找到订阅配置');
   recordCardCommand('sync', id);

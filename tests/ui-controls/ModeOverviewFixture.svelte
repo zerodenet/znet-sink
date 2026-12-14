@@ -1,6 +1,7 @@
 <script lang="ts">
   import SystemProxyRecoveryDialog from '$lib/components/core/SystemProxyRecoveryDialog.svelte';
   import OverviewTab from '$lib/components/tabs/OverviewTab.svelte';
+  import ProfilesTab from '$lib/components/tabs/ProfilesTab.svelte';
   import { guiState, store } from './tun-state.svelte';
   import { overviewData } from '$lib/services/overview-data.svelte';
   import { onMount } from 'svelte';
@@ -112,7 +113,14 @@
   <Button onclick={()=>{updatedAt=Date.now()-20000;}}>状态过期</Button>
   <Button onclick={()=>{sample(Date.now()-11000);}}>采样过期</Button>
 </div>
-{#if ready}<OverviewTab />{/if}
+{#if ready}
+  {#if store.activeTab === 'profiles'}
+    <Button onclick={() => store.openTab('overview')}>返回总览</Button>
+    <ProfilesTab />
+  {:else}
+    <OverviewTab />
+  {/if}
+{/if}
 <output aria-label="模式操作">{action}</output>
 <output aria-label="当前页面">{store.activeTab}</output>
 <output aria-label="会话累计">{overviewData.captureSessionTotalBytes}</output>

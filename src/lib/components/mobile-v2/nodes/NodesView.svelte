@@ -448,7 +448,7 @@
 										<button
 											data-slot="surface-button"
 											type="button"
-											disabled={isUpdating}
+											disabled={isUpdating || mobileApp.subscriptionLocked(activeProfile)}
 											aria-busy={isUpdating}
 											aria-label={`刷新订阅 ${activeProfile.name}`}
 											class="grid size-11 place-items-center rounded-full text-m-blue transition-colors duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg disabled:opacity-75 disabled:active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
@@ -649,7 +649,7 @@
 									<button
 										data-slot="surface-button"
 										type="button"
-										disabled={isUpdating}
+										disabled={isUpdating || mobileApp.subscriptionLocked(profile)}
 										aria-busy={isUpdating}
 										aria-label={`刷新订阅 ${profile.name}`}
 										class="grid size-11 place-items-center rounded-full text-m-blue transition-colors duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg disabled:opacity-75 disabled:active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"

@@ -68,10 +68,11 @@
 	let syncedProfileKey = $state<string | null>(null);
 
 	const profile = $derived(
-		mobileApp.profiles.find((p) => p.id === profileId) ?? mobileApp.activeProfile,
+		profileId ? mobileApp.profiles.find((p) => p.id === profileId) : mobileApp.activeProfile,
 	);
 	const switching = $derived(mobileApp.isSwitchingProfile);
 	const updating = $derived(Boolean(profile && mobileApp.isUpdatingProfile(profile.id)));
+	const unconfirmed = $derived(Boolean(profile && mobileApp.subscriptionLocked(profile)));
 
 	$effect(() => {
 		if (!profile) return;
@@ -153,7 +154,7 @@
 				createdAtMs && createdAtMs > 0 ? createdAtMs : updatedAtMs,
 			);
 		}
-		return formatRelativeUpdated(updatedAtMs);
+		return formatRelativeUpdated(profile?.lastSyncAtMs);
 	}
 
 	const urlValid = $derived.by(() => {
@@ -189,6 +190,7 @@
 
 	const canSave = $derived(
 		Boolean(profile) &&
+			!unconfirmed &&
 			hasDraftChanges &&
 			trimmedName.length > 0 &&
 			urlValid &&
@@ -740,7 +742,7 @@
 					</div>
 
 					{#if trafficInfo.clampedPercent !== null}
-						<div class="mt-2 h-[6px] w-full overflow-hidden rounded-full bg-m-fill">
+						<div role="progressbar" aria-label="订阅流量使用比例" aria-valuenow={trafficInfo.clampedPercent} class="mt-2 h-[6px] w-full overflow-hidden rounded-full bg-m-fill">
 							<div
 								class="h-full rounded-full transition-[width] duration-200 {trafficInfo.barColorClass}"
 								style="width: {trafficInfo.clampedPercent}%"
@@ -753,6 +755,12 @@
 							<span>上传 {trafficInfo.uploadText ?? '—'}</span>
 							<span>下载 {trafficInfo.downloadText ?? '—'}</span>
 						</div>
+					{/if}
+					{#if trafficInfo.invalid}
+						<span class="text-[12px] text-m-muted">来源数值无法确认</span>
+					{/if}
+					{#if !profile.lastSyncAtMs}
+						<span class="text-[12px] text-m-muted">额度采样时间未提供</span>
 					{/if}
 				</Card>
 			{/if}
@@ -773,7 +781,9 @@
 					</span>
 				</div>
 
-				{#if profile.autoUpdateHours}
+				{#if profile.autoUpdatePaused}
+					<div class="m-divider-row flex min-h-[48px] items-center px-4 py-3 text-m-sub">自动更新已停用</div>
+				{:else if profile.autoUpdateHours}
 					<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-4 px-4 py-3">
 						<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">自动更新</span>
 						<span class="font-num tnum text-right text-[15px] leading-[20px] font-normal text-m-sub">
@@ -808,11 +818,14 @@
 			</Card>
 
 			<div class="mx-4 flex flex-col gap-3">
+				{#if unconfirmed}
+					<p role="alert" class="text-m-sub">应用结果尚未确认，请核对已保存配置和运行状态，不要重复提交。</p>
+				{/if}
 				{#if !profile.active}
 					<button
 						data-slot="surface-button"
 						type="button"
-						disabled={switching}
+						disabled={switching || unconfirmed}
 						class="flex h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
 						onclick={handleSwitch}
 					>
@@ -824,7 +837,7 @@
 					<button
 						data-slot="surface-button"
 						type="button"
-						disabled={updating}
+						disabled={updating || unconfirmed}
 						aria-busy={updating}
 						class="flex h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg disabled:active:scale-100"
 						onclick={handleUpdate}
@@ -842,6 +855,7 @@
 				<button
 					data-slot="surface-button"
 					type="button"
+					disabled={unconfirmed || updating}
 					class="flex h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-normal text-m-red-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98]"
 					onclick={() =>
 						mobileNav.openSheet({

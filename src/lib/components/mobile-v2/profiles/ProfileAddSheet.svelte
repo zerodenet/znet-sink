@@ -89,7 +89,6 @@
 	let uaPickerOpen = $state(false);
 	let nodeFilter = $state('');
 	let websiteUrl = $state('');
-	let decryptPassword = $state('');
 	let reloadAfterUpdate = $state(true);
 	let probeAfterUpdate = $state(false);
 	let sendDeviceId = $state(false);
@@ -355,7 +354,7 @@
 	// red error banner onscreen alongside a newly recognized source.
 	let lastTrackedRemoteInputKey: string | null = null;
 	$effect(() => {
-		const nextKey = `${remoteSource}\0${remoteName}\0${websiteUrl}\0${decryptPassword}\0${nodeFilter}\0${userAgent}\0${autoUpdateHours}`;
+		const nextKey = `${remoteSource}\0${remoteName}\0${websiteUrl}\0${nodeFilter}\0${userAgent}\0${autoUpdateHours}`;
 		if (lastTrackedRemoteInputKey !== null && lastTrackedRemoteInputKey !== nextKey) {
 			clipboardError = null;
 			submitError = null;
@@ -393,7 +392,6 @@
 		uaPickerOpen = false;
 		nodeFilter = '';
 		websiteUrl = '';
-		decryptPassword = '';
 		reloadAfterUpdate = true;
 		probeAfterUpdate = false;
 		sendDeviceId = false;
@@ -500,7 +498,6 @@
 					userAgent: selectedUserAgent,
 					nodeFilter: nodeFilter.trim() || undefined,
 					websiteUrl: websiteUrlValidation.ok ? websiteUrlValidation.normalized : undefined,
-					decryptPassword: decryptPassword.trim() ? decryptPassword : undefined,
 					reloadAfterUpdate,
 					probeAfterUpdate,
 					sendDeviceId,
@@ -1028,25 +1025,7 @@
 							{/if}
 						</div>
 
-						<!-- 3. Decrypt Password -->
-						<label class="block min-h-[52px] border-b-[0.5px] border-m-line px-4 py-2 transition-colors focus-within:bg-m-fill/60">
-							<span class="block text-[13px] leading-[18px] font-normal text-m-sub">解密密码</span>
-							<Input
-								id="profile-add-decrypt-password"
-								type="password"
-								bind:value={decryptPassword}
-								oninput={() => {
-									submitError = null;
-								}}
-								placeholder="留空表示未加密"
-								autocomplete="new-password"
-								autocapitalize="off"
-								spellcheck={false}
-								class={INLINE_INPUT_CLASS}
-							/>
-						</label>
-
-						<!-- 4. Reload After Update -->
+						<!-- 3. Reload After Update -->
 						<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 							<div class="min-w-0 flex-1">
 								<div class="text-[15px] leading-[21px] font-normal text-m-text">更新后重新加载</div>
@@ -1062,7 +1041,7 @@
 							/>
 						</div>
 
-						<!-- 5. Probe After Update -->
+						<!-- 4. Probe After Update -->
 						<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 							<div class="min-w-0 flex-1">
 								<div class="text-[15px] leading-[21px] font-normal text-m-text">更新后测延迟</div>
@@ -1079,7 +1058,7 @@
 							/>
 						</div>
 
-						<!-- 6. Send Device ID -->
+						<!-- 5. Send Device ID -->
 						<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 							<div class="min-w-0 flex-1">
 								<div class="text-[15px] leading-[21px] font-normal text-m-text">发送设备标识</div>
@@ -1095,7 +1074,7 @@
 							/>
 						</div>
 
-						<!-- 7. Fetch Site Icon -->
+						<!-- 6. Fetch Site Icon -->
 						<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 							<div class="min-w-0 flex-1">
 								<div class="text-[15px] leading-[21px] font-normal text-m-text">获取网站图标</div>
@@ -1112,7 +1091,7 @@
 						</div>
 						{/if}
 
-						<!-- 8. Preserve Subscription Rules -->
+						<!-- 7. Preserve Subscription Rules -->
 						<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 							<div class="min-w-0 flex-1">
 								<div class="text-[15px] leading-[21px] font-normal text-m-text">保留订阅自带分流规则</div>
@@ -1128,7 +1107,7 @@
 							/>
 						</div>
 
-						<!-- 9. Prefer Profile DNS -->
+						<!-- 8. Prefer Profile DNS -->
 						<div class="flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5">
 							<div class="min-w-0 flex-1">
 								<div class="text-[15px] leading-[21px] font-normal text-m-text">优先使用配置自带 DNS</div>

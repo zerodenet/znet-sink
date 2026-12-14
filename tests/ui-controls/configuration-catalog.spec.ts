@@ -1,42 +1,70 @@
 import { expect, test } from '@playwright/test';
 const overwriteNotice = '已开启订阅自动更新，下次拉取到新内容时会直接替换该配置正文。';
-test('unified catalog local editor preserves host text and saves without activation', async ({ page }) => {
-  await page.goto('/?panel=profiles&mode=unified');
-  const edit = page.getByRole('article', {name:'配置 日常网络配置'}).getByRole('button',{name:'编辑配置'});
+const readRows = (page: import('@playwright/test').Page) =>
+  page.evaluate(() => (window as any).readCatalogRows()) as Promise<import('../../src/lib/types/domain').ProxyConfig[]>;
+
+async function watchWrites(page: import('@playwright/test').Page) {
+  await page.evaluate(() => {
+    const writes: unknown[] = [];
+    Object.assign(window, { writes });
+    for (const name of ['fixture-card-command', 'fixture-update-fields', 'fixture-removal-input']) {
+      window.addEventListener(name, event => writes.push((event as CustomEvent).detail));
+    }
+  });
+  return () => page.evaluate(() => (window as any).writes);
+}
+
+test('unified catalog local editor protects unsafe host integers during rename without activation', async ({ page }) => {
+  await page.goto('/?panel=profiles&mode=unified&unsafe-content');
+  const edit = page.getByRole('article', { name: '配置 日常网络配置' }).getByRole('button', { name: '编辑配置' });
   await edit.click();
-  await expect(page.getByLabel('配置 JSON 原文')).toBeVisible();
+  const writes = await watchWrites(page);
+  const before = await readRows(page);
+  const warning = page.getByText(/超出安全整数范围/);
+  await expect(warning).toBeVisible();
+  await expect(page.getByLabel('配置 JSON 原文')).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(edit).toBeFocused();
   await edit.click();
-  const body = page.getByLabel('配置 JSON 原文');
-  await expect(body).toHaveValue(/18446744073709551615/);
-  const original = await body.inputValue();
+  await expect(warning).toBeVisible();
+  const save = page.getByRole('button', { name: '保存配置', exact: true });
+  await expect(save).toBeDisabled();
   await page.getByLabel('配置名称', { exact: true }).fill('无损编辑配置');
-  await page.getByRole('button', { name: '仅保存本地配置', exact: true }).click();
-  await expect(page.getByRole('article', { name: '配置 无损编辑配置', exact: true })).toBeVisible();
-  const calls = await page.evaluate(() => (window as any).profileEditorFixture.calls);
-  expect(calls.filter((call: any) => call.kind === 'save')).toHaveLength(1);
-  expect(calls.find((call: any) => call.kind === 'save').input.sourceJson).toBe(original);
-  expect(calls.filter((call: any) => call.kind === 'activate')).toHaveLength(0);
+  await save.click();
+  await expect(page.getByRole('article', { name: '配置 无损编辑配置' })).toContainText('使用中');
+  expect(await writes()).toEqual([['update', 'main'], ['expectedRevision', 'id', 'name']]);
+  expect(await readRows(page)).toEqual(before.map(row => row.id === 'main'
+    ? { ...row, name: '无损编辑配置', revision: row.revision + 1 } : row));
 });
-for (const mode of ['unified-lite','unified-pro']) {
-  test(`${mode}: shared sources have one configuration, unsynced sources remain actionable`, async ({page}) => {
-    await page.goto(`/?panel=profiles&mode=${mode}`);
-    await expect(page.getByRole('group',{name:'配置管理'})).toBeVisible();
-    await expect(page.getByRole('article',{name:'配置 工作配置',exact:true})).toHaveCount(1);
-    const shared=page.getByRole('article',{name:'配置 工作配置',exact:true});
-    await expect(shared).toContainText('2 个更新来源');
-    await shared.getByRole('button',{name:'更多配置操作'}).click();
-    const details = page.getByRole('dialog');
-    await expect(details.getByText('来源一',{exact:true})).toBeVisible();
-    await expect(details.getByText('来源二',{exact:true})).toBeVisible();
-    await expect(details.getByRole('region',{name:'更新来源 来源一',exact:true})).toContainText('每 1 小时更新');
-    await page.keyboard.press('Escape');
-    await expect(page.getByRole('article',{name:'配置 待同步来源',exact:true})).toContainText('待更新');
-    await page.getByRole('radio',{name:'订阅',exact:true}).click();
+
+for (const mode of ['unified-lite', 'unified-pro']) {
+  test(mode + ': subscription edits isolate both configurations and their content', async ({ page }) => {
+    await page.goto('/?panel=profiles&mode=' + mode);
+    await expect(page.getByRole('group', { name: '配置管理' })).toBeVisible();
+    const work = page.getByRole('article', { name: '配置 工作配置', exact: true });
+    const pending = page.getByRole('article', { name: '配置 待同步来源', exact: true });
+    await expect(work).toHaveCount(1);
+    await expect(pending).toContainText('待更新');
+    const before = await readRows(page);
+    const writes = await watchWrites(page);
+    await work.getByRole('button', { name: '更多配置操作' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('region', { name: '订阅属性 工作配置' })).toContainText('每 1 小时更新');
+    await dialog.getByRole('button', { name: '编辑订阅属性' }).click();
+    await dialog.getByLabel('User-Agent', { exact: true }).fill('Changed-UA');
+    await dialog.getByRole('button', { name: '保存属性', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await page.getByRole('radio', { name: '订阅', exact: true }).click();
     await expect(page.getByRole('article')).toHaveCount(2);
-    await page.getByRole('textbox',{name:'搜索配置'}).fill('来源二');
+    await page.getByRole('textbox', { name: '搜索配置' }).fill('待同步');
     await expect(page.getByRole('article')).toHaveCount(1);
+    await expect(pending.getByRole('button', { name: '更新配置' })).toBeEnabled();
+    await pending.getByRole('button', { name: '更多配置操作' }).click();
+    await expect(dialog.getByRole('region', { name: '订阅属性 待同步来源' })).toBeVisible();
+    await expect(dialog.getByRole('region', { name: '订阅属性 工作配置' })).toHaveCount(0);
+    expect(await writes()).toEqual([['update', 'work'], ['expectedRevision', 'id', 'name', 'subscription']]);
+    expect(await readRows(page)).toEqual(before.map(row => row.id === 'work'
+      ? { ...row, revision: row.revision + 1, subscription: { ...row.subscription, userAgent: 'Changed-UA' } } : row));
   });
 }
 test('editing a source preserves its target and preferences, without association controls',async({page})=>{
@@ -64,77 +92,115 @@ test('editing a source preserves its target and preferences, without association
   await expect(dialog.getByLabel('User-Agent',{exact:true})).toHaveValue('Custom-UA');
   await expect(dialog.getByLabel('订阅地址')).toHaveValue('https://example.test/work');
 });
-test('shared configuration cannot be deleted along with one of its sources',async({page})=>{
+test('detaching the active subscription keeps its body, selection and the second subscription', async ({ page }) => {
   await page.goto('/?panel=profiles&mode=unified');
-  await page.getByRole('article',{name:'配置 工作配置',exact:true}).getByRole('button',{name:'更多配置操作'}).click();
-  await page.getByRole('region',{name:'更新来源 来源一',exact:true}).getByRole('button',{name:'移除来源'}).click();
-  const dialog=page.getByRole('dialog');
-  await expect(dialog.getByRole('checkbox')).toBeDisabled();
-  await dialog.getByRole('button',{name:'确认移除'}).click();
-  await page.getByRole('article',{name:'配置 工作配置',exact:true}).getByRole('button',{name:'更多配置操作'}).click();
-  await expect(page.getByRole('dialog')).toContainText('来源二');
-  await expect(page.getByRole('region',{name:'更新来源 来源一',exact:true})).toHaveCount(0);
-  await expect(page.getByLabel('保存结果')).toContainText('"removeConfig":false');
+  const work = page.getByRole('article', { name: '配置 工作配置' });
+  await work.getByRole('button', { name: '启用配置' }).click();
+  await expect(work).toContainText('使用中');
+  const writes = await watchWrites(page);
+  const before = await readRows(page);
+  await work.getByRole('button', { name: '更多配置操作' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('checkbox')).toHaveCount(0);
+  const now = Date.UTC(2026, 1, 1);
+  await page.clock.setFixedTime(now);
+  await dialog.getByRole('button', { name: '取消订阅（保留配置）' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(work).toContainText('使用中');
+  await expect(work).toContainText('本地配置');
+  await work.getByRole('button', { name: '更多配置操作' }).click();
+  await expect(dialog.getByRole('region', { name: /^订阅属性 / })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.getByRole('radio', { name: '订阅', exact: true }).click();
+  await expect(page.getByRole('article')).toHaveCount(1);
+  await expect(page.getByRole('article', { name: '配置 待同步来源' })).toBeVisible();
+  expect(await writes()).toEqual([['detach', 'work']]);
+  expect(await readRows(page)).toEqual(before.map(row => row.id === 'work'
+    ? { ...row, subscription: null, revision: row.revision + 1, updatedAtUnixMs: now } : row));
 });
 
 for (const action of ['replace', 'stop'] as const) {
-  test(`configuration card confirms active subscription deletion with ${action}`, async ({ page }, testInfo) => {
-    const calls: { command: string; args: unknown }[] = [];
-    await page.exposeFunction('recordRemovalCall', (call: (typeof calls)[number]) => calls.push(call));
-    await page.addInitScript(() => {
-      const fixture = window as unknown as {
-        recordRemovalCall: (call: { command: string; args: unknown }) => Promise<void>;
-        __TAURI_INTERNALS__: { invoke: (command: string, args: unknown) => Promise<unknown> };
-      };
-      fixture.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
-        await fixture.recordRemovalCall({ command, args });
-        if (command === 'profile_removal_preview') return {
-          targetId: 'work', targetName: '工作配置', active: true, blockedReason: null, pending: false,
-          guard: 'work-source-and-runtime-guard', subscriptions: [
-            { id: 'source-one', name: '来源一' }, { id: 'source-two', name: '来源二' },
-          ],
-          replacements: [{ id: 'main', name: '日常网络配置', reason: null }],
-          runtime: { state: 'running' },
-        };
-        if (command === 'profile_removal_commit') {
-          const { input } = args as {input: { action: {kind: string; replacementId?: string} }};
-          return { status: 'confirmed', removedId: 'work', replacementId: input.action.replacementId ?? null,
-            runtimeStopped: input.action.kind === 'stop', message: '已删除配置和订阅' };
-        }
-        throw new Error(`Unexpected IPC: ${command}`);
-      } };
-    });
-    await page.setViewportSize(action === 'replace' ? { width: 900, height: 650 } : { width: 1200, height: 800 });
-    await page.goto(`/?panel=profiles&mode=unified&theme=${action === 'replace' ? 'dark' : 'light'}`);
-    const card = page.getByRole('article', {name: '配置 工作配置', exact: true});
-    await card.getByRole('button', {name: '启用配置'}).click();
-    await expect(card.getByText('使用中', {exact: true})).toBeVisible();
-    const remove = card.getByRole('button', {name: '删除配置和订阅'});
-    await remove.click();
-    const dialog = page.getByRole('dialog', {name: '删除配置和订阅'});
-    await expect(dialog).toContainText('来源一');
-    await expect(dialog).toContainText('来源二');
-    const confirm = dialog.getByRole('button', {name: '确认删除'});
+  test('configuration card confirms active subscription deletion with ' + action, async ({ page }, testInfo) => {
+    const replace = action === 'replace';
+    await page.setViewportSize(replace ? { width: 900, height: 650 } : { width: 1200, height: 800 });
+    await page.goto('/?panel=profiles&mode=unified&theme=' + (replace ? 'dark' : 'light'));
+    const card = page.getByRole('article', { name: '配置 工作配置', exact: true });
+    await card.getByRole('button', { name: '启用配置' }).click();
+    await expect(card).toContainText('使用中');
+    const writes = await watchWrites(page);
+    const before = await readRows(page);
+    expect(before.find(row => row.id === 'work')?.subscription).toBeTruthy();
+    const dialog = page.getByRole('dialog', { name: '删除配置「工作配置」' });
+    const open = async () => {
+      await card.getByRole('button', { name: '更多配置操作' }).click();
+      await expect(page.getByRole('region', { name: '订阅属性 工作配置' })).toBeVisible();
+      await page.getByRole('dialog').getByRole('button', { name: '删除配置' }).click();
+      await expect(dialog).toContainText('可选择删除后切换到其他可用配置，或不切换直接停止使用');
+    };
+    const select = dialog.getByLabel('替代配置', { exact: true });
+    const stop = '停止使用（清空当前活动配置）';
+    const confirm = dialog.getByRole('button', { name: '确认删除' });
+    await open();
+    await expect(dialog).toContainText('删除配置将同时删除其订阅属性');
     await expect(confirm).toBeDisabled();
-    if (action === 'replace') {
-      await dialog.getByRole('radio', {name: '切换到其他配置'}).check();
-      await expect(confirm).toBeDisabled();
-      await dialog.getByRole('button', {name: '替代配置'}).click();
-      await page.getByRole('option', {name: '日常网络配置'}).click();
-    } else {
-      await dialog.getByRole('radio', {name: '停止运行'}).check();
-    }
-    expect(calls.filter(call => call.command === 'profile_removal_commit')).toEqual([]);
+    await select.click();
+    await page.getByRole('option', { name: '日常网络配置' }).click();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    expect(await readRows(page)).toEqual(before);
+    await expect(card).toContainText('使用中');
+    await open();
+    await expect(confirm).toBeDisabled();
+    await expect(select).toContainText('请选择替代配置或' + stop);
+    await select.click();
+    await expect(page.getByRole('option')).toHaveText([stop, '日常网络配置']);
+    const choice = replace ? '日常网络配置' : stop;
+    await page.getByRole('option', { name: choice }).click();
+    await expect(select).toHaveText(choice);
     await expect(confirm).toBeEnabled();
-    await dialog.screenshot({path: testInfo.outputPath(`subscription-removal-${action}.png`)});
+    expect(await writes()).toEqual([]);
+    await dialog.screenshot({ path: testInfo.outputPath('subscription-removal-' + action + '.png') });
     await confirm.click();
     await expect(dialog).toHaveCount(0);
-    expect(calls.filter(call => call.command === 'profile_removal_commit')).toEqual([{
-      command: 'profile_removal_commit', args: {input: {
-        targetId: 'work', guard: 'work-source-and-runtime-guard', removeSubscriptions: true,
-        action: action === 'replace' ? {kind: action, replacementId: 'main'} : {kind: action},
-      }},
+    await expect(card).toHaveCount(0);
+    expect(await writes()).toEqual([['remove', 'work'], {
+      id: 'work', expectedRevision: 1, expectedActive: true, replacementId: replace ? 'main' : null,
     }]);
+    expect(await readRows(page)).toEqual(before.filter(row => row.id !== 'work'));
+    if (replace) await expect(page.getByRole('article', { name: '配置 日常网络配置' })).toContainText('使用中');
+    else await expect(page.getByText('使用中', { exact: true })).toHaveCount(0);
+  });
+}
+
+for (const operation of ['edit', 'delete']) {
+  test('stale subscription ' + operation + ' rejects changed rows without crossing into content or selection', async ({ page }) => {
+    await page.goto('/?panel=profiles&mode=unified&external-update');
+    const work = page.getByRole('article', { name: '配置 工作配置' });
+    await work.getByRole('button', { name: '更多配置操作' }).click();
+    const before = await readRows(page);
+    const writes = await watchWrites(page);
+    const dialog = page.getByRole('dialog');
+    if (operation === 'edit') {
+      await dialog.getByRole('button', { name: '编辑订阅属性' }).click();
+      const ua = dialog.getByLabel('User-Agent', { exact: true });
+      await ua.fill('Stale-UA');
+      await dialog.getByRole('button', { name: '保存属性' }).click();
+      await expect(dialog.getByRole('alert')).toContainText('配置版本冲突');
+      await expect(ua).toHaveValue('Stale-UA');
+      expect(await writes()).toEqual([['update', 'work'], ['expectedRevision', 'id', 'name', 'subscription']]);
+    } else {
+      await dialog.getByRole('button', { name: '删除配置' }).click();
+      await dialog.getByRole('button', { name: '确认删除' }).click();
+      await expect(dialog.getByRole('alert')).toContainText('配置已变化，请重新确认删除范围');
+      expect(await writes()).toEqual([['remove', 'work'], {
+        id: 'work', expectedRevision: 1, expectedActive: false, replacementId: null,
+      }]);
+    }
+    await dialog.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(work).toBeVisible();
+    await expect(page.getByRole('article', { name: '配置 日常网络配置' })).toContainText('使用中');
+    expect(await readRows(page)).toEqual(before.map(row => row.id === 'work'
+      ? { ...row, revision: row.revision + 1 } : row));
   });
 }
 
@@ -280,18 +346,31 @@ for (const [width,height,theme] of [[1200,800,'light'],[900,650,'light'],[900,65
     await edit.focus();
     await edit.press('Enter');
     const body = page.getByLabel('配置 JSON 原文');
-    await expect(body).toHaveValue(/18446744073709551615/);
-    await expect(page.locator('.profile-editor-footer')).toContainText('已开启自动更新');
-    await body.fill('{"route":{"final":{"type":"direct"}}}');
+    await expect(body).toHaveValue(/"route"/);
+    await expect(page.locator('.profile-editor-footer')).toContainText(overwriteNotice);
+    const before = await readRows(page);
+    const writes = await watchWrites(page);
+    const unsafe = '{"runtime":{"udp_upstream_idle_timeout_seconds":18446744073709551615}}';
+    await body.fill(unsafe);
+    for (const name of ['校验并格式化', '保存配置']) {
+      await page.getByRole('button', { name, exact: true }).click();
+      await expect(page.getByRole('dialog').getByRole('alert')).toContainText('超出安全整数范围');
+      await expect(body).toHaveValue(unsafe);
+    }
+    expect(await writes()).toEqual([]);
+    expect(await readRows(page)).toEqual(before);
+    const content = { route: { final: { type: 'direct' } } };
+    await body.fill(JSON.stringify(content));
     if (width === 1200) {
       await expect(page.getByRole('dialog')).toHaveCSS('opacity', '1');
       await page.screenshot({animations:'disabled',path:testInfo.outputPath('subscription-edit-warning.png')});
     }
     await page.getByRole('button',{name:'保存配置',exact:true}).click();
-    await expect(page.getByText('已保存，当前运行配置未变更。').first()).toBeVisible();
-    const writes = await page.evaluate(() => (window as any).profileEditorFixture.calls.filter((call:any) => ['save','activate'].includes(call.kind)));
-    expect(writes.map((call:any) => [call.kind,call.input.id])).toEqual([['save','remote-office']]);
-    await page.locator('.profile-editor-footer').getByRole('button',{name:'关闭'}).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByRole('article', { name: '配置 日常网络配置' })).toContainText('使用中');
+    expect(await writes()).toEqual([['update', 'office'], ['content', 'expectedRevision', 'id', 'name']]);
+    expect(await readRows(page)).toEqual(before.map(row => row.id === 'office'
+      ? { ...row, revision: row.revision + 1, content } : row));
     await expect(edit).toBeFocused();
   });
 }
@@ -489,7 +568,7 @@ for (const replacementId of ['main', null]) {
     await expect(page.getByRole('article', { name: '配置 日常网络配置' })).toBeVisible();
     if (replacementId) await expect(page.getByRole('article', { name: '配置 日常网络配置' })).toContainText('使用中');
     else await expect(page.getByText('使用中', { exact: true })).toHaveCount(0);
-    expect(calls).toEqual([['remove', 'work'], { id: 'work', replacementId }]);
+    expect(calls).toEqual([['remove', 'work'], { id: 'work', expectedRevision: 1, expectedActive: true, replacementId }]);
   });
 }
 

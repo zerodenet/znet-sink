@@ -1,7 +1,7 @@
 import { getAppConfig } from '$lib/services/core';
 import { listProxyConfigs, removeProxyConfig } from '$lib/services/config';
 import { getMobilePlatformSnapshot } from '$lib/features/mobile/runtime';
-import type { RemovalGateway } from './types';
+import { removalInput, type RemovalGateway } from './types';
 
 // The UI plan is a projection. Actual deletion/activation belongs to the
 // unified configuration owner and must recheck the target in its transaction.
@@ -21,8 +21,10 @@ export const profileRemovalGateway: RemovalGateway = {
       sourceType: target.subscription ? 'subscription' : 'local',
       guard: JSON.stringify([target.revision, active]),
       subscriptions: target.subscription ? [{ id, name: target.name }] : [],
-      replacements: configs.filter(config => config.id !== id && (config.content != null || config.managedSource))
-        .map(config => ({ id: config.id, name: config.name, reason: null })),
+      // Only sealed entries have their available content withheld from the UI.
+      replacements: configs.filter(config => config.id !== id && (config.content != null || config.managedSource?.sealed))
+        .map(config => ({ id: config.id, name: config.name,
+          reason: config.subscription?.pendingApply ? '应用结果尚未确认' : null })),
       runtime: { state, coreInstanceId: platform.coreInstanceId ?? null,
         configRevision: platform.configRevision ?? null, managedPid: null },
       blockedReason: target.managedSource ? '插件托管配置必须由所属插件删除' : null,
@@ -32,11 +34,11 @@ export const profileRemovalGateway: RemovalGateway = {
   },
   async commit(input) {
     const preview = await profileRemovalGateway.preview(input.targetId);
-    if (input.guard !== preview.guard || (input.action.kind !== 'inactive') !== preview.active) {
-      throw { code: 'conflict', message: '配置已变化，请重新确认删除范围' };
-    }
     if (preview.blockedReason || preview.pending || (input.action.kind === 'stop' && preview.runtime.state === 'platform_unknown')) {
       throw { code: 'conflict', message: preview.blockedReason ?? '无法确认运行状态，未删除配置' };
+    }
+    if (input.guard !== preview.guard || !removalInput(preview, input.action)) {
+      throw { code: 'conflict', message: '配置已变化，请重新确认删除范围' };
     }
     const result = await removeProxyConfig({ id: input.targetId,
       replacementId: input.action.kind === 'replace' ? input.action.replacementId : undefined,

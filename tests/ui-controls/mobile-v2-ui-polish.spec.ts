@@ -1538,6 +1538,20 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(arc).toHaveCount(0);
   });
 
+  test('Remote import advanced options omit the decryption field', async ({ page }) => {
+    await openUiPolishFixture(page, 'shell-toast', { probeFixture: true });
+    await page.getByRole('button', { name: '节点', exact: true }).click();
+    await page.locator('header').first().getByRole('button', { name: '导入订阅' }).click();
+    const sheet = page.locator('[data-profile-add-sheet]');
+    await sheet.locator('#profile-add-remote-source').fill('https://example.invalid/sub');
+    await sheet.getByRole('button', { name: /高级选项/ }).click();
+    await expect(sheet.locator('#profile-add-website-url')).toBeVisible();
+    await expect(sheet.getByText('更新后重新加载', { exact: true })).toBeVisible();
+    await expect(sheet.getByText('解密密码')).toHaveCount(0);
+    await expect(sheet.getByPlaceholder('留空表示未加密')).toHaveCount(0);
+    await expect(sheet.locator('input[type="password"]')).toHaveCount(0);
+  });
+
   test('Nodes header keeps import beside More and offers display settings and search', async ({ page }) => {
     await openUiPolishFixture(page, 'shell-toast', { probeFixture: true });
     await page.getByRole('button', { name: '节点', exact: true }).click();

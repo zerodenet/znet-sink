@@ -2791,7 +2791,7 @@ test('DeepSeek QA fixes (#1, #2, #3, #4, #6, #7), AppBypassView segmented height
   assert.match(profileDetailView, /formatMobileErrorMessage\(err,/);
 });
 
-test('Profile Advanced Options (8 remote + 2 local): payload forwarding, validation, zero pending placeholders, and Plan A compliance', () => {
+test('Profile Advanced Options: payload forwarding, validation, zero pending placeholders, and Plan A compliance', () => {
   // 1. Pure buildSubscriptionImportPayload forwards the remote advanced options accurately
   const allOptions = helpers.buildSubscriptionImportPayload(
     '  https://sub.example.com/feed?token=xyz  ',
@@ -2802,7 +2802,7 @@ test('Profile Advanced Options (8 remote + 2 local): payload forwarding, validat
       useProxy: true,
       nodeFilter: '  香港|日本,!过期  ',
       websiteUrl: '  https://portal.example.com  ',
-      decryptPassword: 's3cr3t-password',
+      decryptPassword: 'ignored',
       reloadAfterUpdate: true,
       probeAfterUpdate: true,
       sendDeviceId: true,
@@ -2819,7 +2819,6 @@ test('Profile Advanced Options (8 remote + 2 local): payload forwarding, validat
     useProxy: true,
     nodeFilter: '香港|日本,!过期',
     websiteUrl: 'https://portal.example.com',
-    decryptPassword: 's3cr3t-password',
     reloadAfterUpdate: true,
     probeAfterUpdate: true,
     sendDeviceId: true,
@@ -2839,7 +2838,6 @@ test('Profile Advanced Options (8 remote + 2 local): payload forwarding, validat
   const blankStrings = helpers.buildSubscriptionImportPayload('https://sub.example.com/c', 'C', {
     nodeFilter: '   ',
     websiteUrl: '   ',
-    decryptPassword: '   ',
   });
   assert.equal('nodeFilter' in blankStrings, false);
   assert.equal('websiteUrl' in blankStrings, false);
@@ -2895,7 +2893,7 @@ test('Profile Advanced Options (8 remote + 2 local): payload forwarding, validat
     assert.ok(stateSrc.includes(token), `state.svelte.ts must include ${token}`);
   }
 
-  // 5. ProfileAddSheet.svelte & ProfileDetailView.svelte: ZERO 待客户端支持 placeholders + all 8 remote & 2 local real controls + Plan A guards
+  // 5. ProfileAddSheet.svelte & ProfileDetailView.svelte: ZERO 待客户端支持 placeholders + shared real controls + Plan A guards
   const addSheetSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8');
   const detailViewSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDetailView.svelte', 'utf8');
 
@@ -2911,11 +2909,10 @@ test('Profile Advanced Options (8 remote + 2 local): payload forwarding, validat
     assert.doesNotMatch(src, /(?:^|[\s"'`])font-bold\b/m, `${name} must not use unscoped font-bold`);
     assert.doesNotMatch(src, /<(?:input|select|textarea)\b/, `${name} must not use raw <input>/<select>/<textarea>`);
 
-    // All 8 remote controls + 2 local controls present
+    // Shared remote and local controls
     for (const label of [
       '节点过滤',
       '官网',
-      '解密密码',
       '更新后重新加载',
       '更新后测延迟',
       '发送设备标识',
@@ -2925,7 +2922,6 @@ test('Profile Advanced Options (8 remote + 2 local): payload forwarding, validat
     ]) {
       assert.ok(src.includes(label), `${name} must render real control for "${label}"`);
     }
-    assert.match(src, /type="password"[\s\S]*?autocomplete="new-password"/, `${name} must use type="password" + autocomplete="new-password"`);
     assert.match(src, /handleProbeAfterUpdateChange/, `${name} must wire probeAfterUpdate handler`);
     // The 自动移除延迟失败的节点 switch was removed from the Android profile pages
     assert.ok(
@@ -2947,6 +2943,9 @@ test('Profile Advanced Options (8 remote + 2 local): payload forwarding, validat
   assert.match(detailViewSrc, /import \{ openExternalUrl \} from '\$lib\/services\/platform'/);
   assert.match(detailViewSrc, /await openExternalUrl\(url\)/);
   assert.match(detailViewSrc, /已设置，留空保持不变/);
+  assert.doesNotMatch(addSheetSrc, /解密密码|留空表示未加密|decryptPassword/);
+  assert.match(detailViewSrc, /解密密码/);
+  assert.match(detailViewSrc, /type="password"[\s\S]*?autocomplete="new-password"/);
   assert.match(detailViewSrc, /清除密码/);
   assert.match(detailViewSrc, /clearDecryptPassword/);
   assert.match(detailViewSrc, /let advancedOpen = \$state\(false\);/);
@@ -10694,7 +10693,6 @@ test('P1-1: ProfileAddSheet clears stale submitError immediately when remote or 
   assert.match(addSheet, /function setRemoteSource\(text: string\) \{\s*clearFeedback\(\);/);
   assert.match(addSheet, /id="profile-add-remote-source"[\s\S]{0,320}oninput=\{\(\) => \{\s*clearFeedback\(\);[\s\S]{0,160}onchange=\{\(\) => \{\s*clearFeedback\(\);/);
   assert.match(addSheet, /id="profile-add-node-filter"[\s\S]{0,180}oninput=\{\(\) => \{\s*submitError = null;/);
-  assert.match(addSheet, /id="profile-add-decrypt-password"[\s\S]{0,180}oninput=\{\(\) => \{\s*submitError = null;/);
 });
 
 test('R3-T2-1: visibility-paused timers stop when hidden and recompute uptime accurately on resume', () => {

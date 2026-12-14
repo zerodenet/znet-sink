@@ -55,11 +55,23 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
       // Storage may be unavailable in restricted contexts.
     }
     const now = Date.now();
+    const subscription = { url: 'https://example.test/sub', enabled: true, format: 'auto', updateIntervalSecs: 3600 };
+    const managedSource = { pluginId: 'fixture', providerId: 'fixture', remoteSubscriptionId: 'managed', sealed: false };
     const profiles = [
       { id: 'prof-1', name: '日常订阅', format: 'zero', active: true, updatedAtUnixMs: now, createdAtUnixMs: now, content: { outbounds: [], route: { rules: routes.map(row => row.rule) } } },
       { id: 'prof-2', name: longName, format: 'zero', active: false, updatedAtUnixMs: now, createdAtUnixMs: now, content: { outbounds: [] } },
       { id: 'prof-3', name: '备用本地配置', format: 'zero', active: false, updatedAtUnixMs: now, createdAtUnixMs: now, content: { outbounds: [] } },
-    ];
+      { id: 'pending', name: '未同步订阅', content: null, subscription },
+      { id: 'managed', name: '无正文托管', content: null, managedSource },
+      { id: 'paused', name: '停用订阅', content: null, subscription: { ...subscription, enabled: false } },
+      { id: 'unknown', name: '待核对订阅', content: { outbounds: [] }, subscription: {
+        ...subscription, pendingApply: { candidateRevision: 1, startedAtUnixMs: now },
+      } },
+    ].map(profile => ({ ...profile, revision: 2 }));
+    window.addEventListener('fixture-replacement-unavailable', () => {
+      profiles[1].content = null;
+      profiles[1].revision++;
+    });
     let callbackId = 0;
     const w = window as unknown as Record<string, unknown>;
     w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
@@ -103,7 +115,18 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
           case 'proxy_config_get':
             return profiles.find(profile => profile.id === args?.id);
           case 'proxy_config_list':
-            return profiles;
+            return structuredClone(profiles);
+          case 'gui_tun_status':
+            return { enabled: false, managedByConfig: false };
+          case 'proxy_config_remove': {
+            const input = args?.input as { id: string; replacementId: string };
+            window.dispatchEvent(new CustomEvent('fixture-remove', { detail: input }));
+            const index = profiles.findIndex(profile => profile.id === input.id);
+            if (index < 0) throw new Error('Missing deletion target');
+            profiles.splice(index, 1);
+            app.activeProxyConfigId = input.replacementId;
+            return { removedId: input.id, wasActive: true, nextActiveId: input.replacementId, stoppedRuntime: false };
+          }
           case 'gui_probe_settings_get':
             return { url: 'https://www.gstatic.com/generate_204', timeoutMs: 5000 };
           case 'gui_dns_edit_snapshot':

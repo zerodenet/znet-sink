@@ -1,5 +1,10 @@
 import type { ConfigWorkspaceSnapshot, ConfigWorkspaceDraftInput, ConfigWorkspacePlan, ConfigWorkspaceOperation, ConfigWorkspaceRecoveryReview, ConfigTransactionReceipt } from '../../src/lib/types/gui-api';
 import { proxyConfigSignal } from '../../src/lib/services/proxy-config-signal.svelte';
+import { observeMobilePresentation } from '../../src/lib/features/mobile/platform.svelte';
+
+if (new URLSearchParams(location.search).get('panel') === 'workspace') {
+  window.addEventListener('pagehide', observeMobilePresentation(), { once: true });
+}
 export const nativeText = '{\n  "route": {"final": {"type": "direct"}},\n  "runtime": {"udp_upstream_idle_timeout_seconds": 18446744073709551615}\n}';
 let version = 1, serial = 0;
 let current: ConfigWorkspaceSnapshot = {

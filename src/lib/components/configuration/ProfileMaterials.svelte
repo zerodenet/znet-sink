@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hasUnsafeInteger, parseEditorJson, unsafeIntegerMessage } from '$lib/features/configuration/editor-json';
   import { onMount, untrack } from 'svelte';
   import { mobilePlatform } from '$lib/features/mobile/platform.svelte';
   import { getNativeDocumentCapabilities, pickNativeDocument } from '$lib/services/native-documents';
@@ -100,6 +101,9 @@
       ? '该配置为插件密封托管配置，不允许直接查看或编辑原始正文。'
       : null,
   );
+  const unsafeContent = $derived(!readOnlyReason && hasUnsafeInteger(editingConfig?.content));
+  const renameOnly = $derived(!!editingConfig && draftName !== originalName && draftJson === originalJson);
+  const canSubmitBody = $derived(unsafeContent ? renameOnly : !!draftJson.trim());
   const dirty = $derived(draftName !== originalName || draftJson !== originalJson);
   const canEdit = $derived(store.isActionOperable('proxyConfig.upsert'));
   const canRemove = $derived(store.isActionOperable('proxyConfig.remove'));
@@ -183,7 +187,7 @@
         uncertainEdit = '';
         editorTitle = detail.managedSource?.sealed ? '插件托管配置（只读）' : '编辑代理配置';
         draftName = detail.name;
-        draftJson = detail.content != null ? JSON.stringify(detail.content, null, 2) : '';
+        draftJson = !readOnlyReason && !unsafeContent && detail.content != null ? JSON.stringify(detail.content, null, 2) : '';
       } else {
         editingConfig = null;
         uncertainEdit = '';
@@ -264,14 +268,14 @@
   }
 
   async function validateDraft(format = false) {
-    if (editorValidating || readOnlyReason) return;
+    if (editorValidating || readOnlyReason || unsafeContent) return;
     const current = beginEditorRequest();
     const revision = draftRevision;
     editorValidating = true;
     editorError = '';
     editorMessage = '';
     try {
-      const parsed = JSON.parse(draftJson);
+      const parsed = parseEditorJson(draftJson);
       await guiValidateConfig(parsed);
       if (!current() || revision !== draftRevision) return;
       if (format) {
@@ -292,8 +296,8 @@
       editorError = '请输入配置名称';
       return;
     }
-    if (!draftJson.trim()) {
-      editorError = '请输入或导入 JSON 配置内容';
+    if (!canSubmitBody) {
+      editorError = unsafeContent ? unsafeIntegerMessage : '请输入或导入 JSON 配置内容';
       return;
     }
     beginEditorRequest();
@@ -303,17 +307,16 @@
     try {
       if (editingConfig) {
         // Sending content counts as an edit on the host, even for a rename.
-        const renameOnly = draftName !== originalName && draftJson === originalJson;
         await updateProxyConfig({
           id: editingConfig.id,
           expectedRevision: editingConfig.revision,
           name: draftName.trim(),
-          ...(renameOnly ? {} : { content: JSON.parse(draftJson) }),
+          ...(renameOnly ? {} : { content: parseEditorJson(draftJson) }),
         });
       } else {
         await createProxyConfig({
           name: draftName.trim(),
-          content: JSON.parse(draftJson),
+          content: parseEditorJson(draftJson),
         });
       }
       originalName = draftName;
@@ -528,7 +531,9 @@
           </div>
         </div>
       {/if}
-      {#if !readOnlyReason}
+      {#if unsafeContent}
+        <p role="status" class="validation-row">{unsafeIntegerMessage}仅可修改名称。</p>
+      {:else if !readOnlyReason}
         <div class="form-item">
           <label class="form-label" for="profile-editor-json">JSON 内容</label>
           <div class="form-input-wrap">
@@ -558,7 +563,7 @@
       {#if !readOnlyReason && !editorLoading}
         <Button variant="outline" disabled={editorValidating || editorSaving || !draftJson.trim()} onclick={() => validateDraft(false)}>校验</Button>
         <Button variant="outline" disabled={editorValidating || editorSaving || !draftJson.trim()} onclick={() => validateDraft(true)}>校验并格式化</Button>
-        <Button onclick={handleSave} disabled={editorSaving || !!uncertainEdit || !draftName.trim() || !draftJson.trim()}>
+        <Button onclick={handleSave} disabled={editorSaving || !!uncertainEdit || !draftName.trim() || !canSubmitBody}>
           {editorSaving ? '保存中…' : '保存配置'}
         </Button>
       {/if}

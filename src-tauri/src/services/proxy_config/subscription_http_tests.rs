@@ -369,6 +369,101 @@ async fn subscription_http_initial_gzip_uri_and_conditional_refresh() {
 }
 
 #[tokio::test]
+async fn subscription_evidence_survives_rejected_writes_and_reopen() {
+    use crate::models::proxy_config::SubscriptionApplyPending;
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::open_in_dir(dir.path()).unwrap();
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let input = serde_json::from_value(json!({
+        "name":"sample", "useProxy":false, "activate":false,
+        "url":format!("http://{}/", listener.local_addr().unwrap())
+    }))
+    .unwrap();
+    let server = serve(
+        &listener,
+        "ETag: test\r\nLast-Modified: Tue, 01 Dec 2026 00:00:00 GMT\r\n",
+        YAML.to_vec(),
+    );
+    let saved = add_subscription(&state, input, None).await.unwrap().config;
+    server.join().unwrap();
+    assert!(saved.content.is_some());
+    let id = &saved.id;
+    let patch = |revision: u64, subscription: Value| {
+        serde_json::from_value(json!({
+            "id": id, "expectedRevision":revision, "subscription":subscription
+        }))
+        .unwrap()
+    };
+    let pause = patch(saved.revision, json!({"enabled":false}));
+    let (paused, outcome) = update(&state, pause).await.unwrap();
+    assert!(outcome.is_none());
+    let sub = paused.subscription.unwrap();
+    assert!(!sub.enabled);
+    assert!(sub.etag.is_some() && sub.last_modified.is_some() && sub.content_sha256.is_some());
+    let server = serve_status(&listener, "304 Not Modified", "", Vec::new());
+    let checked = sync_subscription(&state, id).await.unwrap();
+    server.join().unwrap();
+    assert!(!checked.content_updated);
+    assert_eq!(checked.config.content, saved.content);
+
+    // Only a version-matched change to request identity invalidates validators.
+    let change = |rev| patch(rev, json!({"userAgent":"Changed-UA"}));
+    assert!(update(&state, change(saved.revision)).await.is_err());
+    assert_eq!(get(&state, id).unwrap(), checked.config);
+    let (edited, outcome) = update(&state, change(checked.config.revision))
+        .await
+        .unwrap();
+    assert!(outcome.is_none());
+    let mut expected = checked.config.subscription.unwrap();
+    expected.user_agent = Some("Changed-UA".into());
+    expected.etag = None;
+    expected.last_modified = None;
+    expected.content_sha256 = None;
+    assert_eq!(edited.subscription.unwrap(), expected);
+    assert_eq!(edited.content, saved.content);
+    assert!(listener.accept().is_err());
+    let server = serve_status(&listener, "304 Not Modified", "", Vec::new());
+    let error = sync_subscription(&state, id).await.unwrap_err();
+    server.join().unwrap();
+    assert!(error.message.contains("未经条件请求验证"));
+
+    // Seed an interrupted apply, not a receipt. Even matching material is not proof.
+    let mut row = get(&state, id).unwrap();
+    assert_eq!(row.content, saved.content);
+    assert!(row.subscription.as_ref().unwrap().last_error.is_some());
+    let revision = row.revision;
+    let sub = row.subscription.as_mut().unwrap();
+    sub.enabled = true;
+    sub.update_interval_secs = 60;
+    sub.pending_apply = Some(SubscriptionApplyPending {
+        candidate_revision: revision,
+        started_at_unix_ms: now_unix_ms(),
+    });
+    state
+        .db()
+        .upsert_proxy_config(&mut row, Some(revision), false)
+        .unwrap();
+    drop(state);
+    let state = AppState::open_in_dir(dir.path()).unwrap();
+    assert_eq!(list(&state).unwrap(), vec![row.clone()]);
+    assert!(collect_due_config_ids(&state, now_unix_ms() + 600_000)
+        .unwrap()
+        .is_empty());
+    for error in [
+        sync_subscription(&state, id).await.unwrap_err(),
+        update(&state, change(row.revision)).await.unwrap_err(),
+        detach_subscription(&state, id).unwrap_err(),
+    ] {
+        assert_eq!(error.code, "subscription_local_recovery_pending");
+    }
+    assert!(listener.accept().is_err());
+    drop(state);
+    let reopened = AppState::open_in_dir(dir.path()).unwrap();
+    assert_eq!(get(&reopened, id).unwrap(), row);
+}
+
+#[tokio::test]
 async fn subscription_http_retry_and_rollback() {
     use base64::Engine;
     let dir = tempfile::tempdir().unwrap();

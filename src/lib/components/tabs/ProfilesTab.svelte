@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { recordSubscriptionError, subscriptionUnconfirmed } from '$lib/services/subscription-outcome.svelte';
   import { selectionMessage } from '$lib/services/apply-outcome';
   import { onMount, untrack } from 'svelte';
   import ProfileMaterials from '$lib/components/configuration/ProfileMaterials.svelte';
@@ -67,7 +68,8 @@
   let detailId = $state<string | null>(null);
 
   let deleteTarget = $state<ProxyConfig | null>(null);
-  let replacementId = $state('');
+  let deletingActive = $state(false);
+  let removalChoice = $state('');
   let deleteError = $state('');
 
   const detail = $derived(entries.find((entry) => entry.id === detailId) ?? null);
@@ -78,16 +80,23 @@
   const canEdit = $derived(store.isActionOperable('proxyConfig.upsert'));
   // The host's bulk command includes every unmanaged subscription, even manual ones.
   const subscriptions = $derived(entries.filter((entry) => entry.subscription && !entry.managedSource));
+  function unconfirmed(entry: ProxyConfig) {
+    const sub = entry.subscription;
+    return Boolean(sub && (sub.pendingApply || subscriptionUnconfirmed(entry.id) || subscriptionFailureSummary(sub.lastError)?.unknown));
+  }
+  const detailLocked = $derived(detail != null && unconfirmed(detail));
   const canUpdateAll = $derived(
     canEdit && subscriptions.some((entry) => entry.subscription?.enabled)
-      && !subscriptions.some((entry) => entry.subscription?.pendingApply),
+      && !subscriptions.some(unconfirmed),
   );
   const canRemove = $derived(store.isActionOperable('proxyConfig.remove'));
   const replacementOptions = $derived(
     entries
       .filter((entry) => entry.id !== deleteTarget?.id && entry.content != null)
-      .map((entry) => ({ value: entry.id, label: entry.name })),
+      .map((entry) => ({ value: 'config:' + entry.id, label: entry.name, id: entry.id })),
   );
+  const replacement = $derived(replacementOptions.find(option => option.value === removalChoice));
+  const needsChoice = $derived(deletingActive && removalChoice !== 'stop' && !replacement);
 
   async function refresh() {
     const request = gate.begin();
@@ -159,9 +168,12 @@
   }
 
   function updateSubscription(entry: ProxyConfig) {
-    if (!canEdit || !entry.subscription || entry.subscription.pendingApply || entry.managedSource) return;
+    if (!canEdit || !entry.subscription || unconfirmed(entry) || entry.managedSource) return;
     void run(entry.id, async () => {
-      const outcome = await syncSubscriptionConfig(entry.id);
+      const outcome = await syncSubscriptionConfig(entry.id).catch((cause) => {
+        const warning = recordSubscriptionError(entry.id, cause);
+        throw warning ? new Error(warning) : cause;
+      });
       if (outcome.applyOutcome) {
         await guiState.refreshNodeStateAfterConfigChange();
       }
@@ -170,7 +182,7 @@
   }
 
   function detachSubscription(entry: ProxyConfig) {
-    if (!canEdit || !entry.subscription || entry.managedSource) return;
+    if (!canEdit || !entry.subscription || unconfirmed(entry) || entry.managedSource) return;
     void run(entry.id, async () => {
       await detachSubscriptionConfig(entry.id);
       detailId = null;
@@ -179,7 +191,7 @@
   }
 
   function activate(entry: ProxyConfig) {
-    if (entry.content == null || !canEdit) return;
+    if (entry.content == null || !canEdit || unconfirmed(entry)) return;
     void run(entry.id, async () => {
       const activation = await setActiveProxyConfig(entry.id);
       await saved();
@@ -190,20 +202,22 @@
   function requestDelete(entry: ProxyConfig) {
     detailId = null;
     deleteTarget = entry;
-    replacementId = '';
+    deletingActive = entry.id === activeConfigId;
+    removalChoice = '';
     deleteError = '';
   }
 
   async function confirmDelete() {
-    if (!deleteTarget || busy) return;
+    if (!deleteTarget || busy || needsChoice) return;
     const target = deleteTarget;
-    const wasActive = target.id === activeConfigId;
     busyId = target.id;
     deleteError = '';
     try {
       const outcome = await removeProxyConfig({
         id: target.id,
-        replacementId: wasActive && replacementId ? replacementId : null,
+        expectedRevision: target.revision,
+        expectedActive: deletingActive,
+        replacementId: deletingActive ? replacement?.id ?? null : null,
       });
       deleteTarget = null;
       await refresh();
@@ -317,7 +331,8 @@
             {@const entryKind = configurationKind(entry)}
             {@const isActive = entry.id === activeConfigId}
             {@const sub = entry.subscription ?? null}
-            {@const updateDisabled = busy || !canEdit || Boolean(sub?.pendingApply)}
+            {@const locked = unconfirmed(entry)}
+            {@const updateDisabled = busy || !canEdit || locked}
             {@const usage = sub ? subscriptionUsage(sub) : null}
             {@const failure = subscriptionFailureSummary(sub?.lastError)}
             {@const isExpired = sub?.expireAtUnixMs != null && sub.expireAtUnixMs < Date.now()}
@@ -331,7 +346,7 @@
                     <p class="metadata">
                       {entryKind === 'local' ? '本地配置' : entryKind === 'managed' ? '插件托管' : 'URL 订阅'}
                     </p>
-                    {#if sub?.pendingApply}
+                    {#if locked}
                       <span class="status-chip warn">应用结果尚未确认</span>
                     {:else if entry.content == null}
                       <span class="status-chip pending">待更新</span>
@@ -390,7 +405,7 @@
                     <Button
                       size="icon-sm"
                       variant="ghost"
-                      disabled={busy}
+                      disabled={busy || locked}
                       aria-label={entry.content != null ? '编辑配置' : '编辑订阅属性'}
                       title={entry.content != null ? '编辑配置' : '编辑订阅属性'}
                       onclick={(event) => {
@@ -437,7 +452,7 @@
 
                 {#if !isActive}
                   {#if entry.content != null}
-                    <Button size="xs" variant="outline" disabled={busy || !canEdit} data-desktop-guide-target="activate" onclick={() => activate(entry)}>
+                    <Button size="xs" variant="outline" disabled={updateDisabled} data-desktop-guide-target="activate" onclick={() => activate(entry)}>
                       启用配置
                     </Button>
                   {:else if sub && entryKind !== 'managed'}
@@ -456,26 +471,27 @@
     <footer>共 {filtered.length} 份配置</footer>
   </div>
 
-  <Dialog.Root open={!!detail} onOpenChange={(open) => { if (!open) detailId = null; }}>
-    <Dialog.Content>
+  <Dialog.Root open={!!detail} onOpenChange={(open) => { if (!open && !busy) detailId = null; }}>
+    <Dialog.Content showCloseButton={!busy} escapeKeydownBehavior={busy ? 'ignore' : 'close'} interactOutsideBehavior={busy ? 'ignore' : 'close'}>
       {#if detail}
         <Dialog.Header>
           <Dialog.Title>{detail.name}</Dialog.Title>
-          <Dialog.Description>配置详情 · 修订 #{detail.revision}</Dialog.Description>
+          <Dialog.Description>配置详情 · {Number.isSafeInteger(detail.revision) ? '修订 #' + detail.revision : '修订无法确认'}</Dialog.Description>
         </Dialog.Header>
         <Dialog.Body class="grid gap-4">
           {#if detail.content != null && !detail.managedSource?.sealed}
-            <Button variant="outline" onclick={() => { editLocal(detail!); detailId = null; }}>查看 / 编辑 JSON</Button>
+            <Button variant="outline" disabled={busy || detailLocked} onclick={() => { editLocal(detail!); detailId = null; }}>查看 / 编辑 JSON</Button>
           {/if}
           {#if detail.managedSource}
             <Button variant="outline" disabled={!canOpenPlugin} onclick={() => { detailId = null; store.openTab('plugins'); }}>
               前往来源插件 · {pluginLabel(detail.managedSource.pluginId)}
             </Button>
           {:else if canRemove}
-            <Button variant="ghost" onclick={() => requestDelete(detail!)}><Trash2 class="size-4" />删除配置</Button>
+            <Button variant="ghost" disabled={busy || detailLocked} onclick={() => requestDelete(detail!)}><Trash2 class="size-4" />删除配置</Button>
           {/if}
           <ConfigurationSource
             config={detail}
+            unconfirmed={detailLocked}
             {canEdit}
             {canOpenPlugin}
             {busy}
@@ -522,24 +538,24 @@
   <Dialog.Root open={deleteTarget !== null} onOpenChange={(open) => { if (!open && !busy) deleteTarget = null; }}>
     <Dialog.Content>
       {#if deleteTarget}
-        {@const isTargetActive = deleteTarget.id === activeConfigId}
         <Dialog.Header>
           <Dialog.Title>删除配置「{deleteTarget.name}」</Dialog.Title>
           <Dialog.Description>
-            {#if isTargetActive}
-              该配置当前正在使用。可选择删除后切换到其他可用配置，或不切换直接停止使用。
+            {#if deletingActive}
+              该配置当前正在使用。{deleteTarget.subscription ? '删除配置将同时删除其订阅属性。' : ''}可选择删除后切换到其他可用配置，或不切换直接停止使用。
             {:else}
               该配置未处于活动状态，将直接删除（含其订阅属性），不中断当前代理运行。
             {/if}
           </Dialog.Description>
         </Dialog.Header>
         <Dialog.Body class="grid gap-3">
-          {#if isTargetActive && replacementOptions.length > 0}
+          {#if deletingActive}
             <label class="grid gap-2">
-              删除后切换到的配置（可选）
+              删除后的操作
               <FieldSelect
-                bind:value={replacementId}
-                options={[{ value: '', label: '停止使用（清空当前活动配置）' }, ...replacementOptions]}
+                bind:value={removalChoice}
+                placeholder="请选择替代配置或停止使用（清空当前活动配置）"
+                options={[{ value: 'stop', label: '停止使用（清空当前活动配置）' }, ...replacementOptions]}
                 disabled={busy}
                 aria-label="替代配置"
               />
@@ -549,7 +565,7 @@
         </Dialog.Body>
         <Dialog.Footer>
           <Button variant="outline" disabled={busy} onclick={() => (deleteTarget = null)}>取消</Button>
-          <Button variant="destructive" disabled={busy} onclick={confirmDelete}>
+          <Button variant="destructive" disabled={busy || needsChoice} onclick={confirmDelete}>
             {busy ? '删除中…' : '确认删除'}
           </Button>
         </Dialog.Footer>

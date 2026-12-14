@@ -123,7 +123,12 @@ test.describe('Mobile v2 menus', () => {
     await expect(page.locator('[data-active-route="client-update"]')).toBeVisible();
   });
 
-  test('replacement field menu matches the field width, wraps long names and keeps disabled rows', async ({ page, browserName }) => {
+  test('replacement field menu matches the field width, wraps long names and keeps disabled rows', async ({ page }) => {
+    await page.addInitScript(() => {
+      const removals: unknown[] = [];
+      (window as any).removals = removals;
+      window.addEventListener('fixture-remove', event => removals.push((event as CustomEvent).detail));
+    });
     await openMobileMenusFixture(page, {
       theme: 'peach',
       width: 360,
@@ -144,10 +149,34 @@ test.describe('Mobile v2 menus', () => {
     expect(longBox.y + longBox.height).toBeLessThanOrEqual(menuBox.y + menuBox.height);
     expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(800);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
-    await expect(menu.getByRole('option', { name: /配置校验未通过/ })).toHaveAttribute('data-disabled', '');
+    await expect(menu.getByRole('option', { name: /日常订阅|未同步订阅|停用订阅|无正文托管/ })).toHaveCount(0);
+    const blocked = menu.getByRole('option', { name: '待核对订阅（应用结果尚未确认）', exact: true });
+    await expect(blocked).toHaveAttribute('data-disabled', '');
+    const blockedBox = (await blocked.boundingBox())!;
+    await page.mouse.click(blockedBox.x + blockedBox.width / 2, blockedBox.y + blockedBox.height / 2);
+    await expect(menu).toBeVisible();
+    await expect(trigger).toContainText('请选择替代配置');
+    const confirm = page.getByRole('button', { name: '切换并删除', exact: true });
+    await expect(confirm).toBeDisabled();
     await long.click();
     await expect(menu).toBeHidden();
     await expect(trigger).toContainText('机场订阅');
+    await expect(trigger).toContainText(LONG_PROFILE_NAME);
+    await expect(confirm).toBeEnabled();
+    await page.evaluate(() => window.dispatchEvent(new Event('fixture-replacement-unavailable')));
+    await confirm.click();
+    await expect(page.getByRole('button', { name: '重新预检' })).toBeVisible();
+    expect(await page.evaluate(() => (window as any).removals)).toEqual([]);
+    await page.getByRole('button', { name: '重新预检' }).click();
+    await page.getByText('切换为其他配置并删除').click();
+    await trigger.click();
+    await expect(long).toHaveCount(0);
+    await menu.getByRole('option', { name: '备用本地配置' }).click();
+    await confirm.click();
+    await expect(confirm).toBeHidden();
+    expect(await page.evaluate(() => (window as any).removals)).toEqual([
+      { id: 'prof-1', replacementId: 'prof-3', expectedRevision: 2, expectedActive: true },
+    ]);
   });
 
   test('traffic period menu uses the shared surface and returns focus on close', async ({ page, browserName }) => {

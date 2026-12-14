@@ -89,8 +89,10 @@
           return;
         }
       } else {
+        if (config && !Number.isSafeInteger(config.revision)) throw new Error('修订无法确认，请刷新配置列表');
         await updateProxyConfig({
           id: existingId,
+          expectedRevision: config?.revision,
           name: name.trim(),
           subscription: {
             url: url.trim(),

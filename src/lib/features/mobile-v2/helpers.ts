@@ -1,3 +1,4 @@
+import { subscriptionUsage } from '../mobile/subscription-usage';
 import { parseNodeName } from '$lib/services/node-utils';
 import type { ClientScope, ProbeObservation } from '$lib/types/gui-api';
 
@@ -455,6 +456,7 @@ export function profileInitial(name: string): string {
 }
 
 export interface SubscriptionTrafficSource {
+  usedBytes?: number | null;
   kind?: 'subscription' | 'local';
   uploadBytes?: number | null;
   downloadBytes?: number | null;
@@ -463,6 +465,7 @@ export interface SubscriptionTrafficSource {
 }
 
 export interface SubscriptionTrafficDisplay {
+  invalid: boolean;
   usedBytes: number | null;
   totalBytes: number | null;
   uploadBytes: number | null;
@@ -479,38 +482,16 @@ export interface SubscriptionTrafficDisplay {
   downloadText: string | null;
 }
 
-function isValidTrafficByteCount(value: unknown): value is number {
-  return (
-    typeof value === 'number' &&
-    Number.isFinite(value) &&
-    value >= 0 &&
-    value <= Number.MAX_SAFE_INTEGER
-  );
-}
-
 export function formatSubscriptionTraffic(
   profile: SubscriptionTrafficSource | null | undefined,
 ): SubscriptionTrafficDisplay | null {
   if (!profile || profile.kind === 'local') return null;
 
-  const uploadBytes = isValidTrafficByteCount(profile.uploadBytes) ? profile.uploadBytes : null;
-  const downloadBytes = isValidTrafficByteCount(profile.downloadBytes) ? profile.downloadBytes : null;
-  const totalBytes =
-    isValidTrafficByteCount(profile.totalBytes) && profile.totalBytes > 0
-      ? profile.totalBytes
-      : null;
-
-  let usedBytes: number | null = null;
-  if (uploadBytes !== null && downloadBytes !== null) {
-    const sum = uploadBytes + downloadBytes;
-    if (Number.isFinite(sum) && sum <= Number.MAX_SAFE_INTEGER) {
-      usedBytes = sum;
-    }
-  }
+  const { upload: uploadBytes, download: downloadBytes, used: usedBytes, total: totalBytes, invalid } = subscriptionUsage(profile);
 
   const hasAnyTrafficField =
     usedBytes !== null || totalBytes !== null || uploadBytes !== null || downloadBytes !== null;
-  if (!hasAnyTrafficField) {
+  if (!hasAnyTrafficField && !invalid) {
     return null;
   }
 
@@ -560,6 +541,7 @@ export function formatSubscriptionTraffic(
   }
 
   return {
+    invalid,
     usedBytes,
     totalBytes,
     uploadBytes,

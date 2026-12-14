@@ -107,17 +107,46 @@ test('managed configurations show their actual name and source without a subscri
   await page.screenshot({path:testInfo.outputPath('lite-managed-source.png'),fullPage:true});
 });
 
-test('unsynced sources sync before activation and disabled sources remain disabled', async ({page}) => {
+test('unsynced sources require explicit update before activation and disabled sources remain disabled', async ({page}) => {
+  const commands: string[][] = [];
+  await page.exposeFunction('recordCardCommand', (command: string[]) => commands.push(command));
+  await page.addInitScript(() => window.addEventListener('fixture-card-command', event =>
+    (window as any).recordCardCommand((event as CustomEvent).detail)));
   await page.goto('/?panel=mode-overview&mode=unsynced-source');
   const source = page.getByRole('button',{name:'切换配置来源'});
+  await expect(source).toContainText('日常网络配置');
+  await source.click();
+  for (const name of ['停用订阅 · 待更新', '新订阅 · 待更新']) {
+    const option = page.getByRole('option', {name, exact:true});
+    await expect(option).toHaveAttribute('data-disabled','');
+    const box = (await option.boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(page.getByRole('option',{name:'日常网络配置 · 当前',exact:true})).toBeVisible();
+    await expect(source).toContainText('日常网络配置');
+  }
+  await page.keyboard.press('Escape');
+  await page.locator('.lite-source-entry').getByRole('button',{name:'管理',exact:true}).click();
+  const card = (name: string) => page.getByRole('article',{name:'配置 ' + name,exact:true});
+  const pending = card('新订阅');
+  const activate = pending.getByRole('button',{name:'启用配置'});
+  await expect(pending.getByText('待更新',{exact:true})).toBeVisible();
+  await expect(activate).toHaveCount(0);
+  await expect(card('停用订阅').getByRole('button',{name:'启用配置'})).toHaveCount(0);
+  expect(commands).toEqual([]);
+  await pending.getByRole('button',{name:'更新配置'}).click();
+  await expect(activate).toBeEnabled();
+  await expect(card('日常网络配置').getByText('使用中',{exact:true})).toBeVisible();
+  expect(commands).toEqual([['sync','pending']]);
+  await activate.click();
+  await expect(pending.getByText('使用中',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'返回总览'}).click();
+  await expect(source).toContainText('新订阅');
+  await expect(page.locator('.lite-entry-current').first()).toHaveText('新订阅');
   await source.click();
   await expect(page.getByRole('option',{name:'停用订阅 · 待更新',exact:true})).toHaveAttribute('data-disabled','');
-  await page.getByRole('option',{name:'新订阅 · 待更新',exact:true}).click();
-  await expect(source).toContainText('新订阅配置');
-  await expect(page.locator('.lite-entry-current').first()).toHaveText('新订阅配置');
-  await source.click();
-  await expect(page.getByRole('option',{name:'新订阅配置 · 当前',exact:true})).toBeVisible();
+  await expect(page.getByRole('option',{name:'新订阅 · 当前',exact:true})).toBeVisible();
   await expect(page.getByRole('option',{name:'新订阅 · 待更新',exact:true})).toHaveCount(0);
+  expect(commands).toEqual([['sync','pending'],['activate','pending']]);
 });
 
 test('both views agree on optional IPv6 and required IPv6 failure', async ({page}) => {

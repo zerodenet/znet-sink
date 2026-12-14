@@ -56,6 +56,7 @@ import {
   listProxyConfigs, listUserRuleSets, listBuiltinRuleSets, listenSubscriptionConfigProgress, setActiveProxyConfig,
   syncSubscriptionConfig, updateProxyConfig, type SubscriptionProgress,
 } from '$lib/services/config';
+import { recordSubscriptionError, subscriptionUnconfirmed } from '$lib/services/subscription-outcome.svelte';
 import { checkApply, isUnknownConfigApply } from '$lib/services/apply-outcome';
 import { cancelProbeJob, getProbeHistory, getProbeJob, startProbeJob } from 'virtual:znet-mobile-tools';
 import { flowClosePorts } from '$lib/features/flow-close/client';
@@ -1246,7 +1247,6 @@ export interface ImportSubscriptionOptions {
   useProxy?: boolean;
   nodeFilter?: string;
   websiteUrl?: string;
-  decryptPassword?: string;
   reloadAfterUpdate?: boolean;
   probeAfterUpdate?: boolean;
   sendDeviceId?: boolean;
@@ -1351,7 +1351,6 @@ export function buildSubscriptionImportPayload(
   useProxy?: boolean;
   nodeFilter?: string;
   websiteUrl?: string;
-  decryptPassword?: string;
   reloadAfterUpdate?: boolean;
   probeAfterUpdate?: boolean;
   sendDeviceId?: boolean;
@@ -1383,10 +1382,6 @@ export function buildSubscriptionImportPayload(
   const useProxy = typeof options?.useProxy === 'boolean' ? options.useProxy : undefined;
   const nodeFilter = options?.nodeFilter?.trim() || undefined;
   const websiteUrl = options?.websiteUrl?.trim() || undefined;
-  const decryptPassword =
-    typeof options?.decryptPassword === 'string' && options.decryptPassword.trim().length > 0
-      ? options.decryptPassword
-      : undefined;
   const reloadAfterUpdate =
     typeof options?.reloadAfterUpdate === 'boolean' ? options.reloadAfterUpdate : undefined;
   const probeAfterUpdate =
@@ -1409,7 +1404,6 @@ export function buildSubscriptionImportPayload(
     ...(useProxy !== undefined ? { useProxy } : {}),
     ...(nodeFilter !== undefined ? { nodeFilter } : {}),
     ...(websiteUrl !== undefined ? { websiteUrl } : {}),
-    ...(decryptPassword !== undefined ? { decryptPassword } : {}),
     ...(reloadAfterUpdate !== undefined ? { reloadAfterUpdate } : {}),
     ...(probeAfterUpdate !== undefined ? { probeAfterUpdate } : {}),
     ...(sendDeviceId !== undefined ? { sendDeviceId } : {}),
@@ -2302,6 +2296,9 @@ export function projectMobileProfile(config: ProxyConfig, activeId: string | nul
     importFailed: config.content == null && Boolean(source?.lastError),
     nodeCount: source?.nodeCount ?? countProfileProxyNodes(config.content) ?? 0,
     autoUpdateHours: source?.enabled && source.updateIntervalSecs > 0 ? Math.round(source.updateIntervalSecs / 3600) : undefined,
+    autoUpdatePaused: source?.enabled === false,
+    subscriptionPending: Boolean(source?.pendingApply || /未确认|结果未知/.test(source?.lastError ?? '')),
+    usedBytes: source?.usedBytes ?? undefined,
     userAgent: source?.userAgent ?? undefined, lastResolvedUserAgent: source?.lastResolvedUserAgent ?? undefined,
     useProxy: source?.useProxy ?? undefined, nodeFilter: source?.nodeFilter ?? undefined,
     websiteUrl: source?.websiteUrl ?? undefined, hasDecryptPassword: source?.hasDecryptPassword,
@@ -5869,10 +5866,14 @@ class MobileV2AppStore {
     }
   }
 
+  subscriptionLocked(profile: MobileProfileItem) {
+    return Boolean(profile.subscriptionPending || subscriptionUnconfirmed(profile.id));
+  }
+
   async updateProfileSubscription(profileId: string) {
     if (this.updatingProfileIds[profileId]) return;
     const profile = this.profiles.find((p) => p.id === profileId);
-    if (!profile) return;
+    if (!profile || this.subscriptionLocked(profile)) return;
     if (profile.kind !== 'subscription') {
       this.showToast('本地配置不支持远程更新');
       return;
@@ -5896,8 +5897,8 @@ class MobileV2AppStore {
     }
     const progressKey = `sub-update:${profileId}`;
     const requestId = subscriptionProgressRequestId();
-    const unlisten = await this.listenForImportProgress(requestId, progressKey, false);
     this.updatingProfileIds = { ...this.updatingProfileIds, [profileId]: true };
+    const unlisten = await this.listenForImportProgress(requestId, progressKey, false);
     try {
       const result = await syncSubscriptionConfig(profileId, requestId);
       this.acceptConfigReceipt(result.config);
@@ -5906,10 +5907,12 @@ class MobileV2AppStore {
       this.completeProgressToast(progressKey, '订阅更新成功');
     } catch (err) {
       this.cancelProgressToast(progressKey);
+      const warning = recordSubscriptionError(profileId, err);
       this.openErrorSheet({
-        title: '订阅更新失败', message: '请核对已保存配置和运行状态。',
-        detail: formatMobileErrorMessage(err, '请检查订阅链接与网络连通性'),
-        ...(isUnknownConfigApply(err)
+        title: warning ? '订阅结果未确认' : '订阅更新失败',
+        message: warning ?? '请核对已保存配置和运行状态。',
+        detail: warning ? undefined : formatMobileErrorMessage(err, '请检查订阅链接与网络连通性'),
+        ...(warning
           ? { onRetry: () => this.refreshAll(), retryLabel: '刷新核对' }
           : { onRetry: () => this.updateProfileSubscription(profileId) }),
       });
@@ -6305,7 +6308,6 @@ class MobileV2AppStore {
         useProxy: payload.useProxy,
         nodeFilter: payload.nodeFilter,
         websiteUrl: payload.websiteUrl,
-        hasDecryptPassword: Boolean(payload.decryptPassword),
         reloadAfterUpdate: payload.reloadAfterUpdate,
         probeAfterUpdate: payload.probeAfterUpdate,
         sendDeviceId: payload.sendDeviceId,
@@ -6374,8 +6376,6 @@ class MobileV2AppStore {
                 ...(options && 'userAgent' in options && !subscription.userAgent ? { userAgent: null } : {}),
                 ...(options && 'nodeFilter' in options && !subscription.nodeFilter ? { nodeFilter: '' } : {}),
                 ...(options && 'websiteUrl' in options && !subscription.websiteUrl ? { websiteUrl: '' } : {}),
-                ...(options && 'decryptPassword' in options && !subscription.decryptPassword
-                  ? { clearDecryptPassword: true } : {}),
               },
               preserveRules, preferProfileDns,
             });

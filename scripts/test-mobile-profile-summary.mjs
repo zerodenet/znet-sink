@@ -21,12 +21,14 @@ const methods = between('async ensureSubscriptionsLoaded(', 'async ensureRulesLo
 function importSubject({ stale, sheet = true } = {}) {
   const url = 'https://example.invalid/sub';
   const saved = { id: 'pending', revision: 3, subscription: { url, nodeCount: 0, lastError: 'invalid content' } };
+  const additions = [];
   const updates = [];
   const bindings = {
     DEV_DEMO_ALLOWED: false, mobileNav: { sheet: sheet ? { kind: 'profile-add' } : null },
     getAppConfig: async () => ({}), isUnknownConfigApply: () => false,
     formatMobileErrorMessage: error => error.message,
     addSubscriptionConfig: async input => {
+      additions.push(input);
       if (input.url !== url) throw Error('rejected before save');
       return { config: saved };
     },
@@ -59,8 +61,20 @@ function importSubject({ stale, sheet = true } = {}) {
   const store = new Function(
     ...Object.keys(bindings), stripTypeScriptTypes(code) + '\nreturn new Store();',
   )(...Object.values(bindings));
-  return { store, updates, url };
+  return { store, additions, updates, url };
 }
+
+test('remote import never sets or clears a decryption password on add or retry', async () => {
+  const { store, additions, updates, url } = importSubject();
+  const options = { nodeFilter: 'keep', decryptPassword: 'ignored' };
+  assert.equal(await store.importSubscriptionLink(url, 'New', options), false);
+  assert.equal(await store.importSubscriptionLink(url, 'Retry', { ...options, decryptPassword: undefined }), true);
+  for (const input of [additions[0], updates[0].subscription]) {
+    assert.equal(input.nodeFilter, 'keep');
+    assert.equal('decryptPassword' in input, false);
+    assert.equal('clearDecryptPassword' in input, false);
+  }
+});
 
 test('a cleared website resets the saved option on retry', async () => {
   const { store, updates, url } = importSubject();
@@ -141,8 +155,7 @@ test('a rejected link never inherits another pending subscription ID', async () 
 test('retry distinguishes cleared form fields from options absent at other entry points', async () => {
   const changed = { userAgent: 'Custom', nodeFilter: 'first' };
   for (const [options, expected] of [
-    [{ userAgent: undefined, nodeFilter: undefined, decryptPassword: undefined },
-      { userAgent: null, nodeFilter: '', clearDecryptPassword: true }],
+    [{ userAgent: undefined, nodeFilter: undefined }, { userAgent: null, nodeFilter: '' }],
     [{}, {}],
     [changed, changed],
   ]) {
