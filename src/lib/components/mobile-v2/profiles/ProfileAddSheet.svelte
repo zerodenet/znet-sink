@@ -93,7 +93,6 @@
 	let probeAfterUpdate = $state(false);
 	let sendDeviceId = $state(false);
 	let preserveRules = $state(true);
-	let preferProfileDns = $state(false);
 	let fetchSiteIcon = $state(false);
 	let pendingSubscriptionId = $state<string | null>(null);
 
@@ -396,7 +395,6 @@
 		probeAfterUpdate = false;
 		sendDeviceId = false;
 		preserveRules = true;
-		preferProfileDns = false;
 		fetchSiteIcon = false;
 		pendingSubscriptionId = null;
 		mobileApp.clearPendingImportSubscription();
@@ -502,7 +500,6 @@
 					probeAfterUpdate,
 					sendDeviceId,
 					preserveRules,
-					preferProfileDns,
 					fetchSiteIcon,
 				});
 				if (!ok) {
@@ -512,7 +509,6 @@
 			} else {
 				ok = await mobileApp.importLocalConfig(trimmed, remoteName.trim() || '导入配置', {
 					preserveRules,
-					preferProfileDns,
 				});
 			}
 			if (ok) {
@@ -1092,7 +1088,7 @@
 						{/if}
 
 						<!-- 7. Preserve Subscription Rules -->
-						<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
+						<div class="flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5">
 							<div class="min-w-0 flex-1">
 								<div class="text-[15px] leading-[21px] font-normal text-m-text">保留订阅自带分流规则</div>
 								<div class="mt-0.5 text-[12px] leading-[17px] font-normal text-m-muted">
@@ -1103,22 +1099,6 @@
 								size="ios"
 								aria-label="保留订阅自带分流规则"
 								bind:checked={preserveRules}
-								disabled={submitting}
-							/>
-						</div>
-
-						<!-- 8. Prefer Profile DNS -->
-						<div class="flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5">
-							<div class="min-w-0 flex-1">
-								<div class="text-[15px] leading-[21px] font-normal text-m-text">优先使用配置自带 DNS</div>
-								<div class="mt-0.5 text-[12px] leading-[17px] font-normal text-m-muted">
-									开启后优先使用订阅里的 DNS
-								</div>
-							</div>
-							<Switch
-								size="ios"
-								aria-label="优先使用配置自带 DNS"
-								bind:checked={preferProfileDns}
 								disabled={submitting}
 							/>
 						</div>

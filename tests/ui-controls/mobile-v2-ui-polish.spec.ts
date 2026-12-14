@@ -1624,7 +1624,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(arc).toHaveCount(0);
   });
 
-  test('Remote import advanced options omit the decryption field', async ({ page }) => {
+  test('Remote import advanced options omit DNS source and decryption fields', async ({ page }) => {
     await openUiPolishFixture(page, 'shell-toast', { probeFixture: true });
     await page.getByRole('button', { name: '节点', exact: true }).click();
     await page.locator('header').first().getByRole('button', { name: '导入订阅' }).click();
@@ -1633,6 +1633,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await sheet.getByRole('button', { name: /高级选项/ }).click();
     await expect(sheet.locator('#profile-add-website-url')).toBeVisible();
     await expect(sheet.getByText('更新后重新加载', { exact: true })).toBeVisible();
+    await expect(sheet.getByRole('switch', { name: '保留订阅自带分流规则' })).toBeVisible();
+    await expect(sheet.getByText(/DNS 来源|优先使用配置自带 DNS/)).toHaveCount(0);
     await expect(sheet.getByText('解密密码')).toHaveCount(0);
     await expect(sheet.getByPlaceholder('留空表示未加密')).toHaveCount(0);
     await expect(sheet.locator('input[type="password"]')).toHaveCount(0);
@@ -1759,6 +1761,17 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     expect(Math.abs(stBox!.x + stBox!.width / 2 - 195)).toBeLessThanOrEqual(2);
   });
 
+  for (const connected of [false, true]) {
+    test(`Connections hides rate arrows and placeholders with no active connections (connected=${connected})`, async ({ page }) => {
+      await openUiPolishFixture(page, 'connections', { connected, initialConnections: [] });
+      await expect(page.getByText(connected ? '当前没有活动连接' : '当前未连接', { exact: true })).toBeVisible();
+      const strip = page.locator('[data-live-dot]').locator('../..');
+      await expect(strip).toContainText(/0\s*个活动连接/);
+      await expect(strip.locator('[data-rate-pair]')).toHaveCount(0);
+      await expect(strip).not.toContainText(/[—–-]/);
+    });
+  }
+
   test('ConnectionDogStage runs bidirectional round-trips while transferring across Yellow/Black/Cocoa (outbound -> visible wait -> return -> re-depart -> stop on idle/close, max 8 concurrent)', async ({ page }) => {
     await page.clock.install();
     const baseTime = Date.now() - 30_000;
@@ -1818,6 +1831,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     const stage = page.locator('[data-connections-dog-stage]');
     await expect(stage).toBeVisible();
     await expect(stage).toHaveAttribute('data-dog-style', 'yellow');
+    await expect(page.locator('[data-rate-pair="strip"] [data-rate-icon]')).toHaveCount(2);
 
     // 1. Existing connections on page entry must NOT replay animations or lock a default active card
     await page.waitForTimeout(200);
