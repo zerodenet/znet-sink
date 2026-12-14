@@ -75,12 +75,24 @@ test('local file stays a draft until saved and enabled', async ({page}) => {
   await page.getByRole('button', {name:'添加配置',exact:true}).click();
   await page.getByRole('button', {name:'本地文件或 JSON'}).click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByLabel('配置 JSON 原文').fill('{"route":{"final":{"type":"direct"}},"runtime":{"udp_upstream_idle_timeout_seconds":18446744073709551615}}');
+  const readRows = () => page.evaluate(() => (window as any).readCatalogRows());
+  const unsafe = '{"route":{"final":{"type":"direct"}},"runtime":{"udp_upstream_idle_timeout_seconds":18446744073709551615}}';
+  await dialog.getByLabel('配置 JSON 原文').fill(unsafe);
   await expect(dialog.getByLabel('配置 JSON 原文')).toHaveValue(/18446744073709551615/);
   await expect(guide).toBeHidden();
   await dialog.getByLabel('配置名称', {exact:true}).fill('测试文件');
+  expect(await readRows()).toEqual([]);
+  await dialog.getByRole('button', {name:'保存配置'}).click();
+  await expect(dialog.getByRole('alert')).toContainText('超出安全整数范围');
+  await expect(dialog.getByLabel('配置 JSON 原文')).toHaveValue(unsafe);
+  await expect(guide).toBeHidden();
+  expect(await readRows()).toEqual([]);
+
+  const content = { route: { final: { type: 'direct' } }, runtime: { udp_upstream_idle_timeout_seconds: 60 } };
+  await dialog.getByLabel('配置 JSON 原文').fill(JSON.stringify(content));
   await dialog.getByRole('button', {name:'保存配置'}).click();
   await expect(dialog).toBeHidden();
+  expect(await readRows()).toMatchObject([{ name: '测试文件', content }]);
   await expect(guide.getByRole('heading')).toHaveText('启用一份配置');
   await page.getByRole('button', {name:'启用配置',exact:true}).click();
   await expect(guide.getByRole('heading')).toHaveText('准备内核');

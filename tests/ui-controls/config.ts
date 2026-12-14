@@ -236,7 +236,7 @@ if (catalogParams.has('unsafe-content')) {
   // Model the existing IPC object boundary, not a lossless string channel.
   profiles[0].content = JSON.parse('{"runtime":{"udp_upstream_idle_timeout_seconds":18446744073709551615}}');
 }
-if (['profiles', 'profiles-shell', 'workspace'].includes(catalogParams.get('panel') ?? '')) {
+if (['profiles', 'profiles-shell', 'workspace', 'desktop-guide'].includes(catalogParams.get('panel') ?? '')) {
   Object.assign(window, { readCatalogRows: () => listProxyConfigs() });
 }
 const managedSource = { pluginId: 'fixture', providerId: 'fixture', remoteSubscriptionId: 'managed', sourceName: '狗梯', sealed: true };
