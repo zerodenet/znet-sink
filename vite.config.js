@@ -7,9 +7,32 @@ import { sveltekit } from "@sveltejs/kit/vite";
 
 const host = process.env.TAURI_DEV_HOST;
 
+function mobileOnlyBuild() {
+  const virtualId = '\0znet-mobile-only-desktop-shell';
+  return {
+    name: 'znet-mobile-only-build',
+    enforce: 'pre',
+    /** @param {string} source */
+    resolveId(source) {
+      if (
+        process.env.ZNET_MOBILE_ONLY === '1' &&
+        (source === '$lib/components/DesktopAppShell.svelte' ||
+          source.endsWith('/lib/components/DesktopAppShell.svelte'))
+      ) {
+        return virtualId;
+      }
+    },
+    /** @param {string} id */
+    load(id) {
+      if (id === virtualId) return 'export default function DesktopUnavailable() { return null; }';
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig(async () => ({
   plugins: [
+    mobileOnlyBuild(),
     productComposition(),
     brandIconsSource(),
     licenseInventory(),

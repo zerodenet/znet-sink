@@ -59,9 +59,7 @@ import {
 import { recordSubscriptionError, subscriptionUnconfirmed } from '$lib/services/subscription-outcome.svelte';
 import { checkApply, isUnknownConfigApply } from '$lib/services/apply-outcome';
 import { cancelProbeJob, getProbeHistory, getProbeJob, startProbeJob } from 'virtual:znet-mobile-tools';
-import { flowClosePorts } from '$lib/features/flow-close/client';
 import type {
-  FlowCloseInventory,
   FlowCloseOutcome,
   FlowCloseResult,
 } from '$lib/features/flow-close/types';
@@ -457,10 +455,7 @@ export function formatDnsServerToRemoteDns(server: DnsServerConfig | undefined):
   if (!server) return null;
   if (server.type === 'system') return 'system';
   const rawHost = typeof server.host === 'string' ? server.host.trim() : '';
-  if (!rawHost) {
-    const legacyAddr = typeof server.address === 'string' ? server.address.trim() : '';
-    return legacyAddr || null;
-  }
+  if (!rawHost) return null;
   const hostPart = rawHost.includes(':') && !rawHost.startsWith('[') ? `[${rawHost}]` : rawHost;
   if (server.type === 'doh') {
     const portPart = server.port && server.port !== 443 ? `:${server.port}` : '';
@@ -1969,10 +1964,7 @@ export function resolveMobileConnectionVisualState(input: {
   guiIsConnected: boolean;
   guiProcessRunning?: boolean;
   guiConnectionState: string | null | undefined;
-  platform:
-    | (Pick<MobilePlatformSnapshot, 'mobile' | 'vpnSupported' | 'vpnState'> &
-        Partial<Pick<MobilePlatformSnapshot, 'kernelState'>>)
-    | null;
+  platform: Pick<MobilePlatformSnapshot, 'mobile' | 'vpnSupported' | 'kernelState'> | null;
 }): ConnectionVisualState {
   if (input.demoMode) return input.demoConnState;
   if (input.mobileConnecting || input.guiIsConnecting) return 'connecting';
@@ -1980,14 +1972,7 @@ export function resolveMobileConnectionVisualState(input: {
     // Power connection tracks the embedded Zero Core proxy runtime (`kernelState === 'ready'`)
     // independently of Android VPN/TUN takeover (`vpnState`), so turning power ON does not
     // require TUN and disabling/revoking TUN leaves an active proxy connected.
-    // Callers/tests omitting `kernelState` retain the legacy `vpnState` check.
-    if (input.platform.kernelState !== undefined) {
-      if (input.platform.kernelState !== 'ready') {
-        return 'disconnected';
-      }
-    } else if (input.platform.vpnState !== 'taken-over') {
-      return 'disconnected';
-    }
+    if (input.platform.kernelState !== 'ready') return 'disconnected';
     if (
       input.guiConnectionState !== null &&
       input.guiConnectionState !== undefined &&
@@ -2993,7 +2978,6 @@ class MobileV2AppStore {
   activeImportStageLabel = $state<string | null>(null);
   appVersion = $state<string | null>(null);
   private lastAppConfig: AppConfig | null = null;
-  private pendingFlowCloseInventory: FlowCloseInventory | null = null;
   private lastErrorAction: (() => void | Promise<unknown>) | null = null;
   private toastTimer: number | null = null;
   private demoConnectTimer: number | null = null;
@@ -5061,10 +5045,6 @@ class MobileV2AppStore {
     this.toast = null;
   }
 
-  dismissToast() {
-    this.clearToast();
-  }
-
   private async listenForImportProgress(requestId: string, key: string, importing: boolean) {
     try {
       return await listenSubscriptionConfigProgress(requestId, (event) => {
@@ -5166,10 +5146,6 @@ class MobileV2AppStore {
       page === 'import-clipboard' ||
       page === 'import-qr'
     );
-  }
-
-  async toggleConnection(): Promise<boolean> {
-    return this.togglePower();
   }
 
   async retryDisconnect(): Promise<boolean> {
@@ -5315,12 +5291,6 @@ class MobileV2AppStore {
       });
       return false;
     }
-  }
-
-  async connect(): Promise<boolean> {
-    if (this.isConnected) return true;
-    if (this.isConnecting) return false;
-    return this.togglePower();
   }
 
   async togglePower(): Promise<boolean> {
@@ -5926,10 +5896,6 @@ class MobileV2AppStore {
     }
   }
 
-  async renameProfile(id: string, name: string, url?: string): Promise<boolean> {
-    return this.updateSubscriptionOptions(id, { name, url });
-  }
-
   async updateSubscriptionOptions(
     id: string,
     options: UpdateSubscriptionOptionsInput,
@@ -6517,14 +6483,6 @@ class MobileV2AppStore {
     } finally {
       this.activeImportStageLabel = null;
     }
-  }
-
-  async importRawConfig(
-    name: string,
-    content: string,
-    options?: ImportLocalConfigOptions,
-  ): Promise<boolean> {
-    return this.importLocalConfig(content, name, options);
   }
 
   async createEmptyLocalProfile(
@@ -7121,302 +7079,6 @@ class MobileV2AppStore {
     }
   }
 
-  get flowCloseSupported(): boolean {
-    if (this.demoMode) return true;
-    return !Boolean(this.platform?.mobile);
-  }
-
-  async closeConnection(flowId: string): Promise<MobileFlowCloseResult> {
-    this.lastActionError = null;
-    if (this.demoMode) {
-      this.demoBaseConnections = this.demoBaseConnections.filter((c) => c.flowId !== flowId);
-      this.connections = this.connections.filter((c) => c.flowId !== flowId);
-      this.showToast('已断开该连接');
-      return { ok: true, closed: 1, ended: 0, failed: 0, message: '已断开该连接' };
-    }
-    if (!this.flowCloseSupported) {
-      const message = '暂不支持手动断开连接';
-      this.lastActionError = message;
-      this.showToast(message);
-      return { ok: false, closed: 0, ended: 0, failed: 1, message };
-    }
-    let inventory: FlowCloseInventory | null = null;
-    try {
-      inventory = await flowClosePorts.inventory();
-    } catch (err) {
-      const message = formatFlowCloseError(err, '读取真实连接列表失败');
-      this.lastActionError = message;
-      this.showToast(message);
-      return { ok: false, closed: 0, ended: 0, failed: 1, message };
-    }
-
-    const target = inventory.targets.find((item) => item.flowId === flowId);
-    if (!target) {
-      void flowClosePorts.discard(inventory.inventoryId).catch(() => {});
-      await this.refreshLiveConnections();
-      if (inventory.truncated) {
-        const message = '该连接不在本次核对窗口内，请刷新连接列表后重试';
-        this.lastActionError = message;
-        this.showToast(message);
-        return { ok: false, closed: 0, ended: 0, failed: 1, truncated: true, message };
-      }
-      this.showToast('该连接已结束');
-      return { ok: true, closed: 0, ended: 1, failed: 0, message: '该连接已结束' };
-    }
-
-    if (!target.canClose) {
-      void flowClosePorts.discard(inventory.inventoryId).catch(() => {});
-      const message = target.reason?.trim() || '该连接当前不可关闭';
-      this.lastActionError = message;
-      this.showToast(message);
-      return { ok: false, closed: 0, ended: 0, failed: 1, message };
-    }
-
-    let planId: string | null = null;
-    try {
-      const plan = await flowClosePorts.preview({
-        inventoryId: inventory.inventoryId,
-        targets: [{ flowId: target.flowId, targetKey: target.targetKey }],
-      });
-      planId = plan.planId;
-      const receipt = await flowClosePorts.submit(plan.planId);
-      const outcome = summarizeFlowCloseReceipt(receipt, [target.flowId]);
-      if (outcome.ok) {
-        this.connections = this.connections.filter((c) => c.flowId !== flowId);
-      } else {
-        this.lastActionError = outcome.message;
-      }
-      await this.refreshLiveConnections();
-      this.showToast(outcome.message);
-      return outcome;
-    } catch (err) {
-      if (planId) {
-        try {
-          const status = await flowClosePorts.status(planId);
-          if (status.state === 'finished' && status.result) {
-            const outcome = summarizeFlowCloseReceipt(status.result, [target.flowId]);
-            if (outcome.ok) {
-              this.connections = this.connections.filter((c) => c.flowId !== flowId);
-            } else {
-              this.lastActionError = outcome.message;
-            }
-            await this.refreshLiveConnections();
-            this.showToast(outcome.message);
-            return outcome;
-          }
-        } catch {
-          // Preserve unconfirmed state without replaying close.
-        }
-        await this.refreshLiveConnections();
-        const message = '关闭回执未确认，请刷新连接列表核对';
-        this.lastActionError = message;
-        this.showToast(message);
-        return { ok: false, closed: 0, ended: 0, failed: 1, message };
-      }
-      void flowClosePorts.discard(inventory.inventoryId).catch(() => {});
-      const message = formatFlowCloseError(err, '断开连接失败');
-      this.lastActionError = message;
-      this.showToast(message);
-      return { ok: false, closed: 0, ended: 0, failed: 1, message };
-    }
-  }
-
-  discardCloseConnectionsScope(targetInventoryId?: string | null): void {
-    const stale = this.pendingFlowCloseInventory;
-    if (targetInventoryId) {
-      if (stale?.inventoryId === targetInventoryId) {
-        this.pendingFlowCloseInventory = null;
-      }
-      if (!this.demoMode) {
-        void flowClosePorts.discard(targetInventoryId).catch(() => {});
-      }
-      return;
-    }
-    this.pendingFlowCloseInventory = null;
-    if (stale && !this.demoMode) {
-      void flowClosePorts.discard(stale.inventoryId).catch(() => {});
-    }
-  }
-
-  async inspectCloseConnectionsScope(): Promise<MobileFlowCloseScope> {
-    this.lastActionError = null;
-    this.discardCloseConnectionsScope();
-    if (this.demoMode) {
-      const count = this.connections.length;
-      return {
-        ok: true,
-        inventoryId: 'demo-inventory',
-        totalInspected: count,
-        closableCount: count,
-        unclosableCount: 0,
-        limit: 500,
-        truncated: false,
-        notice: '',
-      };
-    }
-    if (!this.flowCloseSupported) {
-      const error = '暂不支持手动断开连接';
-      this.lastActionError = error;
-      return {
-        ok: false,
-        inventoryId: null,
-        totalInspected: 0,
-        closableCount: 0,
-        unclosableCount: 0,
-        limit: 500,
-        truncated: false,
-        notice: '',
-        error,
-      };
-    }
-    try {
-      const inv = await flowClosePorts.inventory();
-      this.pendingFlowCloseInventory = inv;
-      const closableCount = inv.targets.filter((t) => t.canClose).length;
-      const unclosableCount = Math.max(0, inv.targets.length - closableCount);
-      return {
-        ok: true,
-        inventoryId: inv.inventoryId,
-        totalInspected: inv.targets.length,
-        closableCount,
-        unclosableCount,
-        limit: inv.limit,
-        truncated: inv.truncated,
-        notice: inv.notice,
-      };
-    } catch (err) {
-      const error = formatFlowCloseError(err, '读取真实连接列表失败');
-      this.lastActionError = error;
-      return {
-        ok: false,
-        inventoryId: null,
-        totalInspected: 0,
-        closableCount: 0,
-        unclosableCount: 0,
-        limit: 500,
-        truncated: false,
-        notice: '',
-        error,
-      };
-    }
-  }
-
-  async closeAllConnections(expectedPlanId?: string | null): Promise<MobileFlowCloseResult> {
-    this.lastActionError = null;
-    if (this.demoMode) {
-      const count = this.connections.length;
-      this.demoBaseConnections = [];
-      this.connections = [];
-      const message = count > 0 ? `已关闭当前核对的 ${count} 条连接` : '当前没有活动连接';
-      this.showToast(message);
-      return { ok: true, closed: count, ended: 0, failed: 0, truncated: false, inspectedCount: count, message };
-    }
-    if (!this.flowCloseSupported) {
-      const message = '暂不支持手动断开连接';
-      this.lastActionError = message;
-      this.showToast(message);
-      return { ok: false, closed: 0, ended: 0, failed: 0, message };
-    }
-
-    const validated = validateBatchCloseInventoryId(
-      expectedPlanId,
-      this.pendingFlowCloseInventory?.inventoryId,
-    );
-    if (!validated.ok || !this.pendingFlowCloseInventory) {
-      this.discardCloseConnectionsScope();
-      const message = validated.ok ? '连接清单已过期，请重新核对后再关闭' : validated.message;
-      this.lastActionError = message;
-      this.showToast(message);
-      return { ok: false, closed: 0, ended: 0, failed: 0, message };
-    }
-
-    const inventory = this.pendingFlowCloseInventory;
-    this.pendingFlowCloseInventory = null;
-
-    const closable = inventory.targets.filter((t) => t.canClose);
-    if (closable.length === 0) {
-      void flowClosePorts.discard(inventory.inventoryId).catch(() => {});
-      await this.refreshLiveConnections();
-      const message =
-        inventory.targets.length === 0 ? '当前没有活动连接' : '本次核对的连接当前均不可关闭';
-      this.showToast(message);
-      return {
-        ok: inventory.targets.length === 0,
-        closed: 0,
-        ended: 0,
-        failed: inventory.targets.length,
-        truncated: inventory.truncated,
-        inspectedCount: inventory.targets.length,
-        message,
-      };
-    }
-
-    const expectedFlowIds = closable.map((t) => t.flowId);
-    let planId: string | null = null;
-    try {
-      const plan = await flowClosePorts.preview({
-        inventoryId: inventory.inventoryId,
-        targets: closable.map((t) => ({ flowId: t.flowId, targetKey: t.targetKey })),
-      });
-      planId = plan.planId;
-      const receipt = await flowClosePorts.submit(plan.planId);
-      const outcome = summarizeFlowCloseReceipt(receipt, expectedFlowIds, {
-        truncated: inventory.truncated,
-        limit: inventory.limit,
-      });
-      if (!outcome.ok) {
-        this.lastActionError = outcome.message;
-      }
-      await this.refreshLiveConnections();
-      this.showToast(outcome.message);
-      return outcome;
-    } catch (err) {
-      if (planId) {
-        try {
-          const status = await flowClosePorts.status(planId);
-          if (status.state === 'finished' && status.result) {
-            const outcome = summarizeFlowCloseReceipt(status.result, expectedFlowIds, {
-              truncated: inventory.truncated,
-              limit: inventory.limit,
-            });
-            if (!outcome.ok) this.lastActionError = outcome.message;
-            await this.refreshLiveConnections();
-            this.showToast(outcome.message);
-            return outcome;
-          }
-        } catch {
-          // Never replay a submitted plan.
-        }
-        await this.refreshLiveConnections();
-        const message = '批量关闭回执未确认，请刷新连接列表核对';
-        this.lastActionError = message;
-        this.showToast(message);
-        return {
-          ok: false,
-          closed: 0,
-          ended: 0,
-          failed: expectedFlowIds.length,
-          truncated: inventory.truncated,
-          inspectedCount: expectedFlowIds.length,
-          message,
-        };
-      }
-      void flowClosePorts.discard(inventory.inventoryId).catch(() => {});
-      const message = formatFlowCloseError(err, '批量关闭连接失败');
-      this.lastActionError = message;
-      this.showToast(message);
-      return {
-        ok: false,
-        closed: 0,
-        ended: 0,
-        failed: expectedFlowIds.length,
-        truncated: inventory.truncated,
-        inspectedCount: expectedFlowIds.length,
-        message,
-      };
-    }
-  }
-
   private setDemoEditedSection(section: string, edited: boolean) {
     if (edited) {
       if (!this.demoEditedSections.includes(section)) {
@@ -7511,10 +7173,6 @@ class MobileV2AppStore {
     }
   }
 
-  async saveMixedPort(port: number): Promise<boolean> {
-    return this.saveLocalProxySettings({ port });
-  }
-
   async saveUrlTestSettings(
     urlOrPatch: string | { url?: string; toleranceMs?: number | string },
     toleranceMs?: number | string,
@@ -7601,87 +7259,6 @@ class MobileV2AppStore {
     }
     this.showToast(this.autoConnectEnabled ? '已开启启动后自动连接' : '已关闭启动后自动连接');
     return true;
-  }
-
-  async saveTunMtu(mtu: number | string): Promise<boolean> {
-    this.lastActionError = null;
-    const validation = validateTunMtu(mtu);
-    if (!validation.ok) {
-      this.lastActionError = validation.error;
-      this.showToast(validation.error);
-      return false;
-    }
-    if (this.demoMode) {
-      this.tunMtu = validation.value;
-      this.setDemoEditedSection('tun', true);
-      this.showToast(`TUN MTU 已保存为 ${validation.value}`);
-      return true;
-    }
-    try {
-      const snapshot = this.profileSettingsSnapshot ?? (await getProfileSettings());
-      const next = await saveProfileSettings(snapshot, {
-        tun: { mtu: validation.value },
-      });
-      this.syncFromProfileSettings(next);
-      this.showToast(
-        next.applied === false
-          ? `MTU 已保存为 ${this.tunMtu}，启动后生效`
-          : `MTU 已应用为 ${this.tunMtu}`,
-      );
-      return true;
-    } catch (err) {
-      const msg = formatMobileErrorMessage(err, '保存 TUN MTU 失败');
-      this.lastActionError = msg;
-      this.showToast(msg);
-      return false;
-    }
-  }
-
-  async saveTunBypassRules(customRulesText: string): Promise<boolean> {
-    this.lastActionError = null;
-    const nextBypass = buildBypassConfigWithCustomRules(this.tunBypassLan, customRulesText);
-    if (this.demoMode) {
-      this.tunBypassLan = readTunBypassLanFromConfig(nextBypass);
-      this.tunCustomBypassRules = extractCustomBypassRules(nextBypass);
-      this.setDemoEditedSection('bypass', true);
-      this.showToast('绕过规则已保存');
-      return true;
-    }
-    try {
-      const snapshot = this.profileSettingsSnapshot ?? (await getProfileSettings());
-      const next = await saveProfileSettings(snapshot, { bypass: nextBypass });
-      this.syncFromProfileSettings(next);
-      this.showToast(next.applied === false ? '绕过规则已保存，启动后生效' : '绕过规则已应用');
-      return true;
-    } catch (err) {
-      const msg = formatMobileErrorMessage(err, '保存绕过规则失败');
-      this.lastActionError = msg;
-      this.showToast(msg);
-      return false;
-    }
-  }
-
-  async restoreTunBypassSettings(): Promise<boolean> {
-    this.lastActionError = null;
-    if (this.demoMode) {
-      this.tunBypassLan = true;
-      this.tunCustomBypassRules = [];
-      this.setDemoEditedSection('bypass', false);
-      this.showToast('已恢复绕过配置');
-      return true;
-    }
-    try {
-      const snapshot = this.profileSettingsSnapshot ?? (await getProfileSettings());
-      const next = await restoreProfileSettings(snapshot, 'bypass');
-      this.syncFromProfileSettings(next);
-      this.showToast('已恢复绕过配置');
-      return true;
-    } catch (err) {
-      const msg = formatMobileErrorMessage(err, '恢复绕过配置失败');
-      this.lastActionError = msg;
-      this.showToast(msg);
-      return false;
-    }
   }
 
   private syncEffectiveDns(dns: AppDnsConfig | undefined, explicitDigest?: string | null) {
@@ -7855,36 +7432,6 @@ class MobileV2AppStore {
     }
   }
 
-  async setTunSniffOverrideDestination(enabled: boolean): Promise<boolean> {
-    const prev = this.tunSniffOverrideDestination;
-    this.lastActionError = null;
-    this.tunSniffOverrideDestination = enabled;
-    if (this.demoMode) {
-      this.showToast(enabled ? '已开启嗅探结果覆盖目标地址' : '已关闭嗅探结果覆盖目标地址');
-      return true;
-    }
-    try {
-      const updated = await applyTunSettings({ sniffOverrideDestination: enabled });
-      this.syncFromAppConfig(updated);
-      this.showToast(
-        this.tunSniffOverrideDestination
-          ? '已开启嗅探结果覆盖目标地址'
-          : '已关闭嗅探结果覆盖目标地址',
-      );
-      return true;
-    } catch (err) {
-      this.tunSniffOverrideDestination = prev;
-      const msg = formatMobileErrorMessage(err, '保存嗅探覆盖设置失败');
-      this.lastActionError = msg;
-      this.showToast(msg);
-      return false;
-    }
-  }
-
-  async setSniffEnabled(enabled: boolean): Promise<boolean> {
-    return this.setTunSniffEnabled(enabled);
-  }
-
   async setAutoStartEnabled(enabled: boolean): Promise<boolean> {
     this.lastActionError = null;
     if (!this.autoStartSupported) {
@@ -7989,12 +7536,6 @@ class MobileV2AppStore {
       this.showToast(msg);
       return false;
     }
-  }
-
-  async refreshNotificationPermission(): Promise<MobilePermissionStatus> {
-    const res = await checkRuntimePermission('notifications');
-    this.notificationPermissionStatus = res.status;
-    return res.status;
   }
 
   async requestNotificationPermissionOrOpenSettings(): Promise<MobilePermissionStatus> {
@@ -8267,12 +7808,6 @@ class MobileV2AppStore {
     } finally {
       this.appBypassApplying = false;
     }
-  }
-
-  toggleBypassApp(appId: string) {
-    const item = this.bypassApps.find((a) => a.id === appId || a.packageName === appId);
-    const pkg = item?.packageName ?? appId;
-    void this.toggleBypassPackage(pkg);
   }
 
   setNodeSort(sort: NodeSortBy) {

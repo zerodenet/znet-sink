@@ -57,7 +57,7 @@ fi
 MOBILE_RUNTIME_FEATURES="${ZNET_MOBILE_RUNTIME_FEATURES:-socks5,http,mixed,vless,hysteria2,shadowsocks,trojan,vmess,mieru,dns,wireguard}"
 python3 scripts/test-debug-android-apk.py 2>&1 | tee android-debug-host-evidence/verifier-tests.log
 pnpm test:licenses 2>&1 | tee android-debug-host-evidence/license-tests.log
-pnpm build 2>&1 | tee android-debug-host-evidence/frontend-build.log
+ZNET_MOBILE_ONLY=1 pnpm build 2>&1 | tee android-debug-host-evidence/frontend-build.log
 node scripts/license-rust.mjs \
   --target "$rust_target" \
   --profile debug \

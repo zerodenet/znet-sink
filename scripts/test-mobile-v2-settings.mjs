@@ -3285,34 +3285,10 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   assert.equal(se.formatStaticExitSummary({ ...configured, mode: 'direct-cn' }), '直连 · 原型');
   assert.equal(se.formatStaticExitSummary({ ...configured, mode: 'proxy' }), '代理 · 原型');
 
-  // Legacy single-entry v1 draft migrates cleanly and maps legacy mode 'direct' -> 'proxy'
-  const v1 = loadStaticExitDraft(JSON.stringify({
-    enabled: true,
-    mode: 'direct',
-    protocol: 'shadowsocks',
-    name: '旧出口',
-    host: 'exit.example.net',
-    port: '08388',
-  }));
-  const migrated = v1.staticExitDraftStore.draft;
-  assert.equal(migrated.mode, 'proxy');
-  assert.equal(migrated.proxies.length, 1);
-  assert.equal(migrated.proxies[0].protocol, 'shadowsocks');
-  assert.equal(migrated.proxies[0].port, '08388');
-  assert.equal(migrated.proxies[0].name, '旧出口');
-  assert.equal(migrated.selectedProxyId, migrated.proxies[0].id);
-  assert.equal(v1.staticExitDraftStore.save(migrated), true);
-  assert.deepEqual(loadStaticExitDraft(v1.readRaw()).staticExitDraftStore.draft.proxies, migrated.proxies);
-
-  // Exercise real load/save/reload for all supported values and legacy-only values.
-  const legacyProtocols = [
-    ['shadowsocks', '8388'], ['trojan', '443'], ['vmess', '443'], ['vless', '443'],
-    ['hysteria2', '443'], ['mieru', '8080'], ['wireguard', '51820'],
-  ];
+  // Exercise real load/save/reload for all supported values.
   for (const [protocol, port] of [
     ...se.STATIC_EXIT_PROTOCOLS.map(({ value, defaultPort }) => [value, defaultPort]),
-    ...legacyProtocols,
-    ['wireguard', ''], ['wireguard', ' 51337 '],
+    ['https', ''], ['https', ' 9443 '],
   ]) {
     const entry = { ...first, protocol, port, host: 'exit.example.net' };
     const draft = { ...defDraft, proxies: [entry], selectedProxyId: entry.id };
@@ -3323,12 +3299,6 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
     const roundTrip = loadStaticExitDraft(loaded.readRaw()).staticExitDraftStore.draft;
     assert.deepEqual(roundTrip.proxies, [entry]);
     assert.equal(roundTrip.selectedProxyId, entry.id);
-  }
-  for (const [protocol, defaultPort] of legacyProtocols) {
-    const legacy = loadStaticExitDraft(JSON.stringify({ protocol })).staticExitDraftStore.draft.proxies[0];
-    assert.equal(legacy.port, defaultPort, 'a missing legacy port retains its historical fallback');
-    assert.equal(se.getStaticExitProtocolPatch(first, protocol), undefined, 'cannot select a legacy protocol');
-    assert.deepEqual(se.getStaticExitProtocolPatch(legacy, 'http'), { protocol: 'http', port: defaultPort });
   }
   assert.deepEqual(se.getStaticExitProtocolPatch(first, 'ssh'), { protocol: 'ssh', port: '22' });
   assert.deepEqual(se.getStaticExitProtocolPatch({ protocol: 'https', port: '' }, 'http'), { protocol: 'http', port: '8080' });
@@ -5986,7 +5956,7 @@ test('GPT B8 + Carbon NB-1: VPN revocation sync, stale-cache isolation, liveSess
       guiIsConnecting: false,
       guiIsConnected: false,
       guiConnectionState: 'disconnected',
-      platform: { mobile: true, vpnSupported: true, vpnState: 'taken-over' },
+      platform: { mobile: true, vpnSupported: true, kernelState: 'ready', vpnState: 'taken-over' },
     }),
     'disconnected',
   );
@@ -6000,7 +5970,7 @@ test('GPT B8 + Carbon NB-1: VPN revocation sync, stale-cache isolation, liveSess
       guiIsConnecting: false,
       guiIsConnected: true,
       guiConnectionState: 'connected',
-      platform: { mobile: true, vpnSupported: true, vpnState: 'not-authorized' },
+      platform: { mobile: true, vpnSupported: true, kernelState: 'unavailable', vpnState: 'not-authorized' },
     }),
     'disconnected',
   );
@@ -6014,7 +5984,7 @@ test('GPT B8 + Carbon NB-1: VPN revocation sync, stale-cache isolation, liveSess
       guiIsConnecting: false,
       guiIsConnected: true,
       guiConnectionState: 'connected',
-      platform: { mobile: true, vpnSupported: true, vpnState: 'taken-over' },
+      platform: { mobile: true, vpnSupported: true, kernelState: 'ready', vpnState: 'taken-over' },
     }),
     'connected',
   );

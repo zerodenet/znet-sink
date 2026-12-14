@@ -1,8 +1,7 @@
 export const STATIC_EXIT_DRAFT_STORAGE_KEY = 'zero.mobile.staticExitDraft.v1';
 
 export type StaticExitMode = 'proxy' | 'direct-cn' | 'chained';
-type SelectableStaticExitProtocol = (typeof STATIC_EXIT_PROTOCOLS)[number]['value'];
-type StaticExitProtocol = SelectableStaticExitProtocol | (typeof LEGACY_STATIC_EXIT_PROTOCOLS)[number]['value'];
+type StaticExitProtocol = (typeof STATIC_EXIT_PROTOCOLS)[number]['value'];
 export type StaticExitRelayStrategy = 'auto-fastest' | 'follow-current' | 'specific-group';
 export type StaticExitScope = 'ai-only' | 'ai-and-custom' | 'all-proxy';
 
@@ -61,25 +60,12 @@ export const STATIC_EXIT_PROTOCOLS = [
 	{ value: 'ssh', label: 'SSH', defaultPort: '22' },
 ] as const;
 
-// Old local drafts still need their labels and a fallback for a missing port.
-const LEGACY_STATIC_EXIT_PROTOCOLS = [
-	{ value: 'shadowsocks', label: 'Shadowsocks', defaultPort: '8388' },
-	{ value: 'trojan', label: 'Trojan', defaultPort: '443' },
-	{ value: 'vmess', label: 'VMess', defaultPort: '443' },
-	{ value: 'vless', label: 'VLESS', defaultPort: '443' },
-	{ value: 'hysteria2', label: 'Hysteria2', defaultPort: '443' },
-	{ value: 'mieru', label: 'mieru', defaultPort: '8080' },
-	{ value: 'wireguard', label: 'WireGuard', defaultPort: '51820' },
-] as const;
-
 function findSelectableProtocol(value: unknown) {
 	return STATIC_EXIT_PROTOCOLS.find((item) => item.value === value);
 }
 
 function getStoredProtocol(value: unknown) {
-	return findSelectableProtocol(value)
-		?? LEGACY_STATIC_EXIT_PROTOCOLS.find((item) => item.value === value)
-		?? DEFAULT_STATIC_EXIT_PROTOCOL;
+	return findSelectableProtocol(value) ?? DEFAULT_STATIC_EXIT_PROTOCOL;
 }
 
 export interface StaticExitRelayOption {
@@ -177,13 +163,11 @@ export function getStaticExitPortPlaceholder(protocol: StaticExitProtocol): stri
 export function getStaticExitProtocolPatch(
 	entry: Pick<StaticExitProxyEntry, 'protocol' | 'port'>,
 	value: string,
-): { protocol: SelectableStaticExitProtocol; port: string } | undefined {
+): { protocol: StaticExitProtocol; port: string } | undefined {
 	const next = findSelectableProtocol(value);
 	if (!next || next.value === entry.protocol) return;
 	const previous = findSelectableProtocol(entry.protocol);
 	const port = entry.port.trim();
-	// Only selectable protocols participate in default-port switching. A legacy
-	// port is stored user data, even if it matches the old placeholder.
 	return {
 		protocol: next.value,
 		port: previous && (!port || port === previous.defaultPort) ? next.defaultPort : entry.port,
@@ -236,9 +220,7 @@ export function isStaticExitScope(value: unknown): value is StaticExitScope {
 }
 
 function normalizeStaticExitMode(value: unknown): StaticExitMode {
-	if (isStaticExitMode(value)) return value;
-	if (value === 'direct') return 'proxy';
-	return 'chained';
+	return isStaticExitMode(value) ? value : 'chained';
 }
 
 function sanitizeProxyEntry(
@@ -276,29 +258,6 @@ export function sanitizeStaticExitDraft(raw: unknown): StaticExitDraft {
 	if (Array.isArray(obj.proxies) && obj.proxies.length > 0) {
 		const usedIds = new Set<string>();
 		proxies = obj.proxies.map((entry, idx) => sanitizeProxyEntry(entry, idx, usedIds));
-	} else if (
-		typeof obj.protocol === 'string' ||
-		typeof obj.name === 'string' ||
-		typeof obj.host === 'string' ||
-		typeof obj.port === 'string' ||
-		typeof obj.username === 'string'
-	) {
-		// Migrate legacy v1 single-proxy draft cleanly into multi-proxy list.
-		const usedIds = new Set<string>();
-		const migrated = sanitizeProxyEntry(
-			{
-				id: 'proxy-1',
-				protocol: obj.protocol,
-				name: typeof obj.name === 'string' && obj.name.trim() ? obj.name : '静态代理 A',
-				host: obj.host,
-				port: obj.port,
-				username: obj.username,
-				password: obj.password,
-			},
-			0,
-			usedIds,
-		);
-		proxies = [migrated];
 	} else {
 		proxies = defaults.proxies;
 	}
@@ -571,18 +530,6 @@ export function buildStaticExitTopology(draft: StaticExitDraft): StaticExitTopol
 	};
 }
 
-function hasAnyStoredPassword(parsed: unknown): boolean {
-	if (!parsed || typeof parsed !== 'object') return false;
-	const obj = parsed as Record<string, unknown>;
-	if ('password' in obj) return true;
-	if (Array.isArray(obj.proxies)) {
-		return obj.proxies.some(
-			(item) => Boolean(item && typeof item === 'object' && 'password' in (item as Record<string, unknown>)),
-		);
-	}
-	return false;
-}
-
 function readStoredStaticExitDraft(): StaticExitDraft {
 	if (typeof localStorage === 'undefined') {
 		return createDefaultStaticExitDraft();
@@ -592,25 +539,13 @@ function readStoredStaticExitDraft(): StaticExitDraft {
 		if (!raw) return createDefaultStaticExitDraft();
 		const parsed = JSON.parse(raw) as unknown;
 		const sanitized = sanitizeStaticExitDraft(parsed);
-		const draft: StaticExitDraft = {
+		return {
 			...sanitized,
 			proxies: sanitized.proxies.map((entry) => ({
 				...entry,
 				password: '',
 			})),
 		};
-		// Scrub any legacy persisted password left in localStorage by older builds.
-		if (hasAnyStoredPassword(parsed)) {
-			try {
-				localStorage.setItem(
-					STATIC_EXIT_DRAFT_STORAGE_KEY,
-					serializeStaticExitDraftForStorage(draft),
-				);
-			} catch {
-				// Ignore storage cleanup errors
-			}
-		}
-		return draft;
 	} catch {
 		return createDefaultStaticExitDraft();
 	}
@@ -631,7 +566,7 @@ class StaticExitDraftStore {
 				...entry,
 				name: entry.name.trim(),
 				host: entry.host.trim(),
-				port: findSelectableProtocol(entry.protocol) ? entry.port.trim() : entry.port,
+				port: entry.port.trim(),
 				username: entry.username.trim(),
 			})),
 			relayGroup: sanitized.relayGroup.trim(),
