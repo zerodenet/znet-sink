@@ -711,6 +711,18 @@ fn load_or_init_app_config_tx(
             let mut cfg: AppConfig = serde_json::from_str(&json_str).map_err(|e| {
                 AppError::internal(format!("failed to deserialize app_config row: {e}"))
             })?;
+            // Preserve intent for existing v2 databases that predate `dnsCustomized`:
+            // if the persisted DNS already differs from the auto-generated default,
+            // treat it as explicitly customized so upgrading does not regress to P3.
+            let has_dns_customized_key = serde_json::from_str::<serde_json::Value>(&json_str)
+                .ok()
+                .and_then(|v| v.as_object().map(|obj| obj.contains_key("dnsCustomized")))
+                .unwrap_or(false);
+            if !has_dns_customized_key
+                && cfg.dns != crate::models::dns_config::ClientDnsConfig::recommended_default()
+            {
+                cfg.dns_customized = true;
+            }
             cfg.schema_version = schema_version;
             // Authoritative active pointer comes from the FK-enforced column.
             cfg.active_proxy_config_id =
@@ -874,6 +886,7 @@ mod tests {
             selections: BTreeMap::new(),
             rule_sets: Vec::new(),
             endpoint_preferences: BTreeMap::new(),
+            dns_preference: Default::default(),
             managed_source: None,
             revision: 1,
             created_at_unix_ms: 1000,
@@ -990,5 +1003,40 @@ mod tests {
             .unwrap();
         assert!(committed.is_none());
         assert!(db.load_all().unwrap().proxy_configs.is_empty());
+    }
+
+    #[test]
+    fn infers_dns_customized_when_loading_v2_row_without_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+
+        // 1. Default DNS without `dnsCustomized` key stays `false` (P3 fallback).
+        let default_app = AppConfig::default();
+        let mut raw_default = serde_json::to_value(&default_app).unwrap();
+        raw_default.as_object_mut().unwrap().remove("dnsCustomized");
+        {
+            let conn = db.lock_conn().unwrap();
+            conn.execute(
+                "UPDATE app_config SET payload_json = ?1 WHERE id = 1",
+                [serde_json::to_string(&raw_default).unwrap()],
+            )
+            .unwrap();
+        }
+        assert!(!db.load_all().unwrap().app_config.dns_customized);
+
+        // 2. Modified DNS without `dnsCustomized` key infers `true` (P1 override).
+        let mut custom_app = AppConfig::default();
+        custom_app.dns.default_server = "google".to_string();
+        let mut raw_custom = serde_json::to_value(&custom_app).unwrap();
+        raw_custom.as_object_mut().unwrap().remove("dnsCustomized");
+        {
+            let conn = db.lock_conn().unwrap();
+            conn.execute(
+                "UPDATE app_config SET payload_json = ?1 WHERE id = 1",
+                [serde_json::to_string(&raw_custom).unwrap()],
+            )
+            .unwrap();
+        }
+        assert!(db.load_all().unwrap().app_config.dns_customized);
     }
 }

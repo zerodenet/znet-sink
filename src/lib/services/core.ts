@@ -7,7 +7,7 @@ import type { LogEntry, LogAppend, LogPage, LogQuery } from '$lib/types/logs';
 import type { GuiCapabilitySnapshot, InteractionSurfaceSnapshot } from '$lib/types/capability';
 import type { ClientCoreSnapshot, ClientScope, NodeScreenSnapshot, ConfigProxyNode, SelfTestSnapshot, ConnectionStatus, ProxyModeStatus, CoreOverview, GuiRuntimeStateSnapshot, TrafficStats, PolicyGroup, PolicyOutbound, ProxyMode, ProbeFailureKind, GuiCoreHealth, GuiOutboundDeviceHealth, GuiDeviceLoadSnapshot, GuiDnsQueryFilter, GuiDnsQueryRecord, GuiZeroCapabilities, GuiFeatureStatus, GuiPolicySelectionResult, GuiConnectionList, GuiConnectionItem, GuiConnectionCloseResult, GuiTunStatus } from '$lib/types/gui-api';
 import type { GuiManagedTunStatus, TunConfigSource } from '$lib/types/tun';
-import type { ApplyOutcome } from '$lib/types/domain';
+import type { ApplyOutcome, ProxyDnsPreference } from '$lib/types/domain';
 import type { DnsSettingsInput } from '$lib/types/dns';
 
 export type { CoreProcessStatus, CoreCallResult, CoreEndpoint, CoreEventSubscription, CoreConfigSnapshot, CoreConfigExportResult, CoreIpcOptions, AppError, CoreKernelInfo, GuiCapabilitySnapshot, InteractionSurfaceSnapshot };
@@ -520,6 +520,17 @@ export interface DnsEffectiveConfigInspection {
   effectiveConfig?: Record<string, unknown>;
   sources: EffectiveConfigSource[];
   baseDnsOwner?: 'proxy_config' | 'client_default' | string;
+  effectiveDnsSource?:
+    | 'client_forced'
+    | 'client_override'
+    | 'profile_forced'
+    | 'profile_default'
+    | 'client_fallback'
+    | string;
+  effectiveDnsSourceLabel?: string;
+  clientDnsCustomized?: boolean;
+  profileDnsPreference?: ProxyDnsPreference;
+  profileHasOwnDns?: boolean;
   effectiveDefaultServer?: string | null;
   effectiveNodeServer?: string | null;
   effectiveFallbackServers?: string[];
@@ -532,6 +543,8 @@ export async function guiInspectDnsEffectiveConfig(
     configId?: string | null;
     scope?: 'proxy' | 'client';
     restoreInherit?: boolean;
+    dnsCustomized?: boolean;
+    dnsPreference?: ProxyDnsPreference;
   },
 ): Promise<DnsEffectiveConfigInspection> {
   return invoke('gui_inspect_dns_effective_config', { input });

@@ -561,6 +561,7 @@ mod tests {
                 last_error: None,
             }],
             endpoint_preferences: Default::default(),
+            dns_preference: Default::default(),
             managed_source: None,
             revision: 1,
             created_at_unix_ms: 1,

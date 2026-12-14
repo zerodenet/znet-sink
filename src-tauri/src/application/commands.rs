@@ -212,6 +212,7 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         // DNS/Fake-IP is a client-global override applied to the effective Zero config.
         gui_core_commands::gui_apply_dns_config,
         gui_core_commands::gui_save_proxy_dns,
+        gui_core_commands::gui_set_proxy_dns_preference,
         gui_core_commands::gui_validate_config,
         gui_core_commands::gui_validate_dns_config,
         gui_core_commands::gui_inspect_dns_effective_config,

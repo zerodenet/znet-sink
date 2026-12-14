@@ -72,7 +72,8 @@ assert.match(service, /ipv4Availability === 'unavailable' && ipv6Availability ==
 for (const protocol of ['udp', 'doh', 'dot', 'doq', 'system']) {
   assert.ok(panel.includes(`value: '${protocol}'`), `DNS panel must expose ${protocol}`);
 }
-assert.match(panel, /按顺序匹配域名或规则集/);
+assert.match(panel, /域名分流/);
+assert.match(panel, /data-testid="dns-source-policy-bar"/);
 assert.match(panel, /dns_encrypted_client_queries_not_intercepted/);
 assert.match(panel, /data-testid="dns-capability-notes"/);
 assert.match(panel, /classifyDnsLimitations/);

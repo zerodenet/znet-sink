@@ -22,7 +22,6 @@ use crate::configuration::{
 };
 use crate::errors::{AppError, AppResult};
 use crate::models::app_config::AppConfig;
-use crate::models::dns_config::ClientDnsConfig;
 use crate::models::proxy_config::{EndpointPreference, ProxyConfig, ProxyRuleSet};
 use crate::models::route_editor::RouteRuleRow;
 use crate::models::rule_set::UserRuleSet;
@@ -77,12 +76,19 @@ pub fn build_runtime_config(
     // 3. Remove `/runtime/tun` from Zero JSON (TUN is managed via `tun.start` IPC).
     strip_runtime_tun(&mut config);
 
-    // 4. Reconcile DNS: proxy config DNS if present, else client AppConfig.dns,
-    //    plus detour resolution, client endpoint DNS/domain-split projections,
-    //    and static hosts composition (profile < mounted files < manual overrides).
-    dns::reconcile_dns(&mut config, &app.dns)?;
+    // 4. Reconcile DNS according to P1/P2/P3 precedence and per-profile
+    //    `dns_preference`, preserve profile `runtime.dns.hosts` for hosts
+    //    composition, resolve detours, project endpoint DNS/domain splits,
+    //    and layer static hosts (profile < mounted files < manual overrides).
+    let profile_dns_hosts = config.pointer("/runtime/dns/hosts").cloned();
+    dns::reconcile_dns(
+        &mut config,
+        &app.dns,
+        app.dns_customized,
+        proxy_config.dns_preference,
+    )?;
     endpoint_dns::apply(&mut config, &effective_endpoints)?;
-    hosts::apply_hosts(&mut config, app)?;
+    hosts::apply_hosts_with_profile_dns_hosts(&mut config, app, profile_dns_hosts.as_ref())?;
 
     // 5. Fill default url_test and UDP idle timeout only where absent.
     apply_runtime_defaults(&mut config, app);
@@ -96,7 +102,6 @@ pub fn build_runtime_config(
         &proxy_config.rule_sets,
         &app.user_rule_sets,
         &app.user_route_rules,
-        &app.dns,
         data_dir,
     )?;
 
@@ -157,9 +162,17 @@ pub(crate) fn compose_effective_dns(
     if let Some(cfg) = proxy_config {
         apply_endpoint_preferences(&mut config, &cfg.endpoint_preferences)?;
     }
-    dns::reconcile_dns(&mut config, &app.dns)?;
+    let profile_dns_hosts = config.pointer("/runtime/dns/hosts").cloned();
+    dns::reconcile_dns(
+        &mut config,
+        &app.dns,
+        app.dns_customized,
+        proxy_config
+            .map(|cfg| cfg.dns_preference)
+            .unwrap_or_default(),
+    )?;
     endpoint_dns::apply(&mut config, &effective_endpoints)?;
-    hosts::apply_hosts(&mut config, app)?;
+    hosts::apply_hosts_with_profile_dns_hosts(&mut config, app, profile_dns_hosts.as_ref())?;
     config
         .pointer("/runtime/dns")
         .cloned()
@@ -183,6 +196,7 @@ pub fn build_protected_runtime_config(
         selections: BTreeMap::new(),
         rule_sets: Vec::new(),
         endpoint_preferences: BTreeMap::new(),
+        dns_preference: Default::default(),
         managed_source: None,
         revision: 1,
         created_at_unix_ms: 0,
@@ -279,8 +293,8 @@ pub(crate) fn apply_endpoint_preferences(
 }
 
 fn ensure_local_inbound(config: &mut Value, app: &AppConfig) -> AppResult<(String, u16)> {
-    let default_host = &app.system_proxy.local_proxy.host;
-    let default_port = app.system_proxy.local_proxy.port;
+    let target_host = &app.system_proxy.local_proxy.host;
+    let target_port = app.system_proxy.local_proxy.port;
     let root = config
         .as_object_mut()
         .ok_or_else(|| AppError::invalid_argument("proxy config must be a JSON object"))?;
@@ -291,51 +305,62 @@ fn ensure_local_inbound(config: &mut Value, app: &AppConfig) -> AppResult<(Strin
         .as_array_mut()
         .ok_or_else(|| AppError::invalid_argument("inbounds must be an array"))?;
 
-    for inbound in inbounds.iter_mut() {
-        let Some(obj) = inbound.as_object_mut() else {
-            continue;
-        };
-        let proto = obj
-            .get("protocol")
-            .and_then(|v| v.get("type"))
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if !matches!(proto, "mixed" | "http" | "socks5") {
-            continue;
-        }
-        let listen = obj
-            .entry("listen".to_string())
-            .or_insert_with(|| json!({ "address": default_host, "port": default_port }));
-        if let Some(listen_obj) = listen.as_object_mut() {
-            let host = listen_obj
-                .get("address")
+    let is_local_proxy_proto = |inbound: &Value| {
+        matches!(
+            inbound
+                .pointer("/protocol/type")
                 .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| {
-                    listen_obj.insert("address".into(), json!(default_host));
-                    default_host.clone()
-                });
-            let port = listen_obj
-                .get("port")
-                .and_then(Value::as_u64)
-                .and_then(|p| u16::try_from(p).ok())
-                .filter(|p| *p > 0)
-                .unwrap_or_else(|| {
-                    listen_obj.insert("port".into(), json!(default_port));
-                    default_port
-                });
-            return Ok((host, port));
+                .unwrap_or_default(),
+            "mixed" | "http" | "socks5"
+        )
+    };
+    let matches_target = |inbound: &Value| {
+        let host = inbound
+            .pointer("/listen/address")
+            .and_then(Value::as_str)
+            .map(str::trim);
+        let port = inbound
+            .pointer("/listen/port")
+            .and_then(Value::as_u64)
+            .and_then(|p| u16::try_from(p).ok());
+        host == Some(target_host.as_str()) && port == Some(target_port)
+    };
+
+    // If an inbound already listens on the client's configured local proxy
+    // endpoint, reuse it as-is.
+    if inbounds
+        .iter()
+        .any(|inbound| is_local_proxy_proto(inbound) && matches_target(inbound))
+    {
+        return Ok((target_host.clone(), target_port));
+    }
+
+    // Otherwise rebind the primary mixed (or first http/socks5) inbound from
+    // the profile to the client's authoritative `AppConfig.system_proxy.local_proxy`
+    // so subscription-bundled ports never diverge from client system-proxy settings.
+    let preferred_index = inbounds
+        .iter()
+        .position(|inbound| {
+            inbound.pointer("/protocol/type").and_then(Value::as_str) == Some("mixed")
+        })
+        .or_else(|| inbounds.iter().position(is_local_proxy_proto));
+
+    if let Some(index) = preferred_index {
+        if let Some(obj) = inbounds[index].as_object_mut() {
+            obj.insert(
+                "listen".to_string(),
+                json!({ "address": target_host, "port": target_port }),
+            );
+            return Ok((target_host.clone(), target_port));
         }
     }
 
     inbounds.push(json!({
         "tag": "znet-sink-mixed-in",
-        "listen": { "address": default_host, "port": default_port },
+        "listen": { "address": target_host, "port": target_port },
         "protocol": { "type": "mixed" }
     }));
-    Ok((default_host.clone(), default_port))
+    Ok((target_host.clone(), target_port))
 }
 
 fn strip_runtime_tun(config: &mut Value) {
@@ -424,12 +449,27 @@ fn materialize_rule_sets(
     rule_sets: &[ProxyRuleSet],
     user_rule_sets: &[UserRuleSet],
     user_route_rules: &[RouteRuleRow],
-    client_dns: &ClientDnsConfig,
     data_dir: &Path,
 ) -> AppResult<()> {
-    let client_referenced_tags =
-        user_rules::collect_client_referenced_rule_set_tags(user_route_rules, client_dns);
-    if rule_sets.is_empty() && user_rule_sets.is_empty() && client_referenced_tags.is_empty() {
+    let mut referenced_tags = std::collections::BTreeSet::new();
+    for row in user_route_rules {
+        if row.enabled {
+            if let Some(cond) = row.rule.get("condition") {
+                user_rules::collect_referenced_rule_set_tags(cond, &mut referenced_tags);
+            }
+        }
+    }
+    if let Some(dispatches) = config
+        .pointer("/runtime/dns/dispatch")
+        .and_then(Value::as_array)
+    {
+        for dispatch in dispatches {
+            if let Some(cond) = dispatch.get("condition") {
+                user_rules::collect_referenced_rule_set_tags(cond, &mut referenced_tags);
+            }
+        }
+    }
+    if rule_sets.is_empty() && user_rule_sets.is_empty() && referenced_tags.is_empty() {
         return Ok(());
     }
     let root = config
@@ -446,13 +486,26 @@ fn materialize_rule_sets(
         .as_array_mut()
         .ok_or_else(|| AppError::invalid_argument("route.rule_sets must be an array"))?;
 
-    let managed_tags: HashSet<&str> = rule_sets.iter().map(|r| r.tag.as_str()).collect();
+    // Collect verified client-owned rule sets first (P1 beats same-tag profile
+    // rule sets so explicit local rule sets are never silently shadowed).
+    let mut verified_user_rule_sets = Vec::new();
+    let mut override_tags: HashSet<&str> = rule_sets.iter().map(|r| r.tag.as_str()).collect();
+    for rs in user_rule_sets {
+        let Some(sha) = rs.artifact_sha256.as_deref() else {
+            continue;
+        };
+        if let Ok(path) = rule_artifact::verify_cached_artifact(data_dir, sha) {
+            override_tags.insert(rs.tag.as_str());
+            verified_user_rule_sets.push((rs.tag.clone(), path));
+        }
+    }
+
     // Remove stale/remote entries for tags materialized from content-addressed artifacts.
     array.retain(|entry| {
         entry
             .get("tag")
             .and_then(Value::as_str)
-            .is_none_or(|tag| !managed_tags.contains(tag))
+            .is_none_or(|tag| !override_tags.contains(tag))
     });
 
     let mut present_tags: HashSet<String> = array
@@ -461,7 +514,23 @@ fn materialize_rule_sets(
         .map(str::to_string)
         .collect();
 
+    for (tag, path) in verified_user_rule_sets {
+        if present_tags.contains(&tag) {
+            continue;
+        }
+        array.push(json!({
+            "tag": tag,
+            "type": "file",
+            "format": "zrs",
+            "path": path.to_string_lossy(),
+        }));
+        present_tags.insert(tag);
+    }
+
     for rs in rule_sets {
+        if present_tags.contains(&rs.tag) {
+            continue;
+        }
         let sha = rs.artifact_sha256.as_deref().ok_or_else(|| {
             AppError::invalid_argument(format!(
                 "rule set '{}' has no verified local artifact yet",
@@ -478,29 +547,9 @@ fn materialize_rule_sets(
         present_tags.insert(rs.tag.clone());
     }
 
-    // Materialize verified client-owned rule sets whose tag is not already owned
-    // by the active profile's own rule_sets declarations.
-    for rs in user_rule_sets {
-        if present_tags.contains(&rs.tag) {
-            continue;
-        }
-        let Some(sha) = rs.artifact_sha256.as_deref() else {
-            continue;
-        };
-        if let Ok(path) = rule_artifact::verify_cached_artifact(data_dir, sha) {
-            array.push(json!({
-                "tag": rs.tag,
-                "type": "file",
-                "format": "zrs",
-                "path": path.to_string_lossy(),
-            }));
-            present_tags.insert(rs.tag.clone());
-        }
-    }
-
     // Materialize built-in rule sets ONLY when explicitly referenced by client
-    // custom route rules or client DNS dispatch and not already declared.
-    for tag in client_referenced_tags {
+    // custom route rules or the effective DNS dispatch and not already declared.
+    for tag in referenced_tags {
         if present_tags.contains(&tag) {
             continue;
         }
@@ -563,6 +612,7 @@ mod tests {
             selections: BTreeMap::from([("Proxy".to_string(), "jp-1".to_string())]),
             rule_sets: Vec::new(),
             endpoint_preferences: BTreeMap::new(),
+            dns_preference: Default::default(),
             managed_source: None,
             revision: 1,
             created_at_unix_ms: 1,
@@ -685,5 +735,202 @@ mod tests {
             .and_then(Value::as_str)
             .unwrap();
         assert!(rs_path.ends_with(&format!("{}.zrs", meta.sha256)));
+    }
+
+    #[test]
+    fn dns_precedence_matrix_and_hosts_preservation() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = sample_proxy_config();
+        cfg.content.as_mut().unwrap()["runtime"] = json!({
+            "dns": {
+                "servers": {
+                    "alidns": { "type": "udp", "host": "223.5.5.5", "port": 53 }
+                },
+                "default_server": "alidns",
+                "dispatch": [],
+                "answer": { "type": "real" },
+                "hosts": {
+                    "sub.internal": ["10.0.0.10"],
+                    "override.internal": ["10.0.0.20"]
+                }
+            }
+        });
+
+        // 1. Auto + client NOT customized (P3) -> P2 subscription DNS wins.
+        let mut app = AppConfig::default();
+        assert!(!app.dns_customized);
+        let p2_bundle = build_runtime_config(&app, &cfg, dir.path(), None).unwrap();
+        assert_eq!(
+            p2_bundle
+                .kernel_config
+                .pointer("/runtime/dns/default_server")
+                .and_then(Value::as_str),
+            Some("alidns")
+        );
+        assert_eq!(
+            p2_bundle
+                .kernel_config
+                .pointer("/runtime/dns/answer/type")
+                .and_then(Value::as_str),
+            Some("real")
+        );
+
+        // 2. Auto + client explicitly customized (P1) -> P1 client DNS (Cloudflare + Fake-IP + $route_final) wins
+        //    AND profile `runtime.dns.hosts` is preserved under client manual hosts.
+        app.dns_customized = true;
+        app.hosts
+            .entries
+            .push(crate::models::hosts::ClientHostsEntry {
+                id: "h1".into(),
+                pattern: "override.internal".into(),
+                addresses: vec!["10.9.9.9".into()],
+                enabled: true,
+                comment: None,
+            });
+        let p1_bundle = build_runtime_config(&app, &cfg, dir.path(), None).unwrap();
+        assert_eq!(
+            p1_bundle
+                .kernel_config
+                .pointer("/runtime/dns/default_server")
+                .and_then(Value::as_str),
+            Some("cloudflare")
+        );
+        assert_eq!(
+            p1_bundle
+                .kernel_config
+                .pointer("/runtime/dns/answer/type")
+                .and_then(Value::as_str),
+            Some("fake_ip")
+        );
+        assert_eq!(
+            p1_bundle
+                .kernel_config
+                .pointer("/runtime/dns/servers/cloudflare/detour")
+                .and_then(Value::as_str),
+            Some("Proxy")
+        );
+        assert_eq!(
+            p1_bundle
+                .kernel_config
+                .pointer("/runtime/dns/hosts/sub.internal"),
+            Some(&json!(["10.0.0.10"]))
+        );
+        assert_eq!(
+            p1_bundle
+                .kernel_config
+                .pointer("/runtime/dns/hosts/override.internal"),
+            Some(&json!(["10.9.9.9"]))
+        );
+
+        // 3. Explicit per-profile `use-profile` overrides P1 client DNS.
+        cfg.dns_preference = crate::models::proxy_config::ProxyDnsPreference::UseProfile;
+        let forced_profile = build_runtime_config(&app, &cfg, dir.path(), None).unwrap();
+        assert_eq!(
+            forced_profile
+                .kernel_config
+                .pointer("/runtime/dns/default_server")
+                .and_then(Value::as_str),
+            Some("alidns")
+        );
+
+        // 4. Explicit per-profile `use-client` forces client DNS even when `dns_customized == false`.
+        app.dns_customized = false;
+        cfg.dns_preference = crate::models::proxy_config::ProxyDnsPreference::UseClient;
+        let forced_client = build_runtime_config(&app, &cfg, dir.path(), None).unwrap();
+        assert_eq!(
+            forced_client
+                .kernel_config
+                .pointer("/runtime/dns/default_server")
+                .and_then(Value::as_str),
+            Some("cloudflare")
+        );
+    }
+
+    #[test]
+    fn local_proxy_port_and_user_rule_set_take_precedence_over_subscription() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+        let sub_zrs = rule_artifact::compile_rule_payload(
+            b"payload:\n  - DOMAIN-SUFFIX,sub.example\n",
+            "clash-classical-yaml",
+            "shared-rs",
+            true,
+        )
+        .unwrap();
+        let sub_meta = rule_artifact::store_verified_zrs(&db, dir.path(), &sub_zrs).unwrap();
+        let user_zrs = rule_artifact::compile_rule_payload(
+            b"payload:\n  - DOMAIN-SUFFIX,user.example\n",
+            "clash-classical-yaml",
+            "shared-rs",
+            true,
+        )
+        .unwrap();
+        let user_meta = rule_artifact::store_verified_zrs(&db, dir.path(), &user_zrs).unwrap();
+
+        let mut cfg = sample_proxy_config();
+        cfg.content.as_mut().unwrap()["inbounds"] = json!([
+            {
+                "tag": "sub-mixed",
+                "listen": { "address": "127.0.0.1", "port": 10808 },
+                "protocol": { "type": "mixed" }
+            }
+        ]);
+        cfg.rule_sets.push(ProxyRuleSet {
+            tag: "shared-rs".into(),
+            name: "Sub Shared".into(),
+            source: ProxyRuleSetSource::Remote {
+                url: "https://example.invalid/sub.yaml".into(),
+                format: "clash-classical-yaml".into(),
+                update_interval_secs: None,
+                user_agent: None,
+            },
+            read_only: true,
+            etag: None,
+            last_modified: None,
+            raw_sha256: None,
+            artifact_sha256: Some(sub_meta.sha256.clone()),
+            entry_count: Some(sub_meta.entry_count),
+            last_checked_at_unix_ms: None,
+            last_updated_at_unix_ms: None,
+            last_error: None,
+        });
+
+        let mut app = AppConfig::default();
+        app.system_proxy.local_proxy.host = "127.0.0.1".into();
+        app.system_proxy.local_proxy.port = 17890;
+        app.user_rule_sets.push(UserRuleSet {
+            tag: "shared-rs".into(),
+            name: "User Shared".into(),
+            source: crate::models::rule_set::UserRuleSetSource::Local {
+                rules_text: "DOMAIN-SUFFIX,user.example".into(),
+            },
+            etag: None,
+            last_modified: None,
+            raw_sha256: Some(user_meta.sha256.clone()),
+            artifact_sha256: Some(user_meta.sha256.clone()),
+            entry_count: Some(user_meta.entry_count),
+            last_checked_at_unix_ms: None,
+            last_updated_at_unix_ms: None,
+            last_error: None,
+        });
+
+        let bundle = build_runtime_config(&app, &cfg, dir.path(), None).unwrap();
+        assert_eq!(bundle.system_proxy.port, 17890);
+        assert_eq!(
+            bundle
+                .kernel_config
+                .pointer("/inbounds/0/listen/port")
+                .and_then(Value::as_u64),
+            Some(17890)
+        );
+        let rs_path = bundle
+            .kernel_config
+            .pointer("/route/rule_sets/0/path")
+            .and_then(Value::as_str)
+            .unwrap();
+        assert!(
+            rs_path.ends_with(&format!("{}.zrs", user_meta.sha256)),
+            "expected client user_rule_sets artifact to override same-tag profile rule_set, got {rs_path}"
+        );
     }
 }

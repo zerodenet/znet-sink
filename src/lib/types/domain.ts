@@ -2,6 +2,8 @@
 
 export type SubscriptionFormat = 'auto' | 'zero-base64-json' | 'clash-yaml';
 
+export type ProxyDnsPreference = 'auto' | 'use-client' | 'use-profile';
+
 export interface SubscriptionOptions {
   url: string;
   enabled: boolean;
@@ -96,6 +98,7 @@ export interface ProxyConfig {
   selections: Record<string, string>;
   ruleSets: ProxyRuleSet[];
   endpointPreferences?: Record<string, EndpointPreference>;
+  dnsPreference?: ProxyDnsPreference;
   managedSource?: ManagedSource | null;
   revision: number;
   createdAtUnixMs: number;

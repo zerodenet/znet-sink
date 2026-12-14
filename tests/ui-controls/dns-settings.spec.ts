@@ -21,8 +21,9 @@ test('WireGuard DNS detour is editable and persists as a global client DNS edit'
   const result = JSON.parse((await saved.textContent())!);
   expect(result.dns.servers['wg-a-dns']).toMatchObject({ detour: 'wg-a', port: 5353 });
   expect(result.dns.dispatch[0].server).toBe('wg-a-dns');
+  expect(result.dnsCustomized).toBe(true);
   expect(result.systemProxy).toEqual({ tun: { dnsHijack: false } });
-  expect(Object.keys(result).sort()).toEqual(['dns', 'systemProxy']);
+  expect(Object.keys(result).sort()).toEqual(['dns', 'dnsCustomized', 'systemProxy']);
 });
 
 test('missing concrete detours still block save', async ({ page }) => {
@@ -95,13 +96,14 @@ test('DNS dispatch can select client-managed and subscription rule sets and save
   await expect(page.getByLabel('保存结果')).toContainText('gui-common-domestic');
   const saved = JSON.parse((await page.getByLabel('保存结果').textContent())!);
   expect(saved.dns.dispatch[1].condition).toEqual({ type: 'rule_set', tag: 'gui-common-domestic' });
-  expect(Object.keys(saved).sort()).toEqual(['dns', 'systemProxy']);
+  expect(saved.dnsCustomized).toBe(true);
+  expect(Object.keys(saved).sort()).toEqual(['dns', 'dnsCustomized', 'systemProxy']);
 });
 
 for (const extra of ['', '&failed-groups', '&mode=target-read-failure']) {
   test('local DNS endpoints are selectable before the long proxy list ' + (extra || 'with all sources'), async ({ page }) => {
     await page.goto('/?panel=dns&dns-endpoints' + extra);
-    await page.getByRole('group', { name: 'DNS 配置作用域' }).getByRole('button', { name: /客户端默认/ }).click();
+    await page.getByRole('group', { name: 'DNS 配置作用域' }).getByRole('button', { name: /客户端 DNS/ }).click();
     await page.getByRole('button', {name:'编辑 wg-a-dns', exact:true}).click();
     const dialog = page.getByRole('dialog');
     const trigger = dialog.getByRole('button', {name:'DNS 上游经由出站'});
@@ -113,8 +115,8 @@ for (const extra of ['', '&failed-groups', '&mode=target-read-failure']) {
     await endpoint.click();
     await expect(trigger).toContainText('端点 · Starters');
     await dialog.getByRole('button', {name:'保存修改', exact:true}).click();
-    await expect(page.getByText(/dog-sub.*独立 DNS/).first()).toBeVisible();
-    await page.getByRole('button', {name:'保存客户端默认 DNS',exact:true}).click();
+    await expect(page.getByTestId('dns-source-policy-bar')).toContainText('dog-sub');
+    await page.getByRole('button', {name:'保存并应用',exact:true}).click();
     const saved = page.getByLabel('保存结果');
     await expect(saved).toContainText('"detour":"Starters"');
     expect(JSON.parse((await saved.textContent())!).dns.servers['wg-a-dns']).toMatchObject({host:'192.168.1.180',port:53,detour:'Starters'});
@@ -123,7 +125,7 @@ for (const extra of ['', '&failed-groups', '&mode=target-read-failure']) {
 
 test('C4 DNS capability limitations are collapsed as notes, include Chinese fallbacks, and never block UDP/DoH save', async ({ page }) => {
   await page.goto('/?panel=dns&dns-endpoints&dns-limitations', { waitUntil: 'domcontentloaded' });
-  await page.getByRole('group', { name: 'DNS 配置作用域' }).getByRole('button', { name: /客户端默认/ }).click();
+  await page.getByRole('group', { name: 'DNS 配置作用域' }).getByRole('button', { name: /客户端 DNS/ }).click();
   await page.getByRole('button', { name: /高级选项/ }).click();
   const notes = page.getByTestId('dns-capability-notes');
   await expect(notes).toBeVisible();
@@ -131,7 +133,7 @@ test('C4 DNS capability limitations are collapsed as notes, include Chinese fall
   await expect(notes).toContainText('内核能力边界说明（5 项）');
 
   // Ordinary UDP split dispatch stays savable even with all 4 limitations + unknown code present
-  const save = page.getByRole('button', { name: '保存客户端默认 DNS', exact: true });
+  const save = page.getByRole('button', { name: '保存并应用', exact: true });
   await expect(save).toBeEnabled();
 
   // Expanding reveals categorized Chinese descriptions, suggestions, and raw codes
@@ -167,7 +169,7 @@ test('C3 proxy-scoped DNS editing, dry-run/live query, safe server removal, and 
   const scopeGroup = page.getByRole('group', { name: 'DNS 配置作用域' });
   await expect(scopeGroup.getByRole('button', { name: /dog-sub/ })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByText('接管系统 DNS')).toBeVisible();
-  await expect(page.getByRole('button', { name: '改用客户端默认', exact: true })).toBeVisible();
+  await expect(page.getByTestId('dns-source-policy-bar').getByRole('radio', { name: '客户端', exact: true })).toBeVisible();
 
   // Add internal server office -> 192.168.1.180:53 via Starters
   await page.getByRole('button', { name: '添加', exact: true }).first().click();
@@ -222,7 +224,7 @@ test('C3 proxy-scoped DNS editing, dry-run/live query, safe server removal, and 
   await page.getByRole('option', { name: 'alidns', exact: true }).click();
 
   // Save proxy DNS (must write proxyDnsSave with expectedRevision and NOT global tun hijack)
-  await page.getByRole('button', { name: '保存「dog-sub」DNS', exact: true }).click();
+  await page.getByRole('button', { name: '保存并应用', exact: true }).click();
   const saved = page.getByLabel('保存结果');
   await expect(saved).toContainText('"proxyDnsSave"');
   const payload = JSON.parse((await saved.textContent())!);
@@ -261,4 +263,68 @@ test('Hosts subtab mounts system hosts, validates wildcards, and saves merged ov
   await expect(preview).toContainText('sys.internal');
   await expect(preview).toContainText('手动覆盖');
   await expect(preview).toContainText('挂载 · 系统 Hosts');
+});
+
+test('DNS source policy bar switches persistent preference and surfaces effective source in modal', async ({ page }) => {
+  await page.goto('/?panel=dns&dns-endpoints&dns-customized', { waitUntil: 'domcontentloaded' });
+  const bar = page.getByTestId('dns-source-policy-bar');
+  await expect(bar).toBeVisible();
+  await expect(bar).toContainText('客户端 DNS');
+
+  await bar.getByRole('radio', { name: '订阅', exact: true }).click();
+  const saved = page.getByLabel('保存结果');
+  await expect(saved).toContainText('"proxyDnsPreference"');
+  expect(JSON.parse((await saved.textContent())!).proxyDnsPreference).toMatchObject({
+    configId: 'main',
+    preference: 'use-profile',
+  });
+  await expect(bar).toContainText('dog-sub');
+
+  await page.getByRole('button', { name: '生效配置', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '生效配置' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('DNS：订阅 DNS');
+});
+
+test('sealed managed profile with DNS shows sealed banner and still allows toggling DNS source policy', async ({ page }) => {
+  await page.goto('/?panel=dns&dns-sealed&scope=proxy', { waitUntil: 'domcontentloaded' });
+  await expect(page.getByTestId('proxy-dns-sealed-banner')).toBeVisible();
+  const bar = page.getByTestId('dns-source-policy-bar');
+  await bar.getByRole('radio', { name: '客户端', exact: true }).click();
+  const saved = page.getByLabel('保存结果');
+  await expect(saved).toContainText('"preference":"use-client"');
+  await expect(bar).toContainText('客户端 DNS');
+});
+
+test('DNS panel avoids horizontal overflow and topbar squeezing at default 900x650 desktop width and 390px mobile width', async ({ page }) => {
+  // Default desktop window (900x650) with SectionWorkspace nav (~672px panel width) + long profile name
+  await page.setViewportSize({ width: 900, height: 650 });
+  await page.goto('/?panel=dns&dns-showcase&dns-customized&dns-long-name', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: '保存并应用', exact: true }).waitFor({ state: 'visible' });
+  await page.addStyleTag({ content: '.dns-shell { max-width: 672px !important; }' });
+
+  const desktopMetrics = await page.evaluate(() => {
+    const shell = document.querySelector('.dns-shell') as HTMLElement;
+    const topbar = document.querySelector('.dns-topbar') as HTMLElement;
+    const sourceRow = document.querySelector('[data-testid="dns-source-policy-bar"]') as HTMLElement;
+    const scopeName = document.querySelector('.scope-chip-name') as HTMLElement;
+    return {
+      overflowX: shell.scrollWidth - shell.clientWidth,
+      topbarHeight: topbar.getBoundingClientRect().height,
+      sourceRowHeight: sourceRow.getBoundingClientRect().height,
+      scopeNameWidth: scopeName.getBoundingClientRect().width,
+    };
+  });
+  expect(desktopMetrics.overflowX).toBeLessThanOrEqual(1);
+  expect(desktopMetrics.topbarHeight).toBeLessThanOrEqual(46);
+  expect(desktopMetrics.sourceRowHeight).toBeLessThanOrEqual(44);
+  expect(desktopMetrics.scopeNameWidth).toBeLessThanOrEqual(136);
+
+  // Mobile width (390x844): rows wrap cleanly without horizontal overflow
+  await page.setViewportSize({ width: 390, height: 844 });
+  const mobileOverflow = await page.evaluate(() => {
+    const shell = document.querySelector('.dns-shell') as HTMLElement;
+    return shell.scrollWidth - shell.clientWidth;
+  });
+  expect(mobileOverflow).toBeLessThanOrEqual(1);
 });

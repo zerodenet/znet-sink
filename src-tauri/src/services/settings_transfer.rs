@@ -74,7 +74,10 @@ pub(crate) fn preview(state: &AppState, owner: &str, content: &str) -> AppResult
             "systemProxy",
             current.system_proxy != candidate.system_proxy,
         ),
-        ("dns", current.dns != candidate.dns),
+        (
+            "dns",
+            current.dns != candidate.dns || current.dns_customized != candidate.dns_customized,
+        ),
     ] {
         if diff {
             changed.push(name.to_string());

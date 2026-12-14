@@ -15,6 +15,7 @@ pub(super) async fn apply(state: &AppState, input: GuiDnsSettingsInput) -> AppRe
     });
     let patch = AppConfigPatch {
         dns: Some(input.config),
+        dns_customized: input.dns_customized.or(Some(true)),
         system_proxy,
         ..Default::default()
     };

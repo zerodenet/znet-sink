@@ -37,6 +37,11 @@ pub struct ProxyConfig {
     /// Optional per-configuration endpoint enablement/direction preferences.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub endpoint_preferences: BTreeMap<String, EndpointPreference>,
+    /// Persisted per-configuration DNS source preference (`auto` | `use-client`
+    /// | `use-profile`). Stored outside `content` so subscription refreshes and
+    /// plugin-managed syncs preserve user intent.
+    #[serde(default)]
+    pub dns_preference: ProxyDnsPreference,
     /// Optional plugin source provenance & read-only/sealed protection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed_source: Option<ManagedSource>,
@@ -65,6 +70,18 @@ impl ProxyConfig {
     pub fn has_content(&self) -> bool {
         self.content.is_some()
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProxyDnsPreference {
+    /// Follow global precedence: explicit client DNS (P1) > profile DNS (P2) > client default (P3).
+    #[default]
+    Auto,
+    /// Explicitly force using client local DNS (`AppConfig.dns`).
+    UseClient,
+    /// Explicitly prefer this configuration's own `runtime.dns` when declared.
+    UseProfile,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]

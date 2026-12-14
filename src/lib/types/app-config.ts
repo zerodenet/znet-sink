@@ -15,6 +15,8 @@ export interface AppConfig {
   update: ReleasePreferences;
   systemProxy: AppSystemProxyConfig;
   dns: DnsConfig;
+  /** Whether the user has explicitly customized client local DNS (P1 > profile P2). */
+  dnsCustomized?: boolean;
   hosts?: ClientHostsConfig;
   userEndpoints: unknown[];
   userRuleSets?: UserRuleSet[];
@@ -107,6 +109,7 @@ export interface AppConfigPatch {
   update?: ReleasePreferences;
   systemProxy?: AppSystemProxyConfigPatch;
   dns?: DnsConfig;
+  dnsCustomized?: boolean;
   hosts?: ClientHostsConfig;
 }
 

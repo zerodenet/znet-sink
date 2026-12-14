@@ -92,13 +92,26 @@ pub fn resolve_effective_hosts(
     config: Option<&Value>,
     profile_name: Option<&str>,
 ) -> AppResult<ResolvedHostsReport> {
+    resolve_effective_hosts_with_profile_dns_hosts(app, config, profile_name, None)
+}
+
+/// Resolve all effective hosts layers while optionally preserving static hosts
+/// captured from the active profile's original `/runtime/dns/hosts` before
+/// client DNS overrides replaced `/runtime/dns`.
+pub(crate) fn resolve_effective_hosts_with_profile_dns_hosts(
+    app: &AppConfig,
+    config: Option<&Value>,
+    profile_name: Option<&str>,
+    profile_dns_hosts: Option<&Value>,
+) -> AppResult<ResolvedHostsReport> {
     let mut tracked: BTreeMap<String, TrackedHost> = BTreeMap::new();
     let profile_label = profile_name
         .map(|name| format!("当前配置 · {name}"))
         .unwrap_or_else(|| "当前配置".to_string());
 
     if let Some(cfg) = config {
-        if let Some(dns_hosts) = cfg.pointer("/runtime/dns/hosts") {
+        let dns_hosts = profile_dns_hosts.or_else(|| cfg.pointer("/runtime/dns/hosts"));
+        if let Some(dns_hosts) = dns_hosts {
             if !dns_hosts.is_null() {
                 for (pattern, addresses) in parse_json_hosts_map(dns_hosts, "runtime.dns.hosts")? {
                     insert_layer(
@@ -249,8 +262,13 @@ fn insert_layer(
 /// Always emits into `/runtime/dns/hosts` (and strips any raw top-level `hosts`
 /// key after folding it in) so both new Zero (supporting top-level `hosts` and
 /// `*.wildcard`) and older Zero binaries accept the payload cleanly.
-pub(crate) fn apply_hosts(config: &mut Value, app: &AppConfig) -> AppResult<()> {
-    let report = resolve_effective_hosts(app, Some(config), None)?;
+pub(crate) fn apply_hosts_with_profile_dns_hosts(
+    config: &mut Value,
+    app: &AppConfig,
+    profile_dns_hosts: Option<&Value>,
+) -> AppResult<()> {
+    let report =
+        resolve_effective_hosts_with_profile_dns_hosts(app, Some(config), None, profile_dns_hosts)?;
 
     if let Some(root) = config.as_object_mut() {
         root.remove("hosts");
@@ -275,6 +293,11 @@ pub(crate) fn apply_hosts(config: &mut Value, app: &AppConfig) -> AppResult<()> 
     }
     dns_obj.insert("hosts".to_string(), Value::Object(hosts_json));
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn apply_hosts(config: &mut Value, app: &AppConfig) -> AppResult<()> {
+    apply_hosts_with_profile_dns_hosts(config, app, None)
 }
 
 #[cfg(test)]

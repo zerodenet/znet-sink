@@ -78,6 +78,7 @@ impl ExternalManagedAcceptanceStore {
             selections: Default::default(),
             rule_sets: Vec::new(),
             endpoint_preferences: Default::default(),
+            dns_preference: Default::default(),
             managed_source: None,
             revision: 1,
             created_at_unix_ms: 1,

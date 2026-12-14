@@ -212,6 +212,7 @@ pub fn requires_runtime_apply(old: &AppConfig, next: &AppConfig) -> bool {
         || old.system_proxy.bypass_rules != next.system_proxy.bypass_rules
         || tun_params_changed
         || old.dns != next.dns
+        || old.dns_customized != next.dns_customized
         || old.hosts != next.hosts
         || old.user_endpoints != next.user_endpoints
         || old.user_rule_sets != next.user_rule_sets
@@ -457,6 +458,9 @@ pub fn prepare_update(current: &AppConfig, patch: AppConfigPatch) -> AppResult<A
     if let Some(dns) = patch.dns {
         dns.validate_client_shape()?;
         config.dns = dns;
+        config.dns_customized = patch.dns_customized.unwrap_or(true);
+    } else if let Some(dns_customized) = patch.dns_customized {
+        config.dns_customized = dns_customized;
     }
 
     if let Some(hosts) = patch.hosts {
@@ -560,6 +564,7 @@ mod tests {
             selections: Default::default(),
             rule_sets: Vec::new(),
             endpoint_preferences: Default::default(),
+            dns_preference: Default::default(),
             managed_source: None,
             revision: 1,
             created_at_unix_ms: 1,
@@ -730,5 +735,34 @@ mod tests {
         .unwrap();
         assert!(requires_runtime_apply(&base, &next));
         assert_eq!(next.hosts.entries[0].pattern, "*.corp.internal");
+    }
+
+    #[test]
+    fn saving_client_dns_marks_customized_and_explicit_reset_restores_p3_fallback() {
+        let base = AppConfig::default();
+        assert!(!base.dns_customized);
+
+        let saved = prepare_update(
+            &base,
+            AppConfigPatch {
+                dns: Some(base.dns.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(saved.dns_customized);
+        assert!(requires_runtime_apply(&base, &saved));
+
+        let reset = prepare_update(
+            &saved,
+            AppConfigPatch {
+                dns: Some(crate::models::dns_config::ClientDnsConfig::recommended_default()),
+                dns_customized: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!reset.dns_customized);
+        assert!(requires_runtime_apply(&saved, &reset));
     }
 }

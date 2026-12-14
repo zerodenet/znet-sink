@@ -13,6 +13,7 @@ import type {
   EndpointImpactReport,
   ImportProxyConfigInput,
   ProxyConfig,
+  ProxyDnsPreference,
   RemoveProxyConfigInput,
   RemoveProxyConfigOutcome,
   RouteEditorSnapshot,
@@ -34,6 +35,7 @@ export type {
   ApplyOutcome,
   BuiltinRuleSet,
   ProxyConfig,
+  ProxyDnsPreference,
   RemoveProxyConfigOutcome,
   RouteEditorSnapshot,
   RuleSetUpdateSummary,
@@ -269,6 +271,13 @@ export interface SaveProxyDnsInput {
   configId: string;
   expectedRevision: number;
   dns: import('$lib/types/dns').DnsConfig | null;
+  dnsPreference?: ProxyDnsPreference;
+}
+
+export interface SetProxyDnsPreferenceInput {
+  configId: string;
+  expectedRevision: number;
+  preference: ProxyDnsPreference;
 }
 
 export async function saveProxyConfigDns(
@@ -279,5 +288,20 @@ export async function saveProxyConfigDns(
   proxyConfigSignal.markChanged(applied);
   ruleSetSignal.markChanged();
   if (checkApply(result[1])) await reconcileTunAfterConfigMutation('proxy config dns update');
+  return result;
+}
+
+export async function setProxyConfigDnsPreference(
+  input: SetProxyDnsPreferenceInput,
+): Promise<[ProxyConfig, ApplyOutcome | null]> {
+  const result = await invoke<[ProxyConfig, ApplyOutcome | null]>('gui_set_proxy_dns_preference', {
+    input,
+  });
+  const applied = result[1]?.status === 'succeeded';
+  proxyConfigSignal.markChanged(applied);
+  ruleSetSignal.markChanged();
+  if (checkApply(result[1])) {
+    await reconcileTunAfterConfigMutation('proxy config dns preference update');
+  }
   return result;
 }

@@ -83,6 +83,7 @@ pub fn build_bundle(config: &AppConfig) -> ClientSettingsBundle {
         network_probe_urls: config.core.network_probe_urls.clone(),
         system_proxy: config.system_proxy.clone(),
         dns: config.dns.clone(),
+        dns_customized: Some(config.dns_customized),
         hosts: config.hosts.clone(),
     }
 }
@@ -200,6 +201,9 @@ pub fn import_from_str(current: &AppConfig, content: &str) -> AppResult<AppConfi
                 dual_stack: Some(bundle.system_proxy.tun.dual_stack),
                 dns_hijack: Some(bundle.system_proxy.tun.dns_hijack),
             }),
+        }),
+        dns_customized: bundle.dns_customized.or_else(|| {
+            Some(bundle.dns != crate::models::dns_config::ClientDnsConfig::recommended_default())
         }),
         dns: Some(bundle.dns),
         hosts: Some(bundle.hosts),
