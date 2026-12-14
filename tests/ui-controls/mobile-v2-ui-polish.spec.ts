@@ -968,6 +968,49 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     });
   }
 
+  for (const [width, step] of [[478, 4], [320, 4], [390, 6]] as const) {
+    test(`power guide arrow points at the center from outside the ring (${width}px)`, async ({ page }) => {
+      await openUiPolishFixture(page, 'shell-toast', { probeFixture: step === 6, forceGuide: true });
+      await page.setViewportSize({ width, height: 826 });
+      const tour = page.locator('[data-onboarding-step]');
+      for (let i = 1; i < step; i++) {
+        await expect(tour).toHaveAttribute('data-onboarding-step', String(i));
+        await tour.getByRole('button', { name: '下一步', exact: true }).click();
+      }
+      await expect(tour).toHaveAttribute('data-onboarding-step', String(step));
+      await expect(tour.locator('svg > circle[fill="none"]')).toBeVisible();
+      await expect.poll(() => tour.evaluate((el) => {
+        const ring = el.querySelector<SVGCircleElement>('svg > circle[fill="none"]')!;
+        const button = document.querySelector('[data-tour-target="power"] button')!.getBoundingClientRect();
+        const overlay = ring.ownerSVGElement!.getBoundingClientRect();
+        return Math.hypot(overlay.left + ring.cx.baseVal.value - button.left - button.width / 2,
+          overlay.top + ring.cy.baseVal.value - button.top - button.height / 2);
+      })).toBeLessThan(1);
+      const metrics = await tour.evaluate((el) => {
+        const ring = el.querySelector<SVGCircleElement>('svg > circle[fill="none"]')!;
+        const [line, head] = ring.ownerSVGElement!.querySelectorAll<SVGPathElement>('g > path');
+        const start = head.getPointAtLength(0);
+        const end = head.getPointAtLength(head.getTotalLength());
+        const tip = head.getPointAtLength(head.getTotalLength() / 2);
+        const dx = tip.x - (start.x + end.x) / 2;
+        const dy = tip.y - (start.y + end.y) / 2;
+        const cx = ring.cx.baseVal.value;
+        const cy = ring.cy.baseVal.value;
+        const gaps = Array.from({ length: 21 }, (_, i) => {
+          const p = line.getPointAtLength(line.getTotalLength() * i / 20);
+          return Math.hypot(p.x - cx, p.y - cy) - ring.r.baseVal.value;
+        });
+        return {
+          clearance: Math.min(...gaps),
+          alignment: (dx * (cx - tip.x) + dy * (cy - tip.y)) /
+            (Math.hypot(dx, dy) * Math.hypot(cx - tip.x, cy - tip.y)),
+        };
+      });
+      expect(metrics.clearance).toBeGreaterThan(5);
+      expect(metrics.alignment).toBeGreaterThan(0.99);
+    });
+  }
+
   test('step 5 spotlight follows sibling layout shifts and scrolling without resizing the target', async ({ page }) => {
     await openUiPolishFixture(page, 'shell-toast', { probeFixture: true, forceGuide: true });
     const tour = page.locator('[data-onboarding-step]');
