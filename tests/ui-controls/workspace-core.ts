@@ -35,7 +35,9 @@ export const workspaceFixture = {
   releaseSave: (() => {}) as () => void,
   releasePlan: (() => {}) as () => void,
   calls,
+  onSourceChange: null as ((withheld: boolean) => void) | null,
   changeSource(withheld = false) {
+    this.onSourceChange?.(withheld);
     version++;
     current = { ...current, binding: withheld ? null : `source-${version}`, sourceUpdatedAtUnixMs: '1',
       sourceJson: withheld ? null : nativeText.replace('"direct"', '"reject"'),

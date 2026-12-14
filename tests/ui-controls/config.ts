@@ -233,6 +233,17 @@ const catalogParams = new URLSearchParams(location.search);
 const catalogMode = catalogParams.get('mode');
 const managedSource = { pluginId: 'fixture', providerId: 'fixture', remoteSubscriptionId: 'managed', sourceName: '狗梯', sealed: true };
 const subscription = { url: 'https://example.test/sub', enabled: true, updateIntervalSecs: 3600, format: 'auto' as const };
+if (catalogParams.get('panel') === 'workspace' && catalogParams.has('live-source')) {
+  workspaceFixture.onSourceChange = (withheld) => {
+    const active = profiles[0];
+    // Same timestamp, different revision. Notify only after changing the backing row.
+    active.revision++;
+    active.content = withheld
+      ? { marker: 'sealed-body-canary', limit: '18446744073709551615' }
+      : { route: { final: { type: 'reject' } } };
+    if (withheld) active.managedSource = managedSource;
+  };
+}
 function addProfile(id: string, name: string, fields: Partial<ProxyConfig> = {}) {
   profiles.push({ ...structuredClone(profiles[0]), id, name, position: profiles.length, ...fields });
 }
@@ -411,6 +422,21 @@ const buildCountProfiles = (count: number): ProxyConfig[] => {
 };
 if (['profiles', 'profiles-shell'].includes(catalogParams.get('panel') ?? '') && catalogMode?.startsWith('unified')) {
   profiles[1].subscription = { ...subscription, url: 'https://example.test/work', userAgent: 'Custom-UA' };
+  if (catalogMode === 'unified-detach') {
+    profiles[1].content = { route: { final: { type: 'direct' } } };
+    addProfile('managed', '托管配置', { managedSource, subscription: { ...subscription } });
+    // Exercise the real client adapter; only the host boundary is simulated.
+    Object.assign(window, {
+      readCatalogRows: () => listProxyConfigs(),
+      __TAURI_INTERNALS__: {
+        async invoke(command: string, args: { id: string }) {
+          window.dispatchEvent(new CustomEvent('fixture-ipc', { detail: [command, args] }));
+          if (command !== 'proxy_config_detach_subscription') throw new Error(command);
+          return detachRow(args.id);
+        },
+      },
+    });
+  }
   addProfile('pending', '待同步来源', { content: null, subscription: { ...subscription, url: 'https://example.test/pending' } });
   if (catalogMode === 'unified-mixed' || catalogMode === 'unified-preview') {
     addProfile('managed', '托管配置', { managedSource });
@@ -605,6 +631,9 @@ export const removeProxyConfig = async (input: RemoveProxyConfigInput): Promise<
   const idx = profiles.findIndex((p) => p.id === input.id);
   if (idx < 0) throw new Error('未找到配置');
   recordCardCommand('remove', input.id);
+  if (catalogParams.get('panel') === 'profiles' && catalogMode === 'unified') {
+    window.dispatchEvent(new CustomEvent('fixture-removal-input', { detail: input }));
+  }
   profiles.splice(idx, 1);
   const wasActive = activeProxyConfigId === input.id;
   if (wasActive) activeProxyConfigId = input.replacementId ?? null;
@@ -642,10 +671,20 @@ export const syncAllSubscriptionConfigs = async (): Promise<SyncAllOutcome> => {
   recordCardCommand('sync-all', 'all');
   return { total: 0, succeeded: 0, failed: 0, errors: [] };
 };
+function detachRow(id: string): ProxyConfig {
+  recordCardCommand('detach', id);
+  const row = profiles.find(profile => profile.id === id);
+  if (!row?.subscription || row.managedSource) throw new Error('不能取消订阅');
+  row.subscription = null;
+  row.revision++;
+  return structuredClone(row);
+}
 export const detachSubscriptionConfig = async (id: string): Promise<ProxyConfig> => {
-  const cfg = await getProxyConfig(id);
-  cfg.subscription = null;
-  return cfg;
+  if (catalogMode === 'unified-detach') {
+    const client = await import('../../src/lib/services/config');
+    return client.detachSubscriptionConfig(id);
+  }
+  return detachRow(id);
 };
 export const getConfigTargetCatalog = async (configId?: string | null) => {
   const app = await getAppConfig();

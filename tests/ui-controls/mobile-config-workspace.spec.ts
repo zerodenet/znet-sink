@@ -142,3 +142,90 @@ test('busy local save blocks both return and tab leave without discard or queued
  expect(calls.filter((c:any)=>c.kind==='save')).toHaveLength(1);
  expect(calls.filter((c:any)=>c.kind==='apply')).toHaveLength(0);
 });
+
+test('same-timestamp backing change rejects stale writes and reloads only after consent', async ({ page }) => {
+  await page.goto(url + '&live-source');
+  const editor = page.getByLabel('当前配置 JSON');
+  await expect(editor).toHaveValue(/"proxy"/);
+  const commands: string[][] = [];
+  await page.exposeFunction('recordCommand', (command: string[]) => commands.push(command));
+  await page.evaluate(() => window.addEventListener('fixture-card-command', event =>
+    (window as any).recordCommand((event as CustomEvent).detail)));
+  const draft = '{"route":{"final":{"type":"direct"}}}\n ';
+  await editor.fill(draft);
+  await page.getByRole('button', { name: '外部同毫秒更新' }).click();
+  await expect(editor).toHaveValue(draft);
+  await expect(page.getByText('日常网络配置 · rev 1')).toBeVisible();
+  const save = page.getByRole('button', { name: '保存并应用' });
+  await save.click();
+  await expect(page.getByRole('alert')).toContainText('配置版本冲突');
+  await expect(editor).toHaveValue(draft);
+  const refresh = page.getByRole('button', { name: '刷新配置', exact: true });
+  const confirm = page.getByRole('alertdialog', { name: '刷新来源确认' });
+  await refresh.click();
+  await expect(editor).toHaveValue(draft);
+  await confirm.getByRole('button', { name: '继续编辑' }).click();
+  await expect(confirm).toHaveCount(0);
+  await expect(editor).toHaveValue(draft);
+  await refresh.click();
+  await confirm.getByRole('button', { name: '放弃修改并刷新' }).click();
+  await expect(confirm).toHaveCount(0);
+  await expect(page.getByText('日常网络配置 · rev 2')).toBeVisible();
+  await expect(editor).toHaveValue(JSON.stringify({ route: { final: { type: 'reject' } } }, null, 2));
+  await expect(save).toBeEnabled();
+  expect(commands).toEqual([['update', 'main']]);
+});
+
+test('sealed source switch clears the editor and blocks raw content actions', async ({ page }) => {
+  await page.goto(url + '&live-source');
+  await expect(page.getByLabel('当前配置 JSON')).toHaveValue(/"route"/);
+  await page.getByRole('button', { name: '切换为无正文来源' }).click();
+  await expect(page.getByText('当前活动配置为插件密封托管配置，不允许直接查看或编辑原始 JSON。')).toBeVisible();
+  await expect(page.getByText('日常网络配置 · rev 2')).toBeVisible();
+  await expect(page.locator('textarea')).toHaveCount(0);
+  for (const name of ['格式化', '校验', '保存并应用']) {
+    await expect(page.getByRole('button', { name, exact: true })).toBeDisabled();
+  }
+  await expect(page.locator('body')).not.toContainText(/18446744073709551615|sealed-body-canary/);
+});
+
+test('busy successful edit rejects concurrent actions and never queues navigation', async ({ page }) => {
+  await page.goto(url);
+  const editor = page.getByLabel('当前配置 JSON');
+  await expect(editor).toHaveValue(/"route"/);
+  const commands: string[][] = [];
+  await page.exposeFunction('recordCommand', (command: string[]) => commands.push(command));
+  await page.evaluate(() => {
+    (window as any).workspaceFixture.holdSave = true;
+    window.addEventListener('fixture-card-command', event => (window as any).recordCommand((event as CustomEvent).detail));
+  });
+  const draft = '{"route":{"final":{"type":"direct"}}}\n ';
+  await editor.fill(draft);
+  const save = page.getByRole('button', { name: '保存并应用' });
+  await save.click();
+  await expect(editor).toBeDisabled();
+  await expect(save).toBeDisabled();
+  await save.evaluate(button => (button as HTMLButtonElement).click());
+  await expect(page.getByRole('button', { name: '刷新配置', exact: true })).toBeDisabled();
+  const dialog = page.getByRole('dialog');
+  const position = page.getByLabel('导航位置');
+  for (const name of ['返回上级', '切换节点']) {
+    await page.getByRole('button', { name }).click();
+    await expect(dialog).toHaveCount(1);
+    await expect(dialog.getByRole('heading')).toHaveText('设置正在提交');
+    await expect(dialog.getByRole('button', { name: '放弃修改' })).toHaveCount(0);
+    await expect(position).toHaveText('more:workspace');
+    await expect(editor).toHaveValue(draft);
+    if (name === '返回上级') await dialog.getByRole('button', { name: '继续编辑' }).click();
+  }
+  await page.evaluate(() => (window as any).workspaceFixture.releaseSave());
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText('配置已保存，尚未应用到内核', { exact: true })).toBeVisible();
+  await expect(position).toHaveText('more:workspace');
+  await page.getByRole('button', { name: '切换节点' }).click();
+  await expect(position).toHaveText('nodes:root');
+  await page.getByRole('button', { name: '回到工作区' }).click();
+  await expect(page.getByText('日常网络配置 · rev 2')).toBeVisible();
+  await expect(editor).toHaveValue(JSON.stringify(JSON.parse(draft), null, 2));
+  expect(commands).toEqual([['update', 'main']]);
+});
