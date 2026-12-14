@@ -16,11 +16,11 @@ use crate::models::gui_core::{
     GuiConfigPlanApplyResult, GuiConnection, GuiConnectionAddressFamilyFallback,
     GuiConnectionCloseResult, GuiConnectionEgressContext, GuiConnectionList,
     GuiConnectionNetworkContext, GuiConnectionNetworkInterface, GuiConnectionRouteLookup,
-    GuiConnectionSocketBinding, GuiContractVersionRange, GuiCoreHealth, GuiDeviceCapacity,
-    GuiDeviceInterfaceLoad, GuiDeviceLoadSnapshot, GuiDnsQueryRecord, GuiFeatureStatus,
-    GuiOutboundDeviceHealth, GuiPassiveRelayHealthChangedEvent, GuiPolicyGroup, GuiPolicyMember,
-    GuiPolicySelectionResult, GuiProcessLoad, GuiProtocolCapability, GuiTrafficStats,
-    GuiZeroCapabilities,
+    GuiConnectionSocketBinding, GuiContractVersionRange, GuiControlLinkHealth, GuiCoreHealth,
+    GuiDeviceCapacity, GuiDeviceInterfaceLoad, GuiDeviceLoadSnapshot, GuiDnsQueryRecord,
+    GuiFeatureStatus, GuiOutboundDeviceHealth, GuiPassiveRelayHealthChangedEvent, GuiPolicyGroup,
+    GuiPolicyMember, GuiPolicySelectionResult, GuiProcessLoad, GuiProtocolCapability,
+    GuiTrafficStats, GuiZeroCapabilities,
 };
 
 // ── Response envelope helpers ───────────────────────────────────────
@@ -154,6 +154,27 @@ pub fn parse_health(value: &Value) -> GuiCoreHealth {
                 })
             })
             .collect(),
+        control_link: value
+            .get("control_link")
+            .or_else(|| value.get("controlLink"))
+            .and_then(|link| {
+                let phase = string_at(link, &["phase"])?;
+                Some(GuiControlLinkHealth {
+                    phase,
+                    connected_url: string_at(link, &["connected_url", "connectedUrl"]),
+                    active_subscription: string_at(
+                        link,
+                        &["active_subscription", "activeSubscription"],
+                    ),
+                    consecutive_failures: u64_at(
+                        link,
+                        &["consecutive_failures", "consecutiveFailures"],
+                    )
+                    .unwrap_or(0),
+                    next_backoff_ms: u64_at(link, &["next_backoff_ms", "nextBackoffMs"]),
+                    last_error: string_at(link, &["last_error", "lastError"]),
+                })
+            }),
     }
 }
 
@@ -639,8 +660,15 @@ pub fn parse_connection(value: &Value) -> Option<GuiConnection> {
         source,
         source_ip,
         source_port,
+        source_mac: source_info
+            .and_then(|source| string_at(source, &["mac", "source_mac", "sourceMac"]))
+            .or_else(|| string_at(value, &["source_mac", "sourceMac"]))
+            .map(|mac| mac.trim().to_ascii_lowercase().replace('-', ":")),
         process_id: source_info
             .and_then(|source| u64_at(source, &["process_id", "processId", "pid"])),
+        process_uid: source_info
+            .and_then(|source| u64_at(source, &["process_uid", "processUid"]))
+            .or_else(|| u64_at(value, &["process_uid", "processUid"])),
         process_name: source_info
             .and_then(|source| string_at(source, &["process_name", "processName", "process"])),
         process_path: source_info

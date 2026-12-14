@@ -31,6 +31,7 @@ class AppStateStore {
   settingsSection = $state<SettingsSection>('general');
   preferredDnsScope = $state<'proxy' | 'client' | null>(null);
   pendingEndpointEditTag = $state<string | null>(null);
+  pendingRouteRulePrefill = $state<{ conditionKind: string; valuesText: string } | null>(null);
   private returnLocation: { tab: string; section: SettingsSection } | null = null;
   selectedNodeId = $state('node-1');
   selectedTheme = $state<ThemeMode>('system');
@@ -150,6 +151,11 @@ class AppStateStore {
   openEndpointPolicyEditor(endpointTag: string) {
     this.pendingEndpointEditTag = endpointTag;
     this.openTab('endpoints');
+  }
+
+  openRouteRulePrefill(prefill: { conditionKind: string; valuesText: string }) {
+    this.pendingRouteRulePrefill = prefill;
+    this.openTab('rules');
   }
 
   openTab(tab: string) {

@@ -211,12 +211,45 @@ fn execute<'a>(state: &'a AppState, kind: ToolJobKind, params: Value) -> Operati
                     .unwrap_or(80)
                     .try_into()
                     .map_err(|_| AppError::invalid_argument("port must be between 0 and 65535"))?;
+                let source_port = optional_u64_any(&params, &["sourcePort", "source_port"])?
+                    .map(|value| {
+                        u16::try_from(value).map_err(|_| {
+                            AppError::invalid_argument("sourcePort must be between 0 and 65535")
+                        })
+                    })
+                    .transpose()?;
+                let process_uid = optional_u64_any(&params, &["processUid", "process_uid"])?
+                    .map(|value| {
+                        u32::try_from(value).map_err(|_| {
+                            AppError::invalid_argument(
+                                "processUid must be a 32-bit unsigned integer",
+                            )
+                        })
+                    })
+                    .transpose()?;
+                let context = crate::models::gui_core::TraceRouteContext {
+                    sni: optional_string(&params, "sni")?,
+                    source_ip: optional_string_any(&params, &["sourceIp", "source_ip"])?,
+                    source_port,
+                    source_mac: optional_string_any(&params, &["sourceMac", "source_mac"])?,
+                    app_protocol: optional_string_any(&params, &["appProtocol", "app_protocol"])?,
+                    process_name: optional_string_any(&params, &["processName", "process_name"])?,
+                    process_path: optional_string_any(&params, &["processPath", "process_path"])?,
+                    process_uid,
+                    user: optional_string(&params, "user")?,
+                    principal: optional_string(&params, "principal")?,
+                    resolved_ips: optional_string_list_any(
+                        &params,
+                        &["resolvedIps", "resolved_ips"],
+                    )?,
+                };
                 adapter
                     .trace_route(
                         required_string(&params, "target")?,
                         port,
                         optional_string(&params, "protocol")?,
-                        optional_string(&params, "inboundTag")?,
+                        optional_string_any(&params, &["inboundTag", "inbound_tag"])?,
+                        Some(context),
                         options,
                     )
                     .await
@@ -246,10 +279,69 @@ fn optional_string(params: &Value, field: &str) -> AppResult<Option<String>> {
 fn optional_u64(params: &Value, field: &str) -> AppResult<Option<u64>> {
     params
         .get(field)
+        .filter(|value| !value.is_null())
         .map(|value| {
             value
                 .as_u64()
                 .ok_or_else(|| AppError::invalid_argument(format!("{field} must be an integer")))
         })
         .transpose()
+}
+
+fn optional_string_any(params: &Value, fields: &[&str]) -> AppResult<Option<String>> {
+    for field in fields {
+        if let Some(value) = params.get(*field) {
+            if value.is_null() {
+                continue;
+            }
+            let text = value
+                .as_str()
+                .ok_or_else(|| AppError::invalid_argument(format!("{field} must be a string")))?
+                .trim();
+            return Ok((!text.is_empty()).then(|| text.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
+fn optional_u64_any(params: &Value, fields: &[&str]) -> AppResult<Option<u64>> {
+    for field in fields {
+        if let Some(value) = params.get(*field) {
+            if value.is_null() {
+                continue;
+            }
+            return value
+                .as_u64()
+                .map(Some)
+                .ok_or_else(|| AppError::invalid_argument(format!("{field} must be an integer")));
+        }
+    }
+    Ok(None)
+}
+
+fn optional_string_list_any(params: &Value, fields: &[&str]) -> AppResult<Option<Vec<String>>> {
+    for field in fields {
+        if let Some(value) = params.get(*field) {
+            if value.is_null() {
+                continue;
+            }
+            let arr = value.as_array().ok_or_else(|| {
+                AppError::invalid_argument(format!("{field} must be an array of strings"))
+            })?;
+            let mut items = Vec::with_capacity(arr.len());
+            for entry in arr {
+                let text = entry
+                    .as_str()
+                    .ok_or_else(|| {
+                        AppError::invalid_argument(format!("{field} entries must be strings"))
+                    })?
+                    .trim();
+                if !text.is_empty() {
+                    items.push(text.to_owned());
+                }
+            }
+            return Ok((!items.is_empty()).then_some(items));
+        }
+    }
+    Ok(None)
 }

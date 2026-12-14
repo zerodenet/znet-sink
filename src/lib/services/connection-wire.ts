@@ -108,6 +108,8 @@ function hydrateConnectionFromRaw(
 
   const sourceIp = stringValue(source ?? raw, ['ip', 'source_ip', 'sourceIp', 'client_ip', 'clientIp']);
   const sourcePort = numberValue(source ?? raw, ['port', 'source_port', 'sourcePort', 'client_port', 'clientPort']);
+  const rawSourceMac = stringValue(source ?? raw, ['mac', 'source_mac', 'sourceMac']);
+  const sourceMac = rawSourceMac ? rawSourceMac.trim().toLowerCase().replace(/-/g, ':') : undefined;
   const sourceDisplay = sourceIp
     ? endpointDisplay(sourceIp, sourcePort)
     : undefined;
@@ -119,6 +121,7 @@ function hydrateConnectionFromRaw(
     source: firstText(normalized.source === '-' ? undefined : normalized.source, sourceDisplay),
     sourceIp: firstText(normalized.sourceIp, sourceIp),
     sourcePort: firstNumber(normalized.sourcePort, sourcePort),
+    sourceMac: firstText(normalized.sourceMac, sourceMac),
     originalIp: firstText(normalized.originalIp, stringValue(target, ['original_ip', 'originalIp'])),
     hostSource: firstText(normalized.hostSource, stringValue(target, ['host_source', 'hostSource'])),
     fakeIpReverseStatus: firstText(
@@ -128,6 +131,10 @@ function hydrateConnectionFromRaw(
     processId: firstNumber(
       normalized.processId,
       numberValue(source ?? raw, ['process_id', 'processId', 'pid']),
+    ),
+    processUid: firstNumber(
+      normalized.processUid,
+      numberValue(source ?? raw, ['process_uid', 'processUid']),
     ),
     processName: firstText(
       normalized.processName,
@@ -191,10 +198,12 @@ function normalizeNullableConnection(connection: GuiConnectionItem): GuiConnecti
     state: firstText(connection.state),
     sourceIp: firstText(connection.sourceIp),
     sourcePort: firstNumber(connection.sourcePort),
+    sourceMac: firstText(connection.sourceMac)?.toLowerCase().replace(/-/g, ':'),
     originalIp: firstText(connection.originalIp),
     hostSource: firstText(connection.hostSource),
     fakeIpReverseStatus: firstText(connection.fakeIpReverseStatus),
     processId: firstNumber(connection.processId),
+    processUid: firstNumber(connection.processUid),
     processName: firstText(connection.processName),
     processPath: firstText(connection.processPath),
     throughputUpBps: firstNumber(connection.throughputUpBps),

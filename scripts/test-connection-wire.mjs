@@ -4,6 +4,7 @@ import {
   buildConnectionWireIndex,
   mergeConnectionWireIndexes,
 } from '../src/lib/services/connection-wire.ts';
+import { aggregateLanDevices } from '../src/lib/services/lan-devices.ts';
 
 function connection(flowId, overrides = {}) {
   return {
@@ -204,6 +205,48 @@ function connection(flowId, overrides = {}) {
 
   assert.equal(oldLifetime.eventType, 'flow.completed');
   assert.equal(newLifetime.eventType, 'flow.started');
+}
+
+{
+  const index = buildConnectionWireIndex({
+    eventFrames: [{
+      id: 99,
+      atMs: 5_000,
+      direction: 'rx',
+      frameType: 'event',
+      payload: {
+        event_type: 'flow.started',
+        occurred_at_unix_ms: 5_000,
+        payload: {
+          record: {
+            flow_id: 'lan-1',
+            source: {
+              ip: '192.168.1.50',
+              port: 51000,
+              mac: 'AA-BB-CC-DD-EE-01',
+              process_uid: 1000,
+            },
+          },
+        },
+      },
+    }],
+  });
+  const enriched = attachConnectionWireMetadata(connection('lan-1', { state: 'active' }), index);
+  assert.equal(enriched.sourceMac, 'aa:bb:cc:dd:ee:01');
+  assert.equal(enriched.processUid, 1000);
+
+  const devices = aggregateLanDevices([
+    { ...enriched, source: '192.168.1.50:51000', origin: 'active', protocol: 'tcp', bytesUp: 100, bytesDown: 400, throughputUpBps: 10, throughputDownBps: 40 },
+    { ...connection('lan-2', { sourceIp: 'fe80::50', sourceMac: 'aa:bb:cc:dd:ee:01' }), source: 'fe80::50:51001', origin: 'active', protocol: 'udp', bytesUp: 50, bytesDown: 200, throughputUpBps: 5, throughputDownBps: 20 },
+    { ...connection('lan-3', { sourceIp: '192.168.1.99' }), source: '192.168.1.99:52000', origin: 'active', protocol: 'tcp', bytesUp: 10, bytesDown: 20, throughputUpBps: 1, throughputDownBps: 2 },
+  ]);
+  assert.equal(devices.length, 2);
+  assert.equal(devices[0].mac, 'aa:bb:cc:dd:ee:01');
+  assert.deepEqual(devices[0].ips, ['192.168.1.50', 'fe80::50']);
+  assert.equal(devices[0].activeCount, 2);
+  assert.equal(devices[0].bytesDown, 600);
+  assert.equal(devices[1].mac, undefined);
+  assert.deepEqual(devices[1].ips, ['192.168.1.99']);
 }
 
 console.log('connection wire metadata tests passed');

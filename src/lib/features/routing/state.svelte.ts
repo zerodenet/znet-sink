@@ -1,4 +1,4 @@
-import type { TraceRouteResult } from '$lib/types/diagnostics';
+import type { TraceRouteContext, TraceRouteResult } from '$lib/types/diagnostics';
 import type { ToolJobSnapshot } from '$lib/types/gui-api';
 import { ToolJobsState, type ToolJobPorts } from '$lib/features/tool-jobs/state.svelte';
 import { parseRouteEvaluation, routeCompatibilityError } from './result';
@@ -12,6 +12,17 @@ export class RouteTraceState {
   tracePort = $state(80);
   traceProtocol = $state('tcp');
   traceInboundTag = $state('');
+  traceSni = $state('');
+  traceSourceIp = $state('');
+  traceSourcePort = $state('');
+  traceSourceMac = $state('');
+  traceAppProtocol = $state('');
+  traceProcessName = $state('');
+  traceProcessPath = $state('');
+  traceProcessUid = $state('');
+  traceUser = $state('');
+  tracePrincipal = $state('');
+  traceResolvedIps = $state('');
   traceResult = $state<TraceRouteResult | null>(null);
   traceError = $state<string | null>(null);
   readonly jobs: ToolJobsState;
@@ -30,6 +41,20 @@ export class RouteTraceState {
     return this.starting || this.jobs.active('route_trace').length > 0;
   }
 
+  applyContext(context?: TraceRouteContext): void {
+    this.traceSni = context?.sni ?? '';
+    this.traceSourceIp = context?.sourceIp ?? '';
+    this.traceSourcePort = context?.sourcePort !== undefined ? String(context.sourcePort) : '';
+    this.traceSourceMac = context?.sourceMac ?? '';
+    this.traceAppProtocol = context?.appProtocol ?? '';
+    this.traceProcessName = context?.processName ?? '';
+    this.traceProcessPath = context?.processPath ?? '';
+    this.traceProcessUid = context?.processUid !== undefined ? String(context.processUid) : '';
+    this.traceUser = context?.user ?? '';
+    this.tracePrincipal = context?.principal ?? '';
+    this.traceResolvedIps = context?.resolvedIps?.join(', ') ?? '';
+  }
+
   dispose(): void {
     this.jobs.dispose();
   }
@@ -43,6 +68,32 @@ export class RouteTraceState {
       this.traceError = '端口必须为1–65535整数，协议仅支持 TCP 或 UDP';
       return;
     }
+
+    let sourcePort: number | undefined;
+    if (this.traceSourcePort.trim()) {
+      const parsed = Number(this.traceSourcePort.trim());
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+        this.traceError = '源端口必须为 1–65535 整数';
+        return;
+      }
+      sourcePort = parsed;
+    }
+
+    let processUid: number | undefined;
+    if (this.traceProcessUid.trim()) {
+      const parsed = Number(this.traceProcessUid.trim());
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed > 4294967295) {
+        this.traceError = '进程 UID 必须为 0–4294967295 整数';
+        return;
+      }
+      processUid = parsed;
+    }
+
+    const resolvedIps = this.traceResolvedIps
+      .split(/[,\n]/)
+      .map((ip) => ip.trim())
+      .filter((ip) => ip.length > 0);
+
     this.traceError = null;
     this.traceResult = null;
     this.starting = true;
@@ -55,6 +106,17 @@ export class RouteTraceState {
           port: this.tracePort,
           ...(this.traceProtocol.trim() ? { protocol: this.traceProtocol.trim() } : {}),
           ...(this.traceInboundTag.trim() ? { inboundTag: this.traceInboundTag.trim() } : {}),
+          ...(this.traceSni.trim() ? { sni: this.traceSni.trim() } : {}),
+          ...(this.traceSourceIp.trim() ? { sourceIp: this.traceSourceIp.trim() } : {}),
+          ...(sourcePort !== undefined ? { sourcePort } : {}),
+          ...(this.traceSourceMac.trim() ? { sourceMac: this.traceSourceMac.trim() } : {}),
+          ...(this.traceAppProtocol.trim() ? { appProtocol: this.traceAppProtocol.trim() } : {}),
+          ...(this.traceProcessName.trim() ? { processName: this.traceProcessName.trim() } : {}),
+          ...(this.traceProcessPath.trim() ? { processPath: this.traceProcessPath.trim() } : {}),
+          ...(processUid !== undefined ? { processUid } : {}),
+          ...(this.traceUser.trim() ? { user: this.traceUser.trim() } : {}),
+          ...(this.tracePrincipal.trim() ? { principal: this.tracePrincipal.trim() } : {}),
+          ...(resolvedIps.length > 0 ? { resolvedIps } : {}),
         },
       });
     } catch (error) {

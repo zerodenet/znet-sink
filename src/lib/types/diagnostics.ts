@@ -98,6 +98,22 @@ export interface FakeIpLookupResult {
   [key: string]: unknown;
 }
 
+export type TraceRouteMode = 'auto' | 'packet' | 'flow' | 'translate';
+
+export interface TraceRouteContext {
+  sni?: string;
+  sourceIp?: string;
+  sourcePort?: number;
+  sourceMac?: string;
+  appProtocol?: string;
+  processName?: string;
+  processPath?: string;
+  processUid?: number;
+  user?: string;
+  principal?: string;
+  resolvedIps?: string[];
+}
+
 /** Actual public route evaluation, not a traceroute or reachability probe.
  * Rule indices are decimal strings to preserve the native usize/u64 wire. */
 export interface TraceRouteResult {
@@ -107,5 +123,6 @@ export interface TraceRouteResult {
   inbound_tag: string | null;
   effective_mode: 'rule' | 'global' | 'direct';
   route_action: 'direct' | 'reject' | { route: string };
+  route_mode?: TraceRouteMode;
   matched_rule: { index: string; condition: string } | null;
 }

@@ -197,3 +197,79 @@ fn ping_version_is_available_without_health_payload() {
         None
     );
 }
+
+#[test]
+fn health_control_link_is_optional_and_preserves_backward_compatibility() {
+    let old = parse_health(&json!({"healthy": true, "engine_version": "0.0.3"}));
+    assert!(old.control_link.is_none());
+    let old_wire = serde_json::to_value(&old).unwrap();
+    assert!(old_wire.get("controlLink").is_none());
+
+    let current = parse_health(&json!({
+        "healthy": true,
+        "engine_version": "0.0.3-dev.20261214",
+        "control_link": {
+            "phase": "backoff",
+            "connected_url": "wss://ctrl.example.test/v1",
+            "active_subscription": "sub-main",
+            "consecutive_failures": 3,
+            "next_backoff_ms": 8000,
+            "last_error": "tls handshake timeout"
+        }
+    }));
+    let link = current.control_link.as_ref().expect("control_link parsed");
+    assert_eq!(link.phase, "backoff");
+    assert_eq!(
+        link.connected_url.as_deref(),
+        Some("wss://ctrl.example.test/v1")
+    );
+    assert_eq!(link.active_subscription.as_deref(), Some("sub-main"));
+    assert_eq!(link.consecutive_failures, 3);
+    assert_eq!(link.next_backoff_ms, Some(8000));
+    assert_eq!(link.last_error.as_deref(), Some("tls handshake timeout"));
+
+    let wire = serde_json::to_value(&current).unwrap();
+    assert_eq!(wire["controlLink"]["phase"], "backoff");
+    assert_eq!(
+        wire["controlLink"]["connectedUrl"],
+        "wss://ctrl.example.test/v1"
+    );
+    assert_eq!(wire["controlLink"]["consecutiveFailures"], 3);
+    assert_eq!(wire["controlLink"]["nextBackoffMs"], 8000);
+}
+
+#[test]
+fn flow_source_mac_and_process_uid_are_optional_and_normalized() {
+    let old = parse_connection(&json!({
+        "flow_id": "101",
+        "network": "tcp",
+        "source": { "ip": "192.168.1.20", "port": 54321, "process_name": "curl" },
+        "target": { "host": "example.com", "port": 443 }
+    }))
+    .unwrap();
+    assert_eq!(old.source_mac, None);
+    assert_eq!(old.process_uid, None);
+    let old_wire = serde_json::to_value(&old).unwrap();
+    assert!(old_wire.get("sourceMac").is_none());
+    assert!(old_wire.get("processUid").is_none());
+
+    let current = parse_connection(&json!({
+        "flow_id": "102",
+        "network": "udp",
+        "source": {
+            "ip": "192.168.1.21",
+            "port": 51234,
+            "mac": "AA-BB-CC-DD-EE-01",
+            "process_id": 4321,
+            "process_uid": 1000,
+            "process_name": "firefox"
+        },
+        "target": { "host": "cloudflare.com", "port": 443 }
+    }))
+    .unwrap();
+    assert_eq!(current.source_mac.as_deref(), Some("aa:bb:cc:dd:ee:01"));
+    assert_eq!(current.process_uid, Some(1000));
+    let wire = serde_json::to_value(&current).unwrap();
+    assert_eq!(wire["sourceMac"], "aa:bb:cc:dd:ee:01");
+    assert_eq!(wire["processUid"], 1000);
+}

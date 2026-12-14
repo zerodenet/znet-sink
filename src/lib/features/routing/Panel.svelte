@@ -1,8 +1,9 @@
 <script lang="ts">
   import { RouteTraceState } from './state.svelte';
-  import { routeActionLabel } from './result';
+  import { routeActionLabel, routeModeLabel } from './result';
+  import type { TraceRouteContext } from '$lib/types/diagnostics';
   import { onDestroy } from 'svelte';
-  import { ArrowRight, Clipboard, LoaderCircle, Network, XCircle } from '@lucide/svelte';
+  import { ArrowRight, ChevronDown, Clipboard, LoaderCircle, Network, XCircle } from '@lucide/svelte';
   import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
@@ -40,17 +41,20 @@
 
   let copyFeedback = $state<string | null>(null);
   let copyEpoch = 0;
+  let advancedOpen = $state(false);
 
   export function runTraceFor(
     target: string,
     port: number,
     protocol: 'tcp' | 'udp',
     inboundTag: string,
+    context?: TraceRouteContext,
   ) {
     route.traceTarget = target;
     route.tracePort = port;
     route.traceProtocol = protocol;
     route.traceInboundTag = inboundTag;
+    if (context !== undefined) route.applyContext(context);
     void route.runTrace();
   }
 
@@ -190,6 +194,33 @@
           disabled={route.traceLoading}
         />
       </label>
+      <div class="advanced-ctx">
+        <button
+          data-slot="surface-button"
+          type="button"
+          class="advanced-toggle-btn"
+          aria-expanded={advancedOpen}
+          onclick={() => (advancedOpen = !advancedOpen)}
+        >
+          <span>高级上下文</span>
+          <ChevronDown class={advancedOpen ? 'size-3.5 rotate-180 transition-transform' : 'size-3.5 transition-transform'} />
+        </button>
+        {#if advancedOpen}
+          <div class="advanced-grid">
+            <label>SNI<Input aria-label="评估 SNI" placeholder="api.example.com" bind:value={route.traceSni} disabled={route.traceLoading} /></label>
+            <label>应用协议<Input aria-label="评估应用协议" placeholder="tls / http / quic" bind:value={route.traceAppProtocol} disabled={route.traceLoading} /></label>
+            <label>源 IP<Input aria-label="评估源 IP" placeholder="192.168.1.20" bind:value={route.traceSourceIp} disabled={route.traceLoading} /></label>
+            <label>源端口<Input aria-label="评估源端口" type="number" min="1" max="65535" placeholder="54321" bind:value={route.traceSourcePort} disabled={route.traceLoading} /></label>
+            <label>源 MAC<Input aria-label="评估源 MAC" placeholder="aa:bb:cc:dd:ee:01" bind:value={route.traceSourceMac} disabled={route.traceLoading} /></label>
+            <label>进程名<Input aria-label="评估进程名" placeholder="curl" bind:value={route.traceProcessName} disabled={route.traceLoading} /></label>
+            <label>进程路径<Input aria-label="评估进程路径" placeholder="/usr/bin/curl" bind:value={route.traceProcessPath} disabled={route.traceLoading} /></label>
+            <label>进程 UID<Input aria-label="评估进程 UID" type="number" min="0" placeholder="1000" bind:value={route.traceProcessUid} disabled={route.traceLoading} /></label>
+            <label>用户<Input aria-label="评估用户" placeholder="alice" bind:value={route.traceUser} disabled={route.traceLoading} /></label>
+            <label>Principal<Input aria-label="评估 Principal" placeholder="spiffe://prod.internal/ns/app/web" bind:value={route.tracePrincipal} disabled={route.traceLoading} /></label>
+            <label class="wide-field">模拟解析 IP（离线干跑）<Input aria-label="模拟解析 IP" placeholder="104.18.32.47, 2606:4700::1" bind:value={route.traceResolvedIps} disabled={route.traceLoading} /></label>
+          </div>
+        {/if}
+      </div>
       <Button
         size="sm"
         onclick={() => route.runTrace()}
@@ -224,6 +255,12 @@
         <dt>路由动作</dt>
         <dd><Badge variant="secondary" class="action-badge">{routeActionLabel(result)}</Badge></dd>
       </div>
+      {#if result.route_mode}
+        <div class="kv-row">
+          <dt>路由路径</dt>
+          <dd class="mono">{routeModeLabel(result.route_mode)}</dd>
+        </div>
+      {/if}
       <div class="kv-row">
         <dt>命中规则</dt>
         <dd class="mono">
@@ -342,8 +379,37 @@
 
   label:first-child,
   label:nth-child(4),
-  .diag-form > :global(button) {
+  .diag-form > :global(button),
+  .advanced-ctx {
     grid-column: var(--diagnostic-route-span, 1 / -1);
+  }
+
+  .advanced-toggle-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 0;
+    border: 0;
+    background: transparent;
+    color: var(--muted-foreground);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .advanced-toggle-btn:hover {
+    color: var(--foreground);
+  }
+
+  .advanced-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  .advanced-grid .wide-field {
+    grid-column: 1 / -1;
   }
 
   .diag-tool :global(input),

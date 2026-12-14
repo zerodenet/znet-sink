@@ -367,13 +367,10 @@
     { value: 'ipv6_only', label: '仅 IPv6' },
   ];
   const dispatchConditionOptions = [
-    { value: 'domain', label: '域名', placeholder: 'example.com' },
+    { value: 'domain', label: '域名后缀', placeholder: 'example.com' },
+    { value: 'domain_exact', label: '精确域名', placeholder: 'login.example.com' },
     { value: 'domain_keyword', label: '域名关键字', placeholder: 'internal' },
     { value: 'domain_regex', label: '域名正则', placeholder: '(?i)^api\\.example\\.com$' },
-    { value: 'ip', label: 'IP / CIDR', placeholder: '10.0.0.0/8' },
-    { value: 'geoip', label: 'GeoIP', placeholder: 'CN' },
-    { value: 'sni', label: 'SNI', placeholder: 'example.com' },
-    { value: 'inbound', label: '入站标签', placeholder: 'mixed-in' },
     { value: 'rule_set', label: '规则集', placeholder: 'AI-Suite' },
   ] as const;
   const unsetSelection = '__znet_unset__';
@@ -451,6 +448,7 @@
   function dispatchConditionSummary(condition: Record<string, unknown>): string {
     const labels: Record<string, string> = {
       domain: '域名',
+      domain_exact: '精确域名',
       domain_keyword: '域名关键字',
       domain_regex: '域名正则',
       ip: 'IP / CIDR',

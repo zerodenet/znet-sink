@@ -482,6 +482,16 @@ const externalDryRun = simulateDnsDispatch(c3Dns, 'www.baidu.com');
 assert.equal(externalDryRun.serverName, 'alidns');
 assert.equal(externalDryRun.egress, '直接连接');
 
+// Dry-run domain_exact matches exact hostname only, never subdomains
+const exactDns = {
+  ...c3Dns,
+  dispatch: [
+    { condition: { type: 'domain_exact', values: ['login.example.com'] }, server: 'office' },
+  ],
+};
+assert.equal(simulateDnsDispatch(exactDns, 'login.example.com').serverName, 'office');
+assert.equal(simulateDnsDispatch(exactDns, 'sub.login.example.com').serverName, 'alidns');
+
 // WireGuard allowed_ips reachability check
 const wgEndpoints = [
   {

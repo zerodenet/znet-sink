@@ -1174,10 +1174,18 @@ pub async fn gui_trace_route(
     port: Option<u16>,
     protocol: Option<String>,
     inbound_tag: Option<String>,
+    context: Option<crate::models::gui_core::TraceRouteContext>,
 ) -> AppResult<serde_json::Value> {
     let opts = default_opts(state.inner());
     ZeroAdapter::new()
-        .trace_route(target, port.unwrap_or(80), protocol, inbound_tag, opts)
+        .trace_route(
+            target,
+            port.unwrap_or(80),
+            protocol,
+            inbound_tag,
+            context,
+            opts,
+        )
         .await
 }
 

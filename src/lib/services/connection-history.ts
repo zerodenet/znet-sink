@@ -78,6 +78,8 @@ function parseCompletedRecord(raw: Record<string, unknown>): GuiConnectionItem |
   const targetPort = number(target, ['port']) ?? number(raw, ['port', 'target_port', 'targetPort']);
   const sourceIp = text(source, ['ip']) ?? text(raw, ['source_ip', 'sourceIp']);
   const sourcePort = number(source, ['port']) ?? number(raw, ['source_port', 'sourcePort']);
+  const rawSourceMac = text(source, ['mac', 'source_mac', 'sourceMac']) ?? text(raw, ['source_mac', 'sourceMac']);
+  const sourceMac = rawSourceMac ? rawSourceMac.trim().toLowerCase().replace(/-/g, ':') : undefined;
 
   return {
     flowId,
@@ -87,7 +89,9 @@ function parseCompletedRecord(raw: Record<string, unknown>): GuiConnectionItem |
     source: sourceIp ? endpoint(sourceIp, sourcePort) : undefined,
     sourceIp,
     sourcePort,
+    sourceMac,
     processId: number(source, ['process_id', 'processId']) ?? number(raw, ['process_id', 'processId']),
+    processUid: number(source, ['process_uid', 'processUid']) ?? number(raw, ['process_uid', 'processUid']),
     processName: text(source, ['process_name', 'processName']) ?? text(raw, ['process_name', 'processName']),
     processPath: text(source, ['process_path', 'processPath']) ?? text(raw, ['process_path', 'processPath']),
     destination: endpoint(targetHost, targetPort),

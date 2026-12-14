@@ -774,6 +774,19 @@ function mapCoreOverview(raw: Record<string, unknown>): CoreOverview {
     return acc;
   }, []);
 
+  const rawControlLink = objectFrom(health ?? {}, ['controlLink', 'control_link']);
+  const controlLinkPhase = stringFrom(rawControlLink, ['phase']);
+  const controlLink = controlLinkPhase
+    ? {
+        phase: controlLinkPhase,
+        connectedUrl: stringFrom(rawControlLink, ['connectedUrl', 'connected_url']),
+        activeSubscription: stringFrom(rawControlLink, ['activeSubscription', 'active_subscription']),
+        consecutiveFailures: numberFrom(rawControlLink, ['consecutiveFailures', 'consecutive_failures']) ?? 0,
+        nextBackoffMs: numberFrom(rawControlLink, ['nextBackoffMs', 'next_backoff_ms']),
+        lastError: stringFrom(rawControlLink, ['lastError', 'last_error']),
+      }
+    : undefined;
+
   return {
     coreState: available ? 'running' : processStateToCoreState(stringFrom(process, ['state'])),
     version: stringFrom(health, ['engine_version', 'engineVersion', 'version']),
@@ -781,6 +794,7 @@ function mapCoreOverview(raw: Record<string, unknown>): CoreOverview {
     memoryUsageBytes: numberFrom(stats, ['memory_usage_bytes', 'memoryUsageBytes']),
     cpuUsagePercent: numberFrom(stats, ['cpu_usage_percent', 'cpuUsagePercent']),
     outboundDevices: outboundDevices.length > 0 ? outboundDevices : undefined,
+    controlLink,
   };
 }
 

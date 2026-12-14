@@ -35,7 +35,9 @@
     CONDITION_OPTIONS,
     MODE_OPTIONS,
     formatSimpleRuleJson,
+    isBooleanConditionKind,
     summarizeRuleJson,
+    validateSimpleRuleDraft,
     type RouteModeKind,
     type SimpleConditionKind,
     type SimpleRuleDraft,
@@ -423,7 +425,11 @@
     }
   });
 
-  function openAddDialog(preferredLayer?: RouteRuleLayer, prefillRuleSetTag?: string) {
+  function openAddDialog(
+    preferredLayer?: RouteRuleLayer,
+    prefillRuleSetTag?: string,
+    prefill?: { conditionKind: SimpleConditionKind; valuesText: string },
+  ) {
     if (!anyWritable) return;
     const resolvedLayer: RouteRuleLayer =
       preferredLayer && (preferredLayer === 'profile' ? profileWritable : userWritable)
@@ -441,9 +447,10 @@
           : 'bottom'
         : 'top';
     addDraft = {
-      conditionKind: prefillRuleSetTag ? 'rule_set' : 'domain',
-      valuesText: '',
+      conditionKind: prefill?.conditionKind ?? (prefillRuleSetTag ? 'rule_set' : 'domain'),
+      valuesText: prefill?.valuesText ?? '',
       ruleSetTag: prefillRuleSetTag || (availableRuleSets[0] ?? ''),
+      boolValue: true,
       actionKind: defaultRoute ? 'route' : 'direct',
       outbound: defaultRoute?.tag ?? '',
       mode: 'auto',
@@ -451,6 +458,21 @@
     addError = null;
     addDialogOpen = true;
   }
+
+  $effect(() => {
+    const prefill = store.pendingRouteRulePrefill;
+    if (!active || !prefill || !anyWritable) return;
+    const validKind = CONDITION_OPTIONS.find((opt) => opt.value === prefill.conditionKind)?.value;
+    if (!validKind) {
+      store.pendingRouteRulePrefill = null;
+      return;
+    }
+    store.pendingRouteRulePrefill = null;
+    openAddDialog(undefined, undefined, {
+      conditionKind: validKind,
+      valuesText: prefill.valuesText,
+    });
+  });
 
   function updateAddDraft(patch: Partial<SimpleRuleDraft>) {
     const next = { ...addDraft, ...patch };
@@ -475,20 +497,10 @@
 
   async function confirmAddRule() {
     if (addLayer === 'profile' ? !profileWritable : !userWritable) return;
-    if (addDraft.conditionKind === 'rule_set') {
-      if (!addDraft.ruleSetTag.trim()) {
-        addError = '请选择或输入规则集标签。';
-        return;
-      }
-    } else {
-      const items = addDraft.valuesText
-        .split(/[,\n]/)
-        .map((v) => v.trim())
-        .filter((v) => v.length > 0);
-      if (items.length === 0) {
-        addError = '请输入至少一个匹配值（多个值可用英文逗号分隔）。';
-        return;
-      }
+    const condError = validateSimpleRuleDraft(addDraft);
+    if (condError) {
+      addError = condError;
+      return;
     }
     if (addDraft.actionKind === 'route' && !addDraft.outbound.trim()) {
       addError = '请选择路由目标。';
@@ -783,6 +795,16 @@
                   aria-label="规则集标签"
                 />
               {/if}
+            </div>
+          {:else if isBooleanConditionKind(draft.conditionKind)}
+            <div class="field-group flex flex-row items-center justify-between">
+              <span class="field-label">匹配私有地址</span>
+              <Switch
+                checked={draft.boolValue !== false}
+                onCheckedChange={(checked) => applySimplePatch({ boolValue: checked })}
+                disabled={!selectedWritable}
+                aria-label="匹配私有地址"
+              />
             </div>
           {:else}
             <div class="field-group">
@@ -1435,6 +1457,15 @@
                 aria-invalid={Boolean(addError)}
               />
             {/if}
+          </div>
+        {:else if isBooleanConditionKind(addDraft.conditionKind)}
+          <div class="field-group flex flex-row items-center justify-between">
+            <span class="field-label">匹配私有地址</span>
+            <Switch
+              checked={addDraft.boolValue !== false}
+              onCheckedChange={(checked) => updateAddDraft({ boolValue: checked })}
+              aria-label="新建规则匹配私有地址"
+            />
           </div>
         {:else}
           <div class="field-group">

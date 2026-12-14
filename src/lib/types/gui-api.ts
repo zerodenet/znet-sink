@@ -262,6 +262,8 @@ export interface CoreOverview {
   cpuUsagePercent?: number;
   /** Outbound device health snapshots when reported by Zero `query.health`. */
   outboundDevices?: GuiOutboundDeviceHealth[];
+  /** Control link status when reported by Zero `query.health`. */
+  controlLink?: GuiControlLinkHealth;
 }
 
 /**
@@ -363,12 +365,25 @@ export interface PolicyGroup {
   outbounds: PolicyOutbound[];
 }
 
+export type ControlLinkPhase = 'disabled' | 'connecting' | 'connected' | 'backoff' | 'stopped' | string;
+
+export interface GuiControlLinkHealth {
+  phase: ControlLinkPhase;
+  connectedUrl?: string;
+  activeSubscription?: string;
+  consecutiveFailures: number;
+  nextBackoffMs?: number;
+  lastError?: string;
+}
+
 export interface GuiCoreHealth {
   healthy: boolean;
   engineVersion?: string;
   startedAtUnixMs?: number;
   /** Absent on older kernels; an empty list is not peer reachability proof. */
   outboundDevices?: GuiOutboundDeviceHealth[];
+  /** Absent on older kernels or when control link is not configured. */
+  controlLink?: GuiControlLinkHealth;
 }
 
 export interface GuiOutboundDeviceHealth {
@@ -658,7 +673,9 @@ export interface GuiConnectionItem {
   source?: string;
   sourceIp?: string;
   sourcePort?: number;
+  sourceMac?: string;
   processId?: number;
+  processUid?: number;
   processName?: string;
   processPath?: string;
   destination: string;

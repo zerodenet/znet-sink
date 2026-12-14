@@ -240,3 +240,100 @@ fn fifo_rule_and_geoip_dependencies_return_before_opening_a_reader() {
         assert_eq!(reason(&err), "invalid_hosts");
     }
 }
+
+#[test]
+fn accepts_new_route_conditions_and_asn_database_while_rejecting_invalid_values() {
+    let mut cfg = base();
+    cfg["route"]["asn_database"] = json!("/var/lib/zero/GeoLite2-ASN.mmdb");
+    cfg["route"]["rules"] = json!([
+        {
+            "condition": { "type": "source_mac", "values": ["AA-BB-CC-DD-EE-01", "11:22:33:44:55:66"] },
+            "action": { "type": "direct" }
+        },
+        {
+            "condition": { "type": "process_path_regex", "values": ["(?i)^C:/Games/.*\\.exe$"] },
+            "action": { "type": "direct" }
+        },
+        {
+            "condition": { "type": "process_uid", "values": [1000, 10042] },
+            "action": { "type": "direct" }
+        },
+        {
+            "condition": { "type": "domain_exact", "values": ["login.example.com"] },
+            "action": { "type": "direct" }
+        },
+        {
+            "condition": { "type": "ip_version", "values": [4, 6] },
+            "action": { "type": "direct" }
+        },
+        {
+            "condition": { "type": "ip_is_private", "value": true },
+            "action": { "type": "direct" }
+        },
+        {
+            "condition": { "type": "source_ip_is_private" },
+            "action": { "type": "direct" }
+        },
+        {
+            "condition": { "type": "source_geoip", "values": ["CN"] },
+            "action": { "type": "direct" }
+        },
+        {
+            "condition": { "type": "asn", "values": [13335, 15169] },
+            "action": { "type": "direct" }
+        },
+        {
+            "condition": {
+                "type": "and",
+                "items": [
+                    { "type": "principal", "values": ["spiffe://prod.internal/ns/app/*"] },
+                    { "type": "not", "item": { "type": "spiffe_trust_domain", "values": ["staging.internal"] } }
+                ]
+            },
+            "action": { "type": "direct" }
+        }
+    ]);
+    cfg["runtime"] = json!({
+        "dns": {
+            "servers": { "sys": { "type": "system" } },
+            "default_server": "sys",
+            "dispatch": [
+                { "condition": { "type": "domain_exact", "values": ["login.example.com"] }, "server": "sys" }
+            ]
+        }
+    });
+
+    // Unauthorized asn_database in standalone text is rejected
+    let unauth = validate_text(&cfg.to_string()).unwrap_err();
+    assert_eq!(reason(&unauth), "dependency_authorization_required");
+
+    // Authorized asn_database from existing profile succeeds and preserves raw JSON
+    let validated = validate_existing_profile(&cfg.to_string(), &cfg, &BTreeSet::new()).unwrap();
+    assert_eq!(
+        validated["route"]["asn_database"],
+        "/var/lib/zero/GeoLite2-ASN.mmdb"
+    );
+
+    // Invalid MAC rejected
+    let mut bad_mac = cfg.clone();
+    bad_mac["route"]["rules"] = json!([{
+        "condition": { "type": "source_mac", "values": ["not-a-mac"] },
+        "action": { "type": "direct" }
+    }]);
+    assert!(validate_existing_profile(&bad_mac.to_string(), &cfg, &BTreeSet::new()).is_err());
+
+    // Invalid ip_version (only 4 or 6 allowed) rejected
+    let mut bad_ipv = cfg.clone();
+    bad_ipv["route"]["rules"] = json!([{
+        "condition": { "type": "ip_version", "values": [5] },
+        "action": { "type": "direct" }
+    }]);
+    assert!(validate_existing_profile(&bad_ipv.to_string(), &cfg, &BTreeSet::new()).is_err());
+
+    // Non-DNS condition in dns.dispatch rejected
+    let mut bad_dns = cfg.clone();
+    bad_dns["runtime"]["dns"]["dispatch"] = json!([
+        { "condition": { "type": "source_mac", "values": ["aa:bb:cc:dd:ee:01"] }, "server": "sys" }
+    ]);
+    assert!(validate_existing_profile(&bad_dns.to_string(), &cfg, &BTreeSet::new()).is_err());
+}

@@ -65,6 +65,29 @@ fn route_incomplete_unsupported_or_unaccepted_values_are_not_success() {
     let mut result = body();
     result["effective_mode"] = json!("unknown-future");
     assert!(route_evaluation_result(json!({"accepted":true,"result":result})).is_err());
+
+    let mut invalid_route_mode = body();
+    invalid_route_mode["route_mode"] = json!("unknown-mode");
+    assert_eq!(
+        route_evaluation_result(json!({"accepted":true,"result":invalid_route_mode}))
+            .unwrap_err()
+            .code,
+        "invalid_response"
+    );
+}
+
+#[test]
+fn route_mode_is_projected_when_present_and_omitted_for_legacy_kernels() {
+    let legacy = route_evaluation_result(json!({"accepted":true,"result":body()})).unwrap();
+    assert!(legacy.get("route_mode").is_none());
+
+    for mode in ["auto", "packet", "flow", "translate"] {
+        let mut with_mode = body();
+        with_mode["route_mode"] = json!(mode);
+        let projected =
+            route_evaluation_result(json!({"accepted":true,"result":with_mode})).unwrap();
+        assert_eq!(projected["route_mode"], mode);
+    }
 }
 #[cfg(unix)]
 mod ipc {
@@ -128,6 +151,7 @@ mod ipc {
             443,
             Some("tcp".into()),
             Some("web".into()),
+            None,
             Some(options),
         )
         .await

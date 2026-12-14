@@ -240,9 +240,10 @@ impl KernelAdapter for ZeroAdapter {
         port: u16,
         protocol: Option<String>,
         inbound_tag: Option<String>,
+        context: Option<crate::models::gui_core::TraceRouteContext>,
         options: CoreIpcOptions,
     ) -> AppResult<Value> {
-        commands::trace_route(target, port, protocol, inbound_tag, Some(options)).await
+        commands::trace_route(target, port, protocol, inbound_tag, context, Some(options)).await
     }
 
     async fn sinks(&self, options: CoreIpcOptions) -> AppResult<Value> {

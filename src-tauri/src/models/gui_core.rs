@@ -109,6 +109,23 @@ pub struct GuiCoreHealth {
     pub engine_version: Option<String>,
     pub started_at_unix_ms: Option<u64>,
     pub outbound_devices: Vec<GuiOutboundDeviceHealth>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control_link: Option<GuiControlLinkHealth>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GuiControlLinkHealth {
+    pub phase: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connected_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_subscription: Option<String>,
+    pub consecutive_failures: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_backoff_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -479,7 +496,11 @@ pub struct GuiConnection {
     pub source: Option<String>,
     pub source_ip: Option<String>,
     pub source_port: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_mac: Option<String>,
     pub process_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_uid: Option<u64>,
     pub process_name: Option<String>,
     pub process_path: Option<String>,
     pub destination: String,
@@ -521,6 +542,57 @@ pub struct GuiConnection {
     pub ended_at_unix_ms: Option<u64>,
     pub updated_at_unix_ms: Option<u64>,
     pub duration_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TraceRouteContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sni: Option<String>,
+    #[serde(default, alias = "source_ip", skip_serializing_if = "Option::is_none")]
+    pub source_ip: Option<String>,
+    #[serde(
+        default,
+        alias = "source_port",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub source_port: Option<u16>,
+    #[serde(default, alias = "source_mac", skip_serializing_if = "Option::is_none")]
+    pub source_mac: Option<String>,
+    #[serde(
+        default,
+        alias = "app_protocol",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub app_protocol: Option<String>,
+    #[serde(
+        default,
+        alias = "process_name",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub process_name: Option<String>,
+    #[serde(
+        default,
+        alias = "process_path",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub process_path: Option<String>,
+    #[serde(
+        default,
+        alias = "process_uid",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub process_uid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<String>,
+    #[serde(
+        default,
+        alias = "resolved_ips",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub resolved_ips: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Serialize)]

@@ -3,7 +3,12 @@ import { test } from 'node:test';
 import ts from 'typescript';
 import { readFileSync } from 'node:fs';
 import { RouteEditor } from '../src/lib/features/route-editor/state.ts';
-import { summarizeRuleJson, formatSimpleRuleJson } from '../src/lib/features/route-editor/summary.ts';
+import {
+  summarizeRuleJson,
+  formatSimpleRuleJson,
+  validateSimpleRuleDraft,
+} from '../src/lib/features/route-editor/summary.ts';
+import { parseRouteEvaluation, routeModeLabel } from '../src/lib/features/routing/result.ts';
 
 const sampleRule = {
   condition: { type: 'domain', values: ['example.com'] },
@@ -247,4 +252,104 @@ test('external change during save or readback preserves draft and invalidates la
     assert.equal(f.editor.view.dirty, true);
     assert.equal(f.editor.view.rows.length, 2);
   }
+});
+
+test('route summary & formatter support all Zero 2c223ebb3 conditions and not-composition', () => {
+  const cases = [
+    {
+      draft: { conditionKind: 'source_mac', valuesText: 'aa:bb:cc:dd:ee:01', ruleSetTag: '', actionKind: 'direct', outbound: '', mode: 'auto' },
+      expectedCond: { type: 'source_mac', values: ['aa:bb:cc:dd:ee:01'] },
+    },
+    {
+      draft: { conditionKind: 'process_path_regex', valuesText: '(?i)^C:/Games/.*\\.exe$', ruleSetTag: '', actionKind: 'direct', outbound: '', mode: 'auto' },
+      expectedCond: { type: 'process_path_regex', values: ['(?i)^C:/Games/.*\\.exe$'] },
+    },
+    {
+      draft: { conditionKind: 'process_uid', valuesText: '1000, 10042', ruleSetTag: '', actionKind: 'route', outbound: 'proxy', mode: 'auto' },
+      expectedCond: { type: 'process_uid', values: [1000, 10042] },
+    },
+    {
+      draft: { conditionKind: 'domain_exact', valuesText: 'login.example.com', ruleSetTag: '', actionKind: 'direct', outbound: '', mode: 'auto' },
+      expectedCond: { type: 'domain_exact', values: ['login.example.com'] },
+    },
+    {
+      draft: { conditionKind: 'ip_version', valuesText: '4', ruleSetTag: '', actionKind: 'direct', outbound: '', mode: 'auto' },
+      expectedCond: { type: 'ip_version', values: [4] },
+    },
+    {
+      draft: { conditionKind: 'ip_is_private', valuesText: '', ruleSetTag: '', boolValue: true, actionKind: 'direct', outbound: '', mode: 'auto' },
+      expectedCond: { type: 'ip_is_private', value: true },
+    },
+    {
+      draft: { conditionKind: 'source_ip_is_private', valuesText: '', ruleSetTag: '', boolValue: false, actionKind: 'reject', outbound: '', mode: 'auto' },
+      expectedCond: { type: 'source_ip_is_private', value: false },
+    },
+    {
+      draft: { conditionKind: 'source_geoip', valuesText: 'CN', ruleSetTag: '', actionKind: 'direct', outbound: '', mode: 'auto' },
+      expectedCond: { type: 'source_geoip', values: ['CN'] },
+    },
+    {
+      draft: { conditionKind: 'asn', valuesText: '13335, 15169', ruleSetTag: '', actionKind: 'route', outbound: 'proxy', mode: 'auto' },
+      expectedCond: { type: 'asn', values: [13335, 15169] },
+    },
+    {
+      draft: { conditionKind: 'principal', valuesText: 'spiffe://prod.internal/ns/app/*', ruleSetTag: '', actionKind: 'direct', outbound: '', mode: 'auto' },
+      expectedCond: { type: 'principal', values: ['spiffe://prod.internal/ns/app/*'] },
+    },
+    {
+      draft: { conditionKind: 'spiffe_trust_domain', valuesText: 'prod.internal', ruleSetTag: '', actionKind: 'direct', outbound: '', mode: 'auto' },
+      expectedCond: { type: 'spiffe_trust_domain', values: ['prod.internal'] },
+    },
+  ];
+
+  for (const { draft, expectedCond } of cases) {
+    assert.equal(validateSimpleRuleDraft(draft), null, `draft ${draft.conditionKind} should validate`);
+    const json = formatSimpleRuleJson(draft);
+    const parsed = JSON.parse(json);
+    assert.deepEqual(parsed.condition, expectedCond);
+    const summary = summarizeRuleJson(json);
+    assert.equal(summary.valid, true);
+    assert.equal(summary.conditionKind, draft.conditionKind);
+    assert.ok(summary.simple, `summary for ${draft.conditionKind} should stay visually editable`);
+  }
+
+  // Omitted boolean value defaults to true
+  const defaultPriv = summarizeRuleJson(JSON.stringify({
+    condition: { type: 'ip_is_private' },
+    action: { type: 'direct' },
+  }));
+  assert.equal(defaultPriv.simple?.boolValue, true);
+
+  // `not` composition summary
+  const notSummary = summarizeRuleJson(JSON.stringify({
+    condition: { type: 'not', item: { type: 'source_mac', values: ['aa:bb:cc:dd:ee:01'] } },
+    action: { type: 'reject' },
+  }));
+  assert.equal(notSummary.conditionKind, 'not');
+  assert.match(notSummary.conditionPreview, /aa:bb:cc:dd:ee:01/);
+
+  // Validation rejects malformed MAC / ip_version / ASN
+  assert.ok(validateSimpleRuleDraft({ conditionKind: 'source_mac', valuesText: 'bad-mac', ruleSetTag: '', actionKind: 'direct', outbound: '', mode: 'auto' }));
+  assert.ok(validateSimpleRuleDraft({ conditionKind: 'ip_version', valuesText: '5', ruleSetTag: '', actionKind: 'direct', outbound: '', mode: 'auto' }));
+  assert.ok(validateSimpleRuleDraft({ conditionKind: 'asn', valuesText: 'abc', ruleSetTag: '', actionKind: 'direct', outbound: '', mode: 'auto' }));
+});
+
+test('parseRouteEvaluation accepts optional route_mode while staying backward-compatible', () => {
+  const base = {
+    target: 'example.com',
+    port: 443,
+    protocol: 'tcp',
+    inbound_tag: 'tun',
+    effective_mode: 'rule',
+    route_action: { route: 'proxy' },
+    matched_rule: { index: '0', condition: 'source_mac aa:bb:cc:dd:ee:01' },
+  };
+  const legacy = parseRouteEvaluation(base);
+  assert.equal(legacy.route_mode, undefined);
+
+  const modern = parseRouteEvaluation({ ...base, route_mode: 'flow' });
+  assert.equal(modern.route_mode, 'flow');
+  assert.equal(routeModeLabel(modern.route_mode), 'Flow');
+
+  assert.throws(() => parseRouteEvaluation({ ...base, route_mode: 'bogus' }));
 });

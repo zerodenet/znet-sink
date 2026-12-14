@@ -7,7 +7,7 @@
   import { guiState } from '$lib/services/gui-state.svelte';
   import { runtimeSignals } from '$lib/features/observations/runtime-signals.svelte';
   import { setDetailStreams } from '$lib/features/observations/overview-digest.svelte';
-  import { healthAgeLabel, outboundDeviceStateLabel } from '$lib/services/kernel-health';
+  import { controlLinkBackoffLabel, controlLinkPhaseLabel, healthAgeLabel, outboundDeviceStateLabel } from '$lib/services/kernel-health';
   import { formatOverviewSpeed } from '$lib/services/overview-traffic';
   import { formatBinaryBytes, passiveRelayStateLabel, type OverviewModel } from './model';
   import type { OverviewActions, OverviewFeedback, OverviewNetwork } from './types';
@@ -153,6 +153,25 @@
           <div><dt>本地网络检测</dt><dd>{network.loading ? '检测中…' : network.error ?? (network.ip || '待检测')}{network.description ? ` · ${network.description}` : ''}</dd></div>
           <div><dt>检测范围</dt><dd>公网地址检测跟随本机当前网络与代理设置，不代表每个策略组的出口地址。</dd></div>
           <div><dt>策略组探测</dt><dd>{probeSummary}</dd></div>
+          {#if model.controlLink}
+            {@const link = model.controlLink}
+            <div>
+              <dt>远控连接</dt>
+              <dd class="obs-stack">
+                <div class="obs-item">
+                  <span class="obs-badge" class:danger-badge={link.phase === 'backoff' || link.consecutiveFailures > 0}>
+                    {controlLinkPhaseLabel(link.phase)}
+                  </span>
+                  {#if link.connectedUrl}<span class="obs-meta mono">{link.connectedUrl}</span>{/if}
+                  {#if link.activeSubscription}<span class="obs-meta mono">订阅 {link.activeSubscription}</span>{/if}
+                  {#if link.consecutiveFailures > 0 || link.nextBackoffMs !== undefined}
+                    <span class="obs-meta">失败 {link.consecutiveFailures} 次{link.nextBackoffMs !== undefined ? ` · 退避 ${controlLinkBackoffLabel(link.nextBackoffMs)}` : ''}</span>
+                  {/if}
+                  {#if link.lastError}<span class="obs-meta danger">{link.lastError}</span>{/if}
+                </div>
+              </dd>
+            </div>
+          {/if}
           {#if model.outboundDevices.length > 0}
             <div>
               <dt>出站设备健康</dt>
