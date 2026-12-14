@@ -50,6 +50,84 @@ async fn running(control: &BoundControl) -> Value {
         .clone()
 }
 
+#[cfg(not(target_os = "android"))]
+#[tokio::test]
+async fn unavailable_validation_does_not_strand_switch_or_subscription() {
+    use crate::configuration::runtime_apply::{
+        apply_subscription_refresh, ApplyOutcome, ApplyTrigger,
+    };
+
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let state = AppState::open_in_dir(dir.path()).unwrap();
+    let mut app = state.get_app_config().unwrap();
+    app.core.socket = Some(dir.path().join("absent.sock").display().to_string());
+    state.db().save_app_config(&app).unwrap();
+    state.sync_memory_from_db().unwrap();
+    let old = create(&state, "old", "direct").await;
+    let next = create(&state, "next", "rule").await;
+    proxy_config::set_active(&state, Some(old.clone()))
+        .await
+        .unwrap();
+    let previous = state
+        .db()
+        .update_proxy_config_tx(&old, |cfg| {
+            cfg.subscription =
+                Some(serde_json::from_value(json!({"url":"https://example.invalid/sub"})).unwrap());
+            Ok(true)
+        })
+        .unwrap()
+        .unwrap();
+    state.sync_memory_from_db().unwrap();
+    // The child disappeared between the status check and read-only validation.
+    state.runtime_host().process().lock().unwrap().status.state = CoreProcessState::Running;
+    let switch = proxy_config::set_active(&state, Some(next)).await.unwrap();
+    assert_eq!(switch.status, ApplyStatus::Failed);
+    let candidate = state
+        .db()
+        .update_proxy_config_tx(&old, |cfg| {
+            cfg.content.as_mut().unwrap()["outbounds"][0]["tag"] = json!("fresh");
+            Ok(true)
+        })
+        .unwrap()
+        .unwrap();
+    state.sync_memory_from_db().unwrap();
+    let refresh = apply_subscription_refresh(
+        &state,
+        &previous,
+        &candidate,
+        ApplyTrigger::SubscriptionUpdated,
+        || {},
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(refresh.status, ApplyStatus::Failed);
+    drop(state);
+    let reopened = AppState::open_in_dir(dir.path()).unwrap();
+    assert!(reopened
+        .get_app_config()
+        .unwrap()
+        .pending_proxy_config_activation
+        .is_none());
+    let saved = reopened.get_active_proxy_config().unwrap().unwrap();
+    assert_eq!(saved.id, old);
+    assert_eq!(saved.content, previous.content);
+    let sub = saved.subscription.unwrap();
+    assert!(sub.pending_apply.is_none());
+    assert!(sub.last_error.is_some());
+
+    // An unavailable reply without proof of the phase is still ambiguous.
+    let error = crate::errors::AppError {
+        code: "core_unavailable",
+        message: "offline".into(),
+        details: None,
+    };
+    assert_eq!(
+        ApplyOutcome::from_error(ApplyTrigger::SwitchConfig, None, &error).status,
+        ApplyStatus::Unknown
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires ZNET_TEST_KERNEL and a disposable ZNET_SINK_DATA_DIR"]
 async fn real_kernel_startup_switch_and_rejected_replacement() {

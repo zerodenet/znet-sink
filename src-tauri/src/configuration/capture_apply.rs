@@ -188,7 +188,7 @@ pub(crate) fn is_proven_unapplied(error: &AppError) -> bool {
             .is_some_and(|d| d["captureRollback"]["succeeded"] == true)
 }
 
-fn pre_side_effect(mut error: AppError) -> AppError {
+pub(super) fn pre_side_effect(mut error: AppError) -> AppError {
     error.details = Some(match error.details.take() {
         Some(Value::Object(mut map)) => {
             map.insert("preSideEffect".into(), json!(true));

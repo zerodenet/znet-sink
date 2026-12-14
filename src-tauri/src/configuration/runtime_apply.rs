@@ -602,6 +602,8 @@ async fn submit(
         .validate_config(bundle.kernel_config.clone(), options.clone())
         .await
     {
+        // Even a lost validation reply precedes dispatch of the mutating apply.
+        let error = capture_apply::pre_side_effect(error);
         return Ok((
             ApplyOutcome::from_error(trigger, Some(active_cfg.id), &error),
             None,
