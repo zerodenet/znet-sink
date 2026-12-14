@@ -246,7 +246,7 @@
 			case 'profile':
 				return hasProfiles
 					? '轻点订阅卡片可定位当前节点。在节点页点加号，可导入订阅或本地配置。'
-					: '轻点上方「导入配置」添加订阅或本地文件，导入后将自动带你完成测速与连接；也可先点下一步预览。';
+					: '轻点上方卡片，导入订阅链接或本地文件。导入后将引导你测速并连接，也可以先点「下一步」预览。';
 			case 'mode':
 				return isPreviewMode
 					? '规则自动分流、全局代理全部流量、直连不经代理。现在可轻点上方分段条预览切换效果。'
@@ -577,30 +577,24 @@
 			};
 		}
 
-		// PowerOrb circular spotlight: airy sweeping curve from card shoulder into rim
-		const targetR = spotlight.r + 8;
-		const angle = 0.44;
-		const endX = Math.min(stageWidth - 18, spotlight.cx + targetR * Math.cos(angle));
-		const startX = Math.min(cardRight - 38, Math.max(endX + 34, spotlight.cx + targetR + 44));
+		// Approach the orb radially so the last segment points through its center.
+		const side = placement === 'below' ? 1 : -1;
+		const startY = placement === 'below' ? cardTop - 4 : cardBottom + 4;
+		const startX = Math.max(cardLeft + 32, Math.min(cardRight - 32, spotlight.cx - 64));
+		const gap = side * (startY - spotlight.cy) - spotlight.r;
+		if (gap < 22) return null;
 
-		if (placement === 'below') {
-			const startY = cardTop - 2;
-			const endY = spotlight.cy + targetR * Math.sin(angle);
-			const ctrlX = Math.min(stageWidth - 14, startX + 16);
-			const ctrlY = endY + (startY - endY) * 0.24;
-			return {
-				linePath: `M ${startX.toFixed(1)} ${startY.toFixed(1)} Q ${ctrlX.toFixed(1)} ${ctrlY.toFixed(1)} ${endX.toFixed(1)} ${endY.toFixed(1)}`,
-				headPath: buildArrowHead(endX, endY, endX - ctrlX, endY - ctrlY),
-			};
-		}
-
-		const startY = cardBottom + 2;
-		const endY = spotlight.cy - targetR * Math.sin(angle);
-		const ctrlX = Math.min(stageWidth - 14, startX + 16);
-		const ctrlY = endY - (endY - startY) * 0.24;
+		const angle = Math.atan2(startX - spotlight.cx, Math.abs(startY - spotlight.cy)) * 0.72;
+		const ux = Math.sin(angle);
+		const uy = side * Math.cos(angle);
+		const endX = spotlight.cx + (spotlight.r + 10) * ux;
+		const endY = spotlight.cy + (spotlight.r + 10) * uy;
+		const bend = Math.min(20, (gap - 10) / 2);
+		const ctrlX = endX + bend * ux;
+		const ctrlY = endY + bend * uy;
 		return {
-			linePath: `M ${startX.toFixed(1)} ${startY.toFixed(1)} Q ${ctrlX.toFixed(1)} ${ctrlY.toFixed(1)} ${endX.toFixed(1)} ${endY.toFixed(1)}`,
-			headPath: buildArrowHead(endX, endY, endX - ctrlX, endY - ctrlY),
+			linePath: `M ${startX} ${startY} Q ${ctrlX} ${ctrlY} ${endX} ${endY}`,
+			headPath: buildArrowHead(endX, endY, -ux, -uy),
 		};
 	});
 

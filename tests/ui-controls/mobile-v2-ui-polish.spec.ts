@@ -968,6 +968,49 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     });
   }
 
+  for (const [width, step] of [[478, 4], [320, 4], [390, 6]] as const) {
+    test(`power guide arrow points at the center from outside the ring (${width}px)`, async ({ page }) => {
+      await openUiPolishFixture(page, 'shell-toast', { probeFixture: step === 6, forceGuide: true });
+      await page.setViewportSize({ width, height: 826 });
+      const tour = page.locator('[data-onboarding-step]');
+      for (let i = 1; i < step; i++) {
+        await expect(tour).toHaveAttribute('data-onboarding-step', String(i));
+        await tour.getByRole('button', { name: '下一步', exact: true }).click();
+      }
+      await expect(tour).toHaveAttribute('data-onboarding-step', String(step));
+      await expect(tour.locator('svg > circle[fill="none"]')).toBeVisible();
+      await expect.poll(() => tour.evaluate((el) => {
+        const ring = el.querySelector<SVGCircleElement>('svg > circle[fill="none"]')!;
+        const button = document.querySelector('[data-tour-target="power"] button')!.getBoundingClientRect();
+        const overlay = ring.ownerSVGElement!.getBoundingClientRect();
+        return Math.hypot(overlay.left + ring.cx.baseVal.value - button.left - button.width / 2,
+          overlay.top + ring.cy.baseVal.value - button.top - button.height / 2);
+      })).toBeLessThan(1);
+      const metrics = await tour.evaluate((el) => {
+        const ring = el.querySelector<SVGCircleElement>('svg > circle[fill="none"]')!;
+        const [line, head] = ring.ownerSVGElement!.querySelectorAll<SVGPathElement>('g > path');
+        const start = head.getPointAtLength(0);
+        const end = head.getPointAtLength(head.getTotalLength());
+        const tip = head.getPointAtLength(head.getTotalLength() / 2);
+        const dx = tip.x - (start.x + end.x) / 2;
+        const dy = tip.y - (start.y + end.y) / 2;
+        const cx = ring.cx.baseVal.value;
+        const cy = ring.cy.baseVal.value;
+        const gaps = Array.from({ length: 21 }, (_, i) => {
+          const p = line.getPointAtLength(line.getTotalLength() * i / 20);
+          return Math.hypot(p.x - cx, p.y - cy) - ring.r.baseVal.value;
+        });
+        return {
+          clearance: Math.min(...gaps),
+          alignment: (dx * (cx - tip.x) + dy * (cy - tip.y)) /
+            (Math.hypot(dx, dy) * Math.hypot(cx - tip.x, cy - tip.y)),
+        };
+      });
+      expect(metrics.clearance).toBeGreaterThan(5);
+      expect(metrics.alignment).toBeGreaterThan(0.99);
+    });
+  }
+
   test('step 5 spotlight follows sibling layout shifts and scrolling without resizing the target', async ({ page }) => {
     await openUiPolishFixture(page, 'shell-toast', { probeFixture: true, forceGuide: true });
     const tour = page.locator('[data-onboarding-step]');
@@ -1009,6 +1052,45 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect.poll(async () => (await geometry()).error).toBeLessThan(0.5);
     await target.evaluate(() => document.querySelector('#fixture-late-hint')!.remove());
     await expect.poll(async () => (await geometry()).error).toBeLessThan(0.5);
+  });
+
+  test('Home import card matches the basic profile row and opens from either end', async ({ page }) => {
+    await openUiPolishFixture(page, 'shell-toast', { forceGuide: true });
+    const tour = page.locator('[data-onboarding-step="1"]');
+    const card = page.locator('[data-tour-target="profile"]');
+    await expect(tour).toContainText('轻点上方卡片');
+    await page.setViewportSize({ width: 478, height: 826 });
+    await tour.getByRole('button', { name: '跳过', exact: true }).click();
+    const entry = card.getByRole('button', { name: '导入配置' });
+    await expect(entry).toContainText('暂无配置');
+    const sheet = page.locator('[data-profile-add-sheet]');
+    for (const width of [320, 478]) {
+      await page.setViewportSize({ width, height: 826 });
+      await expect(entry).toBeVisible();
+      const box = (await entry.boundingBox())!;
+      expect(box.width).toBe(width - 32);
+      expect(Math.abs(box.height - 72)).toBeLessThan(1);
+      expect(await entry.getByText('订阅链接或本地文件').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await entry.click({ position: { x: width === 320 ? 25 : box.width - 40, y: box.height / 2 } });
+      await expect(sheet).toBeVisible();
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('mobile:back', { cancelable: true })));
+      await expect(sheet).toHaveCount(0);
+    }
+  });
+
+  test('Nodes uses the same import row as Home without a saved profile', async ({ page }) => {
+    await openUiPolishFixture(page, 'shell-toast', { forceGuide: true });
+    await page.getByRole('button', { name: '跳过', exact: true }).click();
+    const entry = page.getByRole('button', { name: '导入配置', exact: true });
+    await expect(entry).toContainText('暂无配置');
+    const home = (await entry.boundingBox())!;
+    await page.getByRole('button', { name: '节点', exact: true }).click();
+    await expect(page.getByRole('button', { name: '导入订阅', exact: true })).toBeVisible();
+    await expect(entry).toContainText('订阅链接或本地文件');
+    await expect(entry).toHaveCSS('height', home.height + 'px');
+    await expect(entry).toHaveCSS('width', home.width + 'px');
+    await entry.click();
+    await expect(page.locator('[data-profile-add-sheet]')).toBeVisible();
   });
 
   test('first-launch guide stays paused for the clipboard page and resumes on Android Back', async ({ page }) => {
@@ -1086,6 +1168,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
 
     const tour = page.locator('[data-onboarding-step]');
     const sheet = page.locator('[data-profile-add-sheet]');
+    const profileCard = page.locator('[data-tour-target="profile"]');
+    const emptyHeight = (await profileCard.boundingBox())!.height;
     await tour.getByRole('button', { name: '点击配置卡片，前往导入或切换配置' }).click();
     await sheet.getByRole('radio', { name: '本地' }).click();
     await sheet.getByRole('button', { name: /^从剪贴板/ }).click();
@@ -1140,6 +1224,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await submit.click();
     await expect(tour).toHaveAttribute('data-onboarding-mode', 'interactive');
     await expect(tour).toHaveAttribute('data-onboarding-step', '2');
+    await expect(page.locator('[data-home-profile-jump]')).toBeVisible();
+    expect((await profileCard.boundingBox())!.height).toBe(emptyHeight);
     await expect(read).toHaveCount(0);
     expect((await calls()).filter(({ command }) => command === 'proxy_config_import')).toEqual([
       { command: 'proxy_config_import', args: { input: {
