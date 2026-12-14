@@ -13,6 +13,7 @@
 	import NodeDisclosure from './NodeDisclosure.svelte';
 	import NodeProbeButton from './NodeProbeButton.svelte';
 	import NodesMoreMenu from '$lib/components/mobile-v2/nodes/NodesMoreMenu.svelte';
+	import ImportProfileRow from '../shared/ImportProfileRow.svelte';
 	import { Card } from '$lib/components/ui/card';
 	import ProfileAvatar from '$lib/components/mobile-v2/shared/ProfileAvatar.svelte';
 	import RefreshArrowIcon from '$lib/components/mobile-v2/icons/RefreshArrowIcon.svelte';
@@ -373,29 +374,8 @@
 		class="min-h-0 flex-1 overflow-y-auto px-4 pt-2 pb-6 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]"
 	>
 		{#if mobileApp.profiles.length === 0}
-			<!-- Clean Empty State -->
-			<Card variant="mobile" class="mt-2 items-center px-6 py-10 text-center">
-				<span
-					class="grid size-12 place-items-center rounded-2xl bg-m-blue-soft text-m-blue"
-					aria-hidden="true"
-				>
-					<Layers size={22} strokeWidth={1.75} />
-				</span>
-				<h2 class="mt-3 text-[17px] leading-[22px] font-semibold tracking-normal text-m-text">
-					暂无已保存配置
-				</h2>
-				<p class="mt-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					添加远程订阅链接或本地配置文件后，策略组与节点将显示在这里。
-				</p>
-				<button
-					data-slot="surface-button"
-					type="button"
-					class="mt-5 inline-flex h-[50px] items-center justify-center gap-1.5 rounded-[var(--m-r-cta)] bg-m-accent-solid px-6 text-[16px] leading-[22px] font-semibold tracking-normal text-white transition-transform duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-					onclick={() => mobileNav.openProfileAddSheet('remote')}
-				>
-					<Plus size={18} strokeWidth={1.75} aria-hidden="true" />
-					<span>添加配置</span>
-				</button>
+			<Card variant="mobile" class="mt-2">
+				<ImportProfileRow />
 			</Card>
 		{:else}
 			<div class="flex flex-col gap-3">

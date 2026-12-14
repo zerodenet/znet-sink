@@ -4,10 +4,9 @@
 		ArrowDown,
 		ArrowUp,
 		ChevronRight,
-		Layers,
 		List,
-		Plus,
 	} from '@lucide/svelte';
+	import ImportProfileRow from '../shared/ImportProfileRow.svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { Switch } from '$lib/components/ui/switch';
 	import * as SegmentedControl from '$lib/components/AppSegmentedControl';
@@ -163,7 +162,7 @@
 					<span class="min-w-0 flex-1">
 						<span class="flex items-baseline gap-2">
 							<span class="truncate text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">{activeProfile.name}</span>
-							<span class="tnum flex-none text-[12px] text-m-muted">{activeProfileNodeCount} 个节点</span>
+							<span class="tnum flex-none text-[12px] leading-[18px] text-m-muted">{activeProfileNodeCount} 个节点</span>
 						</span>
 						<span data-home-node-summary="" class="mt-1 flex items-center gap-1.5 text-[13px] leading-[18px] text-m-sub">
 							<span class="min-w-0 truncate">{currentNodeName}{#if currentNode} · {currentNodeProto}{/if}</span>
@@ -203,33 +202,7 @@
 				{/if}
 			</button>
 		{:else}
-			<div class="px-4 py-3.5">
-				<div class="flex items-center gap-2.5">
-					<span
-						class="grid size-10 flex-none place-items-center rounded-[11px] bg-m-fill text-m-sub"
-						aria-hidden="true"
-					>
-						<Layers size={20} strokeWidth={1.75} />
-					</span>
-					<div class="min-w-0 flex-1">
-						<div class="truncate text-[16px] leading-[22px] font-semibold tracking-[-0.01em] text-m-text">
-							尚未导入配置文件
-						</div>
-						<p class="mt-0.5 text-[12px] leading-[17px] font-normal tracking-normal text-m-muted">
-							导入订阅链接或本地配置后，即可选择节点并一键连接。
-						</p>
-					</div>
-				</div>
-				<button
-					data-slot="surface-button"
-					type="button"
-					onclick={() => mobileNav.openProfileAddSheet('remote')}
-					class="mt-3 flex h-11 w-full items-center justify-center gap-1.5 rounded-[14px] bg-m-accent-solid text-[16px] leading-[22px] font-semibold tracking-normal text-white transition-transform active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-				>
-					<Plus size={18} strokeWidth={1.75} aria-hidden="true" />
-					<span>导入配置</span>
-				</button>
-			</div>
+			<ImportProfileRow />
 		{/if}
 	</Card>
 

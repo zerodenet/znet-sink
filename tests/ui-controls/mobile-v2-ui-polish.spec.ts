@@ -1054,6 +1054,45 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect.poll(async () => (await geometry()).error).toBeLessThan(0.5);
   });
 
+  test('Home import card matches the basic profile row and opens from either end', async ({ page }) => {
+    await openUiPolishFixture(page, 'shell-toast', { forceGuide: true });
+    const tour = page.locator('[data-onboarding-step="1"]');
+    const card = page.locator('[data-tour-target="profile"]');
+    await expect(tour).toContainText('轻点上方卡片');
+    await page.setViewportSize({ width: 478, height: 826 });
+    await tour.getByRole('button', { name: '跳过', exact: true }).click();
+    const entry = card.getByRole('button', { name: '导入配置' });
+    await expect(entry).toContainText('暂无配置');
+    const sheet = page.locator('[data-profile-add-sheet]');
+    for (const width of [320, 478]) {
+      await page.setViewportSize({ width, height: 826 });
+      await expect(entry).toBeVisible();
+      const box = (await entry.boundingBox())!;
+      expect(box.width).toBe(width - 32);
+      expect(Math.abs(box.height - 72)).toBeLessThan(1);
+      expect(await entry.getByText('订阅链接或本地文件').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await entry.click({ position: { x: width === 320 ? 25 : box.width - 40, y: box.height / 2 } });
+      await expect(sheet).toBeVisible();
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('mobile:back', { cancelable: true })));
+      await expect(sheet).toHaveCount(0);
+    }
+  });
+
+  test('Nodes uses the same import row as Home without a saved profile', async ({ page }) => {
+    await openUiPolishFixture(page, 'shell-toast', { forceGuide: true });
+    await page.getByRole('button', { name: '跳过', exact: true }).click();
+    const entry = page.getByRole('button', { name: '导入配置', exact: true });
+    await expect(entry).toContainText('暂无配置');
+    const home = (await entry.boundingBox())!;
+    await page.getByRole('button', { name: '节点', exact: true }).click();
+    await expect(page.getByRole('button', { name: '导入订阅', exact: true })).toBeVisible();
+    await expect(entry).toContainText('订阅链接或本地文件');
+    await expect(entry).toHaveCSS('height', home.height + 'px');
+    await expect(entry).toHaveCSS('width', home.width + 'px');
+    await entry.click();
+    await expect(page.locator('[data-profile-add-sheet]')).toBeVisible();
+  });
+
   test('first-launch guide stays paused for the clipboard page and resumes on Android Back', async ({ page }) => {
     await openUiPolishFixture(page, 'shell-toast');
     const tour = page.locator('[data-onboarding-step]');
@@ -1129,6 +1168,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
 
     const tour = page.locator('[data-onboarding-step]');
     const sheet = page.locator('[data-profile-add-sheet]');
+    const profileCard = page.locator('[data-tour-target="profile"]');
+    const emptyHeight = (await profileCard.boundingBox())!.height;
     await tour.getByRole('button', { name: '点击配置卡片，前往导入或切换配置' }).click();
     await sheet.getByRole('radio', { name: '本地' }).click();
     await sheet.getByRole('button', { name: /^从剪贴板/ }).click();
@@ -1179,6 +1220,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await submit.click();
     await expect(tour).toHaveAttribute('data-onboarding-mode', 'interactive');
     await expect(tour).toHaveAttribute('data-onboarding-step', '2');
+    await expect(page.locator('[data-home-profile-jump]')).toBeVisible();
+    expect((await profileCard.boundingBox())!.height).toBe(emptyHeight);
     await expect(read).toHaveCount(0);
     expect((await calls()).filter(({ command }) => command === 'proxy_config_import')).toEqual([
       { command: 'proxy_config_import', args: { input: {
