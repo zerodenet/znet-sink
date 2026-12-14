@@ -70,6 +70,6 @@
 {/if}
 {#if mobileApp.isConnected || !capture}
 	<p data-home-capture="" class="mt-1 text-[13px] leading-[18px] text-m-sub">
-		{mode} · <span class="whitespace-nowrap {capture ? '' : 'font-medium text-m-amber-text'}">{capture ?? '系统代理未开启'}</span>
+		{mode} · <span class="inline-block whitespace-nowrap {capture ? '' : 'font-medium text-m-amber-text'}">{capture ?? '系统代理未开启'}</span>
 	</p>
 {/if}
