@@ -87,11 +87,14 @@ def native(abi="arm64-v8a", jni_entries=None, loads=(0x4000, 0x4000), *, build_i
     text = bytes(max(16, len(jni_entries) * 4))
     assets = b"/index.html\x00/_app/immutable/entry/app.hash.js\x00/_app/immutable/entry/start.hash.js\x00/_app/immutable/nodes/0.hash.js\x00/_app/immutable/nodes/2.hash.js"
     section_names = b"\0.dynsym\0.dynstr\0.text\0.shstrtab\0.eh_frame\0.note.gnu.build-id\0"
+    arm32 = abi == "armeabi-v7a"
+    if arm32:
+        section_names = section_names.replace(b".eh_frame", b".ARM.exidx")
     names_offset = text_offset + len(text) + len(assets)
     if symtab:
         section_names += b".symtab\0"
     frame_offset = names_offset + len(section_names)
-    frame = bytes(4) if unwind else b""
+    frame = bytes(8 if arm32 else 4) if unwind else b""
     note_offset = frame_offset + len(frame)
     note = struct.pack("<III", 4, 20, 3) + b"GNU\0" + b"\x12" * 20 if build_id else b""
     section_offset = note_offset + len(note)
@@ -102,7 +105,8 @@ def native(abi="arm64-v8a", jni_entries=None, loads=(0x4000, 0x4000), *, build_i
         (b".dynstr", (3, 0, 0, string_offset, len(strings), 0, 0, 1, 0)),
         (b".text", (1, 6, 0x1000, text_offset, len(text), 0, 0, 4, 0)),
         (b".shstrtab", (3, 0, 0, names_offset, len(section_names), 0, 0, 1, 0)),
-        (b".eh_frame", (1, 2, 0, frame_offset, len(frame), 0, 0, 4, 0)),
+        (b".ARM.exidx" if arm32 else b".eh_frame",
+         (0x70000001 if arm32 else 1, 2, 0, frame_offset, len(frame), 0, 0, 4, 0)),
         (b".note.gnu.build-id", (7, 2, 0, note_offset, len(note), 0, 0, 4, 0)),
     ):
         if fields[4]:
@@ -212,6 +216,13 @@ class DebugApkTests(unittest.TestCase):
         self.assertEqual(result["namespace"], "org.zerodenet.znetsink")
         self.assertEqual(result["activity"], "org.zerodenet.znetsink.MainActivity")
         self.assertNotEqual(result["androidApplicationId"], result["tauriIdentifier"])
+
+    def test_unwind_table_matches_target(self):
+        for abi in ("armeabi-v7a", "x86_64", "arm64-v8a", "x86"):
+            with self.subTest(abi=abi):
+                self.assertTrue(VERIFIER.verify_elf_build_id_and_unwind(native(abi)))
+                with self.assertRaises(ValueError):
+                    VERIFIER.verify_elf_build_id_and_unwind(native(abi, unwind=False))
 
     def x86_fixture(self):
         del self.entries["lib/arm64-v8a/libgui_lib.so"]

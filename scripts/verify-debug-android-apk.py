@@ -243,15 +243,21 @@ def verify_elf_build_id_and_unwind(native):
     if names[1] != 3 or names[5] > 16 * 1024 * 1024 or names[4] + names[5] > len(native):
         raise ValueError("Invalid ELF section names table")
     names = native[names[4]:names[4] + names[5]]
+    # ARM EHABI uses SHT_ARM_EXIDX tables with 8-byte entries on 32-bit ARM.
+    arm32 = elf_class(native) == 1 and struct.unpack_from("<H", native, 18)[0] == 40
+    unwind = b".ARM.exidx\0" if arm32 else b".eh_frame\0"
     targets = {}
     for section in sections:
-        for name in (b".eh_frame\0", b".note.gnu.build-id\0"):
+        for name in (unwind, b".note.gnu.build-id\0"):
             if names.startswith(name, section[0]):
                 if name in targets or not section[2] & 2 or not section[5] or section[4] + section[5] > len(native):
                     raise ValueError("Invalid ELF Build ID or unwind section bounds")
                 targets[name] = section
-    frame = targets.get(b".eh_frame\0")
-    if frame is None or frame[1] not in (1, 0x70000001):  # PROGBITS / X86_64_UNWIND
+    frame = targets.get(unwind)
+    if arm32:
+        if frame is None or frame[1] != 0x70000001 or frame[5] % 8:
+            raise ValueError("ELF lacks a valid allocatable .ARM.exidx section")
+    elif frame is None or frame[1] not in (1, 0x70000001):  # PROGBITS / X86_64_UNWIND
         raise ValueError("ELF lacks a nonempty allocatable .eh_frame section")
     note = targets.get(b".note.gnu.build-id\0")
     if note is None or note[1] != 7 or not 16 <= note[5] <= 4096:  # SHT_NOTE

@@ -171,13 +171,25 @@ printf 'GUI dev opt-level=%s lto=%s codegen-units=%s debug-assertions=true overf
 gui_link_config="target.\"cfg(target_os = \\\"android\\\")\".rustflags=[\"-C$build_id_link_arg\",\"-C$page_size_link_arg\"]"
 gui_target_dir=$(cargo metadata --manifest-path src-tauri/Cargo.toml --locked --no-deps --format-version 1 \
   | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
-CARGO_PROFILE_DEV_OPT_LEVEL="$gui_opt_level" \
-CARGO_PROFILE_DEV_LTO="$gui_lto" \
-CARGO_PROFILE_DEV_CODEGEN_UNITS="$gui_cgu" \
-CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=true \
-CARGO_PROFILE_DEV_OVERFLOW_CHECKS=true \
-CARGO_PROFILE_DEV_STRIP=none \
-pnpm tauri android build --debug --apk --target "$target" --ci --config '{"build":{"beforeBuildCommand":"","devUrl":null}}' -- --locked --config "$gui_link_config" 2>&1 | tee -a android-debug-host-evidence/debug-build.log
+build_gui() {
+  CARGO_PROFILE_DEV_OPT_LEVEL="$gui_opt_level" \
+  CARGO_PROFILE_DEV_LTO="$gui_lto" \
+  CARGO_PROFILE_DEV_CODEGEN_UNITS="$gui_cgu" \
+  CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=true \
+  CARGO_PROFILE_DEV_OVERFLOW_CHECKS=true \
+  CARGO_PROFILE_DEV_STRIP=none \
+  pnpm tauri android build --debug --apk --target "$target" --ci --config '{"build":{"beforeBuildCommand":"","devUrl":null}}' -- --locked --config "$gui_link_config"
+}
+for attempt in 1 2 3; do
+  if build_gui 2>&1 | tee "$state/gui-attempt.log" | tee -a android-debug-host-evidence/debug-build.log; then
+    break
+  fi
+  if [[ $attempt == 3 ]] || ! grep -Fq 'Received status code 429 from server' "$state/gui-attempt.log"; then
+    exit 1
+  fi
+  echo 'Gradle dependency download rate limited. Retrying after backoff.' >&2
+  sleep "$((attempt * 45 + RANDOM % 20))"
+done
 gui_build_id="$(archive_elf_symbols "$gui_target_dir/$rust_target/debug/libgui_lib.so" libgui_lib.so)"
 "$llvm_readelf" --sections --wide "android-debug-host-evidence/debug-symbols/$expected_abi/$gui_build_id/libgui_lib.so.debug" \
   | awk '/[[:space:]]\.symtab[[:space:]]/ {found=1} END {exit !found}' \
