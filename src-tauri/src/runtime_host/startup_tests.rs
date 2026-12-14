@@ -33,7 +33,7 @@ async fn create(state: &AppState, name: &str, mode: &str) -> String {
             }),
             activate: false,
             preserve_rules: None,
-            prefer_profile_dns: None,
+            dns_preference: None,
         },
     )
     .await

@@ -46,7 +46,7 @@ export interface MobileProfileItem {
   probeAfterUpdate?: boolean;
   sendDeviceId?: boolean;
   preserveRules?: boolean;
-  preferProfileDns?: boolean;
+  dnsPreference?: import('$lib/types/domain').ProxyDnsPreference;
   fetchSiteIcon?: boolean;
   siteIconDataUrl?: string | null;
   uploadBytes?: number;
@@ -83,6 +83,8 @@ export interface MobileConnectionItem {
   durationSec: number;
   downloadBytes: number;
   uploadBytes: number;
+  sourceMac?: string;
+  processUid?: number;
   processName?: string;
   processPath?: string;
   relayChain?: string[];

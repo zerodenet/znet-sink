@@ -85,6 +85,7 @@ fn normalize_payload(source_event_type: &str, payload: &Value) -> GuiEventData {
             )),
             started_at_unix_ms: u64_at(payload, &["started_at_unix_ms", "startedAtUnixMs"]),
             outbound_devices: Vec::new(),
+            control_link: None,
         }),
         "engine.stopped" => GuiEventData::CoreStatus(GuiCoreHealth {
             healthy: false,
@@ -94,6 +95,7 @@ fn normalize_payload(source_event_type: &str, payload: &Value) -> GuiEventData {
             )),
             started_at_unix_ms: u64_at(payload, &["started_at_unix_ms", "startedAtUnixMs"]),
             outbound_devices: Vec::new(),
+            control_link: None,
         }),
         "engine.warning" => GuiEventData::CoreWarning(GuiWarningEvent {
             code: string_at(payload, &["code"]),

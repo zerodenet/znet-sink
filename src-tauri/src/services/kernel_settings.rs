@@ -83,6 +83,8 @@ pub fn build_bundle(config: &AppConfig) -> ClientSettingsBundle {
         network_probe_urls: config.core.network_probe_urls.clone(),
         system_proxy: config.system_proxy.clone(),
         dns: config.dns.clone(),
+        dns_customized: config.dns_customized,
+        dns_disabled: config.dns_disabled,
         hosts: config.hosts.clone(),
     }
 }
@@ -203,6 +205,8 @@ pub fn import_from_str(current: &AppConfig, content: &str) -> AppResult<AppConfi
                 ..Default::default()
             }),
         }),
+        dns_customized: Some(bundle.dns_customized),
+        dns_disabled: Some(bundle.dns_disabled),
         dns: Some(bundle.dns),
         hosts: Some(bundle.hosts),
         ..Default::default()

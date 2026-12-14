@@ -2,7 +2,7 @@
   import { RefreshCw } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import { getAppErrorMessage, getGuiCapabilitiesSnapshot, getGuiZeroCapabilities, getGuiCoreHealth } from '$lib/services/core';
-  import { healthAgeLabel, outboundDeviceStateLabel } from '$lib/services/kernel-health';
+  import { controlLinkBackoffLabel, controlLinkPhaseLabel, healthAgeLabel, outboundDeviceStateLabel } from '$lib/services/kernel-health';
   import type { GuiCapabilitySnapshot } from '$lib/types/capability';
   import type { GuiCapabilityState, GuiZeroCapabilities, GuiCoreHealth } from '$lib/types/gui-api';
 
@@ -151,6 +151,40 @@
                 {/each}
               </tbody>
             </table>
+          </div>
+        </div>
+      {/if}
+
+      {#if health?.controlLink}
+        {@const link = health.controlLink}
+        <div>
+          <h4 class="text-xs font-medium text-foreground mb-2">远控连接状态</h4>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px]">
+            <div class="rounded-md border border-card-border px-2.5 py-1.5">
+              <div class="text-muted-foreground">阶段</div>
+              <div class="font-medium text-foreground">{controlLinkPhaseLabel(link.phase)}</div>
+            </div>
+            {#if link.connectedUrl}
+              <div class="rounded-md border border-card-border px-2.5 py-1.5">
+                <div class="text-muted-foreground">远控地址</div>
+                <div class="font-mono text-foreground truncate" title={link.connectedUrl}>{link.connectedUrl}</div>
+              </div>
+            {/if}
+            {#if link.activeSubscription}
+              <div class="rounded-md border border-card-border px-2.5 py-1.5">
+                <div class="text-muted-foreground">活动订阅</div>
+                <div class="font-mono text-foreground truncate" title={link.activeSubscription}>{link.activeSubscription}</div>
+              </div>
+            {/if}
+            <div class="rounded-md border border-card-border px-2.5 py-1.5">
+              <div class="text-muted-foreground">连续失败 / 退避</div>
+              <div class="font-mono text-foreground">{link.consecutiveFailures}{link.nextBackoffMs !== undefined ? ` · ${controlLinkBackoffLabel(link.nextBackoffMs)}` : ''}</div>
+            </div>
+            {#if link.lastError}
+              <div class="col-span-full rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 text-destructive">
+                {link.lastError}
+              </div>
+            {/if}
           </div>
         </div>
       {/if}

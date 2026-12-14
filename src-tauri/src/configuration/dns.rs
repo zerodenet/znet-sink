@@ -2,44 +2,104 @@
 
 use std::collections::HashSet;
 
+use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::errors::{AppError, AppResult};
 use crate::models::dns_config::{ClientDnsConfig, CLIENT_DNS_DETOUR_ROUTE_FINAL};
+use crate::models::proxy_config::ProxyDnsPreference;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DnsOwner {
-    Profile,
-    Client,
-    Disabled,
+/// Resolved provenance of the base `/runtime/dns` configuration selected by
+/// [`reconcile_dns`] before endpoint DNS projections and static hosts layering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EffectiveDnsSource {
+    /// Per-profile preference explicitly forced client local DNS (`use-client`).
+    ClientForced,
+    /// User explicitly customized `AppConfig.dns` (P1) while profile is in `auto` mode.
+    ClientOverride,
+    /// Per-profile preference explicitly forced profile DNS (`use-profile`).
+    ProfileForced,
+    /// Profile declared `runtime.dns` (P2) while client DNS is still the auto default (P3).
+    ProfileDefault,
+    /// Profile has no `runtime.dns`, falling back to `AppConfig.dns` (P3).
+    ClientFallback,
 }
 
-pub(crate) fn choose_owner(
-    has_profile_dns: bool,
-    prefer_profile: bool,
-    prefer_client: bool,
-    client_disabled: bool,
-) -> DnsOwner {
-    if has_profile_dns && (!prefer_client || prefer_profile) {
-        DnsOwner::Profile
-    } else if client_disabled {
-        DnsOwner::Disabled
-    } else {
-        DnsOwner::Client
+impl EffectiveDnsSource {
+    pub(crate) fn uses_profile(self) -> bool {
+        matches!(self, Self::ProfileForced | Self::ProfileDefault)
+    }
+
+    pub(crate) fn base_owner(self) -> &'static str {
+        if self.uses_profile() {
+            "proxy_config"
+        } else {
+            "client_default"
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::ClientForced => "客户端 DNS",
+            Self::ClientOverride => "客户端 DNS",
+            Self::ProfileForced => "订阅 DNS",
+            Self::ProfileDefault => "订阅 DNS",
+            Self::ClientFallback => "客户端默认",
+        }
     }
 }
 
-/// Ensure `/runtime/dns` is populated without conflict:
-/// - If the proxy configuration already declares `/runtime/dns`, preserve it
-///   and resolve any `detour: "__route_final__"` placeholders.
-/// - Otherwise inject the client's `AppConfig.dns` and resolve detours.
-pub(crate) fn reconcile_dns(config: &mut Value, client_dns: &ClientDnsConfig) -> AppResult<()> {
+/// Pure precedence decision for base `/runtime/dns`:
+/// - Explicit per-profile choice (`UseClient` / `UseProfile`) is honored first.
+/// - Under `Auto`:
+///   - P1: explicitly user-configured client DNS (`client_customized == true`)
+///   - P2: active proxy configuration's `runtime.dns`
+///   - P3: client automatic default DNS (`AppConfig.dns`)
+pub(crate) fn select_base_dns_source(
+    preference: ProxyDnsPreference,
+    client_customized: bool,
+    has_profile_dns: bool,
+) -> EffectiveDnsSource {
+    match preference {
+        ProxyDnsPreference::UseClient => EffectiveDnsSource::ClientForced,
+        ProxyDnsPreference::UseProfile => {
+            if has_profile_dns {
+                EffectiveDnsSource::ProfileForced
+            } else {
+                EffectiveDnsSource::ClientFallback
+            }
+        }
+        ProxyDnsPreference::Auto => {
+            if client_customized {
+                EffectiveDnsSource::ClientOverride
+            } else if has_profile_dns {
+                EffectiveDnsSource::ProfileDefault
+            } else {
+                EffectiveDnsSource::ClientFallback
+            }
+        }
+    }
+}
+
+/// Ensure `/runtime/dns` is populated according to P1/P2/P3 precedence and
+/// per-profile `ProxyDnsPreference`, then resolve any `$route_final` detours.
+pub(crate) fn reconcile_dns(
+    config: &mut Value,
+    client_dns: &ClientDnsConfig,
+    client_customized: bool,
+    preference: ProxyDnsPreference,
+) -> AppResult<EffectiveDnsSource> {
     let existing = config.pointer("/runtime/dns").cloned();
-    let mut resolved = match existing {
-        Some(dns) if !dns.is_null() => dns,
-        _ => serde_json::to_value(client_dns).map_err(|error| {
+    let has_profile_dns = existing.as_ref().is_some_and(|dns| !dns.is_null());
+    let source = select_base_dns_source(preference, client_customized, has_profile_dns);
+
+    let mut resolved = if source.uses_profile() {
+        existing.expect("profile DNS checked non-null")
+    } else {
+        serde_json::to_value(client_dns).map_err(|error| {
             AppError::internal(format!("failed to serialize client DNS config: {error}"))
-        })?,
+        })?
     };
     resolve_dns_detours(config, &mut resolved)?;
     validate_kernel_dns_shape(&resolved)?;
@@ -54,7 +114,7 @@ pub(crate) fn reconcile_dns(config: &mut Value, client_dns: &ClientDnsConfig) ->
         .as_object_mut()
         .ok_or_else(|| AppError::invalid_argument("runtime must be a JSON object"))?;
     runtime.insert("dns".to_string(), resolved);
-    Ok(())
+    Ok(source)
 }
 
 pub(crate) fn validate_kernel_dns_shape(dns: &Value) -> AppResult<()> {
@@ -202,14 +262,11 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn off_and_inheritance_are_distinct_and_profile_preference_keeps_source_dns() {
-        use DnsOwner::{Client, Disabled, Profile};
-        assert_eq!(choose_owner(false, false, true, false), Client);
-        assert_eq!(choose_owner(false, true, true, true), Disabled);
-        assert_eq!(choose_owner(true, true, true, true), Profile);
-        assert_eq!(choose_owner(true, false, true, true), Disabled);
-        assert_eq!(choose_owner(true, false, false, false), Profile);
-        assert_eq!(choose_owner(true, false, true, false), Client);
+    fn forced_profile_without_dns_falls_back_even_with_customized_client() {
+        assert_eq!(
+            select_base_dns_source(ProxyDnsPreference::UseProfile, true, false),
+            EffectiveDnsSource::ClientFallback
+        );
     }
 
     #[test]
@@ -233,7 +290,10 @@ mod tests {
             "default_server": "profile"
         }}});
         let profile_dns = config.pointer("/runtime/dns").cloned();
-        reconcile_dns(&mut config, &client).unwrap();
+        assert_eq!(
+            reconcile_dns(&mut config, &client, false, ProxyDnsPreference::Auto).unwrap(),
+            EffectiveDnsSource::ProfileDefault
+        );
         assert_eq!(config.pointer("/runtime/dns"), profile_dns.as_ref());
         assert_eq!(client, saved_client);
     }
@@ -245,7 +305,10 @@ mod tests {
             json!({"route":{"final":{"type":"direct"}}}),
             json!({"route":{"final":{"type":"direct"}},"runtime":{"dns":null}}),
         ] {
-            reconcile_dns(&mut config, &client).unwrap();
+            assert_eq!(
+                reconcile_dns(&mut config, &client, false, ProxyDnsPreference::Auto).unwrap(),
+                EffectiveDnsSource::ClientFallback
+            );
             assert_eq!(
                 config.pointer("/runtime/dns/default_server"),
                 Some(&json!(client.default_server)),
@@ -258,8 +321,13 @@ mod tests {
     fn declared_but_invalid_profile_dns_is_rejected_not_silently_replaced() {
         let mut config = json!({"runtime":{"dns":{"servers":[]}}});
         let before = config.clone();
-        let error =
-            reconcile_dns(&mut config, &ClientDnsConfig::recommended_default()).unwrap_err();
+        let error = reconcile_dns(
+            &mut config,
+            &ClientDnsConfig::recommended_default(),
+            false,
+            ProxyDnsPreference::Auto,
+        )
+        .unwrap_err();
         assert_eq!(error.code, "invalid_argument");
         assert_eq!(config, before);
     }

@@ -233,7 +233,6 @@ fn host() -> (tempfile::TempDir, AppState) {
     let state = AppState::open_in_dir(dir.path()).unwrap();
     let mut profile = crate::models::proxy_config::ProxyConfig {
         preserve_rules: None,
-        prefer_profile_dns: None,
         id: "test".into(),
         name: "test".into(),
         position: 0,
@@ -242,6 +241,7 @@ fn host() -> (tempfile::TempDir, AppState) {
         selections: Default::default(),
         rule_sets: Vec::new(),
         endpoint_preferences: Default::default(),
+        dns_preference: Default::default(),
         managed_source: None,
         revision: 1,
         created_at_unix_ms: 1,

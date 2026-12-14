@@ -89,6 +89,10 @@ assert.ok(
 assert.ok(migration.includes('prepare_update(current, patch)'));
 assert.ok(appConfigService.includes('compose::build_runtime_config('));
 assert.ok(appConfigService.includes('compose::validate_kernel_candidate(&bundle)'));
-assert.ok(compose.includes('reconcile_owned_dns(&mut config, app, Some(proxy_config))'));
+assert.ok(compose.includes('compose_dns_layers(&mut config, app, Some(proxy_config), &effective_endpoints)'));
+for (const key of ['dns_customized', 'dns_disabled']) {
+  assert.ok(migration.includes(`${key}: config.${key},`));
+  assert.ok(migration.includes(`${key}: Some(bundle.${key}),`));
+}
 assert.ok(compose.includes('apply_runtime_defaults(&mut config, app)'));
 console.log('kernel-settings: ok');

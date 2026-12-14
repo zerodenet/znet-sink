@@ -1059,6 +1059,7 @@ mod platform {
                     engine_version: native.core_version.clone(),
                     started_at_unix_ms: None,
                     outbound_devices: Vec::new(),
+                    control_link: None,
                 })
             });
             let stats = adapter
@@ -1072,6 +1073,7 @@ mod platform {
                 engine_version: Some(version),
                 started_at_unix_ms: None,
                 outbound_devices: Vec::new(),
+                control_link: None,
             });
             (health, GuiTrafficStats::default())
         };
@@ -1146,6 +1148,7 @@ mod platform {
                     engine_version: native.core_version.clone(),
                     started_at_unix_ms: None,
                     outbound_devices: Vec::new(),
+                    control_link: None,
                 })
             });
             return Ok(GuiCoreOverview {
@@ -1185,6 +1188,7 @@ mod platform {
                 engine_version: Some(version),
                 started_at_unix_ms: None,
                 outbound_devices: Vec::new(),
+                control_link: None,
             }),
             config: None,
             stats: GuiTrafficStats::default(),
@@ -3535,7 +3539,7 @@ mod tests {
 
             managed_source: None,
             preserve_rules: None,
-            prefer_profile_dns: None,
+            dns_preference: Default::default(),
             updated_at_unix_ms: 0,
             created_at_unix_ms: 0,
             capabilities: Default::default(),
@@ -3592,7 +3596,7 @@ mod tests {
 
             managed_source: None,
             preserve_rules: None,
-            prefer_profile_dns: Some(true),
+            dns_preference: crate::models::proxy_config::ProxyDnsPreference::UseProfile,
             updated_at_unix_ms: 0,
             created_at_unix_ms: 0,
             capabilities: Default::default(),
@@ -3637,7 +3641,7 @@ mod tests {
         })).unwrap();
         let mut app = crate::models::app_config::AppConfig::default();
         app.dns_disabled = true;
-        app.dns_prefer_client = true;
+        app.dns_customized = true;
         app.system_proxy.tun.dns_hijack = true;
         let state = test_state(app, vec![profile.clone()]);
         let probe = prepare_android_probe_start_request(&state, &["node-b".into()]).unwrap();
@@ -3889,7 +3893,7 @@ mod tests {
 
             managed_source: None,
             preserve_rules: None,
-            prefer_profile_dns: None,
+            dns_preference: Default::default(),
             updated_at_unix_ms: 0,
             created_at_unix_ms: 0,
             capabilities: crate::models::proxy_config::ProxyConfigCapabilities::default(),
@@ -4133,7 +4137,7 @@ mod tests {
 
                 managed_source: None,
                 preserve_rules: None,
-                prefer_profile_dns: None,
+                dns_preference: Default::default(),
                 updated_at_unix_ms: 0,
                 created_at_unix_ms: 0,
                 capabilities: Default::default(),
@@ -4223,7 +4227,7 @@ mod tests {
 
                 managed_source: None,
                 preserve_rules: None,
-                prefer_profile_dns: None,
+                dns_preference: Default::default(),
                 updated_at_unix_ms: 0,
                 created_at_unix_ms: 0,
                 capabilities: Default::default(),
@@ -4325,7 +4329,7 @@ mod tests {
             })),
 
             preserve_rules: None,
-            prefer_profile_dns: None,
+            dns_preference: Default::default(),
             selections: Default::default(),
             position: 0,
             revision: 1,

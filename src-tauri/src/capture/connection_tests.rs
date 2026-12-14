@@ -63,7 +63,7 @@ fn fixture(content: Option<serde_json::Value>) -> crate::models::proxy_config::P
         position: 0,
         content,
         preserve_rules: None,
-        prefer_profile_dns: None,
+        dns_preference: Default::default(),
         subscription: None,
         selections: Default::default(),
         rule_sets: vec![],

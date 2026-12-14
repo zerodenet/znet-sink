@@ -51,7 +51,7 @@ test('single outbound probe stays on its own node card', async ({ page }) => {
   await expect(page.getByRole('status', {name: /节点测速进度/})).toHaveCount(0);
 });
 
-test('large probe progress has a fixed slot and does not squeeze the toolbar', async ({ page }) => {
+test('large probe progress floats at bottom-right without leaving a blank slot or squeezing the toolbar', async ({ page }) => {
   for (const width of [902, 760, 620]) {
     await page.setViewportSize({width, height: 750});
     await page.goto('/?panel=nodes&layout=compact&probe=large');
@@ -59,15 +59,84 @@ test('large probe progress has a fixed slot and does not squeeze the toolbar', a
     const stop = page.getByRole('button', {name: '停止全部节点测速'});
     await expect(stop).toBeVisible();
     await expect(stop).toHaveText('');
-    await expect(page.getByRole('status', {name: '节点测速进度 987/1234'})).toContainText('987/1234');
+    const pill = page.getByRole('status', {name: '节点测速进度 987/1234'});
+    await expect(pill).toBeVisible();
+    await expect(pill).toContainText('987/1234');
 
     const layout = await readToolbarLayout(page);
-    const progressWidth = await page.locator('.probe-progress').evaluate((element) => element.getBoundingClientRect().width);
-    expect(progressWidth).toBe(96);
+    const pillBox = await pill.evaluate((element) => element.getBoundingClientRect());
+    const panelBox = await page.locator('.node-panel').evaluate((element) => element.getBoundingClientRect());
+    expect(pillBox.right).toBeLessThanOrEqual(panelBox.right);
+    expect(pillBox.bottom).toBeLessThanOrEqual(panelBox.bottom);
+    expect(pillBox.top).toBeGreaterThan(layout.toolbar.bottom);
     expect(layout.toolbarOverflow).toBeLessThanOrEqual(0);
     expect(layout.actionOverflow).toBeLessThanOrEqual(0);
     expect(layout.actions.right).toBeLessThanOrEqual(layout.toolbar.right);
   }
+});
+
+test('visual delay sort is available on selector groups and reorders cards without changing config order', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 650 });
+  await page.goto('/?panel=profiles-shell&layout=compact&card-contents');
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('tab', { name: '节点', exact: true }).click();
+
+  const sortBtn = page.getByRole('button', { name: '按节点延迟排序' });
+  await expect(sortBtn).toBeVisible();
+  await expect(sortBtn).toHaveAttribute('aria-pressed', 'false');
+
+  // Default order starts with shadowsocks (483ms), then offline (0), mieru (2700ms), hysteria2 (13240ms), trojan (offline), vmess (42ms default)
+  const before = await page.locator('.grid-card-name').allInnerTexts();
+  await sortBtn.click();
+
+  const activeSortBtn = page.getByRole('button', { name: '恢复节点配置顺序' });
+  await expect(activeSortBtn).toHaveAttribute('aria-pressed', 'true');
+  const after = await page.locator('.grid-card-name').allInnerTexts();
+  // Fastest measured reachable node rises to the top; offline nodes sink to the bottom
+  expect(after[0]).not.toBe(before[0]);
+  expect(after.slice(-2)).toEqual(expect.arrayContaining(['日本 IX [0x01] [Lite]', '日本 TR [01] [Lite]']));
+
+  // Toggling back restores exact original configured order
+  await activeSortBtn.click();
+  await expect(page.locator('.grid-card-name')).toHaveText(before);
+});
+
+test('selecting a scrolled-down node preserves scroll position in grid and list views even if configRevision advances', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 650 });
+  await page.goto('/?panel=profiles-shell&layout=compact&many-nodes&bump-revision-on-select');
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('tab', { name: '节点', exact: true }).click();
+
+  // Grid view
+  const grid = page.locator('.node-grid');
+  await expect(grid.locator('.grid-card')).toHaveCount(36);
+  const gridScrollBefore = await grid.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  expect(gridScrollBefore).toBeGreaterThan(200);
+
+  const lastGridCard = grid.locator('.grid-card', { hasText: '节点 36' });
+  await lastGridCard.click();
+  await expect(lastGridCard).toHaveClass(/active/);
+
+  const gridScrollAfter = await grid.evaluate((el) => el.scrollTop);
+  expect(Math.abs(gridScrollAfter - gridScrollBefore)).toBeLessThanOrEqual(2);
+
+  // List view
+  await page.getByTitle('列表视图').click();
+  const list = page.locator('.node-list-scroll');
+  await expect(list.locator('.node-row')).toHaveCount(36);
+  const listScrollBefore = await list.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  expect(listScrollBefore).toBeGreaterThan(200);
+
+  const targetRow = list.locator('.node-row', { hasText: '节点 35' }).locator('.node-main');
+  await targetRow.click();
+  await expect(list.locator('.node-row', { hasText: '节点 35' })).toHaveClass(/active/);
+
+  const listScrollAfter = await list.evaluate((el) => el.scrollTop);
+  expect(Math.abs(listScrollAfter - listScrollBefore)).toBeLessThanOrEqual(2);
 });
 
 test('compact card density is not widened to solve toolbar pressure', async ({ page }) => {

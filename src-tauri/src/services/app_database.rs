@@ -1086,7 +1086,6 @@ mod tests {
     fn sample_config(id: &str, name: &str) -> ProxyConfig {
         ProxyConfig {
             preserve_rules: None,
-            prefer_profile_dns: None,
             id: id.to_string(),
             name: name.to_string(),
             position: 0,
@@ -1098,6 +1097,7 @@ mod tests {
             selections: BTreeMap::new(),
             rule_sets: Vec::new(),
             endpoint_preferences: BTreeMap::new(),
+            dns_preference: Default::default(),
             managed_source: None,
             revision: 1,
             created_at_unix_ms: 1000,
@@ -1268,5 +1268,18 @@ mod tests {
             .unwrap();
         assert!(committed.is_none());
         assert!(db.load_all().unwrap().proxy_configs.is_empty());
+    }
+
+    #[test]
+    fn persisted_dns_customization_is_independent_of_server_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+        for customized in [false, true] {
+            let mut app = AppConfig::default();
+            app.dns.default_server = "google".to_string();
+            app.dns_customized = customized;
+            db.save_app_config(&app).unwrap();
+            assert_eq!(db.load_all().unwrap().app_config.dns_customized, customized);
+        }
     }
 }

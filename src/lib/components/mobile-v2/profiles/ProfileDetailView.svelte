@@ -1,4 +1,6 @@
 <script lang="ts">
+	import type { ProxyDnsPreference } from '$lib/types/domain';
+	import DnsPreferenceSelect from './DnsPreferenceSelect.svelte';
 	import { onDestroy } from 'svelte';
 	import {
 		Check,
@@ -63,7 +65,7 @@
 	let draftProbeAfterUpdate = $state(false);
 	let draftSendDeviceId = $state(false);
 	let draftPreserveRules = $state(true);
-	let draftPreferProfileDns = $state(false);
+	let draftDnsPreference = $state<ProxyDnsPreference>('auto');
 	let draftFetchSiteIcon = $state(false);
 	let syncedProfileKey = $state<string | null>(null);
 
@@ -88,7 +90,7 @@
 			String(profile.probeAfterUpdate),
 			String(profile.sendDeviceId),
 			String(profile.preserveRules),
-			String(profile.preferProfileDns),
+			String(profile.dnsPreference),
 			String(profile.fetchSiteIcon),
 		].join('::');
 		if (syncedProfileKey !== key) {
@@ -104,7 +106,7 @@
 			draftProbeAfterUpdate = profile.probeAfterUpdate ?? false;
 			draftSendDeviceId = profile.sendDeviceId ?? false;
 			draftPreserveRules = profile.preserveRules ?? true;
-			draftPreferProfileDns = profile.preferProfileDns ?? false;
+			draftDnsPreference = profile.dnsPreference ?? 'auto';
 			draftFetchSiteIcon = profile.fetchSiteIcon ?? false;
 			clearSaveFeedback();
 		}
@@ -172,7 +174,7 @@
 		if (!profile) return false;
 		if (trimmedName !== profile.name) return true;
 		if (draftPreserveRules !== (profile.preserveRules ?? true)) return true;
-		if (draftPreferProfileDns !== (profile.preferProfileDns ?? false)) return true;
+		if (draftDnsPreference !== (profile.dnsPreference ?? 'auto')) return true;
 		if (isSubscription) {
 			if (trimmedUrl !== (profile.url ?? '')) return true;
 			if (draftUserAgent.trim() !== (profile.userAgent ?? '')) return true;
@@ -220,13 +222,13 @@
 						probeAfterUpdate: draftProbeAfterUpdate,
 						sendDeviceId: draftSendDeviceId,
 						preserveRules: draftPreserveRules,
-						preferProfileDns: draftPreferProfileDns,
+						dnsPreference: draftDnsPreference,
 						fetchSiteIcon: draftFetchSiteIcon,
 					})
 				: await mobileApp.updateSubscriptionOptions(profile.id, {
 						name: trimmedName,
 						preserveRules: draftPreserveRules,
-						preferProfileDns: draftPreferProfileDns,
+						dnsPreference: draftDnsPreference,
 					});
 			if (seq !== feedbackSeq) return;
 			if (!ok) {
@@ -663,21 +665,15 @@
 								/>
 							</div>
 
-							<!-- 10. Prefer Profile DNS -->
+							<!-- 10. DNS source -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5">
 								<div class="min-w-0 flex-1">
-									<div class="text-[15px] leading-[21px] font-normal text-m-text">优先使用配置自带 DNS</div>
+									<div class="text-[15px] leading-[21px] font-normal text-m-text">DNS 来源</div>
 									<div class="mt-0.5 text-[12px] leading-[17px] font-normal text-m-muted">
-										开启后优先使用订阅里的 DNS
+										自动模式下，已自定义的客户端 DNS 优先
 									</div>
 								</div>
-								<Switch
-									size="ios"
-									aria-label="优先使用配置自带 DNS"
-									bind:checked={draftPreferProfileDns}
-									onCheckedChange={clearSaveFeedback}
-									disabled={saving}
-								/>
+								<DnsPreferenceSelect bind:value={draftDnsPreference} disabled={saving} onchange={clearSaveFeedback} />
 							</div>
 						{:else}
 							<!-- Local: Preserve Config Rules -->
@@ -697,21 +693,15 @@
 								/>
 							</div>
 
-							<!-- Local: Prefer Profile DNS -->
+							<!-- Local: DNS source -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5">
 								<div class="min-w-0 flex-1">
-									<div class="text-[15px] leading-[21px] font-normal text-m-text">优先使用配置自带 DNS</div>
+									<div class="text-[15px] leading-[21px] font-normal text-m-text">DNS 来源</div>
 									<div class="mt-0.5 text-[12px] leading-[17px] font-normal text-m-muted">
-										开启后优先使用配置里的 DNS
+										自动模式下，已自定义的客户端 DNS 优先
 									</div>
 								</div>
-								<Switch
-									size="ios"
-									aria-label="优先使用配置自带 DNS"
-									bind:checked={draftPreferProfileDns}
-									onCheckedChange={clearSaveFeedback}
-									disabled={saving}
-								/>
+								<DnsPreferenceSelect bind:value={draftDnsPreference} disabled={saving} onchange={clearSaveFeedback} />
 							</div>
 						{/if}
 					</div>

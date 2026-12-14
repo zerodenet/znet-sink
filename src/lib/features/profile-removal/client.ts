@@ -29,7 +29,7 @@ export const profileRemovalGateway: RemovalGateway = {
         configRevision: platform.configRevision ?? null, managedPid: null },
       blockedReason: target.managedSource ? '插件托管配置必须由所属插件删除' : null,
       pending: Boolean(app.pendingProxyConfigActivation || target.subscription?.pendingApply),
-      overrideCount: Number(target.preserveRules != null) + Number(target.preferProfileDns != null),
+      overrideCount: Number(target.preserveRules != null) + Number((target.dnsPreference ?? 'auto') !== 'auto'),
     };
   },
   async commit(input) {

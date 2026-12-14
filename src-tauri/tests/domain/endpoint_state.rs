@@ -16,7 +16,7 @@ async fn local_tailscale_identity_path_survives_database_reopen_and_profile_swit
         &state,
         CreateProxyConfigInput {
             preserve_rules: None,
-            prefer_profile_dns: None,
+            dns_preference: None,
             name: "Identity test".into(),
             activate: false,
             content: json!({"outbounds":[{"tag":"direct","protocol":{"type":"direct"}}],

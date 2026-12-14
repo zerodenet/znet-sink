@@ -49,9 +49,11 @@ pub struct AppConfig {
     /// Retain the last resolver settings while explicitly turning the client policy off.
     #[serde(default)]
     pub dns_disabled: bool,
-    /// An intentional client override; a profile explicitly opting in still wins.
+    /// Distinguishes an explicitly user-saved client DNS configuration (P1,
+    /// overrides profile DNS when the profile is in `auto` mode) from the
+    /// client-generated recommended default (P3 fallback).
     #[serde(default)]
-    pub dns_prefer_client: bool,
+    pub dns_customized: bool,
     /// Client-maintained static hosts overrides and read-only mounted hosts files
     /// composed into `/runtime/dns/hosts` for every profile without mutating `ProxyConfig`.
     #[serde(default)]
@@ -86,7 +88,7 @@ impl Default for AppConfig {
             system_proxy: AppSystemProxyConfig::default(),
             dns: ClientDnsConfig::recommended_default(),
             dns_disabled: false,
-            dns_prefer_client: false,
+            dns_customized: false,
             hosts: ClientHostsConfig::default(),
             user_endpoints: Vec::new(),
             user_rule_sets: Vec::new(),
@@ -361,7 +363,7 @@ pub struct AppConfigPatch {
     pub system_proxy: Option<AppSystemProxyConfigPatch>,
     pub dns: Option<ClientDnsConfig>,
     pub dns_disabled: Option<bool>,
-    pub dns_prefer_client: Option<bool>,
+    pub dns_customized: Option<bool>,
     pub hosts: Option<ClientHostsConfig>,
 }
 
@@ -474,6 +476,8 @@ pub struct ClientSettingsBundle {
     pub network_probe_urls: Vec<String>,
     pub system_proxy: AppSystemProxyConfig,
     pub dns: ClientDnsConfig,
+    pub dns_customized: bool,
+    pub dns_disabled: bool,
     #[serde(default)]
     pub hosts: ClientHostsConfig,
 }

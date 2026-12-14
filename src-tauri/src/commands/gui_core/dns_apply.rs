@@ -7,11 +7,13 @@ use serde_json::Value;
 
 fn snapshot(state: &AppState) -> AppResult<Value> {
     let (app, active) = state.snapshot_app_and_active()?;
-    let preferred = crate::configuration::compose::profile_dns_wins(&app, active.as_ref());
     let profile_dns = active
         .as_ref()
         .and_then(|p| p.content.as_ref())
-        .and_then(|v| v.pointer("/runtime/dns"));
+        .and_then(|v| v.pointer("/runtime/dns"))
+        .filter(|dns| !dns.is_null());
+    let preference = active.as_ref().map(|p| p.dns_preference).unwrap_or_default();
+    let preferred = crate::configuration::compose::profile_dns_wins(&app, active.as_ref());
     let config = if preferred {
         profile_dns
             .cloned()
@@ -24,7 +26,8 @@ fn snapshot(state: &AppState) -> AppResult<Value> {
     let binding = serde_json::json!({
         "definition": config, "enabled": enabled, "hijack": hijack,
         "active": active.as_ref().map(|p| (&p.id, p.revision)),
-        "client": app.dns, "clientDisabled": app.dns_disabled, "clientOverride": app.dns_prefer_client,
+        "client": app.dns, "clientDisabled": app.dns_disabled,
+        "dnsCustomized": app.dns_customized, "dnsPreference": preference,
     });
     let digest = crate::services::rule_artifact::sha256_hex(binding.to_string().as_bytes());
     Ok(
@@ -63,7 +66,7 @@ pub(super) async fn apply(state: &AppState, input: GuiDnsSettingsInput) -> AppRe
             Some(input.config)
         },
         dns_disabled: input.disabled,
-        dns_prefer_client: input.expected_digest.as_ref().map(|_| true),
+        dns_customized: input.dns_customized.or(Some(true)),
         system_proxy,
         ..Default::default()
     };
@@ -107,10 +110,13 @@ mod tests {
 
     #[tokio::test]
     async fn offline_disable_saves_preference_but_profile_can_keep_dns_enabled() {
-        for preferred in [false, true] {
+        use crate::models::proxy_config::ProxyDnsPreference::{Auto, UseClient, UseProfile};
+
+        for (preference, disabled) in [(Auto, true), (UseClient, true), (UseProfile, false)] {
             let app = crate::models::app_config::AppConfig::default();
             let profile = serde_json::from_value(json!({
-                "id": "dns-test", "name": "DNS", "preferProfileDns": preferred,
+                "id": "dns-test", "name": "DNS",
+                "dnsPreference": preference,
                 "createdAtUnixMs": 1, "updatedAtUnixMs": 1,
                 "content": {
                     "runtime": {"dns": app.dns},
@@ -127,10 +133,12 @@ mod tests {
             }))
             .unwrap();
             assert_eq!(apply(&state, input).await.unwrap()["applied"], false);
-            assert!(state.get_app_config().unwrap().dns_disabled);
+            let saved = state.get_app_config().unwrap();
+            assert!(saved.dns_disabled);
+            assert!(saved.dns_customized);
             let after = edit_snapshot(&state).await.unwrap();
             assert_ne!(before["digest"], after["digest"]);
-            assert_eq!(after["disabled"], !preferred);
+            assert_eq!(after["disabled"], disabled, "{preference:?}");
         }
     }
 

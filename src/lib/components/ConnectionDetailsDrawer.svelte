@@ -4,6 +4,7 @@
   import { onDestroy, tick } from 'svelte';
   import type { DisplayConnection } from '$lib/services/connection-view';
   import { copyTextToClipboard } from '$lib/services/clipboard';
+  import { store } from '$lib/services/store.svelte';
   import { success as showSuccessToast, warning as showWarningToast } from '$lib/services/toast.svelte';
   import { Button } from '$lib/components/ui/button';
   import { AlertTriangle, Check, Copy, X } from '@lucide/svelte';
@@ -334,8 +335,30 @@
               <h3>连接信息</h3>
               <div class="property-grid">
                 <div class="property"><span>来源</span><strong title={connection.source}>{sourceLabel(connection)}</strong></div>
+                {#if hasText(connection.sourceMac)}
+                  <div class="property">
+                    <span>MAC 地址</span>
+                    <div class="flex items-center justify-between gap-2">
+                      <strong class="font-mono">{connection.sourceMac}</strong>
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onclick={() => {
+                          const mac = connection.sourceMac!;
+                          close();
+                          store.openRouteRulePrefill({ conditionKind: 'source_mac', valuesText: mac });
+                        }}
+                      >
+                        按 MAC 分流
+                      </Button>
+                    </div>
+                  </div>
+                {/if}
                 {#if hasText(connection.processName) || hasText(connection.processPath) || isNumber(connection.processId)}
                   <div class="property"><span>进程</span><strong title={connection.processPath}>{connection.processName ?? connection.processPath ?? `PID ${connection.processId}`}</strong></div>
+                {/if}
+                {#if isNumber(connection.processUid)}
+                  <div class="property"><span>进程 UID</span><strong class="font-mono">{connection.processUid}</strong></div>
                 {/if}
                 <div class="property"><span>目标</span><strong title={connection.targetHost}>{connection.targetHost ?? connection.destination}</strong></div>
                 {#if hasText(connection.originalIp)}<div class="property"><span>原始目标 IP</span><strong>{connection.originalIp}</strong></div>{/if}

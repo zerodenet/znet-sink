@@ -158,7 +158,7 @@ async fn foreground_pass_uses_v2_due_and_receipt_owners_without_background_io() 
                 content: before.clone(),
                 activate: false,
                 preserve_rules: None,
-                prefer_profile_dns: None,
+                dns_preference: None,
             },
         )
         .await

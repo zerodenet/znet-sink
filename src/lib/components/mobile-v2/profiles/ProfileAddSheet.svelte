@@ -1,4 +1,6 @@
 <script lang="ts">
+	import type { ProxyDnsPreference } from '$lib/types/domain';
+	import DnsPreferenceSelect from './DnsPreferenceSelect.svelte';
 	import { tick, untrack } from 'svelte';
 	import {
 		Check,
@@ -93,7 +95,7 @@
 	let probeAfterUpdate = $state(false);
 	let sendDeviceId = $state(false);
 	let preserveRules = $state(true);
-	let preferProfileDns = $state(false);
+	let dnsPreference = $state<ProxyDnsPreference>('auto');
 	let fetchSiteIcon = $state(false);
 	let pendingSubscriptionId = $state<string | null>(null);
 
@@ -102,7 +104,7 @@
 	let autoLocalName = '';
 	let localAdvancedOpen = $state(false);
 	let localPreserveRules = $state(true);
-	let localPreferProfileDns = $state(false);
+	let localDnsPreference = $state<ProxyDnsPreference>('auto');
 	let pickedFile = $state<{ name: string; content: string; sizeKb: number } | null>(null);
 	let fileInputRef = $state<HTMLElement | null>(null);
 
@@ -396,7 +398,7 @@
 		probeAfterUpdate = false;
 		sendDeviceId = false;
 		preserveRules = true;
-		preferProfileDns = false;
+		dnsPreference = 'auto';
 		fetchSiteIcon = false;
 		pendingSubscriptionId = null;
 		mobileApp.clearPendingImportSubscription();
@@ -406,7 +408,7 @@
 		autoLocalName = '';
 		localAdvancedOpen = false;
 		localPreserveRules = true;
-		localPreferProfileDns = false;
+		localDnsPreference = 'auto';
 		pickedFile = null;
 		qrScanOpen = false;
 		clearFeedback();
@@ -502,7 +504,7 @@
 					probeAfterUpdate,
 					sendDeviceId,
 					preserveRules,
-					preferProfileDns,
+					dnsPreference,
 					fetchSiteIcon,
 				});
 				if (!ok) {
@@ -512,7 +514,7 @@
 			} else {
 				ok = await mobileApp.importLocalConfig(trimmed, remoteName.trim() || '导入配置', {
 					preserveRules,
-					preferProfileDns,
+					dnsPreference,
 				});
 			}
 			if (ok) {
@@ -566,7 +568,7 @@
 			const name = localName.trim() || pickedFile.name;
 			const ok = await mobileApp.importLocalConfig(pickedFile.content, name, {
 				preserveRules: localPreserveRules,
-				preferProfileDns: localPreferProfileDns,
+				dnsPreference: localDnsPreference,
 			});
 			if (ok) {
 				resetForm();
@@ -595,7 +597,7 @@
 			const name = localName.trim() || '新建本地配置';
 			const ok = await mobileApp.createEmptyLocalProfile(name, {
 				preserveRules: localPreserveRules,
-				preferProfileDns: localPreferProfileDns,
+				dnsPreference: localDnsPreference,
 			});
 			if (ok) {
 				resetForm();
@@ -1107,20 +1109,15 @@
 							/>
 						</div>
 
-						<!-- 8. Prefer Profile DNS -->
+						<!-- 8. DNS source -->
 						<div class="flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5">
 							<div class="min-w-0 flex-1">
-								<div class="text-[15px] leading-[21px] font-normal text-m-text">优先使用配置自带 DNS</div>
+								<div class="text-[15px] leading-[21px] font-normal text-m-text">DNS 来源</div>
 								<div class="mt-0.5 text-[12px] leading-[17px] font-normal text-m-muted">
-									开启后优先使用订阅里的 DNS
+									自动模式下，已自定义的客户端 DNS 优先
 								</div>
 							</div>
-							<Switch
-								size="ios"
-								aria-label="优先使用配置自带 DNS"
-								bind:checked={preferProfileDns}
-								disabled={submitting}
-							/>
+							<DnsPreferenceSelect bind:value={dnsPreference} disabled={submitting} />
 						</div>
 					</div>
 				{/if}
@@ -1190,10 +1187,10 @@
 						class="m-divider-row flex min-h-[60px] w-full items-center gap-3.5 px-4 py-2.5 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
 						onclick={() => {
 							const preserve = localPreserveRules;
-							const preferDns = localPreferProfileDns;
+							const preferDns = localDnsPreference;
 							mobileNav.open('import-clipboard', {
 								preserveRules: preserve ? '1' : '0',
-								preferProfileDns: preferDns ? '1' : '0',
+								dnsPreference: preferDns,
 							});
 						}}
 					>
@@ -1321,17 +1318,12 @@
 							</div>
 							<div class="m-divider-row flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5">
 								<div class="min-w-0 flex-1">
-									<div class="text-[15px] leading-[20px] font-normal text-m-text">优先使用配置自带 DNS</div>
+									<div class="text-[15px] leading-[20px] font-normal text-m-text">DNS 来源</div>
 									<div class="text-[12px] leading-[17px] font-normal text-m-muted">
-										开启后优先使用配置里的 DNS
+										自动模式下，已自定义的客户端 DNS 优先
 									</div>
 								</div>
-								<Switch
-									size="ios"
-									aria-label="优先使用配置自带 DNS"
-									bind:checked={localPreferProfileDns}
-									disabled={submitting}
-								/>
+								<DnsPreferenceSelect bind:value={localDnsPreference} disabled={submitting} />
 							</div>
 						</div>
 					{/if}

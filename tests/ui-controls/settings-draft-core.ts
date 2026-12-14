@@ -57,6 +57,7 @@ export async function updateAppConfigWithOutcome(
   appConfigState = {
     ...current,
     ...(patch.dns ? { dns: patch.dns } : {}),
+    ...(patch.dnsCustomized !== undefined ? { dnsCustomized: patch.dnsCustomized } : {}),
     ...(patch.core ? { core: { ...current.core, ...patch.core, urlTest: { ...current.core.urlTest, ...(patch.core.urlTest ?? {}) } } } : {}),
     ...(patch.systemProxy
       ? {

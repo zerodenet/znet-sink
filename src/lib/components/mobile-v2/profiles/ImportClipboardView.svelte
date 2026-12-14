@@ -1,4 +1,6 @@
 <script lang="ts">
+	import type { ProxyDnsPreference } from '$lib/types/domain';
+	import DnsPreferenceSelect from './DnsPreferenceSelect.svelte';
 	import { ClipboardPaste } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { Switch } from '$lib/components/ui/switch';
@@ -11,7 +13,10 @@
 
 	let clipText = $state(mobileApp.clipboardSample);
 	let preserveRules = $state(mobileNav.currentRoute?.params?.preserveRules !== '0');
-	let preferProfileDns = $state(mobileNav.currentRoute?.params?.preferProfileDns === '1');
+	const requestedDns = mobileNav.currentRoute?.params?.dnsPreference;
+	let dnsPreference = $state<ProxyDnsPreference>(
+		requestedDns === 'use-client' || requestedDns === 'use-profile' ? requestedDns : 'auto',
+	);
 	let reading = $state(false);
 	let importing = $state(false);
 	let readError = $state<string | null>(null);
@@ -84,12 +89,12 @@
 			if (detectedUrl) {
 				await mobileApp.importSubscriptionLink(detectedUrl, undefined, {
 					preserveRules,
-					preferProfileDns,
+					dnsPreference,
 				});
 			} else if (detectedRawConfig) {
 				await mobileApp.importLocalConfig(detectedRawConfig, '剪贴板配置', {
 					preserveRules,
-					preferProfileDns,
+					dnsPreference,
 				});
 			}
 		} catch (err) {
@@ -160,17 +165,12 @@
 			</div>
 			<div class="m-divider-row flex min-h-[60px] items-center justify-between gap-3 px-4 py-2.5">
 				<div class="min-w-0 flex-1">
-					<div class="text-[16px] leading-[22px] font-normal text-m-text">优先使用配置自带 DNS</div>
+					<div class="text-[16px] leading-[22px] font-normal text-m-text">DNS 来源</div>
 					<div class="text-[13px] leading-[18px] font-normal text-m-sub">
-						开启后优先使用配置里的 DNS
+						自动模式下，已自定义的客户端 DNS 优先
 					</div>
 				</div>
-				<Switch
-					size="ios"
-					aria-label="优先使用配置自带 DNS"
-					bind:checked={preferProfileDns}
-					disabled={importing}
-				/>
+				<DnsPreferenceSelect bind:value={dnsPreference} disabled={importing} />
 			</div>
 		</Card>
 

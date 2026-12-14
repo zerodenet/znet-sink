@@ -49,7 +49,6 @@ impl ExternalManagedAcceptanceStore {
         }
         let mut manual = crate::models::proxy_config::ProxyConfig {
             preserve_rules: None,
-            prefer_profile_dns: None,
             id: "manual-config".into(),
             name: format!(
                 "{} / {}",
@@ -92,6 +91,7 @@ impl ExternalManagedAcceptanceStore {
             selections: Default::default(),
             rule_sets: Vec::new(),
             endpoint_preferences: Default::default(),
+            dns_preference: Default::default(),
             managed_source: None,
             revision: 1,
             created_at_unix_ms: 1,

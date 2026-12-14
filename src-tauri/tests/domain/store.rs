@@ -46,7 +46,7 @@ async fn selected_file_import_persists_only_valid_inactive_profiles() {
         content: None,
         path: Some(path.to_string_lossy().into_owned()),
         preserve_rules: true,
-        prefer_profile_dns: None,
+        dns_preference: None,
         activate: false,
     };
     assert!(proxy_config::import(&state, input()).await.is_err());
@@ -71,7 +71,7 @@ async fn singleton_app_config_and_independent_proxy_configs_persist_across_resta
         &state,
         CreateProxyConfigInput {
             preserve_rules: None,
-            prefer_profile_dns: None,
+            dns_preference: None,
             name: "Profile A".into(),
             content: sample_zero_config("hk-1"),
             activate: true,
@@ -84,7 +84,7 @@ async fn singleton_app_config_and_independent_proxy_configs_persist_across_resta
         &state,
         CreateProxyConfigInput {
             preserve_rules: None,
-            prefer_profile_dns: None,
+            dns_preference: None,
             name: "Profile B".into(),
             content: sample_zero_config("us-1"),
             activate: false,
@@ -139,7 +139,7 @@ async fn detach_subscription_and_delete_matrix_follow_v2_invariants() {
         &state,
         CreateProxyConfigInput {
             preserve_rules: None,
-            prefer_profile_dns: None,
+            dns_preference: None,
             name: "Active Config".into(),
             content: sample_zero_config("jp-1"),
             activate: true,
@@ -152,7 +152,7 @@ async fn detach_subscription_and_delete_matrix_follow_v2_invariants() {
         &state,
         CreateProxyConfigInput {
             preserve_rules: None,
-            prefer_profile_dns: None,
+            dns_preference: None,
             name: "Sub Config".into(),
             content: sample_zero_config("sg-1"),
             activate: false,
@@ -252,7 +252,7 @@ async fn direct_route_editing_isolates_configs_and_compose_is_pure_and_determini
         &state,
         CreateProxyConfigInput {
             preserve_rules: None,
-            prefer_profile_dns: None,
+            dns_preference: None,
             name: "Route A".into(),
             content: sample_zero_config("hk-1"),
             activate: true,
@@ -264,7 +264,7 @@ async fn direct_route_editing_isolates_configs_and_compose_is_pure_and_determini
         &state,
         CreateProxyConfigInput {
             preserve_rules: None,
-            prefer_profile_dns: None,
+            dns_preference: None,
             name: "Route B".into(),
             content: sample_zero_config("us-1"),
             activate: false,

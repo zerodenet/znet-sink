@@ -166,11 +166,11 @@ pub async fn create(
         position,
         content: Some(input.content),
         preserve_rules: input.preserve_rules,
-        prefer_profile_dns: input.prefer_profile_dns,
         subscription: None,
         selections: BTreeMap::new(),
         rule_sets: Vec::new(),
         endpoint_preferences: BTreeMap::new(),
+        dns_preference: input.dns_preference.unwrap_or_default(),
         managed_source: None,
         revision: 1,
         created_at_unix_ms: now,
@@ -209,7 +209,7 @@ pub async fn import(
             name: input.name,
             content,
             preserve_rules: Some(input.preserve_rules),
-            prefer_profile_dns: input.prefer_profile_dns,
+            dns_preference: input.dns_preference,
             activate: input.activate,
         },
     )
@@ -246,9 +246,9 @@ pub async fn update(
         content_changed |= config.preserve_rules != Some(value);
         config.preserve_rules = Some(value);
     }
-    if let Some(value) = input.prefer_profile_dns {
-        content_changed |= config.prefer_profile_dns != Some(value);
-        config.prefer_profile_dns = Some(value);
+    if let Some(value) = input.dns_preference {
+        content_changed |= config.dns_preference != value;
+        config.dns_preference = value;
     }
     if let Some(content) = input.content {
         validate_json_content(&content)?;
@@ -334,7 +334,7 @@ pub async fn update(
             .content
             .as_ref()
             .and_then(|v| v.pointer("/runtime/dns"));
-        if old_dns.as_ref() != new_dns || input.prefer_profile_dns.is_some() {
+        if old_dns.as_ref() != new_dns || input.dns_preference.is_some() {
             if let Some(dns) = new_dns.filter(|dns| !dns.is_null()) {
                 crate::configuration::dns::validate_kernel_dns_shape(dns)?;
             }
@@ -418,7 +418,6 @@ pub(crate) async fn add_subscription(
         position,
         content: None,
         preserve_rules: input.preserve_rules,
-        prefer_profile_dns: input.prefer_profile_dns,
         subscription: Some(SubscriptionOptions {
             pending_apply: None,
             url,
@@ -453,6 +452,7 @@ pub(crate) async fn add_subscription(
         selections: BTreeMap::new(),
         rule_sets: Vec::new(),
         endpoint_preferences: BTreeMap::new(),
+        dns_preference: input.dns_preference.unwrap_or_default(),
         managed_source: None,
         revision: 1,
         created_at_unix_ms: now,
@@ -1365,7 +1365,7 @@ pub fn record_active_selection(state: &AppState, group: &str, member: &str) -> A
         return Ok(());
     };
     state.db().record_selection(&active_id, group, member)?;
-    state.sync_memory_from_db()?;
+    state.sync_selection_memory_from_db()?;
     Ok(())
 }
 
@@ -1572,7 +1572,6 @@ where
         }
         None => ProxyConfig {
             preserve_rules: None,
-            prefer_profile_dns: None,
             id: id.clone(),
             name,
             position: next_position(state)?,
@@ -1611,6 +1610,7 @@ where
             selections: BTreeMap::new(),
             rule_sets: synced_rule_sets,
             endpoint_preferences: BTreeMap::new(),
+            dns_preference: Default::default(),
             managed_source: Some(managed_source),
             revision: 1,
             created_at_unix_ms: now,
@@ -1937,7 +1937,7 @@ fn subscription_snapshot_matches(current: &ProxyConfig, snapshot: &ProxyConfig) 
         && current.content == snapshot.content
         && current.rule_sets == snapshot.rule_sets
         && current.preserve_rules == snapshot.preserve_rules
-        && current.prefer_profile_dns == snapshot.prefer_profile_dns
+        && current.dns_preference == snapshot.dns_preference
         && current.endpoint_preferences == snapshot.endpoint_preferences
         && current.managed_source == snapshot.managed_source
 }
@@ -2182,7 +2182,7 @@ rules: ['MATCH,selected']
                     content: Some(source.into()),
                     path: None,
                     preserve_rules: true,
-                    prefer_profile_dns: None,
+                    dns_preference: None,
                     activate: false,
                 },
             )
@@ -2245,7 +2245,7 @@ rules: ['MATCH,selected']
             &state,
             CreateProxyConfigInput {
                 preserve_rules: None,
-                prefer_profile_dns: None,
+                dns_preference: None,
                 name: "Config A".into(),
                 content: sample_json("node-a"),
                 activate: true,
@@ -2257,7 +2257,7 @@ rules: ['MATCH,selected']
             &state,
             CreateProxyConfigInput {
                 preserve_rules: None,
-                prefer_profile_dns: None,
+                dns_preference: None,
                 name: "Config B".into(),
                 content: sample_json("node-b"),
                 activate: false,
@@ -2315,7 +2315,7 @@ rules: ['MATCH,selected']
             &state,
             CreateProxyConfigInput {
                 preserve_rules: None,
-                prefer_profile_dns: None,
+                dns_preference: None,
                 name: "Config A".into(),
                 content: sample_json("node-a"),
                 activate: true,
@@ -2327,7 +2327,7 @@ rules: ['MATCH,selected']
             &state,
             CreateProxyConfigInput {
                 preserve_rules: None,
-                prefer_profile_dns: None,
+                dns_preference: None,
                 name: "Config B".into(),
                 content: sample_json("node-b"),
                 activate: false,
@@ -2370,7 +2370,6 @@ rules: ['MATCH,selected']
         let now = now_unix_ms();
         let mut cfg = ProxyConfig {
             preserve_rules: None,
-            prefer_profile_dns: None,
             id: "sub-detach-1".into(),
             name: "Sub".into(),
             position: 0,
@@ -2409,6 +2408,7 @@ rules: ['MATCH,selected']
             selections: BTreeMap::from([("Proxy".into(), "node-1".into())]),
             rule_sets: Vec::new(),
             endpoint_preferences: BTreeMap::new(),
+            dns_preference: Default::default(),
             managed_source: None,
             revision: 1,
             created_at_unix_ms: now,
@@ -2461,7 +2461,7 @@ rules: ['MATCH,Proxy']
             path: None,
             activate: false,
             preserve_rules: true,
-            prefer_profile_dns: None,
+            dns_preference: None,
         };
         let (profile, _) = import(&state, input(valid)).await.unwrap();
         let content = get(&state, &profile.id).unwrap().content.unwrap();
@@ -2509,6 +2509,8 @@ rules: ['MATCH,Proxy']
                 }
             }
         });
+        use crate::models::proxy_config::ProxyDnsPreference;
+
         let state = AppState::default();
         let (saved, _) = import(
             &state,
@@ -2518,14 +2520,14 @@ rules: ['MATCH,Proxy']
                 path: None,
                 activate: true,
                 preserve_rules: false,
-                prefer_profile_dns: Some(true),
+                dns_preference: Some(ProxyDnsPreference::UseProfile),
             },
         )
         .await
         .unwrap();
         assert_eq!(saved.content.as_ref(), Some(&raw));
         assert_eq!(saved.preserve_rules, Some(false));
-        assert_eq!(saved.prefer_profile_dns, Some(true));
+        assert_eq!(saved.dns_preference, ProxyDnsPreference::UseProfile);
         let (edited, _) = update(
             &state,
             UpdateProxyConfigInput {
@@ -2533,7 +2535,7 @@ rules: ['MATCH,Proxy']
                 name: Some("Renamed".into()),
                 content: None,
                 preserve_rules: None,
-                prefer_profile_dns: None,
+                dns_preference: None,
                 subscription: None,
                 expected_revision: Some(saved.revision),
             },
@@ -2541,7 +2543,7 @@ rules: ['MATCH,Proxy']
         .await
         .unwrap();
         assert_eq!(edited.preserve_rules, Some(false));
-        assert_eq!(edited.prefer_profile_dns, Some(true));
+        assert_eq!(edited.dns_preference, ProxyDnsPreference::UseProfile);
         let app = state.get_app_config().unwrap();
         let runtime =
             compose::build_runtime_config(&app, &edited, state.db().data_dir(), None).unwrap();
@@ -2559,7 +2561,7 @@ rules: ['MATCH,Proxy']
                 content: Some(invalid),
                 name: None,
                 preserve_rules: None,
-                prefer_profile_dns: None,
+                dns_preference: None,
                 subscription: None,
                 expected_revision: Some(edited.revision),
             },
@@ -2568,6 +2570,26 @@ rules: ['MATCH,Proxy']
         .unwrap_err();
         assert_eq!(error.code, "invalid_argument");
         assert_eq!(get(&state, &edited.id).unwrap().content, Some(raw));
+
+        let (updated, _) = update(
+            &state,
+            UpdateProxyConfigInput {
+                id: edited.id,
+                content: None,
+                name: None,
+                preserve_rules: None,
+                dns_preference: Some(ProxyDnsPreference::UseClient),
+                subscription: None,
+                expected_revision: Some(edited.revision),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(updated.dns_preference, ProxyDnsPreference::UseClient);
+        assert_eq!(
+            get(&state, &updated.id).unwrap().dns_preference,
+            ProxyDnsPreference::UseClient
+        );
     }
 
     #[test]

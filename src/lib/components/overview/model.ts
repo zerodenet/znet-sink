@@ -452,6 +452,7 @@ export function buildOverview(input: OverviewInput) {
           : `${tun.networkGeneration}（收敛中，已收敛 ${tun.reconciledNetworkGeneration}）`
         : String(tun.networkGeneration),
     outboundDevices,
+    controlLink: ready ? input.core?.controlLink : undefined,
     passiveRelayAlerts,
     hostLoad: presentHostLoad(input.deviceLoad, ready, input.deviceLoadAt, now),
     selfTest: input.selfTest,

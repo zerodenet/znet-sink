@@ -223,7 +223,6 @@ mod tests {
     fn profile() -> ProxyConfig {
         ProxyConfig {
             preserve_rules: None,
-            prefer_profile_dns: None,
             id: "local".into(),
             name: "Local".into(),
             position: 0,
@@ -232,6 +231,7 @@ mod tests {
             selections: Default::default(),
             rule_sets: Vec::new(),
             endpoint_preferences: Default::default(),
+            dns_preference: Default::default(),
             managed_source: None,
             revision: 1,
             created_at_unix_ms: 17,

@@ -1133,13 +1133,17 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(tour).toHaveCount(0);
     expect(await page.evaluate(() => JSON.stringify(window.history.state))).not.toContain(marker);
 
+    const dnsSource = page.getByRole('combobox', { name: 'DNS 来源' });
+    await expect(dnsSource).toHaveValue('auto');
+    await dnsSource.selectOption('use-profile');
+    await dnsSource.selectOption('use-client');
     await submit.click();
     await expect(tour).toHaveAttribute('data-onboarding-mode', 'interactive');
     await expect(tour).toHaveAttribute('data-onboarding-step', '2');
     await expect(read).toHaveCount(0);
     expect((await calls()).filter(({ command }) => command === 'proxy_config_import')).toEqual([
       { command: 'proxy_config_import', args: { input: {
-        name: '剪贴板配置', content, activate: true, preserveRules: true, preferProfileDns: false,
+        name: '剪贴板配置', content, activate: true, preserveRules: true, dnsPreference: 'use-client',
       } } },
     ]);
   });
@@ -2944,8 +2948,23 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
       await expect(slowActor).toHaveCount(1);
       await expect(fastActor).toHaveCount(1);
 
-      // Sample at ~320ms while both run across wire 1: fast actor leads far ahead with much higher locked speed & gait cadence
-      await page.waitForTimeout(320);
+      // Both actors pause between segments. Compare one running frame before either stops.
+      const sample = await page.waitForFunction((style) => {
+        const read = (speed: string) => {
+          const actor = document.querySelector<HTMLElement>(
+            '[data-dog-actor][data-flow-id="speed-' + speed + '-' + style + '"]',
+          );
+          if (!actor || actor.dataset.runPhase !== 'outbound') return null;
+          return { progress: Number(actor.dataset.legProgress), gait: Number(actor.dataset.gaitPhase) };
+        };
+        const slow = read('slow');
+        const fast = read('fast');
+        return slow && fast && slow.gait > 0 && fast.gait > 0 && fast.progress >= 0.15
+          ? { slow, fast } : null;
+      }, style, { timeout: 1800 });
+      const frame = await sample.jsonValue();
+      if (!frame) throw new Error('Missing outbound animation frame');
+      const { slow, fast } = frame;
       const slowLockedSpeedAttr = await slowActor.getAttribute('data-speed-multiplier');
       const slowLockedSegAttr = await slowActor.getAttribute('data-segment-duration-ms');
       const fastLockedSpeedAttr = await fastActor.getAttribute('data-speed-multiplier');
@@ -2954,10 +2973,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
       const fastSpeed = Number(fastLockedSpeedAttr);
       const slowSegMs = Number(slowLockedSegAttr);
       const fastSegMs = Number(fastLockedSegAttr);
-      const slowProg = Number(await slowActor.getAttribute('data-leg-progress'));
-      const fastProg = Number(await fastActor.getAttribute('data-leg-progress'));
-      const slowGait = Number(await slowActor.getAttribute('data-gait-phase'));
-      const fastGait = Number(await fastActor.getAttribute('data-gait-phase'));
+      const { progress: slowProg, gait: slowGait } = slow;
+      const { progress: fastProg, gait: fastGait } = fast;
 
       expect(fastSpeed).toBeGreaterThan(slowSpeed * 3);
       expect(slowSegMs).toBeGreaterThan(1700);

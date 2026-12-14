@@ -1104,7 +1104,7 @@ mod diagnostic_tests {
                     "route": { "final": { "type": "route", "outbound": "node-000" } }
                 })),
                 preserve_rules: None,
-                prefer_profile_dns: None,
+                dns_preference: Default::default(),
                 selections: Default::default(),
                 created_at_unix_ms: 1,
                 updated_at_unix_ms: 1,

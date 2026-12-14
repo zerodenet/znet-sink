@@ -108,7 +108,7 @@ import type {
   DnsSettingsInput,
 } from '$lib/types/dns';
 import type { ClientScope, GuiConnectionItem, ProbeJobSnapshot, ProxyMode } from '$lib/types/gui-api';
-import type { ProxyConfig, SubscriptionOptionsPatch } from '$lib/types/domain';
+import type { ProxyConfig, ProxyDnsPreference, SubscriptionOptionsPatch } from '$lib/types/domain';
 import type {
   MobileBypassAppItem,
   MobileConnectionItem,
@@ -1251,13 +1251,13 @@ export interface ImportSubscriptionOptions {
   probeAfterUpdate?: boolean;
   sendDeviceId?: boolean;
   preserveRules?: boolean;
-  preferProfileDns?: boolean;
+  dnsPreference?: ProxyDnsPreference;
   fetchSiteIcon?: boolean;
 }
 
 export interface ImportLocalConfigOptions {
   preserveRules?: boolean;
-  preferProfileDns?: boolean;
+  dnsPreference?: ProxyDnsPreference;
 }
 
 export interface UpdateSubscriptionOptionsInput {
@@ -1273,7 +1273,7 @@ export interface UpdateSubscriptionOptionsInput {
   probeAfterUpdate?: boolean;
   sendDeviceId?: boolean;
   preserveRules?: boolean;
-  preferProfileDns?: boolean;
+  dnsPreference?: ProxyDnsPreference;
   fetchSiteIcon?: boolean;
 }
 
@@ -1355,7 +1355,7 @@ export function buildSubscriptionImportPayload(
   probeAfterUpdate?: boolean;
   sendDeviceId?: boolean;
   preserveRules?: boolean;
-  preferProfileDns?: boolean;
+  dnsPreference?: ProxyDnsPreference;
   fetchSiteIcon?: boolean;
 } {
   const cleanUrl = url.trim();
@@ -1390,8 +1390,8 @@ export function buildSubscriptionImportPayload(
     typeof options?.sendDeviceId === 'boolean' ? options.sendDeviceId : undefined;
   const preserveRules =
     typeof options?.preserveRules === 'boolean' ? options.preserveRules : undefined;
-  const preferProfileDns =
-    typeof options?.preferProfileDns === 'boolean' ? options.preferProfileDns : undefined;
+  const dnsPreference =
+    options?.dnsPreference;
   const fetchSiteIcon =
     typeof options?.fetchSiteIcon === 'boolean' ? options.fetchSiteIcon : undefined;
   return {
@@ -1408,7 +1408,7 @@ export function buildSubscriptionImportPayload(
     ...(probeAfterUpdate !== undefined ? { probeAfterUpdate } : {}),
     ...(sendDeviceId !== undefined ? { sendDeviceId } : {}),
     ...(preserveRules !== undefined ? { preserveRules } : {}),
-    ...(preferProfileDns !== undefined ? { preferProfileDns } : {}),
+    ...(dnsPreference !== undefined ? { dnsPreference } : {}),
     ...(fetchSiteIcon !== undefined ? { fetchSiteIcon } : {}),
   };
 }
@@ -2304,7 +2304,7 @@ export function projectMobileProfile(config: ProxyConfig, activeId: string | nul
     websiteUrl: source?.websiteUrl ?? undefined, hasDecryptPassword: source?.hasDecryptPassword,
     reloadAfterUpdate: source?.reloadAfterUpdate, probeAfterUpdate: source?.probeAfterUpdate ?? undefined,
     sendDeviceId: source?.sendDeviceId ?? undefined, preserveRules: config.preserveRules ?? undefined,
-    preferProfileDns: config.preferProfileDns ?? undefined, fetchSiteIcon: source?.fetchSiteIcon ?? undefined,
+    dnsPreference: config.dnsPreference ?? undefined, fetchSiteIcon: source?.fetchSiteIcon ?? undefined,
     siteIconDataUrl: source?.siteIconDataUrl ?? null, uploadBytes: source?.uploadBytes ?? undefined,
     downloadBytes: source?.downloadBytes ?? undefined,
     totalBytes: source?.totalBytes ?? undefined, expireAtUnixMs: source?.expireAtUnixMs ?? undefined,
@@ -4381,6 +4381,8 @@ class MobileV2AppStore {
         durationSec: Math.max(0, Math.round(durationMs / 1000)),
         downloadBytes: item.bytesDown ?? 0,
         uploadBytes: item.bytesUp ?? 0,
+        sourceMac: item.sourceMac,
+        processUid: item.processUid,
         processName,
         processPath,
         relayChain: relayChain.length > 0 ? relayChain : undefined,
@@ -6014,8 +6016,8 @@ class MobileV2AppStore {
             ...(typeof options.preserveRules === 'boolean'
               ? { preserveRules: options.preserveRules }
               : {}),
-            ...(typeof options.preferProfileDns === 'boolean'
-              ? { preferProfileDns: options.preferProfileDns }
+            ...(options.dnsPreference !== undefined
+              ? { dnsPreference: options.dnsPreference }
               : {}),
             ...(typeof options.fetchSiteIcon === 'boolean'
               ? {
@@ -6031,8 +6033,8 @@ class MobileV2AppStore {
           ...(typeof options.preserveRules === 'boolean'
             ? { preserveRules: options.preserveRules }
             : {}),
-          ...(typeof options.preferProfileDns === 'boolean'
-            ? { preferProfileDns: options.preferProfileDns }
+          ...(options.dnsPreference !== undefined
+            ? { dnsPreference: options.dnsPreference }
             : {}),
         };
       });
@@ -6052,7 +6054,7 @@ class MobileV2AppStore {
       } : undefined;
       const [saved] = await updateProxyConfig({
         id: existing.id, expectedRevision: existing.revision, name: trimmedName,
-        subscription, preserveRules: options.preserveRules, preferProfileDns: options.preferProfileDns,
+        subscription, preserveRules: options.preserveRules, dnsPreference: options.dnsPreference,
       });
       this.acceptConfigReceipt(saved);
       this.showToast('已保存配置修改', trimmedName);
@@ -6312,7 +6314,7 @@ class MobileV2AppStore {
         probeAfterUpdate: payload.probeAfterUpdate,
         sendDeviceId: payload.sendDeviceId,
         preserveRules: payload.preserveRules,
-        preferProfileDns: payload.preferProfileDns,
+        dnsPreference: payload.dnsPreference,
         fetchSiteIcon: payload.fetchSiteIcon,
         createdAtMs: Date.now(),
         updatedAtMs: Date.now(),
@@ -6354,7 +6356,7 @@ class MobileV2AppStore {
         }, 150);
       }
       unlisten = await this.listenForImportProgress(requestId, progressKey, true);
-      const { id: pendingId, name: displayName, preserveRules, preferProfileDns, ...subscription } = payload;
+      const { id: pendingId, name: displayName, preserveRules, dnsPreference, ...subscription } = payload;
       const result = pendingId
         ? await (async () => {
             const current = await getProxyConfig(pendingId).catch(error => {
@@ -6377,12 +6379,12 @@ class MobileV2AppStore {
                 ...(options && 'nodeFilter' in options && !subscription.nodeFilter ? { nodeFilter: '' } : {}),
                 ...(options && 'websiteUrl' in options && !subscription.websiteUrl ? { websiteUrl: '' } : {}),
               },
-              preserveRules, preferProfileDns,
+              preserveRules, dnsPreference,
             });
             return syncSubscriptionConfig(pendingId, requestId);
           })()
         : await addSubscriptionConfig({
-            ...subscription, name: displayName, preserveRules, preferProfileDns, activate: false,
+            ...subscription, name: displayName, preserveRules, dnsPreference, activate: false,
           }, requestId);
       const saved = result.config;
       createdSubscriptionId = saved.id;
@@ -6457,8 +6459,8 @@ class MobileV2AppStore {
     const inProfileAddSheet = mobileNav.sheet?.kind === 'profile-add';
     const preserveRules =
       typeof options?.preserveRules === 'boolean' ? options.preserveRules : undefined;
-    const preferProfileDns =
-      typeof options?.preferProfileDns === 'boolean' ? options.preferProfileDns : undefined;
+    const dnsPreference =
+      options?.dnsPreference;
 
     if (this.demoMode) {
       const created: MobileProfileItem = {
@@ -6467,7 +6469,7 @@ class MobileV2AppStore {
         kind: 'local',
         nodeCount: 12,
         preserveRules,
-        preferProfileDns,
+        dnsPreference,
         createdAtMs: Date.now(),
         updatedAtMs: Date.now(),
         active: true,
@@ -6488,7 +6490,7 @@ class MobileV2AppStore {
         content: trimmedContent,
         activate: true,
         ...(preserveRules !== undefined ? { preserveRules } : {}),
-        ...(preferProfileDns !== undefined ? { preferProfileDns } : {}),
+        ...(dnsPreference !== undefined ? { dnsPreference } : {}),
       });
       this.activeImportStageLabel = '正在校验并保存配置…';
       this.updateProgressToast(progressKey, '正在校验并保存配置…', 84, 'applying_config');
@@ -6535,8 +6537,8 @@ class MobileV2AppStore {
     const inProfileAddSheet = mobileNav.sheet?.kind === 'profile-add';
     const preserveRules =
       typeof options?.preserveRules === 'boolean' ? options.preserveRules : undefined;
-    const preferProfileDns =
-      typeof options?.preferProfileDns === 'boolean' ? options.preferProfileDns : undefined;
+    const dnsPreference =
+      options?.dnsPreference;
 
     if (this.demoMode) {
       const created: MobileProfileItem = {
@@ -6545,7 +6547,7 @@ class MobileV2AppStore {
         kind: 'local',
         nodeCount: 0,
         preserveRules,
-        preferProfileDns,
+        dnsPreference,
         createdAtMs: Date.now(),
         updatedAtMs: Date.now(),
         active: shouldActivate,
@@ -6570,7 +6572,7 @@ class MobileV2AppStore {
         },
         activate: shouldActivate,
         ...(preserveRules !== undefined ? { preserveRules } : {}),
-        ...(preferProfileDns !== undefined ? { preferProfileDns } : {}),
+        ...(dnsPreference !== undefined ? { dnsPreference } : {}),
       });
       this.acceptConfigReceipt(saved, shouldActivate ? saved.id : undefined);
       if (shouldActivate) await this.refreshAll();

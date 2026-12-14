@@ -7,7 +7,7 @@ import type { LogEntry, LogAppend, LogPage, LogQuery } from '$lib/types/logs';
 import type { GuiCapabilitySnapshot, InteractionSurfaceSnapshot } from '$lib/types/capability';
 import type { ClientCoreSnapshot, ClientScope, NodeScreenSnapshot, ConfigProxyNode, SelfTestSnapshot, ConnectionStatus, ProxyModeStatus, CoreOverview, GuiRuntimeStateSnapshot, TrafficStats, PolicyGroup, PolicyOutbound, ProxyMode, ProbeFailureKind, GuiCoreHealth, GuiOutboundDeviceHealth, GuiDeviceLoadSnapshot, GuiDnsQueryFilter, GuiDnsQueryRecord, GuiZeroCapabilities, GuiFeatureStatus, GuiPolicySelectionResult, GuiConnectionList, GuiConnectionItem, GuiConnectionCloseResult, GuiTunStatus } from '$lib/types/gui-api';
 import type { GuiManagedTunStatus, TunConfigSource } from '$lib/types/tun';
-import type { ApplyOutcome } from '$lib/types/domain';
+import type { ApplyOutcome, ProxyDnsPreference } from '$lib/types/domain';
 import type { DnsSettingsInput } from '$lib/types/dns';
 
 export type { CoreProcessStatus, CoreCallResult, CoreEndpoint, CoreEventSubscription, CoreConfigSnapshot, CoreConfigExportResult, CoreIpcOptions, AppError, CoreKernelInfo, GuiCapabilitySnapshot, InteractionSurfaceSnapshot };
@@ -567,6 +567,17 @@ export interface DnsEffectiveConfigInspection {
   effectiveConfig?: Record<string, unknown>;
   sources: EffectiveConfigSource[];
   baseDnsOwner?: 'proxy_config' | 'client_default' | string;
+  effectiveDnsSource?:
+    | 'client_forced'
+    | 'client_override'
+    | 'profile_forced'
+    | 'profile_default'
+    | 'client_fallback'
+    | string;
+  effectiveDnsSourceLabel?: string;
+  clientDnsCustomized?: boolean;
+  profileDnsPreference?: ProxyDnsPreference;
+  profileHasOwnDns?: boolean;
   effectiveDefaultServer?: string | null;
   effectiveNodeServer?: string | null;
   effectiveFallbackServers?: string[];
@@ -579,6 +590,8 @@ export async function guiInspectDnsEffectiveConfig(
     configId?: string | null;
     scope?: 'proxy' | 'client';
     restoreInherit?: boolean;
+    dnsCustomized?: boolean;
+    dnsPreference?: ProxyDnsPreference;
   },
 ): Promise<DnsEffectiveConfigInspection> {
   return invoke('gui_inspect_dns_effective_config', { input });
@@ -819,6 +832,19 @@ function mapCoreOverview(raw: Record<string, unknown>): CoreOverview {
     return acc;
   }, []);
 
+  const rawControlLink = objectFrom(health ?? {}, ['controlLink', 'control_link']);
+  const controlLinkPhase = stringFrom(rawControlLink, ['phase']);
+  const controlLink = controlLinkPhase
+    ? {
+        phase: controlLinkPhase,
+        connectedUrl: stringFrom(rawControlLink, ['connectedUrl', 'connected_url']),
+        activeSubscription: stringFrom(rawControlLink, ['activeSubscription', 'active_subscription']),
+        consecutiveFailures: numberFrom(rawControlLink, ['consecutiveFailures', 'consecutive_failures']) ?? 0,
+        nextBackoffMs: numberFrom(rawControlLink, ['nextBackoffMs', 'next_backoff_ms']),
+        lastError: stringFrom(rawControlLink, ['lastError', 'last_error']),
+      }
+    : undefined;
+
   return {
     coreState: available ? 'running' : processStateToCoreState(stringFrom(process, ['state'])),
     version: stringFrom(health, ['engine_version', 'engineVersion', 'version']),
@@ -826,6 +852,7 @@ function mapCoreOverview(raw: Record<string, unknown>): CoreOverview {
     memoryUsageBytes: numberFrom(stats, ['memory_usage_bytes', 'memoryUsageBytes']),
     cpuUsagePercent: numberFrom(stats, ['cpu_usage_percent', 'cpuUsagePercent']),
     outboundDevices: outboundDevices.length > 0 ? outboundDevices : undefined,
+    controlLink,
   };
 }
 

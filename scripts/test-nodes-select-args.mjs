@@ -42,7 +42,7 @@ assertContains(
 );
 assertContains(
   'src/lib/components/tabs/OverviewTab.svelte',
-  "onclick={() => (store.activeTab = 'nodes')}",
+  "onclick={() => store.openTab('nodes')}",
   'OverviewTab should route node changes through the dedicated Nodes page',
 );
 assertContains(

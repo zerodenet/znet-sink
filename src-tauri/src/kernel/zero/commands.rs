@@ -321,12 +321,58 @@ mod tests {
                 443,
                 Some("tcp".to_string()),
                 Some("mixed-in".to_string()),
+                None,
             ),
             json!({
                 "target": "example.com",
                 "port": 443,
                 "protocol": "tcp",
                 "inbound_tag": "mixed-in"
+            })
+        );
+    }
+
+    #[cfg(feature = "tool-route")]
+    #[test]
+    fn trace_route_params_include_only_populated_context_fields() {
+        use crate::models::gui_core::TraceRouteContext;
+        let params = trace_route_params(
+            "api.openai.com".to_string(),
+            443,
+            Some("tcp".to_string()),
+            Some("tun".to_string()),
+            Some(TraceRouteContext {
+                sni: Some("api.openai.com".to_string()),
+                source_ip: Some("192.168.1.25".to_string()),
+                source_port: Some(54321),
+                source_mac: Some("aa:bb:cc:dd:ee:01".to_string()),
+                app_protocol: Some("tls".to_string()),
+                process_name: Some("curl".to_string()),
+                process_path: Some("/usr/bin/curl".to_string()),
+                process_uid: Some(1000),
+                user: Some("alice".to_string()),
+                principal: Some("spiffe://prod.internal/ns/app/web".to_string()),
+                resolved_ips: Some(vec!["104.18.32.47".to_string(), "  ".to_string()]),
+            }),
+        );
+        assert_eq!(
+            params,
+            json!({
+                "target": "api.openai.com",
+                "port": 443,
+                "protocol": "tcp",
+                "inbound_tag": "tun",
+                "sni": "api.openai.com",
+                "source_ip": "192.168.1.25",
+                "source_port": 54321,
+                "source_mac": "aa:bb:cc:dd:ee:01",
+                "app_protocol": "tls",
+                "process_name": "curl",
+                "process_path": "/usr/bin/curl",
+                "process_uid": 1000,
+                "user": "alice",
+                "principal": "spiffe://prod.internal/ns/app/web",
+                "resolved_ips": ["104.18.32.47"]
             })
         );
     }

@@ -975,6 +975,12 @@ export function simulateDnsDispatch(dns: DnsConfig, rawHostname: string): DnsDry
       ? cond.values.filter((v): v is string => typeof v === 'string')
       : [];
 
+    if (type === 'domain_exact' && values.some((v) => v.trim().toLowerCase().replace(/\.$/, '') === hostname)) {
+      matchedRuleIndex = i;
+      matchedReason = `命中分流规则 #${i + 1}（精确域名：${values.join('、')}）`;
+      serverName = rule.server;
+      break;
+    }
     if (type === 'domain' && values.some((v) => matchesDomainSuffix(hostname, v))) {
       matchedRuleIndex = i;
       matchedReason = `命中分流规则 #${i + 1}（域名：${values.join('、')}）`;

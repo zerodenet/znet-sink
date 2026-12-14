@@ -20,6 +20,7 @@
   import { coreEvents } from '$lib/services/core-events.svelte';
   import { store } from '$lib/services/store.svelte';
   import { buildConnectionView, connectionLifecycleKey, type DisplayConnection } from '$lib/services/connection-view';
+  import { aggregateLanDevices } from '$lib/services/lan-devices';
   import {
     buildPersistedConnectionHistory,
     type PersistedConnection,
@@ -55,7 +56,7 @@
 
   let metricMode = $state('rate');
   const instanceId = $props.id();
-  let activeTab = $state<'live' | 'history'>('live');
+  let activeTab = $state<'live' | 'history' | 'devices'>('live');
   let searchQuery = $state('');
   let protocolFilter = $state('all');
   let outboundFilter = $state('all');
@@ -116,7 +117,16 @@
   }).recent);
 
   const liveSource = $derived(livePaused ? pausedSnapshot : liveView);
-  const currentSource = $derived(activeTab === 'live' ? liveSource : historyView);
+  const currentSource = $derived(activeTab === 'history' ? historyView : liveSource);
+  const lanDevices = $derived(aggregateLanDevices(liveSource));
+  const filteredLanDevices = $derived.by(() => {
+    const query = searchQuery.trim().toLowerCase();
+    if (!query) return lanDevices;
+    return lanDevices.filter((device) =>
+      (device.mac && device.mac.includes(query))
+      || device.ips.some((ip) => ip.toLowerCase().includes(query)),
+    );
+  });
 
   function connectionKey(connection: DisplayConnection): string {
     const lifetime = connection.startedAtUnixMs
@@ -189,11 +199,13 @@
     return [
       connection.destination,
       connection.source,
+      connection.sourceMac,
       connection.flowId,
       connection.policyTag,
       connection.outboundTag,
       connection.processName,
       connection.processPath,
+      connection.processUid !== undefined ? String(connection.processUid) : undefined,
       connection.matchedRule,
       connection.remoteDestination,
       connection.eventType,
@@ -731,15 +743,16 @@
       <Badge
         variant="secondary"
         class="h-5 min-w-6 rounded-md px-1.5 font-mono text-[10px]"
-        title={activeTab === 'history' ? '已加载记录数' : '当前活动连接数'}
+        title={activeTab === 'history' ? '已加载记录数' : activeTab === 'devices' ? '在线设备数' : '当前活动连接数'}
       >
-        {activeTab === 'live' ? liveSource.length : historyView.length}
+        {activeTab === 'live' ? liveSource.length : activeTab === 'devices' ? lanDevices.length : historyView.length}
       </Badge>
     </div>
 
     <Tabs.List class="h-8 justify-self-center" aria-label="连接数据范围">
-      <Tabs.Trigger class="min-w-[76px] text-xs" value="live">实时连接</Tabs.Trigger>
-      <Tabs.Trigger class="min-w-[76px] text-xs" value="history">连接记录</Tabs.Trigger>
+      <Tabs.Trigger class="min-w-[72px] text-xs" value="live">实时连接</Tabs.Trigger>
+      <Tabs.Trigger class="min-w-[64px] text-xs" value="devices">设备</Tabs.Trigger>
+      <Tabs.Trigger class="min-w-[72px] text-xs" value="history">连接记录</Tabs.Trigger>
     </Tabs.List>
 
     <div
@@ -755,8 +768,9 @@
   <div class={nativeExport ? 'flex flex-wrap items-center gap-2 border-b border-border px-3 py-2' : 'connection-toolbar'}>
     {#if !nativeExport}
     <Tabs.List class="h-8 justify-self-center" aria-label="连接数据范围">
-      <Tabs.Trigger class="min-w-[76px] text-xs" value="live">实时连接</Tabs.Trigger>
-      <Tabs.Trigger class="min-w-[76px] text-xs" value="history">连接记录</Tabs.Trigger>
+      <Tabs.Trigger class="min-w-[72px] text-xs" value="live">实时连接</Tabs.Trigger>
+      <Tabs.Trigger class="min-w-[58px] text-xs" value="devices">设备</Tabs.Trigger>
+      <Tabs.Trigger class="min-w-[72px] text-xs" value="history">连接记录</Tabs.Trigger>
     </Tabs.List>
     {/if}
 
@@ -999,7 +1013,63 @@
     </div>
   {/if}
 
-  {#if activeTab === 'history' && historyLoading}
+  {#if activeTab === 'devices'}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex (The labeled scrolling region must accept keyboard scrolling.) -->
+    <div class="connection-scroll" role="region" aria-label="在线设备列表" tabindex="0">
+      {#if filteredLanDevices.length > 0}
+        <table class="activity-table">
+          <caption class="sr-only">在线设备</caption>
+          <thead><tr>
+            <th scope="col">设备（MAC / IP）</th>
+            <th class="transport" scope="col">连接</th>
+            <th class="traffic" scope="col">↑ 上传</th>
+            <th class="traffic" scope="col">↓ 下载</th>
+            <th class="action" scope="col"><span class="sr-only">分流操作</span></th>
+          </tr></thead>
+          <tbody>
+            {#each filteredLanDevices as device (device.key)}
+              <tr>
+                <td>
+                  <button
+                    data-slot="surface-button"
+                    type="button"
+                    class="flex flex-col text-left bg-transparent border-0 p-0 cursor-pointer"
+                    onclick={() => {
+                      searchQuery = device.mac ?? device.ips[0] ?? '';
+                      activeTab = 'live';
+                    }}
+                  >
+                    <span class="font-mono text-xs font-medium text-foreground">{device.mac ?? device.ips[0]}</span>
+                    {#if device.mac && device.ips.length > 0}
+                      <span class="font-mono text-[10.5px] text-muted-foreground">{device.ips.join(', ')}</span>
+                    {/if}
+                  </button>
+                </td>
+                <td class="subtle font-mono">{device.activeCount}</td>
+                <td class="traffic">{metricMode === 'total' ? formatBytes(device.bytesUp) : `${formatBytes(device.throughputUpBps)}/s`}</td>
+                <td class="traffic">{metricMode === 'total' ? formatBytes(device.bytesDown) : `${formatBytes(device.throughputDownBps)}/s`}</td>
+                <td class="connection-action">
+                  {#if device.mac}
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onclick={() => store.openRouteRulePrefill({ conditionKind: 'source_mac', valuesText: device.mac! })}
+                    >
+                      按 MAC 分流
+                    </Button>
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {:else}
+        <div class="flex flex-1 flex-col items-center justify-center gap-1.5 px-6 py-8 text-center">
+          <strong class="text-xs font-semibold text-foreground">{lanDevices.length === 0 ? '暂无在线设备' : '无匹配设备'}</strong>
+        </div>
+      {/if}
+    </div>
+  {:else if activeTab === 'history' && historyLoading}
     <div class="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
       <Spinner size="sm" color="default" />
       加载连接记录…

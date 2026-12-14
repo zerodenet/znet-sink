@@ -430,7 +430,6 @@ mod tests {
 
         let mut dog_sub = ProxyConfig {
             preserve_rules: None,
-            prefer_profile_dns: None,
             id: "dog-sub".to_string(),
             name: "dog-sub".to_string(),
             position: 0,
@@ -452,6 +451,7 @@ mod tests {
             selections: BTreeMap::new(),
             rule_sets: Vec::new(),
             endpoint_preferences: BTreeMap::new(),
+            dns_preference: Default::default(),
             managed_source: None,
             revision: 1,
             created_at_unix_ms: 1,

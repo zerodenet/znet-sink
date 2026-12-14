@@ -691,7 +691,6 @@ mod tests {
 
         let remaining_config = ProxyConfig {
             preserve_rules: None,
-            prefer_profile_dns: None,
             id: "cfg-b".into(),
             name: "B".into(),
             position: 0,
@@ -718,6 +717,7 @@ mod tests {
                 last_error: None,
             }],
             endpoint_preferences: Default::default(),
+            dns_preference: Default::default(),
             managed_source: None,
             revision: 1,
             created_at_unix_ms: 1,

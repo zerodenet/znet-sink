@@ -747,6 +747,7 @@ mod tests {
                 engine_version: Some("0.0.16".to_string()),
                 started_at_unix_ms: Some(123_456),
                 outbound_devices: Vec::new(),
+                control_link: None,
             }),
             stats: GuiTrafficStats::default(),
             active_proxy_config_id: Some("main".to_string()),

@@ -46,7 +46,7 @@ pub(crate) fn authorized_rule_set_paths(
 }
 
 pub(crate) fn validate_text(text: &str) -> AppResult<Value> {
-    validate_text_inner(text, &BTreeSet::new(), None, false).map(|(value, _)| value)
+    validate_text_inner(text, &BTreeSet::new(), None, None, false).map(|(value, _)| value)
 }
 
 pub(crate) fn validate_existing_profile(
@@ -73,7 +73,10 @@ fn validate_existing_profile_inner(
     let geoip = source
         .pointer("/route/geoip_database")
         .and_then(Value::as_str);
-    validate_text_inner(text, authorized_paths, geoip, true)
+    let asn = source
+        .pointer("/route/asn_database")
+        .and_then(Value::as_str);
+    validate_text_inner(text, authorized_paths, geoip, asn, true)
 }
 
 fn check_rule_set_condition_refs(
@@ -146,10 +149,237 @@ fn normalize_https_probe_url_for_shadow(value: &mut Value) {
     }
 }
 
+fn is_valid_mac_address(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let sep = if trimmed.contains(':') {
+        ':'
+    } else if trimmed.contains('-') {
+        '-'
+    } else {
+        return false;
+    };
+    if sep == ':' && trimmed.contains('-') {
+        return false;
+    }
+    let parts: Vec<&str> = trimmed.split(sep).collect();
+    parts.len() == 6
+        && parts
+            .iter()
+            .all(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn validate_non_empty_string_values(object: &serde_json::Map<String, Value>) -> bool {
+    let Some(values) = object.get("values").and_then(Value::as_array) else {
+        return false;
+    };
+    !values.is_empty()
+        && values
+            .iter()
+            .all(|item| item.as_str().is_some_and(|s| !s.trim().is_empty()))
+}
+
+fn validate_u32_values(object: &serde_json::Map<String, Value>) -> bool {
+    let Some(values) = object.get("values").and_then(Value::as_array) else {
+        return false;
+    };
+    !values.is_empty()
+        && values
+            .iter()
+            .all(|item| item.as_u64().and_then(|v| u32::try_from(v).ok()).is_some())
+}
+
+fn validate_and_shadow_forward_condition(
+    condition: &mut Value,
+    in_dns_dispatch: bool,
+    shadowed: &mut bool,
+) -> AppResult<()> {
+    let Some(object) = condition.as_object_mut() else {
+        return Ok(());
+    };
+    let kind = object
+        .get("type")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    match kind.as_deref() {
+        Some("and" | "or") => {
+            if let Some(items) = object.get_mut("items").and_then(Value::as_array_mut) {
+                for item in items {
+                    validate_and_shadow_forward_condition(item, in_dns_dispatch, shadowed)?;
+                }
+            }
+            Ok(())
+        }
+        Some("not") => {
+            let inner = object
+                .get("item")
+                .or_else(|| object.get("condition"))
+                .cloned()
+                .ok_or_else(|| {
+                    failure(
+                        if in_dns_dispatch {
+                            "runtime.dns"
+                        } else {
+                            "route"
+                        },
+                        if in_dns_dispatch {
+                            "invalid_dns"
+                        } else {
+                            "invalid_route_or_reference"
+                        },
+                        None,
+                    )
+                })?;
+            let mut inner = inner;
+            validate_and_shadow_forward_condition(&mut inner, in_dns_dispatch, shadowed)?;
+            *condition = inner;
+            *shadowed = true;
+            Ok(())
+        }
+        Some("domain_exact") => {
+            if !validate_non_empty_string_values(object) {
+                return Err(failure(
+                    if in_dns_dispatch {
+                        "runtime.dns"
+                    } else {
+                        "route"
+                    },
+                    if in_dns_dispatch {
+                        "invalid_dns"
+                    } else {
+                        "invalid_route_or_reference"
+                    },
+                    None,
+                ));
+            }
+            object.insert("type".to_string(), json!("domain"));
+            *shadowed = true;
+            Ok(())
+        }
+        Some(
+            kind @ ("source_mac"
+            | "process_path_regex"
+            | "process_uid"
+            | "ip_version"
+            | "ip_is_private"
+            | "source_ip_is_private"
+            | "source_geoip"
+            | "asn"
+            | "principal"
+            | "spiffe_trust_domain"),
+        ) => {
+            if in_dns_dispatch {
+                return Err(failure("runtime.dns", "invalid_dns", None));
+            }
+            let valid = match kind {
+                "source_mac" => object
+                    .get("values")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| {
+                        !arr.is_empty()
+                            && arr
+                                .iter()
+                                .all(|v| v.as_str().is_some_and(is_valid_mac_address))
+                    }),
+                "process_uid" | "asn" => validate_u32_values(object),
+                "ip_version" => object
+                    .get("values")
+                    .and_then(Value::as_array)
+                    .is_some_and(|arr| {
+                        !arr.is_empty()
+                            && arr.iter().all(|v| matches!(v.as_u64(), Some(4) | Some(6)))
+                    }),
+                "ip_is_private" | "source_ip_is_private" => match object.get("value") {
+                    None => true,
+                    Some(Value::Bool(_)) => true,
+                    Some(_) => false,
+                },
+                "process_path_regex" | "source_geoip" | "principal" | "spiffe_trust_domain" => {
+                    validate_non_empty_string_values(object)
+                }
+                _ => false,
+            };
+            if !valid {
+                return Err(failure("route", "invalid_route_or_reference", None));
+            }
+            *condition = json!({
+                "type": "domain",
+                "values": ["forward-compat-condition.invalid"]
+            });
+            *shadowed = true;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn validate_and_shadow_forward_route_fields(
+    value: &Value,
+    source_asn: Option<&str>,
+) -> AppResult<Option<Value>> {
+    let mut candidate = value.clone();
+    let mut modified = false;
+
+    if let Some(asn_value) = candidate.pointer("/route/asn_database").cloned() {
+        if !asn_value.is_null() {
+            let Some(path) = asn_value.as_str() else {
+                return Err(failure("route.asn_database", "invalid_rule_set", None));
+            };
+            if source_asn != Some(path) {
+                return Err(failure(
+                    "route.asn_database",
+                    "dependency_authorization_required",
+                    None,
+                ));
+            }
+            if path.trim().is_empty() {
+                return Err(failure("route.asn_database", "invalid_rule_set", None));
+            }
+        }
+        if let Some(route) = candidate.get_mut("route").and_then(Value::as_object_mut) {
+            route.remove("asn_database");
+            modified = true;
+        }
+    }
+
+    if let Some(rules) = candidate
+        .pointer_mut("/route/rules")
+        .and_then(Value::as_array_mut)
+    {
+        for rule in rules {
+            if let Some(condition) = rule.get_mut("condition") {
+                validate_and_shadow_forward_condition(condition, false, &mut modified)?;
+            }
+        }
+    }
+
+    if let Some(bypass) = candidate
+        .pointer_mut("/route/bypass")
+        .and_then(Value::as_array_mut)
+    {
+        for condition in bypass {
+            validate_and_shadow_forward_condition(condition, false, &mut modified)?;
+        }
+    }
+
+    if let Some(dispatch) = candidate
+        .pointer_mut("/runtime/dns/dispatch")
+        .and_then(Value::as_array_mut)
+    {
+        for rule in dispatch {
+            if let Some(condition) = rule.get_mut("condition") {
+                validate_and_shadow_forward_condition(condition, true, &mut modified)?;
+            }
+        }
+    }
+
+    Ok(modified.then_some(candidate))
+}
+
 fn validate_text_inner(
     text: &str,
     authorized_paths: &BTreeSet<String>,
     source_geoip: Option<&str>,
+    source_asn: Option<&str>,
     allow_https_probe_urls: bool,
 ) -> AppResult<(Value, zero_config::RuntimeConfig)> {
     if text.len() > MAX_TEXT_BYTES {
@@ -167,16 +397,20 @@ fn validate_text_inner(
                 .map_err(|_| failure("hosts", "invalid_hosts", None))?;
         }
     }
-    let parse_source = if has_top_level_hosts {
-        let mut stripped = value.clone();
-        if let Some(root) = stripped.as_object_mut() {
-            root.remove("hosts");
+    let forward_shadow = validate_and_shadow_forward_route_fields(&value, source_asn)?;
+    let has_forward_route = forward_shadow.is_some();
+    let parse_source = if has_top_level_hosts || has_forward_route {
+        let mut stripped = forward_shadow.unwrap_or_else(|| value.clone());
+        if has_top_level_hosts {
+            if let Some(root) = stripped.as_object_mut() {
+                root.remove("hosts");
+            }
         }
         std::borrow::Cow::Owned(stripped.to_string())
     } else {
         std::borrow::Cow::Borrowed(text)
     };
-    // Deserialize the original text (or hosts-stripped shadow), not Value: native
+    // Deserialize the original text (or hosts/forward-route-stripped shadow), not Value: native
     // duplicate-field errors must not be erased by Value's last-key-wins object construction.
     let typed: zero_config::RuntimeConfig =
         serde_json::from_str(&parse_source).map_err(json_error)?;
@@ -225,6 +459,7 @@ fn validate_text_inner(
         }
     }
     let needs_shadow = has_top_level_hosts
+        || has_forward_route
         || has_geoip
         || has_rule_sets
         || (allow_https_probe_urls && has_https_probe_url(&typed));
@@ -236,8 +471,8 @@ fn validate_text_inner(
         return Ok((value, runtime));
     }
     // Preserve the source path in the candidate. Only runtime preflight opens
-    // the GeoIP database; the native parser can still validate GeoIP conditions.
-    let mut shadow = value.clone();
+    // the GeoIP/ASN database; the native parser can still validate GeoIP conditions.
+    let mut shadow: Value = serde_json::from_str(&parse_source).map_err(json_error)?;
     if has_top_level_hosts {
         if let Some(root) = shadow.as_object_mut() {
             root.remove("hosts");
@@ -302,6 +537,7 @@ fn failure(path: &'static str, reason: &'static str, position: Option<(usize, us
     let message = if reason == "dependency_authorization_required" {
         match path {
             "route.geoip_database" => "GeoIP 数据库路径未由原配置提供，草稿已保留",
+            "route.asn_database" => "ASN 数据库路径未由原配置提供，草稿已保留",
             "route.rule_sets" => "配置引用了未登记的规则集，草稿已保留",
             _ => "配置包含此入口无法读取的文件依赖，草稿已保留",
         }

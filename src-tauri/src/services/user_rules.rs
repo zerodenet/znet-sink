@@ -28,7 +28,6 @@ use znet_client_core::capability::Manager as CapabilityManager;
 use crate::configuration::{compose, route_editor, targets};
 use crate::errors::{AppError, AppResult};
 use crate::models::app_config::AppConfig;
-use crate::models::dns_config::ClientDnsConfig;
 use crate::models::proxy_config::ProxyConfig;
 use crate::models::route_editor::{
     RouteRuleRow, SaveUserRoutesInput, SaveUserRoutesOutcome, UserRoutePlacement,
@@ -726,27 +725,6 @@ fn condition_references_tag(condition: Option<&Value>, tag: &str) -> bool {
     tags.contains(tag)
 }
 
-/// Collect rule-set tags explicitly referenced by enabled `AppConfig.user_route_rules`
-/// and `AppConfig.dns.dispatch` (used to materialize explicitly referenced
-/// built-in rule sets on demand in `compose.rs`).
-pub(crate) fn collect_client_referenced_rule_set_tags(
-    user_route_rules: &[RouteRuleRow],
-    dns: &ClientDnsConfig,
-) -> BTreeSet<String> {
-    let mut tags = BTreeSet::new();
-    for row in user_route_rules {
-        if row.enabled {
-            if let Some(cond) = row.rule.get("condition") {
-                collect_referenced_rule_set_tags(cond, &mut tags);
-            }
-        }
-    }
-    for dispatch in &dns.dispatch {
-        collect_referenced_rule_set_tags(&dispatch.condition, &mut tags);
-    }
-    tags
-}
-
 /// Pure evaluation of `AppConfig.user_route_rules` against a composed runtime
 /// config (with endpoints, endpoint preferences, and rule sets already merged).
 ///
@@ -1172,9 +1150,9 @@ mod tests {
             selections: BTreeMap::new(),
             rule_sets: Vec::new(),
             endpoint_preferences: BTreeMap::new(),
+            dns_preference: Default::default(),
             managed_source: None,
             preserve_rules: None,
-            prefer_profile_dns: None,
             revision: 1,
             created_at_unix_ms: 1,
             updated_at_unix_ms: 1,

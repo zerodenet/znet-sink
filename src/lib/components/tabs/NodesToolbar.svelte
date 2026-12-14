@@ -8,11 +8,6 @@
 
   type ViewMode = 'list' | 'grid';
 
-  interface ProbeProgress {
-    done: number;
-    total: number;
-  }
-
   interface Props {
     selectedGroup: string | null;
     filteredCount: number;
@@ -20,7 +15,6 @@
     searchQuery: string;
     viewMode: ViewMode;
     probing: boolean;
-    probeProgress: ProbeProgress;
     canProbeAll: boolean;
     canSortByDelay: boolean;
     probeDisabledReason?: string | null;
@@ -38,7 +32,6 @@
     searchQuery,
     viewMode,
     probing,
-    probeProgress,
     canProbeAll,
     canSortByDelay,
     probeDisabledReason = null,
@@ -108,11 +101,12 @@
 
     <div class="toolbar-actions">
       <Button
+        class={hideTimeout ? 'toolbar-toggle-active' : ''}
         variant="outline"
         size="icon-sm"
         aria-pressed={hideTimeout}
         aria-label={hideTimeout ? '显示超时节点' : '隐藏超时节点'}
-        title={hideTimeout ? '当前已隐藏测速超时或离线节点；点击恢复显示' : '隐藏已经测速确认超时或离线的节点'}
+        title={hideTimeout ? '已隐藏超时/离线节点，点击恢复' : '隐藏超时/离线节点'}
         onclick={() => nodesDisplayPreferences.setHideTimeout(!hideTimeout)}
       >
         <EyeOff class="h-3.5 w-3.5" />
@@ -120,11 +114,12 @@
 
       {#if canSortByDelay}
         <Button
+          class={sortByDelay ? 'toolbar-toggle-active' : ''}
           variant="outline"
           size="icon-sm"
           aria-pressed={sortByDelay}
           aria-label={sortByDelay ? '恢复节点配置顺序' : '按节点延迟排序'}
-          title={sortByDelay ? '当前按延迟排序；点击恢复配置顺序' : '按测速延迟从低到高排列 URLTest 节点'}
+          title={sortByDelay ? '当前按延迟由快到慢展示（不改配置顺序），点击恢复' : '按延迟由快到慢排序（仅调整显示顺序）'}
           onclick={() => nodesDisplayPreferences.setSortByDelay(!sortByDelay)}
         >
           <ArrowUpDown class="h-3.5 w-3.5" />
@@ -167,48 +162,25 @@
       </SegmentedControl.Root>
 
       {#if onProbeAll || onStopProbes}
-        <div class="probe-controls">
-          <div class="probe-progress-slot">
-            {#if probing}
-              <span
-                class="probe-progress"
-                role="status"
-                aria-live="polite"
-                aria-label={probeProgress.total > 0
-                  ? `节点测速进度 ${probeProgress.done}/${probeProgress.total}`
-                  : '节点测速进行中'}
-                title={probeProgress.total > 0
-                  ? `节点测速进度：${probeProgress.done}/${probeProgress.total}`
-                  : '节点测速进行中'}
-              >
-                <LoaderCircle class="probe-spinner animate-spin" />
-                <span class="probe-progress-text">
-                  {probeProgress.total > 0 ? `${probeProgress.done}/${probeProgress.total}` : '进行中'}
-                </span>
-              </span>
-            {/if}
-          </div>
-          <Button
-            class="probe-action {probing ? '' : 'probe-action-idle'}"
-            variant="outline"
-            size="icon-sm"
-            onclick={probing ? onStopProbes : onProbeAll}
-            disabled={probing ? stoppingProbes || !onStopProbes : !canProbeAll}
-            aria-label={stoppingProbes ? '正在停止节点测速' : probing ? '停止全部节点测速' : '测试全部节点延迟'}
-            title={probing
-              ? '停止批量测速：清除排队目标，已发送请求等待内核返回或超时'
-              : probeDisabledReason ?? '测试当前列表全部节点的延迟'}
-          >
-            {#if stoppingProbes}
-              <LoaderCircle class="animate-spin" />
-            {:else if probing}
-              <Square />
-            {:else}
-              <Gauge />
-            {/if}
-          </Button>
-
-        </div>
+        <Button
+          class="probe-action {probing ? 'probe-action-running' : 'probe-action-idle'}"
+          variant="outline"
+          size="icon-sm"
+          onclick={probing ? onStopProbes : onProbeAll}
+          disabled={probing ? stoppingProbes || !onStopProbes : !canProbeAll}
+          aria-label={stoppingProbes ? '正在停止节点测速' : probing ? '停止全部节点测速' : '测试全部节点延迟'}
+          title={probing
+            ? '停止批量测速'
+            : probeDisabledReason ?? '测试当前列表全部节点延迟'}
+        >
+          {#if stoppingProbes}
+            <LoaderCircle class="animate-spin" />
+          {:else if probing}
+            <Square />
+          {:else}
+            <Gauge />
+          {/if}
+        </Button>
       {/if}
     </div>
   </div>
@@ -355,19 +327,10 @@
     color: var(--foreground);
   }
 
-  .probe-controls {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex: 0 0 auto;
-  }
-
-  .probe-progress-slot {
-    width: 96px;
-    height: var(--control-height);
-    flex: none;
-    display: flex;
-    align-items: center;
+  :global(.toolbar-toggle-active) {
+    color: var(--accent-foreground);
+    border-color: color-mix(in srgb, var(--ring) 45%, var(--border));
+    background: var(--accent);
   }
 
   :global(.probe-action svg) {
@@ -386,37 +349,10 @@
     background: color-mix(in srgb, var(--accent) 85%, var(--card));
   }
 
-  .probe-progress {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 5px;
-    width: 100%;
-    height: 100%;
-    padding: 0 7px;
-    border-radius: 7px;
-    background: var(--muted);
-    color: var(--muted-foreground);
-    overflow: hidden;
-    box-sizing: border-box;
-  }
-
-  .probe-progress-text {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-    font-variant-numeric: tabular-nums;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  :global(.probe-spinner) {
-    width: 14px;
-    height: 14px;
-    flex: 0 0 14px;
+  :global(.probe-action-running) {
+    color: var(--destructive);
+    border-color: color-mix(in srgb, var(--destructive) 36%, var(--border));
+    background: color-mix(in srgb, var(--destructive) 8%, var(--card));
   }
 
   @container (max-width: 660px) {

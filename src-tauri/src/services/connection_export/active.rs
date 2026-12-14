@@ -116,6 +116,7 @@ fn matches(flow: &crate::models::gui_core::GuiConnection, filter: &Filter) -> bo
         || [
             Some(flow.destination.as_str()),
             flow.source.as_deref(),
+            flow.source_mac.as_deref(),
             Some(flow.flow_id.as_str()),
             flow.policy_tag.as_deref(),
             flow.outbound_tag.as_deref(),

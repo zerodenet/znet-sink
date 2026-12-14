@@ -102,8 +102,8 @@ pub(crate) async fn commit_and_apply_locked(
     }
 
     let dns_changed = old.dns != next.dns
-        || old.dns_disabled != next.dns_disabled
-        || old.dns_prefer_client != next.dns_prefer_client;
+        || old.dns_customized != next.dns_customized
+        || old.dns_disabled != next.dns_disabled;
     if old.dns != next.dns || (old.dns_disabled && !next.dns_disabled) {
         let dns = serde_json::to_value(&next.dns)
             .map_err(|_| AppError::internal("failed to serialize client DNS settings"))?;
@@ -229,7 +229,7 @@ pub fn requires_runtime_apply(old: &AppConfig, next: &AppConfig) -> bool {
         || tun_params_changed
         || old.dns != next.dns
         || old.dns_disabled != next.dns_disabled
-        || old.dns_prefer_client != next.dns_prefer_client
+        || old.dns_customized != next.dns_customized
         || old.hosts != next.hosts
         || old.user_endpoints != next.user_endpoints
         || old.user_rule_sets != next.user_rule_sets
@@ -478,12 +478,12 @@ pub fn prepare_update(current: &AppConfig, patch: AppConfigPatch) -> AppResult<A
     if let Some(dns) = patch.dns {
         dns.validate_client_shape()?;
         config.dns = dns;
+        config.dns_customized = patch.dns_customized.unwrap_or(true);
+    } else if let Some(dns_customized) = patch.dns_customized {
+        config.dns_customized = dns_customized;
     }
     if let Some(disabled) = patch.dns_disabled {
         config.dns_disabled = disabled;
-    }
-    if let Some(prefer_client) = patch.dns_prefer_client {
-        config.dns_prefer_client = prefer_client;
     }
 
     if let Some(hosts) = patch.hosts {
@@ -626,12 +626,12 @@ mod f1_config_tests {
         )
         .unwrap();
         assert_ne!(next.dns_disabled, base.dns_disabled);
-        assert_eq!(next.dns_prefer_client, base.dns_prefer_client);
+        assert_eq!(next.dns_customized, base.dns_customized);
         assert!(requires_runtime_apply(&base, &next));
         let preferred = prepare_update(
             &next,
             AppConfigPatch {
-                dns_prefer_client: Some(!next.dns_prefer_client),
+                dns_customized: Some(!next.dns_customized),
                 ..Default::default()
             },
         )
@@ -723,7 +723,6 @@ mod tests {
         let state = AppState::open_in_dir(dir.path()).unwrap();
         let mut cfg = ProxyConfig {
             preserve_rules: None,
-            prefer_profile_dns: None,
             id: "p1".into(),
             name: "Profile 1".into(),
             position: 0,
@@ -735,6 +734,7 @@ mod tests {
             selections: Default::default(),
             rule_sets: Vec::new(),
             endpoint_preferences: Default::default(),
+            dns_preference: Default::default(),
             managed_source: None,
             revision: 1,
             created_at_unix_ms: 1,
@@ -905,5 +905,34 @@ mod tests {
         .unwrap();
         assert!(requires_runtime_apply(&base, &next));
         assert_eq!(next.hosts.entries[0].pattern, "*.corp.internal");
+    }
+
+    #[test]
+    fn saving_client_dns_marks_customized_and_explicit_reset_restores_p3_fallback() {
+        let base = AppConfig::default();
+        assert!(!base.dns_customized);
+
+        let saved = prepare_update(
+            &base,
+            AppConfigPatch {
+                dns: Some(base.dns.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(saved.dns_customized);
+        assert!(requires_runtime_apply(&base, &saved));
+
+        let reset = prepare_update(
+            &saved,
+            AppConfigPatch {
+                dns: Some(crate::models::dns_config::ClientDnsConfig::recommended_default()),
+                dns_customized: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!reset.dns_customized);
+        assert!(requires_runtime_apply(&saved, &reset));
     }
 }

@@ -103,6 +103,10 @@ let menuUi: { uiMode: string; hiddenMenuKeys: string[]; endpointsMenuVisible?: b
 };
 const dnsEndpointFixture = () => new URLSearchParams(location.search).has('dns-endpoints');
 let savedSettings: AppConfig | undefined;
+let fixtureDnsCustomized: boolean | null = null;
+let fixtureProxyDnsPreference: import('../../src/lib/types/domain').ProxyDnsPreference | null = null;
+const dnsSealedFixture = () => new URLSearchParams(location.search).has('dns-sealed');
+const dnsRichShowcaseFixture = () => new URLSearchParams(location.search).has('dns-showcase');
 export const getAppConfig = async () => {
   const params = new URLSearchParams(location.search);
   const panel = params.get('panel');
@@ -113,19 +117,47 @@ export const getAppConfig = async () => {
     return { ...(await getTunConfig()), activeProxyConfigId: mobileLocationActiveProfileId() };
   }
   if (panel === 'endpoints-shell' && dnsEndpointFixture()) return { userEndpoints: [{ tag: 'Starters', enabled: true, directions: { inbound: false, outbound: true }, dns: { servers: ['192.168.1.180'], use_as_default: false } }] };
-  if (panel === 'dns') return { activeProxyConfigId: 'main', systemProxy: { tun: { dnsHijack: false } }, userEndpoints: dnsEndpointFixture() ? [
-    { tag: 'Mac-home', enabled: true, directions: { inbound: true, outbound: true }, protocol: {type:'wireguard'} },
-    { tag: 'Starters', enabled: true, directions: { inbound: false, outbound: true }, protocol: {type:'wireguard'} },
-    { tag: 'Listen-only', enabled: true, directions: { inbound: true, outbound: false }, protocol: {type:'wireguard'} },
-  ] : [], dns: {
-    servers: { system: { type: 'system' }, 'wg-a-dns': {
-      type: 'udp', host: '192.168.1.180', port: 53, detour: dnsEndpointFixture() ? undefined : 'wg-a',
-    } }, default_server: 'system', answer: { type: 'real' },
-    policy: { node_server: 'system' },
-    dispatch: [{ condition: new URLSearchParams(location.search).get('mode')?.startsWith('rule-')
-      ? { type: 'rule_set', tag: 'dler-domestic' }
-      : { type: 'domain', values: ['office.internal.test'] }, server: 'wg-a-dns' }],
-  } };
+  if (panel === 'dns') {
+    const dnsCustomized = fixtureDnsCustomized ?? params.has('dns-customized');
+    if (dnsRichShowcaseFixture()) {
+      return {
+        activeProxyConfigId: 'main',
+        dnsCustomized,
+        systemProxy: { tun: { dnsHijack: true } },
+        userEndpoints: [
+          { tag: 'Mac-home', enabled: true, directions: { inbound: true, outbound: true }, protocol: { type: 'wireguard' } },
+          { tag: 'Starters', enabled: true, directions: { inbound: false, outbound: true }, protocol: { type: 'wireguard' } },
+        ],
+        dns: {
+          servers: {
+            cloudflare: { type: 'doh', host: '1.1.1.1', port: 443, path: '/dns-query', server_name: 'cloudflare-dns.com', detour: '$route_final' },
+            alidns: { type: 'udp', host: '223.5.5.5', port: 53 },
+            'office-dns': { type: 'udp', host: '192.168.1.180', port: 53, detour: 'Starters' },
+          },
+          default_server: 'cloudflare',
+          answer: { type: 'fake_ip', cidr: '198.18.0.0/15', ipv6_cidr: 'fc00::/18' },
+          policy: { node_server: 'alidns', fallback_servers: ['alidns'] },
+          dispatch: [
+            { condition: { type: 'domain', values: ['corp.internal', 'git.corp.internal'] }, server: 'office-dns' },
+            { condition: { type: 'rule_set', tag: 'cn-domain' }, server: 'alidns' },
+          ],
+        },
+      };
+    }
+    return { activeProxyConfigId: 'main', dnsCustomized, systemProxy: { tun: { dnsHijack: false } }, userEndpoints: dnsEndpointFixture() ? [
+      { tag: 'Mac-home', enabled: true, directions: { inbound: true, outbound: true }, protocol: {type:'wireguard'} },
+      { tag: 'Starters', enabled: true, directions: { inbound: false, outbound: true }, protocol: {type:'wireguard'} },
+      { tag: 'Listen-only', enabled: true, directions: { inbound: true, outbound: false }, protocol: {type:'wireguard'} },
+    ] : [], dns: {
+      servers: { system: { type: 'system' }, 'wg-a-dns': {
+        type: 'udp', host: '192.168.1.180', port: 53, detour: dnsEndpointFixture() ? undefined : 'wg-a',
+      } }, default_server: 'system', answer: { type: 'real' },
+      policy: { node_server: 'system' },
+      dispatch: [{ condition: params.get('mode')?.startsWith('rule-')
+        ? { type: 'rule_set', tag: 'dler-domestic' }
+        : { type: 'domain', values: ['office.internal.test'] }, server: 'wg-a-dns' }],
+    } };
+  }
   if (panel === 'settings' && new URLSearchParams(location.search).get('mode') === 'precedence') {
     return { ...(await getTunConfig()), core: {cleanupProxyOnExit:true}, localProxy: {host:'127.0.0.1',port:7890,bypass:[]},
       overrides:precedenceOverrides, urlTest:{url:'https://client.test/204',toleranceMs:50},
@@ -172,6 +204,7 @@ export const getGuiCoreHealth = async () => isCapabilitiesPanel() ? healthFixtur
 export const updateAppConfig = async (input?: unknown) => {
   if (new URLSearchParams(location.search).get('panel') === 'dns') {
     const patch = input as import('../../src/lib/types/app-config').AppConfigPatch;
+    if (patch.dnsCustomized !== undefined) fixtureDnsCustomized = patch.dnsCustomized;
     window.dispatchEvent(new CustomEvent('fixture-save', { detail: patch }));
     return { ...await getAppConfig(), ...patch };
   }
@@ -484,9 +517,28 @@ export const getProxyConfig = async (id: string): Promise<ProxyConfig> => {
   if (params.get('panel') === 'workspace') {
     window.dispatchEvent(new CustomEvent('fixture-read', { detail: [id, profile.revision] }));
   }
-  if (dnsEndpointFixture()) {
-    profile.name = 'dog-sub';
-    profile.content = {runtime:{dns:{servers:{alidns:{type:'udp',host:'223.5.5.5',port:53}},default_server:'alidns'}}};
+  if (dnsEndpointFixture() || dnsRichShowcaseFixture()) {
+    profile.name = params.has('dns-long-name')
+      ? 'ZBoard 亚洲高速专线订阅（超长名称防挤压验证）'
+      : dnsRichShowcaseFixture() ? 'ZBoard 订阅' : 'dog-sub';
+    profile.dnsPreference = fixtureProxyDnsPreference ?? (params.get('dns-pref') as import('../../src/lib/types/domain').ProxyDnsPreference | null) ?? 'auto';
+    profile.content = {runtime:{dns:{servers:{alidns:{type:'udp',host:'223.5.5.5',port:53}},default_server:'alidns',answer:{type:'real'}}}};
+  }
+  if (dnsSealedFixture()) {
+    profile.name = 'ZBoard 托管订阅';
+    profile.dnsPreference = fixtureProxyDnsPreference ?? (params.get('dns-pref') as import('../../src/lib/types/domain').ProxyDnsPreference | null) ?? 'auto';
+    profile.content = null;
+    profile.managedSource = {
+      pluginId: 'org.zerodenet.connect.zboard',
+      providerId: 'zboard',
+      remoteSubscriptionId: 'sub-001',
+      sourceName: 'ZBoard Connect',
+      sealed: true,
+    };
+    profile.capabilities = {
+      ...profile.capabilities,
+      featureKeys: ['dns'],
+    };
   }
   if (params.get('mode') === 'client-dns-rules') {
     profile.ruleSets = [
@@ -749,8 +801,14 @@ export const getConfigTargetCatalog = async (configId?: string | null) => {
   return { configId: configId ?? activeProxyConfigId, configName: 'fixture', targets, conflicts: [] };
 };
 export const inspectEndpointImpact = async (tag: string) => ({ tag, references: [] });
-export const saveProxyConfigDns = async (input: { configId: string; expectedRevision: number; dns: unknown | null }) => {
+export const saveProxyConfigDns = async (input: {
+  configId: string;
+  expectedRevision: number;
+  dns: unknown | null;
+  dnsPreference?: import('../../src/lib/types/domain').ProxyDnsPreference;
+}) => {
   window.dispatchEvent(new CustomEvent('fixture-save', { detail: { proxyDnsSave: input } }));
+  if (input.dnsPreference) fixtureProxyDnsPreference = input.dnsPreference;
   const cfg = await getProxyConfig(input.configId);
   const content = (cfg.content ?? {}) as Record<string, unknown>;
   const runtime = ((content.runtime ?? {}) as Record<string, unknown>);
@@ -761,6 +819,19 @@ export const saveProxyConfigDns = async (input: { configId: string; expectedRevi
   }
   content.runtime = runtime;
   cfg.content = content;
+  cfg.dnsPreference = input.dnsPreference ?? cfg.dnsPreference ?? 'auto';
+  cfg.revision = input.expectedRevision + 1;
+  return [cfg, { status: 'succeeded', trigger: 'config-edited', profileId: cfg.id }];
+};
+export const setProxyConfigDnsPreference = async (input: {
+  configId: string;
+  expectedRevision: number;
+  preference: import('../../src/lib/types/domain').ProxyDnsPreference;
+}) => {
+  window.dispatchEvent(new CustomEvent('fixture-save', { detail: { proxyDnsPreference: input } }));
+  fixtureProxyDnsPreference = input.preference;
+  const cfg = await getProxyConfig(input.configId);
+  cfg.dnsPreference = input.preference;
   cfg.revision = input.expectedRevision + 1;
   return [cfg, { status: 'succeeded', trigger: 'config-edited', profileId: cfg.id }];
 };
@@ -823,7 +894,64 @@ export const getConfigProxyNodes = async () => {
   ];
   return [{ tag: 'wg-a', protocol: 'wireguard', udp: true }, { tag: 'node-a', protocol: 'socks5' }];
 };
-export const guiInspectDnsEffectiveConfig = async () => { throw new Error('No kernel in UI fixture'); };
+export const guiInspectDnsEffectiveConfig = async (input?: {
+  config?: unknown;
+  dnsHijack?: boolean;
+  configId?: string | null;
+  scope?: 'proxy' | 'client';
+  dnsCustomized?: boolean;
+  dnsPreference?: import('../../src/lib/types/domain').ProxyDnsPreference;
+}) => {
+  const app = await getAppConfig();
+  const profile = await getProxyConfig(input?.configId ?? 'main');
+  const profileDns = (profile.content as { runtime?: { dns?: unknown } } | null)?.runtime?.dns ?? null;
+  const pref = input?.dnsPreference ?? profile.dnsPreference ?? 'auto';
+  const customized = input?.dnsCustomized ?? Boolean((app as { dnsCustomized?: boolean }).dnsCustomized);
+  const hasProfileDns = profileDns != null || Boolean(profile.capabilities?.featureKeys?.includes('dns'));
+  let effectiveDnsSource: 'client-override' | 'profile-override' | 'client-default' = 'client-default';
+  if (pref === 'use-client') {
+    effectiveDnsSource = customized ? 'client-override' : 'client-default';
+  } else if (pref === 'use-profile' && hasProfileDns) {
+    effectiveDnsSource = 'profile-override';
+  } else if (customized) {
+    effectiveDnsSource = 'client-override';
+  } else if (hasProfileDns) {
+    effectiveDnsSource = 'profile-override';
+  }
+  const effectiveDnsSourceLabel =
+    effectiveDnsSource === 'client-override'
+      ? '客户端 DNS'
+      : effectiveDnsSource === 'profile-override'
+        ? '订阅 DNS'
+        : '客户端默认';
+  const chosenDns = effectiveDnsSource === 'profile-override' ? (profileDns ?? input?.config) : (input?.config ?? (app as { dns?: unknown }).dns);
+  return {
+    available: true,
+    activeProfileId: profile.id,
+    activeProfileName: profile.name,
+    effectiveDnsSource,
+    effectiveDnsSourceLabel,
+    clientDnsCustomized: customized,
+    profileDnsPreference: pref,
+    profileHasOwnDns: hasProfileDns,
+    baseConfig: {
+      inbounds: [{ type: 'mixed', listen: '127.0.0.1:7890' }],
+      runtime: { dns: profileDns ?? undefined },
+    },
+    effectiveConfig: {
+      inbounds: [{ type: 'mixed', listen: '127.0.0.1:7890' }],
+      runtime: {
+        dns: chosenDns,
+        tun: { enabled: true, dns_hijack: input?.dnsHijack ?? true },
+      },
+    },
+    sources: [
+      { id: 'dns', label: 'DNS 配置', enabled: true, paths: ['runtime.dns'] },
+      { id: 'hosts', label: 'Hosts 覆盖', enabled: true, count: 2, paths: ['runtime.dns.hosts'] },
+      { id: 'tun', label: 'TUN 接管', enabled: Boolean(input?.dnsHijack), paths: ['runtime.tun'] },
+    ],
+  };
+};
 export const guiDnsLookup = async (hostname: string, recordType?: 'A' | 'AAAA' | 'BOTH') => {
   const internal = hostname.endsWith('.internal');
   const addresses = internal ? ['192.168.1.50'] : ['110.242.68.66'];
@@ -888,18 +1016,25 @@ export const getConfigCompositionReport = async () => null;
 
 // Node browsing and scheduled observations remain usable when manual probes are trimmed.
 let selectedNode = 'node-a';
+let fixtureConfigRevision = 1;
+let fixtureSnapshotRevision = 1;
 const fixtureSelections: Record<string,string> = {proxy:'auto',ai:'node-b',auto:'node-a',standalone:'node-b'};
 export const guiSelectPolicy = async (policy: string, tag: string) => {
   selectedNode = tag;
   fixtureSelections[policy] = tag;
+  const params = new URLSearchParams(location.search);
+  if (params.has('bump-revision-on-select')) {
+    fixtureConfigRevision += 1;
+  }
+  fixtureSnapshotRevision += 1;
   window.dispatchEvent(new CustomEvent('fixture-save', {detail: {selected: tag,policy}}));
   return {accepted: true};
 };
 export const getNodeScreenSnapshot = async (): Promise<import('../../src/lib/types/gui-api').NodeScreenSnapshot> => {
   if (new URLSearchParams(location.search).has('node-recovery')) return nodeRecoverySnapshot();
   if (new URLSearchParams(location.search).get('fixture')==='mobile-location') return mobileLocationNodes();
-  const scope = {profileId: 'fixture', configRevision: 1, coreInstanceId: 1};
   const params = new URLSearchParams(location.search);
+  const scope = {profileId: 'fixture', configRevision: fixtureConfigRevision, coreInstanceId: 1};
   if (params.get('layout') === 'global') {
     const specialTags = params.has('special') ? ['direct', 'block', 'DIRECT', 'REJECT'] : [];
     const groups = [
@@ -925,9 +1060,11 @@ export const getNodeScreenSnapshot = async (): Promise<import('../../src/lib/typ
     { protocol: 'hysteria2', udp: true, tls: true, network: 'quic', alive: true, latencyMs: 13240 },
     { protocol: 'trojan', alive: false, latencyMs: 0 },
   ] : [];
-  const tags = compactLayout
-    ? ['日本 SS [01] [Lite]', '日本 IX [0x01] [Lite]', '日本 ME [01] [Lite]', '日本 HY [01] [Lite]', '日本 TR [01] [Lite]', '日本 VM [01] [Lite]']
-    : ['node-a', 'node-b'];
+  const tags = params.has('many-nodes')
+    ? Array.from({ length: 36 }, (_, index) => `日本 节点 ${String(index + 1).padStart(2, '0')}`)
+    : compactLayout
+      ? ['日本 SS [01] [Lite]', '日本 IX [0x01] [Lite]', '日本 ME [01] [Lite]', '日本 HY [01] [Lite]', '日本 TR [01] [Lite]', '日本 VM [01] [Lite]']
+      : ['node-a', 'node-b'];
   const policyTag = compactLayout ? 'AI Suite' : 'proxy';
   const wireguard = params.get('endpoints') === 'wireguard' && params.get('version') !== 'v002';
   const groupedWireguard = params.get('mode') === 'wg-in-group';
@@ -952,18 +1089,18 @@ export const getNodeScreenSnapshot = async (): Promise<import('../../src/lib/typ
     targetTags: [tags[0]], results: [], completed: 0, succeeded: 0, failed: 0,
     startedAtUnixMs: 1, updatedAtUnixMs: 2, deadlineAtUnixMs: 60_000,
   });
-  return {revision: 1, scope, sourceStatus: 'ready', activeProbeJobs,
-    groups: [{id: {profileId:'fixture', configRevision:1, tag:policyTag}, tag:policyTag, kind:compactLayout && !cardContents.length ? 'urltest' : 'selector', selected, memberTags, runtimeAvailable:true, available:true}],
+  return {revision: fixtureSnapshotRevision, scope, sourceStatus: 'ready', activeProbeJobs,
+    groups: [{id: {profileId:'fixture', configRevision:fixtureConfigRevision, tag:policyTag}, tag:policyTag, kind:compactLayout && !cardContents.length && !params.has('many-nodes') ? 'urltest' : 'selector', selected, memberTags, runtimeAvailable:true, available:true}],
     nodes: [...tags.map((tag,index) => {
       const observation = cardContents[index] ?? { protocol: 'vless', alive: true, latencyMs: 42 + index };
       const observedAtUnixMs = Date.now() - (cardContents[index] ? 60_000 : 0);
-      return { id: {profileId:'fixture',configRevision:1,tag}, tag, ...observation,
+      return { id: {profileId:'fixture',configRevision:fixtureConfigRevision,tag}, tag, ...observation,
         groupTags:[policyTag], selectedIn:tag === selected ? [policyTag] : [], runtimeAvailable:true,
         lastObservedAtUnixMs:observedAtUnixMs,lastObservationSource:'scheduled_policy' as const,activeProbeJobIds:[],actionValid:true,
         history:[{scope,selectedTag: params.has('long-target') && index === 5 ? '🇯🇵 日本 IX [0x01] [Pro] 高速线路 123456789' : undefined,jobKind:'scheduled_policy_observation' as const,targetTag:tag,reachable:observation.alive,latencyMs:observation.latencyMs,source:'scheduled_policy' as const,observedAtUnixMs}] };
     }),
       ...(wireguard ? ['wg-a', 'wg-multi'].map((tag, index) => ({
-        id: {profileId:'fixture',configRevision:1,tag},tag,protocol:'wireguard',
+        id: {profileId:'fixture',configRevision:fixtureConfigRevision,tag},tag,protocol:'wireguard',
         server: index === 0 ? '2001:db8::1' : undefined, port: index === 0 ? 51820 : undefined,
         localAddresses: params.has('no-local-address') ? [] : index === 0 ? ['10.0.0.2/32', 'fd00::2/128'] : ['10.1.0.2/32'],
         udp:true, groupTags: groupedWireguard && index === 0 ? [policyTag] : [], selectedIn: tag === selected ? [policyTag] : [],

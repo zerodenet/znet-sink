@@ -2,6 +2,8 @@
 
 export type SubscriptionFormat = 'auto' | 'zero-base64-json' | 'clash-yaml' | 'uri';
 
+export type ProxyDnsPreference = 'auto' | 'use-client' | 'use-profile';
+
 export interface SubscriptionOptions {
   url: string;
   enabled: boolean;
@@ -103,12 +105,13 @@ export interface ProxyConfig {
   name: string;
   position: number;
   preserveRules?: boolean | null;
-  preferProfileDns?: boolean | null;
+
   content?: unknown;
   subscription?: SubscriptionOptions | null;
   selections: Record<string, string>;
   ruleSets: ProxyRuleSet[];
   endpointPreferences?: Record<string, EndpointPreference>;
+  dnsPreference?: ProxyDnsPreference;
   managedSource?: ManagedSource | null;
   revision: number;
   createdAtUnixMs: number;
@@ -120,7 +123,7 @@ export interface CreateProxyConfigInput {
   name: string;
   content: unknown;
   preserveRules?: boolean | null;
-  preferProfileDns?: boolean | null;
+  dnsPreference?: ProxyDnsPreference;
   activate?: boolean;
 }
 
@@ -129,7 +132,7 @@ export interface ImportProxyConfigInput {
   content?: string | null;
   path?: string | null;
   preserveRules?: boolean;
-  preferProfileDns?: boolean | null;
+  dnsPreference?: ProxyDnsPreference;
   activate?: boolean;
 }
 
@@ -156,7 +159,7 @@ export interface UpdateProxyConfigInput {
   name?: string;
   content?: unknown;
   preserveRules?: boolean | null;
-  preferProfileDns?: boolean | null;
+  dnsPreference?: ProxyDnsPreference;
   subscription?: SubscriptionOptionsPatch;
 }
 
@@ -164,7 +167,7 @@ export interface AddSubscriptionInput {
   name: string;
   url: string;
   preserveRules?: boolean | null;
-  preferProfileDns?: boolean | null;
+  dnsPreference?: ProxyDnsPreference;
   enabled?: boolean;
   updateIntervalSecs?: number;
   reloadAfterUpdate?: boolean;

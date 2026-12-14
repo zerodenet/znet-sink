@@ -2807,7 +2807,7 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
       probeAfterUpdate: true,
       sendDeviceId: true,
       preserveRules: false,
-      preferProfileDns: true,
+      dnsPreference: 'use-profile',
     },
   );
   assert.deepEqual(allOptions, {
@@ -2823,7 +2823,7 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
     probeAfterUpdate: true,
     sendDeviceId: true,
     preserveRules: false,
-    preferProfileDns: true,
+    dnsPreference: 'use-profile',
   });
 
   // The removed failed-node pruning option is no longer part of the payload.
@@ -2870,7 +2870,7 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
     'probeAfterUpdate?: boolean;',
     'sendDeviceId?: boolean;',
     'preserveRules?: boolean;',
-    'preferProfileDns?: boolean;',
+    'dnsPreference?: ProxyDnsPreference;',
   ]) {
     assert.ok(domainSrc.includes(field), `domain.ts must declare ${field}`);
     assert.ok(demoDataSrc.includes(field), `demo-data.ts MobileProfileItem must declare ${field}`);
@@ -2887,7 +2887,7 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
     'probeAfterUpdate: linkedSub?.probeAfterUpdate',
     'sendDeviceId: linkedSub?.sendDeviceId',
     'preserveRules: linkedSub ? linkedSub.preserveRules : p.preserveRules',
-    'preferProfileDns: linkedSub ? linkedSub.preferProfileDns : p.preferProfileDns',
+    'dnsPreference: linkedSub ? linkedSub.dnsPreference : p.dnsPreference',
     'clearDecryptPassword',
   ]) {
     assert.ok(stateSrc.includes(token), `state.svelte.ts must include ${token}`);
@@ -2917,7 +2917,7 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
       '更新后测延迟',
       '发送设备标识',
       '保留订阅自带分流规则',
-      '优先使用配置自带 DNS',
+      'DNS 来源',
       '保留配置自带分流规则',
     ]) {
       assert.ok(src.includes(label), `${name} must render real control for "${label}"`);
@@ -2936,7 +2936,7 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
   }
 
   // ProfileAddSheet specific checks: local options forwarded to importLocalConfig, URL auto-fill & formatMobileErrorMessage preserved
-  assert.match(addSheetSrc, /importLocalConfig\(pickedFile\.content,\s*name,\s*\{[\s\S]*?preserveRules:\s*localPreserveRules[\s\S]*?preferProfileDns:\s*localPreferProfileDns/);
+  assert.match(addSheetSrc, /importLocalConfig\(pickedFile\.content,\s*name,\s*\{[\s\S]*?preserveRules:\s*localPreserveRules[\s\S]*?dnsPreference:\s*localDnsPreference/);
   assert.match(addSheetSrc, /formatMobileErrorMessage\(/);
 
   // ProfileDetailView specific checks: clickable 官网 row using openExternalUrl, password keep/clear UX, collapsible 高级选项
@@ -3025,10 +3025,10 @@ test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Fr
   assert.equal(withIcon.id, 'sub-retry-1');
   assert.equal(Array.from(withIcon.name).length, 32);
 
-  // 5. state.svelte.ts: explicit "" clearing, no stale existingCfg.preferProfileDns, retry dedup, honest lastProbeAtMs
+  // 5. state.svelte.ts: explicit "" clearing, no stale existingCfg.dnsPreference, retry dedup, honest lastProbeAtMs
   assert.match(stateSrc, /const explicitNodeFilter =\s*options\.nodeFilter !== undefined \? options\.nodeFilter\.trim\(\) : undefined;/);
   assert.match(stateSrc, /const explicitWebsiteUrl =\s*options\.websiteUrl !== undefined \? \(normalizedWebsiteUrl \?\? ''\) : undefined;/);
-  assert.doesNotMatch(stateSrc, /preferProfileDns:\s*existingCfg\.preferProfileDns,\s*\}\);\s*\}\s*\} else \{/);
+  assert.doesNotMatch(stateSrc, /dnsPreference:\s*existingCfg\.dnsPreference,\s*\}\);\s*\}\s*\} else \{/);
   assert.match(stateSrc, /pendingImportSubscriptionByUrl/);
   assert.match(stateSrc, /existingSubscriptionId:\s*createdSubscriptionId/);
   assert.match(
@@ -3060,10 +3060,10 @@ test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Fr
   assert.match(addSheetSrc, /\{#if isRemoteUrlMode\}[\s\S]*?节点过滤/);
   assert.match(addSheetSrc, /mobileNav\.open\('import-clipboard',\s*\{\s*preserveRules:/);
   assert.match(importFileSrc, /保留配置自带分流规则/);
-  assert.match(importFileSrc, /优先使用配置自带 DNS/);
-  assert.match(importFileSrc, /importLocalConfig\(content,\s*selectedFile\.name,\s*\{\s*preserveRules,\s*preferProfileDns/);
+  assert.match(importFileSrc, /DNS 来源/);
+  assert.match(importFileSrc, /importLocalConfig\(content,\s*selectedFile\.name,\s*\{\s*preserveRules,\s*dnsPreference/);
   assert.match(importClipSrc, /保留配置自带分流规则/);
-  assert.match(importClipSrc, /优先使用配置自带 DNS/);
+  assert.match(importClipSrc, /DNS 来源/);
   assert.match(importClipSrc, /detectMobileImportSourceFormat/);
 
   // 9. Desktop 'uri' format & anti-overwrite preservation
@@ -10898,65 +10898,22 @@ test('Mobile v2 in-flight async action disable & gray-out guards (probe, refresh
 test('Mobile v2 RulesView dual-view refactor: pure rules-projection.ts, 2-col policy group cards, real active-profile route rules, and honest RuleDetailView', async () => {
   const rulesProj = await import('../src/lib/features/mobile-v2/rules-projection.ts');
 
-  const builtinRuleSets = [
-    {
-      id: 'builtin-private-ip',
-      name: '私有网络地址',
-      enabled: true,
-      builtIn: true,
-      commonBinding: { enabled: true, action: 'direct', order: 10 },
-      editableRuleCount: 0,
-      sourceState: {},
-      artifact: {
-        path: '/tmp/builtin-private-ip.zrs',
-        majorVersion: 1,
-        minorVersion: 0,
-        checksum: 1,
-        fileSize: 100,
-        entryCount: 18,
-        builtAtUnixMs: 1,
-      },
-      updatedAtUnixMs: 1,
-    },
-    {
-      id: 'builtin-cn-domain',
-      name: '中国大陆域名',
-      enabled: true,
-      builtIn: true,
-      commonBinding: { enabled: true, action: 'direct', order: 20 },
-      editableRuleCount: 0,
-      sourceState: {},
-      artifact: {
-        path: '/tmp/builtin-cn-domain.zrs',
-        majorVersion: 1,
-        minorVersion: 0,
-        checksum: 2,
-        fileSize: 200,
-        entryCount: 111868,
-        builtAtUnixMs: 1,
-      },
-      updatedAtUnixMs: 1,
-    },
-    {
-      id: 'builtin-gfw-domain',
-      name: 'GFW 域名',
-      enabled: true,
-      builtIn: true,
-      commonBinding: { enabled: true, action: 'proxy', order: 40 },
-      editableRuleCount: 0,
-      sourceState: {},
-      artifact: {
-        path: '/tmp/builtin-gfw-domain.zrs',
-        majorVersion: 1,
-        minorVersion: 0,
-        checksum: 3,
-        fileSize: 300,
-        entryCount: 4329,
-        builtAtUnixMs: 1,
-      },
-      updatedAtUnixMs: 1,
-    },
+  const catalog = [
+    { id: 'builtin-private-ip', name: '私有网络地址', entryCount: 18 },
+    { id: 'builtin-cn-domain', name: '中国大陆域名', entryCount: 111868 },
+    { id: 'builtin-gfw-domain', name: 'GFW 域名', entryCount: 4329 },
   ];
+  const builtinRuleSets = rulesProj.projectRuleSetMetadata([], catalog, catalog.map(({ id }, index) => ({
+    id, enabled: true,
+    rule: {
+      condition: { type: 'and', items: [
+        { type: 'not', item: { type: 'rule_set', tag: id } },
+        { type: 'source_ip_is_private' },
+      ] },
+      action: index === 2 ? { type: 'route', outbound: 'Proxy' } : { type: 'direct' },
+    },
+  })));
+  assert.deepEqual(builtinRuleSets.map(rule => rule.action), ['direct', 'direct', 'proxy']);
 
   // 1. Parse real Zero JSON route.rules across all condition & action variants + route.final
   const fullConfig = {
@@ -10964,7 +10921,6 @@ test('Mobile v2 RulesView dual-view refactor: pure rules-projection.ts, 2-col po
     name: '主订阅配置',
     kernel: 'zero',
     format: 'json',
-    active: true,
     preserveRules: true,
     createdAtUnixMs: 1,
     updatedAtUnixMs: 2,
@@ -11069,7 +11025,19 @@ test('Mobile v2 RulesView dual-view refactor: pure rules-projection.ts, 2-col po
     },
   };
 
+  const privateRules = rulesProj.projectActiveProfileRules({
+    activeConfigId: fullConfig.id,
+    configs: [{ ...fullConfig, content: { route: { rules: [
+      { condition: { type: 'ip_is_private' }, action: { type: 'direct' } },
+      { condition: { type: 'source_ip_is_private', value: false }, action: { type: 'direct' } },
+      { condition: { type: 'ip_is_private', value: 'false' }, action: { type: 'direct' } },
+    ] } } }],
+  }).explicitRules;
+  assert.deepEqual(privateRules.map(rule => rule.values), [['是'], ['否'], []]);
+  assert.equal(privateRules[2].diagnostic, '无效布尔值');
+
   const projected = rulesProj.projectActiveProfileRules({
+    activeConfigId: fullConfig.id,
     configs: [fullConfig],
     activeProfile: { id: 'cfg-sub-1', name: '主订阅配置', preserveRules: true, active: true },
     ruleSets: builtinRuleSets,
@@ -11161,7 +11129,8 @@ test('Mobile v2 RulesView dual-view refactor: pure rules-projection.ts, 2-col po
 
   // 1b. Inactive profile MUST NEVER fall back to configs[0]
   const inactiveOnly = rulesProj.projectActiveProfileRules({
-    configs: [{ ...fullConfig, active: false }],
+    activeConfigId: null,
+    configs: [fullConfig],
     activeProfile: { id: 'cfg-sub-1', name: '主订阅配置', preserveRules: true, active: false },
     ruleSets: builtinRuleSets,
   });
@@ -11171,6 +11140,7 @@ test('Mobile v2 RulesView dual-view refactor: pure rules-projection.ts, 2-col po
 
   // 1c. Active profile with missing/invalid content reports profile-unreadable, not 0 rules
   const unreadable = rulesProj.projectActiveProfileRules({
+    activeConfigId: fullConfig.id,
     configs: [{ ...fullConfig, content: null }],
     ruleSets: builtinRuleSets,
   });
@@ -11178,10 +11148,12 @@ test('Mobile v2 RulesView dual-view refactor: pure rules-projection.ts, 2-col po
 
   // 1d. Pure final and all-disabled + final behave identically
   const pureFinal = rulesProj.projectActiveProfileRules({
+    activeConfigId: fullConfig.id,
     configs: [{ ...fullConfig, content: { route: { rules: [], final: { type: 'route', outbound: 'Proxy' } } } }],
     ruleSets: builtinRuleSets,
   });
   const allDisabledFinal = rulesProj.projectActiveProfileRules({
+    activeConfigId: fullConfig.id,
     configs: [
       {
         ...fullConfig,
@@ -11213,6 +11185,7 @@ test('Mobile v2 RulesView dual-view refactor: pure rules-projection.ts, 2-col po
     'matched',
   );
   const reorderedProjection = rulesProj.projectActiveProfileRules({
+    activeConfigId: fullConfig.id,
     configs: [
       {
         ...fullConfig,
@@ -11254,6 +11227,7 @@ test('Mobile v2 RulesView dual-view refactor: pure rules-projection.ts, 2-col po
     content: { route: { final: { type: 'route', outbound: '自动选择' } } },
   };
   const noPreserve = rulesProj.projectActiveProfileRules({
+    activeConfigId: strippedConfig.id,
     configs: [strippedConfig],
     activeProfile: { id: 'cfg-no-rules', name: '无规则配置', preserveRules: false, active: true },
     ruleSets: builtinRuleSets,
@@ -11263,7 +11237,7 @@ test('Mobile v2 RulesView dual-view refactor: pure rules-projection.ts, 2-col po
   assert.equal(noPreserve.rules.length, 0, 'preserveRules=false must yield 0 subscription route rules');
   assert.equal(noPreserve.finalOutbound, '自动选择');
   assert.equal(noPreserve.clientDefaultRuleSets.length, 3);
-  assert.equal(noPreserve.clientDefaultRuleSets[1].entryCount, 111868, 'clientDefaultRuleSets uses real artifact.entryCount');
+  assert.equal(noPreserve.clientDefaultRuleSets[1].entryCount, 111868, 'clientDefaultRuleSets uses catalog entryCount');
 
   // 3. Large rule sets (>250 rules) must NEVER be silently truncated at 60
   const largeRules = Array.from({ length: 260 }, (_, idx) => ({
@@ -11271,6 +11245,7 @@ test('Mobile v2 RulesView dual-view refactor: pure rules-projection.ts, 2-col po
     action: { type: 'route', outbound: idx % 3 === 0 ? 'direct' : 'Proxy' },
   }));
   const largeProjected = rulesProj.projectActiveProfileRules({
+    activeConfigId: 'cfg-large',
     configs: [
       {
         ...fullConfig,
@@ -11329,6 +11304,7 @@ test('Mobile v2 RulesView dual-view refactor: pure rules-projection.ts, 2-col po
     },
   };
   const realSubProjected = rulesProj.projectActiveProfileRules({
+    activeConfigId: realSubConfig.id,
     configs: [realSubConfig],
     activeProfile: { id: 'cfg-real-sub', name: '真实订阅', preserveRules: true, active: true },
   });

@@ -36,11 +36,10 @@ export function projectRuleSetMetadata(
       seen.add(action);
       actions.set(condition.tag, seen);
     }
-    for (const key of ['conditions', 'children', 'rules']) {
-      const children = condition[key];
-      if (Array.isArray(children)) for (const child of children) visit(child, action);
+    if ((condition.type === 'and' || condition.type === 'or') && Array.isArray(condition.items)) {
+      for (const child of condition.items) visit(child, action);
     }
-    if (isRecord(condition.condition)) visit(condition.condition, action);
+    if (condition.type === 'not') visit(condition.item, action);
   }
   for (const row of routes) {
     if (!row.enabled) continue;
@@ -709,6 +708,16 @@ function parseConditionTree(
         type: 'PROCESS-PATH',
         conditionKind: rawKind,
         values: extractStringValues(condition),
+      };
+    }
+    case 'ip_is_private':
+    case 'source_ip_is_private': {
+      const value = condition.value === undefined ? true : condition.value;
+      return {
+        type: rawKind === 'ip_is_private' ? 'IP-IS-PRIVATE' : 'SOURCE-IP-IS-PRIVATE',
+        conditionKind: rawKind,
+        values: typeof value === 'boolean' ? [value ? '是' : '否'] : [],
+        ...(typeof value !== 'boolean' ? { diagnostic: '无效布尔值' } : {}),
       };
     }
     case 'geoip': {

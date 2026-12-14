@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { Play } from '@lucide/svelte';
+  import { ChevronDown, Play } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import FieldSelect from '$lib/components/ui/select/field-select.svelte';
+  import type { TraceRouteContext } from '$lib/types/diagnostics';
   import { diagnosticTools } from 'virtual:znet-product';
 
   type DiagnosticToolHandle = {
@@ -13,6 +14,7 @@
       port: number,
       protocol: 'tcp' | 'udp',
       inboundTag: string,
+      context?: TraceRouteContext,
     ) => void;
     isReady?: () => boolean;
     isBusy?: () => boolean;
@@ -45,6 +47,18 @@
   let targetPort = $state(443);
   let targetProtocol = $state<'tcp' | 'udp'>('tcp');
   let targetInboundTag = $state('');
+  let advancedContextOpen = $state(false);
+  let ctxSni = $state('');
+  let ctxAppProtocol = $state('');
+  let ctxSourceIp = $state('');
+  let ctxSourcePort = $state('');
+  let ctxSourceMac = $state('');
+  let ctxProcessName = $state('');
+  let ctxProcessPath = $state('');
+  let ctxProcessUid = $state('');
+  let ctxUser = $state('');
+  let ctxPrincipal = $state('');
+  let ctxResolvedIps = $state('');
   let toolRefs = $state<Record<string, unknown>>({});
   let lastAppliedNonce = -1;
 
@@ -85,6 +99,28 @@
     toolHandle('dns')?.runLookupFor?.(host);
   }
 
+  function buildRouteContext(): TraceRouteContext {
+    const parsedSourcePort = ctxSourcePort.trim() ? Number(ctxSourcePort.trim()) : undefined;
+    const parsedProcessUid = ctxProcessUid.trim() ? Number(ctxProcessUid.trim()) : undefined;
+    const resolvedIps = ctxResolvedIps
+      .split(/[,\n]/)
+      .map((ip) => ip.trim())
+      .filter((ip) => ip.length > 0);
+    return {
+      ...(ctxSni.trim() ? { sni: ctxSni.trim() } : {}),
+      ...(ctxAppProtocol.trim() ? { appProtocol: ctxAppProtocol.trim() } : {}),
+      ...(ctxSourceIp.trim() ? { sourceIp: ctxSourceIp.trim() } : {}),
+      ...(parsedSourcePort !== undefined && Number.isInteger(parsedSourcePort) ? { sourcePort: parsedSourcePort } : {}),
+      ...(ctxSourceMac.trim() ? { sourceMac: ctxSourceMac.trim() } : {}),
+      ...(ctxProcessName.trim() ? { processName: ctxProcessName.trim() } : {}),
+      ...(ctxProcessPath.trim() ? { processPath: ctxProcessPath.trim() } : {}),
+      ...(parsedProcessUid !== undefined && Number.isInteger(parsedProcessUid) ? { processUid: parsedProcessUid } : {}),
+      ...(ctxUser.trim() ? { user: ctxUser.trim() } : {}),
+      ...(ctxPrincipal.trim() ? { principal: ctxPrincipal.trim() } : {}),
+      ...(resolvedIps.length > 0 ? { resolvedIps } : {}),
+    };
+  }
+
   function runRouteOnly() {
     const host = targetHost.trim();
     if (!host) return;
@@ -93,6 +129,7 @@
       normalizedPort(),
       targetProtocol,
       targetInboundTag.trim(),
+      buildRouteContext(),
     );
   }
 
@@ -175,6 +212,16 @@
           <Button variant="outline" size="sm" class="probe-btn" onclick={runRouteOnly} disabled={!canSubmit}>
             仅评路由
           </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            class="probe-btn"
+            aria-expanded={advancedContextOpen}
+            onclick={() => (advancedContextOpen = !advancedContextOpen)}
+          >
+            高级
+            <ChevronDown class={advancedContextOpen ? 'size-3.5 rotate-180 transition-transform' : 'size-3.5 transition-transform'} />
+          </Button>
         {:else if hasDns}
           <Button size="sm" class="probe-btn" onclick={runDnsOnly} disabled={!canSubmit}>
             <Play />查询 DNS
@@ -183,9 +230,35 @@
           <Button size="sm" class="probe-btn" onclick={runRouteOnly} disabled={!canSubmit}>
             <Play />评估路由
           </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            class="probe-btn"
+            aria-expanded={advancedContextOpen}
+            onclick={() => (advancedContextOpen = !advancedContextOpen)}
+          >
+            高级
+            <ChevronDown class={advancedContextOpen ? 'size-3.5 rotate-180 transition-transform' : 'size-3.5 transition-transform'} />
+          </Button>
         {/if}
       </div>
     </div>
+
+    {#if hasRoute && advancedContextOpen}
+      <div class="probe-advanced-grid" role="region" aria-label="路由评估高级上下文">
+        <Input bind:value={ctxSni} placeholder="SNI" aria-label="诊断 SNI" class="probe-input mono" onkeydown={handleProbeKeydown} />
+        <Input bind:value={ctxAppProtocol} placeholder="应用协议 (tls/http/quic)" aria-label="诊断应用协议" class="probe-input mono" onkeydown={handleProbeKeydown} />
+        <Input bind:value={ctxSourceIp} placeholder="源 IP" aria-label="诊断源 IP" class="probe-input mono" onkeydown={handleProbeKeydown} />
+        <Input type="number" min="1" max="65535" bind:value={ctxSourcePort} placeholder="源端口" aria-label="诊断源端口" class="probe-input mono" onkeydown={handleProbeKeydown} />
+        <Input bind:value={ctxSourceMac} placeholder="源 MAC (aa:bb:cc:dd:ee:01)" aria-label="诊断源 MAC" class="probe-input mono" onkeydown={handleProbeKeydown} />
+        <Input bind:value={ctxProcessName} placeholder="进程名" aria-label="诊断进程名" class="probe-input mono" onkeydown={handleProbeKeydown} />
+        <Input bind:value={ctxProcessPath} placeholder="进程路径" aria-label="诊断进程路径" class="probe-input mono" onkeydown={handleProbeKeydown} />
+        <Input type="number" min="0" bind:value={ctxProcessUid} placeholder="进程 UID" aria-label="诊断进程 UID" class="probe-input mono" onkeydown={handleProbeKeydown} />
+        <Input bind:value={ctxUser} placeholder="用户" aria-label="诊断用户" class="probe-input mono" onkeydown={handleProbeKeydown} />
+        <Input bind:value={ctxPrincipal} placeholder="Principal (spiffe://...)" aria-label="诊断 Principal" class="probe-input mono" onkeydown={handleProbeKeydown} />
+        <Input bind:value={ctxResolvedIps} placeholder="模拟解析 IP（逗号分隔，离线干跑）" aria-label="诊断模拟解析 IP" class="probe-input mono col-span-full" onkeydown={handleProbeKeydown} />
+      </div>
+    {/if}
 
     <div class="trace-grid" class:single={singleTraceColumn}>
       {#each diagnosticTools as tool (tool.id)}
@@ -292,6 +365,16 @@
     padding: 10px 16px;
     border-bottom: 1px solid var(--border);
     background: color-mix(in srgb, var(--muted) 35%, transparent);
+    flex-shrink: 0;
+  }
+
+  .probe-advanced-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    gap: 6px 8px;
+    padding: 8px 16px 10px;
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in srgb, var(--muted) 22%, transparent);
     flex-shrink: 0;
   }
 

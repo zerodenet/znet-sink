@@ -39,8 +39,11 @@ pub struct ProxyConfig {
     pub endpoint_preferences: BTreeMap<String, EndpointPreference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preserve_rules: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prefer_profile_dns: Option<bool>,
+    /// Persisted per-configuration DNS source preference (`auto` | `use-client`
+    /// | `use-profile`). Stored outside `content` so subscription refreshes and
+    /// plugin-managed syncs preserve user intent.
+    #[serde(default)]
+    pub dns_preference: ProxyDnsPreference,
     /// Optional plugin source provenance & read-only/sealed protection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed_source: Option<ManagedSource>,
@@ -69,6 +72,18 @@ impl ProxyConfig {
     pub fn has_content(&self) -> bool {
         self.content.is_some()
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProxyDnsPreference {
+    /// Follow global precedence: explicit client DNS (P1) > profile DNS (P2) > client default (P3).
+    #[default]
+    Auto,
+    /// Explicitly force using client local DNS (`AppConfig.dns`).
+    UseClient,
+    /// Explicitly prefer this configuration's own `runtime.dns` when declared.
+    UseProfile,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -303,7 +318,7 @@ pub struct CreateProxyConfigInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preserve_rules: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prefer_profile_dns: Option<bool>,
+    pub dns_preference: Option<ProxyDnsPreference>,
     #[serde(default)]
     pub activate: bool,
 }
@@ -317,7 +332,7 @@ pub struct UpdateProxyConfigInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preserve_rules: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prefer_profile_dns: Option<bool>,
+    pub dns_preference: Option<ProxyDnsPreference>,
     pub subscription: Option<SubscriptionOptionsPatch>,
     pub expected_revision: Option<u64>,
 }
@@ -331,7 +346,7 @@ pub struct ImportProxyConfigInput {
     #[serde(default = "default_true")]
     pub preserve_rules: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prefer_profile_dns: Option<bool>,
+    pub dns_preference: Option<ProxyDnsPreference>,
     #[serde(default)]
     pub activate: bool,
 }
@@ -368,7 +383,7 @@ pub struct AddSubscriptionInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preserve_rules: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prefer_profile_dns: Option<bool>,
+    pub dns_preference: Option<ProxyDnsPreference>,
     #[serde(default)]
     pub activate: bool,
 }

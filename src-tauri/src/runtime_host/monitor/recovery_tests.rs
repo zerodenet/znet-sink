@@ -37,7 +37,7 @@ fn fixture(tun: bool, proxy: bool) -> (AppState, u64, CaptureIntent) {
             content: serde_json::json!({"route":{"rules":[],"final":{"type":"direct"}}}),
             activate: true,
             preserve_rules: None,
-            prefer_profile_dns: None,
+            dns_preference: None,
         },
     ))
     .unwrap();

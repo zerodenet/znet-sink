@@ -225,7 +225,6 @@ mod tests {
         let state = AppState::open_in_dir(dir.path()).unwrap();
         let mut config = ProxyConfig {
             preserve_rules: None,
-            prefer_profile_dns: None,
             id: "active".to_string(),
             name: "Active".to_string(),
             position: 0,
@@ -234,6 +233,7 @@ mod tests {
             selections: Default::default(),
             rule_sets: Vec::new(),
             endpoint_preferences: Default::default(),
+            dns_preference: Default::default(),
             managed_source: None,
             revision: 1,
             created_at_unix_ms: 1,

@@ -4,21 +4,24 @@ import type { ProxyNode } from '$lib/types/protocol';
 const HIDE_TIMEOUT_KEY = 'znet-nodes-hide-timeout';
 const SORT_DELAY_KEY = 'znet-nodes-sort-delay';
 
+function readStoredFlag(key: string): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
 class NodesDisplayPreferences {
-  hideTimeout = $state(false);
-  sortByDelay = $state(false);
-  private initialized = false;
+  hideTimeout = $state(readStoredFlag(HIDE_TIMEOUT_KEY));
+  sortByDelay = $state(readStoredFlag(SORT_DELAY_KEY));
+  private initialized = typeof localStorage !== 'undefined';
 
   load() {
     if (this.initialized) return;
     this.initialized = true;
-    try {
-      this.hideTimeout = localStorage.getItem(HIDE_TIMEOUT_KEY) === '1';
-      this.sortByDelay = localStorage.getItem(SORT_DELAY_KEY) === '1';
-    } catch {
-      this.hideTimeout = false;
-      this.sortByDelay = false;
-    }
+    this.hideTimeout = readStoredFlag(HIDE_TIMEOUT_KEY);
+    this.sortByDelay = readStoredFlag(SORT_DELAY_KEY);
   }
 
   ensureLoaded() {
@@ -26,7 +29,7 @@ class NodesDisplayPreferences {
   }
 
   setHideTimeout(value: boolean) {
-    this.ensureLoaded();
+    this.initialized = true;
     this.hideTimeout = value;
     try {
       localStorage.setItem(HIDE_TIMEOUT_KEY, value ? '1' : '0');
@@ -36,7 +39,7 @@ class NodesDisplayPreferences {
   }
 
   setSortByDelay(value: boolean) {
-    this.ensureLoaded();
+    this.initialized = true;
     this.sortByDelay = value;
     try {
       localStorage.setItem(SORT_DELAY_KEY, value ? '1' : '0');
@@ -53,7 +56,6 @@ export function isUrlTestGroup(group?: Pick<PolicyGroup, 'kind'>): boolean {
 }
 
 export function isDelaySortEnabled(): boolean {
-  nodesDisplayPreferences.ensureLoaded();
   return nodesDisplayPreferences.sortByDelay;
 }
 
@@ -71,7 +73,6 @@ export function isHideableTimeoutNode(
 }
 
 export function matchesNodeHealthFilter(node: ProxyNode): boolean {
-  nodesDisplayPreferences.ensureLoaded();
   return !nodesDisplayPreferences.hideTimeout || !isHideableTimeoutNode(node);
 }
 

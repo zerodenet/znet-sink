@@ -72,7 +72,8 @@ assert.match(service, /ipv4Availability === 'unavailable' && ipv6Availability ==
 for (const protocol of ['udp', 'doh', 'dot', 'doq', 'system']) {
   assert.ok(panel.includes(`value: '${protocol}'`), `DNS panel must expose ${protocol}`);
 }
-assert.match(panel, /按顺序匹配域名或规则集/);
+assert.match(panel, /域名分流/);
+assert.match(panel, /data-testid="dns-source-policy-bar"/);
 assert.match(panel, /dns_encrypted_client_queries_not_intercepted/);
 assert.match(panel, /data-testid="dns-capability-notes"/);
 assert.match(panel, /classifyDnsLimitations/);
@@ -480,6 +481,16 @@ assert.equal(internalDryRun.egress, '经由 Starters');
 const externalDryRun = simulateDnsDispatch(c3Dns, 'www.baidu.com');
 assert.equal(externalDryRun.serverName, 'alidns');
 assert.equal(externalDryRun.egress, '直接连接');
+
+// Dry-run domain_exact matches exact hostname only, never subdomains
+const exactDns = {
+  ...c3Dns,
+  dispatch: [
+    { condition: { type: 'domain_exact', values: ['login.example.com'] }, server: 'office' },
+  ],
+};
+assert.equal(simulateDnsDispatch(exactDns, 'login.example.com').serverName, 'office');
+assert.equal(simulateDnsDispatch(exactDns, 'sub.login.example.com').serverName, 'alidns');
 
 // WireGuard allowed_ips reachability check
 const wgEndpoints = [

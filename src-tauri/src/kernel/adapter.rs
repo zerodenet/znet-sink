@@ -177,6 +177,7 @@ pub trait KernelAdapter {
         port: u16,
         protocol: Option<String>,
         inbound_tag: Option<String>,
+        context: Option<crate::models::gui_core::TraceRouteContext>,
         options: CoreIpcOptions,
     ) -> AppResult<Value>;
 

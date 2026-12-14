@@ -7,15 +7,26 @@
 
 export type SimpleConditionKind =
   | 'domain'
+  | 'domain_exact'
   | 'domain_keyword'
   | 'domain_regex'
   | 'ip'
+  | 'ip_version'
+  | 'ip_is_private'
+  | 'source_ip_is_private'
   | 'rule_set'
   | 'geoip'
+  | 'source_geoip'
+  | 'asn'
   | 'sni'
-  | 'inbound';
+  | 'inbound'
+  | 'source_mac'
+  | 'process_path_regex'
+  | 'process_uid'
+  | 'principal'
+  | 'spiffe_trust_domain';
 
-export type ConditionKind = SimpleConditionKind | 'and' | 'or' | 'unknown';
+export type ConditionKind = SimpleConditionKind | 'and' | 'or' | 'not' | 'unknown';
 export type ActionKind = 'direct' | 'reject' | 'route' | 'unknown';
 export type RouteModeKind = 'auto' | 'flow' | 'packet' | 'translate';
 
@@ -23,6 +34,7 @@ export interface SimpleRuleDraft {
   conditionKind: SimpleConditionKind;
   valuesText: string;
   ruleSetTag: string;
+  boolValue?: boolean;
   actionKind: 'direct' | 'reject' | 'route';
   outbound: string;
   mode: RouteModeKind;
@@ -42,14 +54,64 @@ export interface RuleSummary {
 
 export const CONDITION_OPTIONS: { value: SimpleConditionKind; label: string; placeholder: string }[] = [
   { value: 'domain', label: '域名后缀', placeholder: 'example.com, google.com' },
+  { value: 'domain_exact', label: '精确域名', placeholder: 'login.example.com' },
   { value: 'domain_keyword', label: '域名关键词', placeholder: 'google, openai' },
   { value: 'domain_regex', label: '域名正则', placeholder: '^api\\.example\\.com$' },
   { value: 'ip', label: 'IP CIDR', placeholder: '192.168.0.0/16, 10.0.0.0/8' },
+  { value: 'ip_version', label: 'IP 版本', placeholder: '4 或 6' },
+  { value: 'ip_is_private', label: '目标私有 IP', placeholder: '' },
+  { value: 'source_ip_is_private', label: '源私有 IP', placeholder: '' },
   { value: 'rule_set', label: '规则集', placeholder: '选择或输入规则集标签' },
-  { value: 'geoip', label: 'GeoIP', placeholder: 'CN, PRIVATE' },
+  { value: 'geoip', label: '目标 GeoIP', placeholder: 'CN, PRIVATE' },
+  { value: 'source_geoip', label: '源 GeoIP', placeholder: 'CN' },
+  { value: 'asn', label: '目标 ASN', placeholder: '13335, 15169' },
   { value: 'sni', label: 'SNI 域名', placeholder: 'tls.example.com' },
   { value: 'inbound', label: '入站标签', placeholder: 'mixed' },
+  { value: 'source_mac', label: '源 MAC 地址', placeholder: 'aa:bb:cc:dd:ee:01' },
+  { value: 'process_path_regex', label: '进程路径正则', placeholder: '(?i)^C:/Games/.*\\.exe$' },
+  { value: 'process_uid', label: '进程 UID', placeholder: '1000, 10042' },
+  { value: 'principal', label: '零信任 Principal', placeholder: 'spiffe://prod.internal/ns/app/*' },
+  { value: 'spiffe_trust_domain', label: 'SPIFFE 信任域', placeholder: 'prod.internal' },
 ];
+
+export function isBooleanConditionKind(kind: SimpleConditionKind): boolean {
+  return kind === 'ip_is_private' || kind === 'source_ip_is_private';
+}
+
+export function isNumericConditionKind(kind: SimpleConditionKind): boolean {
+  return kind === 'process_uid' || kind === 'ip_version' || kind === 'asn';
+}
+
+const MAC_REGEX = /^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$|^([0-9a-fA-F]{2}-){5}[0-9a-fA-F]{2}$/;
+
+export function validateSimpleRuleDraft(draft: SimpleRuleDraft): string | null {
+  if (draft.conditionKind === 'rule_set') {
+    return draft.ruleSetTag.trim() ? null : '请选择或输入规则集标签。';
+  }
+  if (isBooleanConditionKind(draft.conditionKind)) {
+    return null;
+  }
+  const items = draft.valuesText
+    .split(/[,\n]/)
+    .map((v) => v.trim())
+    .filter((v) => v.length > 0);
+  if (items.length === 0) {
+    return '请输入至少一个匹配值（多个值可用英文逗号分隔）。';
+  }
+  if (draft.conditionKind === 'source_mac') {
+    const bad = items.find((item) => !MAC_REGEX.test(item));
+    if (bad) return `MAC 地址格式无效：${bad}（示例 aa:bb:cc:dd:ee:01）`;
+  }
+  if (draft.conditionKind === 'ip_version') {
+    const bad = items.find((item) => item !== '4' && item !== '6');
+    if (bad) return `IP 版本仅支持 4 或 6：${bad}`;
+  }
+  if (draft.conditionKind === 'process_uid' || draft.conditionKind === 'asn') {
+    const bad = items.find((item) => !/^\d+$/.test(item) || Number(item) > 4294967295);
+    if (bad) return `${draft.conditionKind === 'asn' ? 'ASN' : 'UID'} 必须为 0–4294967295 整数：${bad}`;
+  }
+  return null;
+}
 
 export const MODE_OPTIONS: { value: RouteModeKind; label: string }[] = [
   { value: 'auto', label: '自动' },
@@ -60,15 +122,27 @@ export const MODE_OPTIONS: { value: RouteModeKind; label: string }[] = [
 
 const CONDITION_LABELS: Record<ConditionKind, string> = {
   domain: '域名',
+  domain_exact: '精确域名',
   domain_keyword: '关键词',
   domain_regex: '正则',
   ip: 'IP',
+  ip_version: 'IP 版本',
+  ip_is_private: '目标私网',
+  source_ip_is_private: '源私网',
   rule_set: '规则集',
   geoip: 'GeoIP',
+  source_geoip: '源 GeoIP',
+  asn: 'ASN',
   sni: 'SNI',
   inbound: '入站',
+  source_mac: '源 MAC',
+  process_path_regex: '进程路径正则',
+  process_uid: '进程 UID',
+  principal: 'Principal',
+  spiffe_trust_domain: 'SPIFFE 域',
   and: '且',
   or: '或',
+  not: '非',
   unknown: '原生',
 };
 
@@ -248,6 +322,24 @@ function getStringArray(node: JsonNode | undefined): string[] | null {
   return values;
 }
 
+function getIntegerArray(node: JsonNode | undefined): string[] | null {
+  if (!node || node.kind !== 'array') return null;
+  const values: string[] = [];
+  for (const item of node.items) {
+    if (item.kind !== 'primitive' || !/^\d+$/.test(item.raw)) return null;
+    values.push(item.raw);
+  }
+  return values;
+}
+
+function getOptionalBoolean(node: JsonNode | undefined): boolean | null {
+  if (node === undefined) return true;
+  if (node.kind === 'primitive' && (node.raw === 'true' || node.raw === 'false')) {
+    return node.raw === 'true';
+  }
+  return null;
+}
+
 function formatPreviewList(values: string[]): string {
   if (values.length === 0) return '（空）';
   if (values.length === 1) return values[0];
@@ -260,6 +352,7 @@ function summarizeCondition(node: JsonNode | undefined): {
   preview: string;
   values: string[];
   tag: string;
+  boolValue?: boolean;
   simpleKind: SimpleConditionKind | null;
 } {
   if (!node || node.kind !== 'object') {
@@ -280,14 +373,45 @@ function summarizeCondition(node: JsonNode | undefined): {
       simpleKind: onlyKnownKeys ? 'rule_set' : null,
     };
   }
+  if (type === 'ip_is_private' || type === 'source_ip_is_private') {
+    const boolVal = getOptionalBoolean(getField(node, 'value'));
+    const onlyKnownKeys = node.entries.every(([k]) => k === 'type' || k === 'value');
+    return {
+      kind: type,
+      preview: boolVal === null ? '无效布尔值' : boolVal ? '是' : '否',
+      values: [],
+      tag: '',
+      boolValue: boolVal ?? true,
+      simpleKind: onlyKnownKeys && boolVal !== null ? type : null,
+    };
+  }
+  if (type === 'process_uid' || type === 'ip_version' || type === 'asn') {
+    const values = getIntegerArray(getField(node, 'values')) ?? [];
+    const onlyKnownKeys = node.entries.every(([k]) => k === 'type' || k === 'values');
+    return {
+      kind: type,
+      preview: formatPreviewList(
+        type === 'ip_version' ? values.map((v) => `IPv${v}`) : type === 'asn' ? values.map((v) => `AS${v}`) : values,
+      ),
+      values,
+      tag: '',
+      simpleKind: onlyKnownKeys ? type : null,
+    };
+  }
   if (
     type === 'domain' ||
+    type === 'domain_exact' ||
     type === 'domain_keyword' ||
     type === 'domain_regex' ||
     type === 'ip' ||
     type === 'geoip' ||
+    type === 'source_geoip' ||
     type === 'sni' ||
-    type === 'inbound'
+    type === 'inbound' ||
+    type === 'source_mac' ||
+    type === 'process_path_regex' ||
+    type === 'principal' ||
+    type === 'spiffe_trust_domain'
   ) {
     const values = getStringArray(getField(node, 'values')) ?? [];
     const onlyKnownKeys = node.entries.every(([k]) => k === 'type' || k === 'values');
@@ -298,6 +422,20 @@ function summarizeCondition(node: JsonNode | undefined): {
       tag: '',
       simpleKind: onlyKnownKeys ? type : null,
     };
+  }
+  if (type === 'not') {
+    const child = getField(node, 'item') ?? getField(node, 'condition');
+    if (child) {
+      const sub = summarizeCondition(child);
+      return {
+        kind: 'not',
+        preview: `${CONDITION_LABELS[sub.kind]}(${sub.preview})`,
+        values: [],
+        tag: '',
+        simpleKind: null,
+      };
+    }
+    return { kind: 'not', preview: '空取反条件', values: [], tag: '', simpleKind: null };
   }
   if (type === 'and' || type === 'or') {
     const itemsNode = getField(node, 'items');
@@ -380,6 +518,7 @@ export function summarizeRuleJson(raw: string): RuleSummary {
           conditionKind: cond.simpleKind,
           valuesText: cond.values.join(', '),
           ruleSetTag: cond.tag,
+          ...(isBooleanConditionKind(cond.simpleKind) ? { boolValue: cond.boolValue ?? true } : {}),
           actionKind,
           outbound,
           mode: mode ?? 'auto',
@@ -419,17 +558,26 @@ function escapeJsonString(value: string): string {
 }
 
 export function formatSimpleRuleJson(draft: SimpleRuleDraft): string {
-  const conditionBody =
-    draft.conditionKind === 'rule_set'
-      ? `{ "type": "rule_set", "tag": ${escapeJsonString(draft.ruleSetTag.trim())} }`
-      : (() => {
-          const items = draft.valuesText
-            .split(/[,\n]/)
-            .map((v) => v.trim())
-            .filter((v) => v.length > 0);
-          const encoded = items.map(escapeJsonString).join(', ');
-          return `{ "type": ${escapeJsonString(draft.conditionKind)}, "values": [${encoded}] }`;
-        })();
+  let conditionBody: string;
+  if (draft.conditionKind === 'rule_set') {
+    conditionBody = `{ "type": "rule_set", "tag": ${escapeJsonString(draft.ruleSetTag.trim())} }`;
+  } else if (isBooleanConditionKind(draft.conditionKind)) {
+    const val = draft.boolValue === false ? 'false' : 'true';
+    conditionBody = `{ "type": ${escapeJsonString(draft.conditionKind)}, "value": ${val} }`;
+  } else if (isNumericConditionKind(draft.conditionKind)) {
+    const items = draft.valuesText
+      .split(/[,\n]/)
+      .map((v) => v.trim())
+      .filter((v) => /^\d+$/.test(v));
+    conditionBody = `{ "type": ${escapeJsonString(draft.conditionKind)}, "values": [${items.join(', ')}] }`;
+  } else {
+    const items = draft.valuesText
+      .split(/[,\n]/)
+      .map((v) => v.trim())
+      .filter((v) => v.length > 0);
+    const encoded = items.map(escapeJsonString).join(', ');
+    conditionBody = `{ "type": ${escapeJsonString(draft.conditionKind)}, "values": [${encoded}] }`;
+  }
 
   const actionBody =
     draft.actionKind === 'route'

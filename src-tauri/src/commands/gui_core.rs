@@ -620,9 +620,15 @@ pub struct GuiDnsSettingsInput {
     /// `"client"` (default) to preview editing `AppConfig.dns`.
     #[serde(default)]
     pub scope: Option<String>,
-    /// When `true` in `"proxy"` scope, preview restoring inheritance from `AppConfig.dns`.
+    /// When `true` in `"proxy"` scope, preview switching this profile to client DNS.
     #[serde(default)]
     pub restore_inherit: Option<bool>,
+    /// Optional explicit override of `AppConfig.dns_customized` for validation/preview.
+    #[serde(default)]
+    pub dns_customized: Option<bool>,
+    /// Optional explicit override of `ProxyConfig.dns_preference` for validation/preview.
+    #[serde(default)]
+    pub dns_preference: Option<crate::models::proxy_config::ProxyDnsPreference>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -630,14 +636,136 @@ pub struct GuiDnsSettingsInput {
 pub struct SaveProxyDnsInput {
     pub config_id: String,
     pub expected_revision: u64,
-    /// `Some(dns)` writes `ProxyConfig.content.runtime.dns`; `None` removes it (restore inherit).
+    /// `Some(dns)` writes `ProxyConfig.content.runtime.dns`; `None` removes it and switches preference to `use-client`.
     #[serde(default)]
     pub dns: Option<ClientDnsConfig>,
+    /// Optional persisted DNS precedence preference for this profile.
+    #[serde(default)]
+    pub dns_preference: Option<crate::models::proxy_config::ProxyDnsPreference>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetProxyDnsPreferenceInput {
+    pub config_id: String,
+    pub expected_revision: u64,
+    pub preference: crate::models::proxy_config::ProxyDnsPreference,
 }
 
 fn validate_dns_settings(input: &GuiDnsSettingsInput) -> AppResult<()> {
     input.config.validate_client_shape()?;
     Ok(())
+}
+
+fn rollback_proxy_config(
+    state: &AppState,
+    mut previous: crate::models::proxy_config::ProxyConfig,
+    reason: &str,
+) -> AppResult<crate::models::proxy_config::ProxyConfig> {
+    state
+        .db()
+        .upsert_proxy_config(&mut previous, None, false)
+        .and_then(|_| state.sync_memory_from_db())
+        .map_err(|rollback_err| AppError {
+            code: "config_apply_uncertain",
+            message: format!(
+                "运行应用失败（{reason}），且恢复已保存配置失败（{}）",
+                rollback_err.message
+            ),
+            details: None,
+        })?;
+    Ok(previous)
+}
+
+pub(crate) async fn set_proxy_dns_preference_inner(
+    state: &AppState,
+    input: SetProxyDnsPreferenceInput,
+) -> AppResult<(
+    crate::models::proxy_config::ProxyConfig,
+    Option<crate::configuration::runtime_apply::ApplyOutcome>,
+)> {
+    let _apply_guard = state.runtime_apply_lock().lock().await;
+    let previous = state
+        .get_proxy_config(&input.config_id)?
+        .ok_or_else(|| AppError::not_found("proxy_config", input.config_id.clone()))?;
+
+    let mut config = previous.clone();
+    config.dns_preference = input.preference;
+    config.updated_at_unix_ms = crate::services::common::now_unix_ms();
+
+    let app = state.get_app_config()?;
+    if config.content.is_some() {
+        let log_path = crate::services::core_config::managed_core_log_path().ok();
+        crate::configuration::compose::build_runtime_config(
+            &app,
+            &config,
+            state.db().data_dir(),
+            log_path.as_deref(),
+        )?;
+    }
+
+    state
+        .db()
+        .upsert_proxy_config(&mut config, Some(input.expected_revision), false)?;
+    state.sync_memory_from_db()?;
+
+    let is_active = app.active_proxy_config_id.as_deref() == Some(config.id.as_str());
+    let outcome = if is_active {
+        match crate::configuration::runtime_apply::apply_active_locked(
+            state,
+            crate::configuration::runtime_apply::ApplyTrigger::ConfigEdited,
+        )
+        .await
+        {
+            Ok(mut outcome) => {
+                if outcome.status == crate::configuration::runtime_apply::ApplyStatus::Failed {
+                    let reason = outcome
+                        .message
+                        .clone()
+                        .unwrap_or_else(|| "内核拒绝应用候选 DNS 配置".to_string());
+                    let restored = rollback_proxy_config(state, previous, &reason)?;
+                    outcome.message =
+                        Some(format!("应用失败，已恢复原保存配置与运行状态：{reason}"));
+                    return Ok((
+                        crate::services::proxy_config::redact_for_ui(restored),
+                        Some(outcome),
+                    ));
+                }
+                Some(outcome)
+            }
+            Err(error) => {
+                if error.code != "config_apply_uncertain" {
+                    let _ = rollback_proxy_config(state, previous, &error.message);
+                }
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
+
+    Ok((
+        crate::services::proxy_config::redact_for_ui(config),
+        outcome,
+    ))
+}
+
+/// Update persisted per-configuration DNS precedence (`auto` / `use-client` /
+/// `use-profile`) without mutating `ProxyConfig.content`. Works identically for
+/// ordinary, subscription-backed, and plugin-managed/sealed configurations.
+#[tauri::command]
+pub async fn gui_set_proxy_dns_preference(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+    input: SetProxyDnsPreferenceInput,
+) -> AppResult<(
+    crate::models::proxy_config::ProxyConfig,
+    Option<crate::configuration::runtime_apply::ApplyOutcome>,
+)> {
+    let id = input.config_id.clone();
+    let result = set_proxy_dns_preference_inner(state.inner(), input).await?;
+    let _ = app_handle.emit("proxy-configs:updated", &id);
+    Ok(result)
 }
 
 pub(crate) async fn save_proxy_dns_inner(
@@ -647,17 +775,18 @@ pub(crate) async fn save_proxy_dns_inner(
     crate::models::proxy_config::ProxyConfig,
     Option<crate::configuration::runtime_apply::ApplyOutcome>,
 )> {
-    let _operation = state.runtime_apply_lock().lock().await;
-    let mut config = state
+    let _apply_guard = state.runtime_apply_lock().lock().await;
+    let previous = state
         .get_proxy_config(&input.config_id)?
         .ok_or_else(|| AppError::not_found("proxy_config", input.config_id.clone()))?;
 
-    if config.is_managed() {
+    if previous.is_managed() {
         return Err(AppError::invalid_argument(
-            "插件托管配置为只读，无法直接修改其 DNS 设置",
+            "插件托管配置为只读，无法直接修改其 DNS 内容；请通过 DNS 来源策略切换客户端/配置 DNS",
         ));
     }
 
+    let mut config = previous.clone();
     let mut content = config.content.clone().ok_or_else(|| {
         AppError::invalid_argument("当前代理配置尚未获取有效内容，请先更新或编辑配置")
     })?;
@@ -676,6 +805,9 @@ pub(crate) async fn save_proxy_dns_inner(
                 .as_object_mut()
                 .ok_or_else(|| AppError::invalid_argument("代理配置的 runtime 必须是 JSON 对象"))?;
             runtime.insert("dns".to_string(), dns_value);
+            config.dns_preference = input
+                .dns_preference
+                .unwrap_or(crate::models::proxy_config::ProxyDnsPreference::UseProfile);
         }
         None => {
             if let Some(runtime) = root
@@ -684,6 +816,9 @@ pub(crate) async fn save_proxy_dns_inner(
             {
                 runtime.remove("dns");
             }
+            config.dns_preference = input
+                .dns_preference
+                .unwrap_or(crate::models::proxy_config::ProxyDnsPreference::UseClient);
         }
     }
 
@@ -700,21 +835,51 @@ pub(crate) async fn save_proxy_dns_inner(
         crate::services::subscription_parser::inspect_capabilities(config.content.as_ref());
     config.updated_at_unix_ms = crate::services::common::now_unix_ms();
 
+    let app = state.get_app_config()?;
+    let log_path = crate::services::core_config::managed_core_log_path().ok();
+    crate::configuration::compose::build_runtime_config(
+        &app,
+        &config,
+        state.db().data_dir(),
+        log_path.as_deref(),
+    )?;
+
     state
         .db()
         .upsert_proxy_config(&mut config, Some(input.expected_revision), false)?;
     state.sync_memory_from_db()?;
 
-    let is_active =
-        state.get_app_config()?.active_proxy_config_id.as_deref() == Some(config.id.as_str());
+    let is_active = app.active_proxy_config_id.as_deref() == Some(config.id.as_str());
     let outcome = if is_active {
-        Some(
-            crate::configuration::runtime_apply::apply_active_locked(
-                state,
-                crate::configuration::runtime_apply::ApplyTrigger::ConfigEdited,
-            )
-            .await?,
+        match crate::configuration::runtime_apply::apply_active_locked(
+            state,
+            crate::configuration::runtime_apply::ApplyTrigger::ConfigEdited,
         )
+        .await
+        {
+            Ok(mut outcome) => {
+                if outcome.status == crate::configuration::runtime_apply::ApplyStatus::Failed {
+                    let reason = outcome
+                        .message
+                        .clone()
+                        .unwrap_or_else(|| "内核拒绝应用候选 DNS 配置".to_string());
+                    let restored = rollback_proxy_config(state, previous, &reason)?;
+                    outcome.message =
+                        Some(format!("应用失败，已恢复原保存配置与运行状态：{reason}"));
+                    return Ok((
+                        crate::services::proxy_config::redact_for_ui(restored),
+                        Some(outcome),
+                    ));
+                }
+                Some(outcome)
+            }
+            Err(error) => {
+                if error.code != "config_apply_uncertain" {
+                    let _ = rollback_proxy_config(state, previous, &error.message);
+                }
+                return Err(error);
+            }
+        }
     } else {
         None
     };
@@ -771,7 +936,6 @@ pub async fn gui_validate_config(
     let mut temp_proxy = state.get_active_proxy_config()?.unwrap_or_else(|| {
         crate::models::proxy_config::ProxyConfig {
             preserve_rules: None,
-            prefer_profile_dns: None,
             id: "validate".into(),
             name: "validate".into(),
             position: 0,
@@ -780,6 +944,7 @@ pub async fn gui_validate_config(
             selections: Default::default(),
             rule_sets: Vec::new(),
             endpoint_preferences: Default::default(),
+            dns_preference: Default::default(),
             managed_source: None,
             revision: 1,
             created_at_unix_ms: 0,
@@ -799,17 +964,53 @@ pub async fn gui_validate_dns_config(
     state: State<'_, AppState>,
     input: GuiDnsSettingsInput,
 ) -> AppResult<serde_json::Value> {
-    validate_dns_settings(&input)?;
-    let Some(active) = state.get_active_proxy_config()? else {
+    if !input.restore_inherit.unwrap_or(false) {
+        validate_dns_settings(&input)?;
+    }
+    let profile_opt = match input.config_id.as_deref() {
+        Some(id) => state.get_proxy_config(id)?,
+        None => state.get_active_proxy_config()?,
+    };
+    let Some(mut active) = profile_opt.filter(|p| p.content.is_some()) else {
         return Ok(serde_json::json!({ "valid": true, "errors": [] }));
     };
-    if active.content.is_none() {
-        return Ok(serde_json::json!({ "valid": true, "errors": [] }));
-    }
     let mut app = state.get_app_config()?;
-    app.dns = input.config;
-    if let Some(hijack) = input.dns_hijack {
-        app.system_proxy.tun.dns_hijack = hijack;
+    let scope = input.scope.as_deref().unwrap_or("client");
+    if scope == "proxy" {
+        if input.restore_inherit.unwrap_or(false) {
+            active.dns_preference = input
+                .dns_preference
+                .unwrap_or(crate::models::proxy_config::ProxyDnsPreference::UseClient);
+        } else {
+            let dns_val = serde_json::to_value(&input.config)
+                .map_err(|e| AppError::internal(format!("序列化校验 DNS 失败：{e}")))?;
+            if let Some(root) = active
+                .content
+                .as_mut()
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                let rt = root
+                    .entry("runtime".to_string())
+                    .or_insert_with(|| serde_json::json!({}))
+                    .as_object_mut()
+                    .ok_or_else(|| AppError::invalid_argument("runtime 必须是 JSON 对象"))?;
+                rt.insert("dns".to_string(), dns_val);
+            }
+            active.dns_preference = input
+                .dns_preference
+                .unwrap_or(crate::models::proxy_config::ProxyDnsPreference::UseProfile);
+        }
+    } else {
+        app.dns = input.config;
+        app.dns_customized = input.dns_customized.unwrap_or(true);
+        if let Some(hijack) = input.dns_hijack {
+            app.system_proxy.tun.dns_hijack = hijack;
+        }
+        // Validate the client DNS candidate itself against the target profile
+        // even if the profile is currently pinned to `use-profile`.
+        active.dns_preference = input
+            .dns_preference
+            .unwrap_or(crate::models::proxy_config::ProxyDnsPreference::UseClient);
     }
     let data_dir = crate::services::data_dir()?;
     let effective =
@@ -846,19 +1047,19 @@ fn inspect_dns_effective_inner(
     let mut app = state.get_app_config()?;
     let scope = input.scope.as_deref().unwrap_or("client");
     if scope == "proxy" {
-        if let Some(root) = profile
-            .content
-            .as_mut()
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            if input.restore_inherit.unwrap_or(false) {
-                if let Some(rt) = root
-                    .get_mut("runtime")
-                    .and_then(serde_json::Value::as_object_mut)
-                {
-                    rt.remove("dns");
-                }
-            } else {
+        if let Some(pref) = input.dns_preference {
+            profile.dns_preference = pref;
+        }
+        if input.restore_inherit.unwrap_or(false) {
+            profile.dns_preference = input
+                .dns_preference
+                .unwrap_or(crate::models::proxy_config::ProxyDnsPreference::UseClient);
+        } else if !profile.is_managed() {
+            if let Some(root) = profile
+                .content
+                .as_mut()
+                .and_then(serde_json::Value::as_object_mut)
+            {
                 let dns_val = serde_json::to_value(&input.config)
                     .map_err(|e| AppError::internal(format!("序列化预览 DNS 失败：{e}")))?;
                 let rt = root
@@ -871,6 +1072,12 @@ fn inspect_dns_effective_inner(
         }
     } else {
         app.dns = input.config;
+        if let Some(customized) = input.dns_customized {
+            app.dns_customized = customized;
+        }
+        if let Some(pref) = input.dns_preference {
+            profile.dns_preference = pref;
+        }
         if let Some(hijack) = input.dns_hijack {
             app.system_proxy.tun.dns_hijack = hijack;
         }
@@ -881,7 +1088,12 @@ fn inspect_dns_effective_inner(
         .as_ref()
         .and_then(|c| c.pointer("/runtime/dns"))
         .is_some_and(|v| !v.is_null());
-    let original_default = if has_profile_dns {
+    let effective_source = crate::configuration::dns::select_base_dns_source(
+        profile.dns_preference,
+        app.dns_customized,
+        has_profile_dns,
+    );
+    let original_default = if effective_source.uses_profile() {
         profile
             .content
             .as_ref()
@@ -972,7 +1184,7 @@ fn inspect_dns_effective_inner(
     let sources = vec![
         serde_json::json!({
             "id": "client_dns",
-            "label": if has_profile_dns { "代理配置自带 DNS" } else { "继承客户端默认 DNS" },
+            "label": effective_source.label(),
             "paths": ["runtime.dns"],
             "enabled": true
         }),
@@ -1002,7 +1214,12 @@ fn inspect_dns_effective_inner(
         "baseConfig": base_config,
         "effectiveConfig": effective,
         "sources": sources,
-        "baseDnsOwner": if has_profile_dns { "proxy_config" } else { "client_default" },
+        "baseDnsOwner": effective_source.base_owner(),
+        "effectiveDnsSource": effective_source,
+        "effectiveDnsSourceLabel": effective_source.label(),
+        "clientDnsCustomized": app.dns_customized,
+        "profileDnsPreference": profile.dns_preference,
+        "profileHasOwnDns": has_profile_dns,
         "effectiveDefaultServer": effective_default,
         "effectiveNodeServer": effective_node,
         "effectiveFallbackServers": effective_fallbacks,
@@ -1140,10 +1357,18 @@ pub async fn gui_trace_route(
     port: Option<u16>,
     protocol: Option<String>,
     inbound_tag: Option<String>,
+    context: Option<crate::models::gui_core::TraceRouteContext>,
 ) -> AppResult<serde_json::Value> {
     let opts = default_opts(state.inner());
     ZeroAdapter::new()
-        .trace_route(target, port.unwrap_or(80), protocol, inbound_tag, opts)
+        .trace_route(
+            target,
+            port.unwrap_or(80),
+            protocol,
+            inbound_tag,
+            context,
+            opts,
+        )
         .await
 }
 
@@ -1389,7 +1614,6 @@ mod dns_scope_tests {
     fn dog_sub_config(id: &str, managed: bool) -> ProxyConfig {
         ProxyConfig {
             preserve_rules: None,
-            prefer_profile_dns: None,
             id: id.to_string(),
             name: id.to_string(),
             position: 0,
@@ -1421,6 +1645,7 @@ mod dns_scope_tests {
             selections: BTreeMap::new(),
             rule_sets: Vec::new(),
             endpoint_preferences: BTreeMap::new(),
+            dns_preference: Default::default(),
             managed_source: managed.then(|| ManagedSource {
                 plugin_id: "org.example.plugin".to_string(),
                 provider_id: "provider-1".to_string(),
@@ -1462,6 +1687,7 @@ mod dns_scope_tests {
                 config_id: "sealed-sub".to_string(),
                 expected_revision: 1,
                 dns: None,
+                dns_preference: None,
             },
         )
         .await;
@@ -1474,6 +1700,7 @@ mod dns_scope_tests {
                 config_id: "dog-sub".to_string(),
                 expected_revision: 99,
                 dns: None,
+                dns_preference: None,
             },
         )
         .await;
@@ -1533,6 +1760,7 @@ mod dns_scope_tests {
                 config_id: "dog-sub".to_string(),
                 expected_revision: 1,
                 dns: Some(custom_dns.clone()),
+                dns_preference: None,
             },
         )
         .await
@@ -1554,6 +1782,8 @@ mod dns_scope_tests {
                 config_id: Some("dog-sub".to_string()),
                 scope: Some("proxy".to_string()),
                 restore_inherit: Some(false),
+                dns_customized: None,
+                dns_preference: None,
             },
             dir.path(),
         )
@@ -1577,6 +1807,7 @@ mod dns_scope_tests {
                 config_id: "dog-sub".to_string(),
                 expected_revision: 2,
                 dns: None,
+                dns_preference: None,
             },
         )
         .await
@@ -1588,5 +1819,172 @@ mod dns_scope_tests {
             .unwrap()
             .pointer("/runtime/dns")
             .is_none());
+        assert_eq!(
+            restored.dns_preference,
+            crate::models::proxy_config::ProxyDnsPreference::UseClient
+        );
+    }
+
+    #[tokio::test]
+    async fn dns_preference_persists_across_restart_managed_refresh_and_profile_switches() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+        let mut sub_a = dog_sub_config("sub-a", false);
+        let mut sub_b = dog_sub_config("sub-b", false);
+        let mut sealed = dog_sub_config("sealed-sub", true);
+        db.upsert_proxy_config(&mut sub_a, None, false).unwrap();
+        db.upsert_proxy_config(&mut sub_b, None, false).unwrap();
+        db.upsert_proxy_config(&mut sealed, None, false).unwrap();
+
+        let mut app = AppConfig::default();
+        app.active_proxy_config_id = Some("sub-a".to_string());
+        app.dns_customized = true;
+        db.save_app_config(&app).unwrap();
+        drop(db);
+
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+
+        // 1. P1 client customized DNS overrides sub-a's AliDNS in `auto` mode.
+        let preview_a = inspect_dns_effective_inner(
+            &state,
+            GuiDnsSettingsInput {
+                disabled: None,
+                expected_digest: None,
+                config: app.dns.clone(),
+                dns_hijack: None,
+                config_id: Some("sub-a".to_string()),
+                scope: Some("client".to_string()),
+                restore_inherit: Some(false),
+                dns_customized: Some(true),
+                dns_preference: None,
+            },
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(preview_a["effectiveDnsSource"], "client_override");
+        assert_eq!(preview_a["effectiveDefaultServer"], "cloudflare");
+
+        // 2. Explicitly choose `use-profile` on sub-a -> AliDNS takes effect on sub-a,
+        //    while sub-b (still `auto`) continues using P1 client DNS.
+        let (updated_a, _) = set_proxy_dns_preference_inner(
+            &state,
+            SetProxyDnsPreferenceInput {
+                config_id: "sub-a".to_string(),
+                expected_revision: 1,
+                preference: crate::models::proxy_config::ProxyDnsPreference::UseProfile,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            updated_a.dns_preference,
+            crate::models::proxy_config::ProxyDnsPreference::UseProfile
+        );
+
+        let preview_a_profile = inspect_dns_effective_inner(
+            &state,
+            GuiDnsSettingsInput {
+                disabled: None,
+                expected_digest: None,
+                config: app.dns.clone(),
+                dns_hijack: None,
+                config_id: Some("sub-a".to_string()),
+                scope: Some("client".to_string()),
+                restore_inherit: Some(false),
+                dns_customized: Some(true),
+                dns_preference: None,
+            },
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(preview_a_profile["effectiveDnsSource"], "profile_forced");
+        assert_eq!(preview_a_profile["effectiveDefaultServer"], "alidns");
+
+        let preview_b = inspect_dns_effective_inner(
+            &state,
+            GuiDnsSettingsInput {
+                disabled: None,
+                expected_digest: None,
+                config: app.dns.clone(),
+                dns_hijack: None,
+                config_id: Some("sub-b".to_string()),
+                scope: Some("client".to_string()),
+                restore_inherit: Some(false),
+                dns_customized: Some(true),
+                dns_preference: None,
+            },
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(preview_b["effectiveDnsSource"], "client_override");
+        assert_eq!(preview_b["effectiveDefaultServer"], "cloudflare");
+
+        // 3. Sealed/plugin-managed config can also persist `use-client` without mutating content.
+        let (updated_sealed, _) = set_proxy_dns_preference_inner(
+            &state,
+            SetProxyDnsPreferenceInput {
+                config_id: "sealed-sub".to_string(),
+                expected_revision: 1,
+                preference: crate::models::proxy_config::ProxyDnsPreference::UseClient,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            updated_sealed.dns_preference,
+            crate::models::proxy_config::ProxyDnsPreference::UseClient
+        );
+        assert!(updated_sealed.content.is_none()); // Redacted for UI
+
+        // 4. Simulate subscription content replacement (like sync_subscription) and app restart:
+        //    `dns_preference` survives content replacement and restart.
+        state
+            .db()
+            .update_proxy_config_tx("sealed-sub", |cfg| {
+                cfg.content = Some(json!({
+                    "outbounds": [{ "tag": "direct", "protocol": { "type": "direct" } }],
+                    "route": { "rule_sets": [], "rules": [], "final": { "type": "direct" } },
+                    "runtime": {
+                        "dns": {
+                            "servers": { "alidns": { "type": "udp", "host": "223.5.5.5", "port": 53 } },
+                            "default_server": "alidns",
+                            "dispatch": [],
+                            "answer": { "type": "real" }
+                        }
+                    }
+                }));
+                Ok(true)
+            })
+            .unwrap();
+        drop(state);
+
+        let restarted = AppState::open_in_dir(dir.path()).unwrap();
+        let reloaded_sealed = restarted.get_proxy_config("sealed-sub").unwrap().unwrap();
+        assert_eq!(
+            reloaded_sealed.dns_preference,
+            crate::models::proxy_config::ProxyDnsPreference::UseClient
+        );
+        let mut default_app = AppConfig::default();
+        assert!(!default_app.dns_customized);
+        let bundle = crate::configuration::compose::build_runtime_config(
+            &default_app,
+            &reloaded_sealed,
+            dir.path(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            bundle
+                .kernel_config
+                .pointer("/runtime/dns/default_server")
+                .and_then(serde_json::Value::as_str),
+            Some("cloudflare")
+        );
+        default_app.dns_customized = true;
+        let reloaded_a = restarted.get_proxy_config("sub-a").unwrap().unwrap();
+        assert_eq!(
+            reloaded_a.dns_preference,
+            crate::models::proxy_config::ProxyDnsPreference::UseProfile
+        );
     }
 }
