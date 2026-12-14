@@ -6,7 +6,7 @@ const targets = JSON.parse(readFileSync(new URL('./android-build-targets.json', 
 export function androidBuildTarget(name, profile = 'debug') {
   const target = Object.hasOwn(targets, name) ? targets[name] : null;
   // Independent Release distribution remains the existing arm64 contract.
-  if (!target || !['debug', 'release'].includes(profile) || (name === 'i686' && profile !== 'debug')) {
+  if (!target || !['debug', 'release'].includes(profile) || (name !== 'aarch64' && profile !== 'debug')) {
     throw new Error('Unsupported Android inventory target/profile');
   }
   return {...target};

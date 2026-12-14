@@ -16,4 +16,12 @@ test -x "$znet_ndk_bin/i686-linux-android24-clang" || return 1
 export CC_i686_linux_android="$znet_ndk_bin/i686-linux-android24-clang"
 export CXX_i686_linux_android="$znet_ndk_bin/i686-linux-android24-clang++"
 export AR_i686_linux_android="$znet_ndk_bin/llvm-ar"
+test -x "$znet_ndk_bin/armv7a-linux-androideabi24-clang" || return 1
+export CC_armv7_linux_androideabi="$znet_ndk_bin/armv7a-linux-androideabi24-clang"
+export CXX_armv7_linux_androideabi="$znet_ndk_bin/armv7a-linux-androideabi24-clang++"
+export AR_armv7_linux_androideabi="$znet_ndk_bin/llvm-ar"
+test -x "$znet_ndk_bin/x86_64-linux-android24-clang" || return 1
+export CC_x86_64_linux_android="$znet_ndk_bin/x86_64-linux-android24-clang"
+export CXX_x86_64_linux_android="$znet_ndk_bin/x86_64-linux-android24-clang++"
+export AR_x86_64_linux_android="$znet_ndk_bin/llvm-ar"
 unset znet_ndk_host znet_ndk_bin

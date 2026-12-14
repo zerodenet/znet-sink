@@ -1,0 +1,196 @@
+name: Android APK
+run-name: Android APK · ${{ github.ref_name }} · ${{ github.run_number }}
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/android-apk]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CORE_REV: 449604251509148e02c1f78d627254d94669d802
+  NDK_VERSION: 27.3.13750724
+  ZNET_MOBILE_RUNTIME_FEATURES: socks5,http,mixed,vless,hysteria2,shadowsocks,trojan,vmess,mieru,dns,wireguard
+
+jobs:
+  build:
+    name: Build android/${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, target: aarch64, abi: arm64-v8a, triple: aarch64-linux-android }
+          - { arch: arm, target: armv7, abi: armeabi-v7a, triple: armv7-linux-androideabi }
+          - { arch: x86, target: i686, abi: x86, triple: i686-linux-android }
+          - { arch: x86_64, target: x86_64, abi: x86_64, triple: x86_64-linux-android }
+    defaults:
+      run:
+        working-directory: znet-sink
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/android
+      ZNET_ANDROID_DEBUG_TARGET: ${{ matrix.target }}
+      ZNET_ANDROID_DEBUG_GUI_LTO: thin
+      ZNET_ANDROID_DEBUG_GUI_CODEGEN_UNITS: '8'
+      RUST_TARGET: ${{ matrix.triple }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          path: znet-sink
+          persist-credentials: false
+      - name: Checkout core
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/core
+          ref: ${{ env.CORE_REV }}
+          path: core
+          persist-credentials: false
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.triple }}
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Setup Android
+        run: |
+          sdkmanager 'platforms;android-36' 'build-tools;35.0.0' "ndk;$NDK_VERSION"
+          ndk="$ANDROID_HOME/ndk/$NDK_VERSION"
+          echo "ANDROID_NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ndk" >> "$GITHUB_ENV"
+          echo "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+          if ! ldconfig -p | grep 'libclang-[0-9].*\.so' >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y libclang-dev
+          fi
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: android-${{ matrix.arch }}-${{ env.NDK_VERSION }}
+          workspaces: znet-sink/src-tauri -> ../../target/android
+          cache-on-failure: true
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: '10'
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: znet-sink/pnpm-lock.yaml
+      - name: Check build target
+        env:
+          EXPECTED_ABI: ${{ matrix.abi }}
+        run: |
+          spec=$(node scripts/android-build-target.mjs "$ZNET_ANDROID_DEBUG_TARGET")
+          read -r triple abi arch <<< "$spec"
+          test "$triple" = "$RUST_TARGET"
+          test "$abi" = "$EXPECTED_ABI"
+          test "$arch" = '${{ matrix.arch }}'
+      - name: Install dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          cargo fetch --manifest-path src-tauri/Cargo.toml --locked
+          cargo fetch --manifest-path src-tauri/crates/mobile-runtime/Cargo.toml --locked
+      - name: Build core
+        run: bash scripts/ci-android-core.sh
+      - name: Build and verify APK
+        run: bash scripts/build-android-debug.sh
+      - name: Upload ${{ matrix.abi }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.abi }}
+          path: znet-sink/android-debug-host-evidence/app-universal-debug.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  package:
+    name: Package android/universal
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Setup Android
+        run: sdkmanager 'build-tools;35.0.0'
+      - name: Download APKs
+        uses: actions/download-artifact@v4
+        with:
+          path: input
+      - name: Sign and verify APKs
+        run: python3 scripts/package-android-apks.py
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apks
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    name: Publish Android APKs
+    needs: package
+    if: github.ref == 'refs/heads/ci/android-apk'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apks
+          path: dist
+      - name: Publish preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd dist
+          tag="android-preview-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          version=$(basename ZNet-Sink-*-arm64-v8a.apk -arm64-v8a.apk)
+          base="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag"
+          files=(*.apk)
+          test "${#files[@]}" -eq 5
+          sha256sum -c SHA256SUMS
+          {
+            echo 'Android 7+ · Development build · Temporary signing certificate'
+            echo
+            echo '| APK | Size |'
+            echo '| --- | ---: |'
+            for abi in arm64-v8a armeabi-v7a x86_64 x86 universal; do
+              file="$version-$abi.apk"
+              if [[ "$abi" == universal ]]; then file="$version.apk"; fi
+              test -s "$file"
+              size=$(du -h "$file" | cut -f1)
+              echo "| [$abi]($base/$file) | $size |"
+            done
+            echo
+            echo "[SHA-256]($base/SHA256SUMS) · Client \`${GITHUB_SHA:0:8}\` · Core \`${CORE_REV:0:8}\`"
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "$tag" *.apk SHA256SUMS --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --prerelease --latest=false --title "$version · Android preview $GITHUB_RUN_NUMBER" \
+            --notes-file "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"

@@ -23,9 +23,14 @@ abstract class ZnetNativeLicenseAssetTask extends DefaultTask {
 class ZnetNativeLicenses {
     static String targetForProject(project, String profile) {
         String triple = project.findProperty('znetLicenseTarget') ?: 'aarch64-linux-android'
-        def abiByTriple = ['aarch64-linux-android':'arm64-v8a', 'i686-linux-android':'x86']
-        String abi = abiByTriple[triple]
-        if (!abi || (triple == 'i686-linux-android' && profile != 'debug')) {
+        // The init script is copied to GRADLE_USER_HOME. Resolve the shared
+        // registry beside the configured merge script in the checkout.
+        String mergePath = project.findProperty('znetLicenseMergeScript')
+        if (!mergePath) throw new GradleException('Native license merge script is required')
+        File registry = new File(project.file(mergePath).parentFile, 'android-build-targets.json')
+        def targets = new groovy.json.JsonSlurper().parse(registry)
+        String abi = targets.values().find { it.triple == triple }?.abi
+        if (!abi || (profile != 'debug' && triple != 'aarch64-linux-android')) {
             throw new GradleException('Unsupported native license target/profile')
         }
         // This is the same property consumed by the generated RustPlugin's

@@ -267,7 +267,7 @@ class DebugApkTests(unittest.TestCase):
         self.assertFalse(self.receipt.exists())
 
     def test_unadapted_expected_abi_is_rejected(self):
-        for abi in ["x86_64", "armeabi-v7a", "", "../x86"]:
+        for abi in ["riscv64", "armeabi", "", "../x86"]:
             with self.assertRaises(ValueError):
                 VERIFIER.verify_debug(self.apk, self.tools, SHA, self.receipt, abi)
 

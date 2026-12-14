@@ -31,6 +31,8 @@ export ZNET_PRODUCT_FEATURES="${ZNET_PRODUCT_FEATURES:-tool-dns,tool-route,tool-
 source scripts/android-plugin-toolchain.sh
 export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
 export CARGO_TARGET_I686_LINUX_ANDROID_LINKER="$CC_i686_linux_android"
+export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$CC_armv7_linux_androideabi"
+export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android"
 # Global Rust flags override both Tauri's target flags and the GUI Build ID flag.
 if test "${RUSTFLAGS+set}" = set || test "${CARGO_ENCODED_RUSTFLAGS+set}" = set; then
   echo 'Unset RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS; they override Android target linker flags' >&2

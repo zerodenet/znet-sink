@@ -25,7 +25,8 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
  print(json.dumps({'inventory':json.loads(body),'assetSha256':hashlib.sha256(body).hexdigest(),'nativePayloads':payload}))
 `,apk],{encoding:'utf8',maxBuffer:20*1024*1024}));
   const inventory=extracted.inventory;
-  if(inventory.schemaVersion!==1||inventory.target?.platform!=='android'||inventory.target.profile!==profile)throw new Error('APK inventory target/profile mismatch');
+  if(inventory.schemaVersion!==1||inventory.target?.platform!=='android'||inventory.target.profile!==profile||
+    (profile==='release'&&inventory.target.triple!=='aarch64-linux-android'))throw new Error('APK inventory target/profile mismatch');
   const target=androidInventoryTarget(inventory.target.triple,profile);
   const frontend=JSON.parse(readFileSync(expectedFrontend,'utf8'));
   const proof=inventory.provenance.inputs?.find(/** @param {any} item */ item=>item.label==='frontend-inventory');
