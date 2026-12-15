@@ -249,7 +249,11 @@ fn subscribe_and_forward_events(
                     }
                     match &event.payload {
                         GuiEventData::PolicyProbeCompleted(probe) => {
-                            crate::services::probe::record_policy_probe_completed(&app, probe);
+                            crate::services::probe::record_policy_probe_completed(
+                                &app,
+                                event.core_instance_id.as_deref(),
+                                probe,
+                            );
                             crate::services::runtime_state::schedule_refresh(
                                 &app,
                                 crate::services::runtime_state::RefreshScope::Full,
@@ -668,7 +672,11 @@ fn resync_snapshot(
         }
         if let Some(policies) = snapshot.get("policies").filter(|v| !v.is_null()) {
             let groups = crate::kernel::zero::parsing::parse_policy_groups(policies);
-            crate::services::probe::reconcile_policy_snapshot(app, &groups);
+            let instance = snapshot
+                .pointer("/runtime/core_instance_id")
+                .or_else(|| snapshot.pointer("/runtime/coreInstanceId"))
+                .and_then(Value::as_str);
+            crate::services::probe::reconcile_policy_snapshot(app, instance, &groups);
         }
         if let Some(items) = snapshot
             .pointer("/connections/items")

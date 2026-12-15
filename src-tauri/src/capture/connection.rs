@@ -40,6 +40,7 @@ pub async fn connect(
         if state.is_shutting_down() {
             return Err(AppError::internal("application is shutting down"));
         }
+        crate::configuration::runtime_apply::admitted_runtime(state.inner())?;
         state.runtime_host().revise_proxy_intent();
         ensure_active_proxy_config(state.inner())?;
         let active_proxy_config_id = active_proxy_config_id(state.inner())?;

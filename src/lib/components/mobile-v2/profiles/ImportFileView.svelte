@@ -16,7 +16,7 @@
 	let pickedFile = $state<FileCandidate | null>(null);
 	let selectedName = $state('');
 	let preserveRules = $state(true);
-	let importing = $state(false);
+	let importing = $derived(mobileApp.importBusy);
 	let fileInputRef = $state<HTMLElement | null>(null);
 
 	const candidates = $derived<FileCandidate[]>([
@@ -52,13 +52,8 @@
 
 	async function handleImport() {
 		if (!selectedFile || importing) return;
-		importing = true;
-		try {
-			const content = selectedFile.content ?? `name: ${selectedFile.name}\n`;
-			await mobileApp.importLocalConfig(content, selectedFile.name, { preserveRules });
-		} finally {
-			importing = false;
-		}
+		const content = selectedFile.content ?? `name: ${selectedFile.name}\n`;
+		await mobileApp.importLocalConfig(content, selectedFile.name, { preserveRules });
 	}
 </script>
 

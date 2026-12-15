@@ -27,6 +27,7 @@ pub(super) fn spawn_core_child(
     snapshot: &CoreConfigSnapshot,
     app_handle: &AppHandle,
 ) -> AppResult<CoreProcessStatus> {
+    crate::configuration::runtime_apply::admitted_runtime(state)?;
     let executable_path = snapshot.executable_path.as_deref().unwrap_or_default();
 
     if let Err(error) = crate::services::kernel_manager::transaction::ensure_no_interrupted_upgrade(
@@ -62,6 +63,13 @@ pub(super) fn spawn_core_child(
     command.stdout(Stdio::null());
     command.stderr(Stdio::piped());
 
+    // Watchdog replacement can reuse the monitor generation. Never transfer
+    // the previous child's wait result to a new (even half-started) child.
+    {
+        let mut process = lock(state.runtime_host().process(), "core_process")?;
+        process.reaped_generation = None;
+        process.clean_stop_generation = None;
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {

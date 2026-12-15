@@ -1,3 +1,4 @@
+import appPackage from '../../../../package.json' with { type: 'json' };
 import { subscriptionUsage } from '../mobile/subscription-usage';
 import { parseNodeName } from '$lib/services/node-utils';
 import type { ClientScope, ProbeObservation } from '$lib/types/gui-api';
@@ -329,25 +330,13 @@ export interface SubscriptionUserAgentPreset {
   description: string;
 }
 
-export const AUTO_SUBSCRIPTION_USER_AGENT_CLIENTS: readonly string[] = [
-  'Clash.Meta',
-  'Mihomo',
-  'Clash Verge',
-  'sing-box',
-  'v2rayN',
-  'Shadowrocket',
-  'Surge',
-  'Zero',
-];
-
-export const AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY =
-  AUTO_SUBSCRIPTION_USER_AGENT_CLIENTS.join(' · ');
+export const DEFAULT_SUBSCRIPTION_USER_AGENT_HINT = '首次使用 Zero，必要时依次尝试组合标识和独立客户端；刷新优先沿用成功身份';
 
 export const SUBSCRIPTION_USER_AGENT_PRESETS: readonly SubscriptionUserAgentPreset[] = [
   {
     value: '',
-    label: '自动（智能识别主流客户端）',
-    description: `可识别：${AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY}`,
+    label: '自动（首次优先 ZNet-Sink）',
+    description: DEFAULT_SUBSCRIPTION_USER_AGENT_HINT,
   },
   { value: 'Clash.Meta', label: 'Clash Meta / Mihomo', description: 'Clash.Meta' },
   { value: 'mihomo/1.19.28', label: 'Mihomo (1.19)', description: 'mihomo/1.19.28' },
@@ -359,82 +348,27 @@ export const SUBSCRIPTION_USER_AGENT_PRESETS: readonly SubscriptionUserAgentPres
   { value: 'Zero/0.0.3', label: 'Zero', description: 'Zero/0.0.3' },
 ];
 
-function urlHasQueryToken(urlLower: string, token: string): boolean {
-  const hashIndex = urlLower.indexOf('#');
-  const withoutFragment = hashIndex >= 0 ? urlLower.slice(0, hashIndex) : urlLower;
-  const queryIndex = withoutFragment.indexOf('?');
-  if (queryIndex >= 0) {
-    const query = withoutFragment.slice(queryIndex + 1);
-    return query
-      .split('&')
-      .some((segment) => segment === token || segment.startsWith(`${token}=`));
-  }
-  const needle = `&${token}`;
-  let search = withoutFragment;
-  while (true) {
-    const idx = search.indexOf(needle);
-    if (idx < 0) return false;
-    const after = search.slice(idx + needle.length);
-    if (after === '' || after.startsWith('&') || after.startsWith('=')) {
-      return true;
-    }
-    search = after;
-  }
-}
-
-export function predictAutoSubscriptionUserAgent(url: string | null | undefined): string {
-  const lower = (url ?? '').trim().toLowerCase();
-  if (!lower) return 'Clash.Meta';
-  if (
-    lower.includes('sing-box') ||
-    lower.includes('singbox') ||
-    lower.includes('target=singbox') ||
-    urlHasQueryToken(lower, 'sb')
-  ) {
-    return 'sing-box/1.11.0';
-  }
-  if (
-    lower.includes('v2ray') ||
-    lower.includes('sub=v2ray') ||
-    urlHasQueryToken(lower, 'b64')
-  ) {
-    return 'v2rayN/7.0';
-  }
-  if (lower.includes('shadowrocket')) {
-    return 'Shadowrocket/2099';
-  }
-  if (lower.includes('surge')) {
-    return 'Surge/5';
-  }
-  return 'Clash.Meta';
-}
-
-export interface SubscriptionUserAgentDisplayContext {
-  url?: string | null;
-  lastResolvedUserAgent?: string | null;
-}
-
 export function isSubscriptionUserAgentPreset(value: string | null | undefined): boolean {
   const trimmed = (value ?? '').trim();
   return SUBSCRIPTION_USER_AGENT_PRESETS.some((item) => item.value === trimmed);
 }
 
+
 export function formatSubscriptionUserAgentLabel(
   value: string | null | undefined,
-  context?: SubscriptionUserAgentDisplayContext,
+  format: import('$lib/types/domain').SubscriptionFormat = 'auto',
+  cachedAgent?: string,
 ): string {
   const trimmed = (value ?? '').trim();
   if (!trimmed) {
-    const resolved = context?.lastResolvedUserAgent?.trim();
-    if (resolved) {
-      return `自动 · 已识别 ${resolved}`;
-    }
-    if (context !== undefined) {
-      const rawUrl = context.url?.trim() ?? '';
-      const predicted = predictAutoSubscriptionUserAgent(rawUrl);
-      return rawUrl ? `自动 · 优先 ${predicted}` : `自动 · 默认优先 ${predicted}`;
-    }
-    return SUBSCRIPTION_USER_AGENT_PRESETS[0].label;
+    const client = 'ZNet-Sink/' + appPackage.version;
+    if (format !== 'auto') return '固定 · ' + (format === 'clash-yaml' ? 'Clash.Meta' : client);
+    if (cachedAgent === client + ' (Android; Clash.Meta; mihomo; sing-box)') return '刷新优先 · Zero 组合兼容';
+    // Only negotiated presets can be reused; the explicit Zero preset isn't
+    // the host's versioned default. Never display arbitrary cached strings.
+    const known = cachedAgent === client || (cachedAgent && cachedAgent !== 'Zero/0.0.3' &&
+      SUBSCRIPTION_USER_AGENT_PRESETS.some(p => p.value === cachedAgent));
+    return known ? '刷新优先 · ' + cachedAgent : '首次 · ' + client;
   }
   const preset = SUBSCRIPTION_USER_AGENT_PRESETS.find((item) => item.value === trimmed);
   return preset ? `${preset.label}（${preset.value}）` : trimmed;

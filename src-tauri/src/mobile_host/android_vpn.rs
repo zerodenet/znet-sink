@@ -437,12 +437,16 @@ mod platform {
             let Some(mut slot) = super::offline_probe_slot(
                 job,
                 &cancelled,
-                is_proxy_running(),
+                async { !idle_before_start().await },
                 probe_session_lock().lock(),
             )
             .await?
             else {
-                return Ok(None);
+                return Err(AppError::conflict(
+                    "probe_job",
+                    "",
+                    "运行状态已变化，请重新测速",
+                ));
             };
             if let Some(active) = slot
                 .as_mut()
@@ -953,6 +957,35 @@ mod platform {
         }
     }
 
+    // Attaching capture to an already running proxy may reuse its old config.
+    // Only a confirmed cold start can establish a new observation binding here.
+    async fn idle_before_start() -> bool {
+        crate::services::policy_screen::native_snapshot()
+            .await
+            .is_ok_and(|native| super::confirmed_idle(&native))
+    }
+
+    async fn bind_fresh_start(
+        state: &AppState,
+        candidate: &crate::models::proxy_config::ProxyConfig,
+        receipt: &tauri_plugin_znet_native_io::VpnStartReceipt,
+    ) {
+        let Ok(live) = crate::services::policy_screen::native_snapshot().await else {
+            return;
+        };
+        if let Some(instance) = super::confirmed_profile_apply(
+            &candidate.id,
+            receipt,
+            &live,
+            receipt.external_tun_attached,
+            receipt.system_proxy_attached,
+            receipt.http_proxy_port,
+            receipt.external_tun_attached && receipt.dns_hijack,
+        ) {
+            state.bind_observation(candidate, &instance, live.config_revision.as_deref(), false);
+        }
+    }
+
     pub(crate) async fn connect(
         app_handle: AppHandle,
         state: State<'_, AppState>,
@@ -961,11 +994,13 @@ mod platform {
         // routing, policy groups, stats). Android VPN/TUN takeover stays independent and
         // is controlled strictly via `tun_enable` / `tun_disable`.
         let _vpn_lifecycle = vpn_lifecycle_lock().lock().await;
+        crate::configuration::runtime_apply::admitted_runtime(state.inner())?;
         retire_probe_sessions_before_capture(&app_handle, state.inner()).await;
-        let (_profile_id, start_request) = {
+        let (candidate, start_request) = {
             let _operation = state.proxy_config_operation().lock().await;
             prepare_android_proxy_start_request(state.inner())?
         };
+        let idle = idle_before_start().await;
         let app_clone = app_handle.clone();
         let receipt = tauri::async_runtime::spawn_blocking(move || {
             app_clone
@@ -985,6 +1020,9 @@ mod platform {
             ));
         }
 
+        if idle {
+            bind_fresh_start(&state, &candidate, &receipt).await;
+        }
         state.set_unconfirmed_runtime_mode(None);
         let status = connection_status(state.inner()).await?;
         network_probe::emit_host_network_changed(&app_handle, "android_vpn.connected");
@@ -1223,11 +1261,13 @@ mod platform {
         state: State<'_, AppState>,
     ) -> AppResult<GuiTunStatus> {
         let _vpn_lifecycle = vpn_lifecycle_lock().lock().await;
+        crate::configuration::runtime_apply::admitted_runtime(state.inner())?;
         retire_probe_sessions_before_capture(&app_handle, state.inner()).await;
-        let (_profile_id, start_request) = {
+        let (candidate, start_request) = {
             let _operation = state.proxy_config_operation().lock().await;
             prepare_android_proxy_start_request(state.inner())?
         };
+        let idle = idle_before_start().await;
         let app_clone = app_handle.clone();
         let receipt = tauri::async_runtime::spawn_blocking(move || {
             app_clone
@@ -1244,6 +1284,9 @@ mod platform {
             return Err(map_start_receipt_error(receipt, "开启 Android TUN 失败"));
         }
 
+        if idle {
+            bind_fresh_start(&state, &candidate, &receipt).await;
+        }
         state.set_unconfirmed_runtime_mode(None);
         let status = tun_status(state.inner()).await?;
         network_probe::emit_host_network_changed(&app_handle, "android_tun.enabled");
@@ -1398,11 +1441,13 @@ mod platform {
         state: State<'_, AppState>,
     ) -> AppResult<SystemProxyStatus> {
         let _vpn_lifecycle = vpn_lifecycle_lock().lock().await;
+        crate::configuration::runtime_apply::admitted_runtime(state.inner())?;
         retire_probe_sessions_before_capture(&app_handle, state.inner()).await;
-        let (_profile_id, start_request) = {
+        let (candidate, start_request) = {
             let _operation = state.proxy_config_operation().lock().await;
             prepare_android_system_proxy_start_request(state.inner())?
         };
+        let idle = idle_before_start().await;
         let app_clone = app_handle.clone();
         let receipt = tauri::async_runtime::spawn_blocking(move || {
             app_clone
@@ -1426,6 +1471,9 @@ mod platform {
             ));
         }
 
+        if idle {
+            bind_fresh_start(&state, &candidate, &receipt).await;
+        }
         state.set_unconfirmed_runtime_mode(None);
         let status = system_proxy_status(state.inner()).await?;
         network_probe::emit_host_network_changed(&app_handle, "system_proxy.enabled");
@@ -1502,13 +1550,6 @@ mod platform {
             .await
             .map_err(|_| AppError::internal("未能读取 Android 运行配置身份"))??;
         super::owned_profile_from_snapshot(snapshot)
-    }
-
-    pub(crate) async fn is_proxy_running() -> bool {
-        match tauri::async_runtime::spawn_blocking(native_snapshot).await {
-            Ok(Ok(native)) => native.proxy_running,
-            _ => false,
-        }
     }
 
     static PROFILE_APPLY_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
@@ -1649,6 +1690,7 @@ mod platform {
         // A proxy-only Android session has no TUN DNS capture to confirm.
         let expected_dns_hijack = request.dns_hijack == Some(true) && tun;
         let gate = ProfileApplyGate::enter();
+        state.invalidate_observation();
         clear_owned_proxy_slot();
         let native_app = app.clone();
         let receipt = tauri::async_runtime::spawn_blocking(move || {
@@ -1683,6 +1725,12 @@ mod platform {
             expected_dns_hijack,
         )
         .ok_or_else(uncertain)?;
+        state.bind_observation(
+            target,
+            &core_instance_id,
+            observed.config_revision.as_deref(),
+            false,
+        );
         state.set_unconfirmed_runtime_mode(None);
         drop(gate);
         let _ = sync_owned_proxy_slot();
@@ -1696,12 +1744,12 @@ mod platform {
 #[cfg(target_os = "android")]
 pub(crate) use platform::{
     apply_profile_if_running, begin_managed_proxy_dial, connect, connection_status, core_overview,
-    detect_kernel_version, disconnect, dispatch_ipc_frame, is_proxy_running, is_tun_running,
-    launch_trace_snapshot, lock_vpn_lifecycle, native_snapshot, owned_managed_http_proxy,
-    owned_profile_for_policy_select, probe_outbound_via_probe_session, reapply_tun_if_running,
-    register_app_handle, runtime_status_for_policy_select, snapshot, start_fetch_session,
-    start_probe_session, stop_profile_for_removal, system_proxy_disable, system_proxy_enable,
-    system_proxy_status, tun_disable, tun_enable, tun_status, FetchSessionLease,
+    detect_kernel_version, disconnect, dispatch_ipc_frame, is_tun_running, launch_trace_snapshot,
+    lock_vpn_lifecycle, native_snapshot, owned_managed_http_proxy, owned_profile_for_policy_select,
+    probe_outbound_via_probe_session, reapply_tun_if_running, register_app_handle,
+    runtime_status_for_policy_select, snapshot, start_fetch_session, start_probe_session,
+    stop_profile_for_removal, system_proxy_disable, system_proxy_enable, system_proxy_status,
+    tun_disable, tun_enable, tun_status, FetchSessionLease,
 };
 
 pub(crate) fn strip_v1_revision_fields_from_query(query: &mut Value) {
@@ -1767,7 +1815,7 @@ pub(crate) fn owned_profile_from_snapshot(
     }
 }
 
-fn confirmed_idle(snapshot: &VpnNativeSnapshot) -> bool {
+pub(crate) fn confirmed_idle(snapshot: &VpnNativeSnapshot) -> bool {
     snapshot.phase == "stopped"
         && !snapshot.proxy_running
         && !snapshot.tunnel_established
@@ -2430,13 +2478,14 @@ pub(crate) fn prepare_android_start_request(
     state: &AppState,
 ) -> AppResult<(String, VpnStartRequest)> {
     prepare_android_start_request_inner(state, true, false)
+        .map(|(profile, request)| (profile.id, request))
 }
 
 /// Compose the start request for proxy-only (non-TUN) Android startup so starting
 /// the local mixed proxy is never blocked by TUN per-app whitelist selection.
 pub(crate) fn prepare_android_proxy_start_request(
     state: &AppState,
-) -> AppResult<(String, VpnStartRequest)> {
+) -> AppResult<(crate::models::proxy_config::ProxyConfig, VpnStartRequest)> {
     prepare_android_start_request_inner(state, false, false)
 }
 
@@ -2446,7 +2495,7 @@ pub(crate) fn prepare_android_probe_start_request(
     state: &AppState,
     target_tags: &[String],
 ) -> AppResult<VpnProbeStartRequest> {
-    let (app, active) = state.snapshot_app_and_active()?;
+    let (app, active) = crate::configuration::runtime_apply::admitted_runtime(state)?;
     let active = active.ok_or_else(|| AppError::invalid_argument("请先导入配置文件后再测速"))?;
     let content = active
         .content
@@ -2727,7 +2776,7 @@ pub(crate) fn prepare_android_fetch_start_request(
     state: &AppState,
     ttl_seconds: u32,
 ) -> AppResult<VpnFetchStartRequest> {
-    let (app, active) = state.snapshot_app_and_active()?;
+    let (app, active) = crate::configuration::runtime_apply::admitted_runtime(state)?;
     let selected =
         match active.filter(|profile| profile.content.as_ref().is_some_and(Value::is_object)) {
             Some(profile) => Some(profile),
@@ -2737,6 +2786,7 @@ pub(crate) fn prepare_android_fetch_start_request(
                 .find(|profile| profile.content.as_ref().is_some_and(Value::is_object)),
         }
         .ok_or_else(|| AppError::invalid_argument("当前没有可用于拉取订阅的已导入配置"))?;
+    crate::services::proxy_config::require_refresh_admitted(&selected)?;
     let content = selected
         .content
         .as_ref()
@@ -2877,17 +2927,19 @@ fn prepare_android_start_request_inner(
     state: &AppState,
     include_tun_app_bypass: bool,
     system_proxy: bool,
-) -> AppResult<(String, VpnStartRequest)> {
-    let active = state.get_active_proxy_config()?.ok_or_else(|| {
-        AppError::invalid_argument("当前没有可用的活动配置；请先导入或激活配置后再连接")
-    })?;
+) -> AppResult<(crate::models::proxy_config::ProxyConfig, VpnStartRequest)> {
+    let active = crate::configuration::runtime_apply::admitted_runtime(state)?
+        .1
+        .ok_or_else(|| {
+            AppError::invalid_argument("当前没有可用的活动配置；请先导入或激活配置后再连接")
+        })?;
     let request = prepare_android_start_request_for_profile(
         state,
         &active,
         include_tun_app_bypass,
         system_proxy,
     )?;
-    Ok((active.id, request))
+    Ok((active, request))
 }
 
 pub(crate) fn prepare_android_start_request_for_profile(
@@ -3047,7 +3099,7 @@ pub(crate) fn build_android_system_proxy_status(
 /// Prepare a validated `VpnStartRequest` for Android 10+ `setHttpProxy` system proxy enablement.
 pub(crate) fn prepare_android_system_proxy_start_request(
     state: &AppState,
-) -> AppResult<(String, VpnStartRequest)> {
+) -> AppResult<(crate::models::proxy_config::ProxyConfig, VpnStartRequest)> {
     prepare_android_start_request_inner(state, true, true)
 }
 
@@ -4342,9 +4394,9 @@ mod tests {
             capabilities: Default::default(),
         };
         let state = test_state(app, vec![profile]);
-        let (profile_id, req) = prepare_android_system_proxy_start_request(&state).unwrap();
-        assert_eq!(profile_id, "prof-sysproxy");
-        assert!(req.http_proxy_port.is_some_and(|port| port > 0));
+        let (profile, req) = prepare_android_system_proxy_start_request(&state).unwrap();
+        assert_eq!(profile.id, "prof-sysproxy");
+        assert_eq!(req.http_proxy_port, Some(7890));
         assert_eq!(req.bypass_mode, "blacklist");
         assert_eq!(req.bypass_packages, vec!["com.example.bank"]);
         assert!(req.valid());
@@ -4392,8 +4444,49 @@ mod tests {
             target.content.as_ref().unwrap()["inbounds"][1]["listen"]["address"],
             "localhost"
         );
+
+        // Composition moves SOCKS to the client endpoint, freeing 8080 for HTTP.
         target.content.as_mut().unwrap()["inbounds"][0]["listen"]["address"] = json!("127.0.0.1");
-        assert!(prepare(&target, true).is_err());
+        let original = target.content.clone();
+        let request = prepare(&target, true).unwrap();
+        assert_eq!(request.http_proxy_port, Some(8080));
+        let candidate: Value = serde_json::from_str(&request.config_json).unwrap();
+        let inbounds = candidate["inbounds"].as_array().unwrap();
+        let expected = [("socks", "socks5", 7890), ("web", "http", 8080)];
+        assert_eq!(inbounds.len(), expected.len());
+        for (inbound, (tag, protocol, port)) in inbounds.iter().zip(expected) {
+            assert_eq!(inbound["tag"], tag);
+            assert_eq!(inbound["protocol"]["type"], protocol);
+            assert_eq!(
+                inbound["listen"],
+                json!({ "address": "127.0.0.1", "port": port })
+            );
+        }
+        let tun_only = prepare(&target, false).unwrap();
+        assert_eq!(tun_only.http_proxy_port, None);
+        assert_eq!(tun_only.config_json, request.config_json);
+        assert_eq!(target.content, original);
+
+        // A matching mixed listener prevents rebinding. Change only the HTTP port
+        // from a valid control to an actual duplicate IPv4 listener.
+        target.content.as_mut().unwrap()["inbounds"] = json!([
+            {"tag":"local", "protocol":{"type":"mixed"},
+             "listen":{"address":"127.0.0.1","port":7890}},
+            {"tag":"socks", "protocol":{"type":"socks5"},
+             "listen":{"address":"127.0.0.1","port":8080}},
+            {"tag":"web", "protocol":{"type":"http"},
+             "listen":{"address":"127.0.0.1","port":8081}}
+        ]);
+        assert_eq!(prepare(&target, true).unwrap().http_proxy_port, Some(7890));
+        assert_eq!(prepare(&target, false).unwrap().http_proxy_port, None);
+        target.content.as_mut().unwrap()["inbounds"][2]["listen"]["port"] = json!(8080);
+        for proxy in [true, false] {
+            let Err(err) = prepare(&target, proxy) else {
+                panic!("duplicate listener accepted with system_proxy={proxy}");
+            };
+            assert_eq!(err.code, "invalid_argument");
+            assert_eq!(err.details.unwrap()["reason"], "kernel_config_validation");
+        }
     }
 
     #[test]

@@ -110,8 +110,8 @@ const dnsRichShowcaseFixture = () => new URLSearchParams(location.search).has('d
 export const getAppConfig = async () => {
   const params = new URLSearchParams(location.search);
   const panel = params.get('panel');
-  if (panel === 'subscriptions' && params.get('mode') === 'pending-sync') {
-    return { ...(await getTunConfig()), activeProxyConfigId };
+  if (panel === 'subscriptions') {
+    return { ...(await getTunConfig()), activeProxyConfigId, selectionGeneration: 0 };
   }
   if (params.get('fixture') === 'mobile-location') {
     return { ...(await getTunConfig()), activeProxyConfigId: mobileLocationActiveProfileId() };
@@ -184,10 +184,10 @@ export const getAppConfig = async () => {
     const app = await getTunConfig();
     return { ...app, systemProxy: { ...app.systemProxy, ...endpointConfig() } };
   }
-  if (panel === 'desktop-guide') return { ...(await getTunConfig()), activeProxyConfigId, core:{kernel:'zero',executablePath:'/fixture/zero',networkProbeUrls:[],autoConnect:false}, ui:{uiMode:'lite',hiddenMenuKeys:[]},localProxy:{host:'127.0.0.1',port:7890,bypass:[]} };
+  if (panel === 'desktop-guide') return { ...(await getTunConfig()), activeProxyConfigId, selectionGeneration: 0, core:{kernel:'zero',executablePath:'/fixture/zero',networkProbeUrls:[],autoConnect:false}, ui:{uiMode:'lite',hiddenMenuKeys:[]},localProxy:{host:'127.0.0.1',port:7890,bypass:[]} };
   if (panel === 'kernel') return { core: { kernel: 'zero', executablePath: '/fixture/zero', networkProbeUrls: ['https://example.test'] } };
   if (panel === 'profiles' || panel === 'profiles-shell' || panel === 'mode-overview') {
-    return { ...(await getTunConfig()), activeProxyConfigId };
+    return { ...(await getTunConfig()), activeProxyConfigId, selectionGeneration: 0 };
   }
   return getTunConfig();
 };
@@ -637,6 +637,7 @@ export const getProxyConfig = async (id: string): Promise<ProxyConfig> => {
 export const setActiveProxyConfig = async (id: string | null): Promise<ApplyOutcome> => {
   if (catalogMode === 'source-failure') throw new Error('切换配置失败');
   if (id) recordCardCommand('activate', id);
+  if (catalogParams.has('lost-selection')) throw { code: 'config_apply_uncertain', message: 'private-canary' };
   activeProxyConfigId = id;
   proxyConfigSignal.markChanged(true);
   return { status: 'succeeded', trigger: 'switch-config', profileId: id };
@@ -718,14 +719,18 @@ export const addSubscriptionConfig = async (input: AddSubscriptionInput): Promis
   const failed = catalogParams.has('initial-update-failure');
   const [created] = await createProxyConfig({ name: input.name, content: failed ? null : {}, activate: input.activate });
   created.subscription = { url: input.url, enabled: input.enabled ?? true, updateIntervalSecs: input.updateIntervalSecs ?? 3600, format: 'auto' };
-  if (failed) created.subscription.lastError = '下载失败';
+  if (failed) {
+    created.subscription.lastError = '上次订阅更新未完成';
+    created.subscription.lastErrorReason = 'subscription_download';
+  }
   const saved = profiles.find(profile => profile.id === created.id)!;
   saved.subscription = created.subscription;
   recordCardCommand('add', saved.id, saved.subscription.updateIntervalSecs);
   return { config: created, contentUpdated: !failed, ruleSetsUpdated: 0, applyOutcome: null };
 };
-export const syncSubscriptionConfig = async (id: string): Promise<SyncProxyConfigOutcome> => {
-  if (subscriptionClient) return (await subscriptionClient()).syncSubscriptionConfig(id);
+export const syncSubscriptionConfig = async (id: string, requestId?: string,
+  guard?: import('../../src/lib/services/config').ProfileOperationGuard): Promise<SyncProxyConfigOutcome> => {
+  if (subscriptionClient) return (await subscriptionClient()).syncSubscriptionConfig(id, requestId, guard);
   const config = profiles.find(profile => profile.id === id);
   if (!config?.subscription) throw new Error('未找到订阅配置');
   recordCardCommand('sync', id);
@@ -734,9 +739,11 @@ export const syncSubscriptionConfig = async (id: string): Promise<SyncProxyConfi
     config.revision++;
     config.subscription.pendingApply = { candidateRevision: config.revision, startedAtUnixMs: Date.now() };
     config.revision++;
-    throw { code: 'config_apply_uncertain', message: '运行回执已返回，但订阅保存结果未能确认；不会自动重试' };
+    throw { code: 'config_apply_uncertain', message: '配置结果尚未确认，请核对',
+      details: { reason: 'subscription_finalize_failed' } };
   }
   config.subscription.lastError = null;
+  config.subscription.lastErrorReason = null;
   config.content ??= { route: { final: { type: 'direct' } } };
   config.revision++;
   proxyConfigSignal.markChanged(id === activeProxyConfigId);

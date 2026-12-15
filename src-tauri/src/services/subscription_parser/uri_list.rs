@@ -83,6 +83,10 @@ pub(crate) fn parse_base64_uri_list(content: &str) -> AppResult<Value> {
 /// Parse a plaintext newline-separated proxy node URI list into Zero outbound objects
 /// (without built-in `direct`/`block` entries or a synthetic `Proxy` group).
 pub(crate) fn parse_raw_uri_list_outbounds(content: &str) -> AppResult<Vec<Value>> {
+    parse_lines(content, None)
+}
+
+pub(super) fn parse_lines(content: &str, mut skipped: Option<&mut usize>) -> AppResult<Vec<Value>> {
     let text = strip_bom(content);
     let mut outbounds = Vec::new();
     let mut used_tags: HashSet<String> = RESERVED_TAGS.iter().map(|s| (*s).to_string()).collect();
@@ -94,7 +98,16 @@ pub(crate) fn parse_raw_uri_list_outbounds(content: &str) -> AppResult<Vec<Value
             continue;
         }
         let line_no = line_idx + 1;
-        let (base_tag, protocol) = parse_single_uri(line, line_no)?;
+        let (base_tag, protocol) = match parse_single_uri(line, line_no) {
+            Ok(node) => node,
+            Err(error) => {
+                let Some(count) = skipped.as_deref_mut() else {
+                    return Err(error);
+                };
+                *count += 1;
+                continue;
+            }
+        };
         let tag = disambiguate_tag(base_tag, &mut used_tags, &mut next_suffix_by_base);
         let mut outbound = Map::new();
         outbound.insert("tag".to_string(), Value::String(tag));
@@ -114,6 +127,10 @@ pub(crate) fn parse_raw_uri_list_outbounds(content: &str) -> AppResult<Vec<Value
 /// Parse a plaintext newline-separated proxy node URI list into a Zero native config JSON value.
 pub(crate) fn parse_raw_uri_list(content: &str) -> AppResult<Value> {
     let parsed_nodes = parse_raw_uri_list_outbounds(content)?;
+    config(parsed_nodes)
+}
+
+pub(super) fn config(parsed_nodes: Vec<Value>) -> AppResult<Value> {
     let mut outbounds = Vec::with_capacity(parsed_nodes.len() + 2);
     outbounds.push(json!({ "tag": "direct", "protocol": { "type": "direct" } }));
     outbounds.push(json!({ "tag": "block", "protocol": { "type": "block" } }));

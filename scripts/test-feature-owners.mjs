@@ -129,13 +129,35 @@ test('late runtime observation cannot overwrite a later read or disposed probe o
 
 test('late policy events retain newer manual recovery; newer failures still apply',async()=>{
  const group={name:'auto',kind:'url_test',selected:'leaf',outbounds:[{tag:'leaf',alive:true,delayMs:638,lastCheckedUnixMs:2000}]};
- const state=new PolicyState({...ports,getGuiPolicyGroups:async()=>[group]});
+ let snapshot=[group];
+ const state=new PolicyState({...ports,getGuiPolicyGroups:async()=>snapshot});
  await state.refreshPolicyGroups();
  const event={policyTag:'auto',selected:'leaf',completedAtUnixMs:1500,members:[{tag:'leaf',alive:false,lastCheckedUnixMs:1500}]};
- state.applyPolicyProbeCompleted(event);
+ await state.applyPolicyProbeCompleted(event);
  assert.equal(state.policyGroups[0].outbounds[0].alive,true);
  assert.equal(state.policyGroups[0].outbounds[0].delayMs,638);
- state.applyPolicyProbeCompleted({...event,completedAtUnixMs:3000,members:[{tag:'leaf',alive:false,delayMs:null,lastCheckedUnixMs:3000}]});
+ const failure={tag:'leaf',alive:false,delayMs:null,lastCheckedUnixMs:3000};
+ const newer={...event,completedAtUnixMs:3000,members:[failure]};
+ await state.applyPolicyProbeCompleted(newer);
+ assert.equal(state.policyGroups[0].outbounds[0].alive,true);
+ snapshot=[{...group,outbounds:[failure]}];
+ await state.applyPolicyProbeCompleted(newer);
  assert.equal(state.policyGroups[0].outbounds[0].alive,false);
  assert.equal(state.policyGroups[0].outbounds[0].delayMs,null);
+});
+
+test('a delayed probe reread cannot overwrite a newer same-instance group',async()=>{
+ const pending=deferred();
+ const scope={profileId:'profile',configRevision:'11',coreInstanceId:3};
+ const old={scope,name:'pool',kind:'url_test',selected:'old',outbounds:[{tag:'old'}]};
+ const current={...old,scope:{...scope,configRevision:'12'},kind:'select',selected:'new',outbounds:[{tag:'new'}]};
+ let reads=0;
+ const state=new PolicyState({...ports,getGuiPolicyGroups:()=>++reads===1?pending.promise:Promise.resolve([current])});
+ state.policyGroups=[old];
+ const late=state.applyPolicyProbeCompleted({policyTag:'pool',members:old.outbounds,selected:'old'});
+ assert.equal(reads,1);
+ await state.refreshPolicyGroups();
+ pending.resolve([old]);
+ await late;
+ assert.deepEqual(state.policyGroups,[current]);
 });

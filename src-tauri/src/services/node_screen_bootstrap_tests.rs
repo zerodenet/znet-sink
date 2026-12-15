@@ -10,7 +10,8 @@ fn bootstrap_profiles_allow_only_first_screen_fields_and_secret_presence() {
         "subscription": {
             "url": "https://subscription.example.invalid/private-path",
             "decryptPassword": "synthetic-decryption-input",
-            "etag": "synthetic-etag", "websiteUrl": "https://subscription.example.invalid/private-site"
+            "etag": "synthetic-etag", "websiteUrl": "https://subscription.example.invalid/private-site",
+            "routingState": "pending"
         }
     }))
     .unwrap();
@@ -32,12 +33,14 @@ fn bootstrap_profiles_allow_only_first_screen_fields_and_secret_presence() {
             "updatedAtMs",
             "active",
             "hasContent",
+            "routingState",
             "hasDecryptPassword",
         ])
     );
     assert_eq!(value["hasDecryptPassword"], true);
     assert_eq!(value["hasContent"], true);
     assert_eq!(value["active"], true);
+    assert_eq!(value["routingState"], "pending");
     for forbidden in [
         "content",
         "subscription",

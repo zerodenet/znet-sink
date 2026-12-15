@@ -175,8 +175,47 @@ test.describe('Mobile v2 menus', () => {
     await confirm.click();
     await expect(confirm).toBeHidden();
     expect(await page.evaluate(() => (window as any).removals)).toEqual([
-      { id: 'prof-1', replacementId: 'prof-3', expectedRevision: 2, expectedActive: true },
+      { id: 'prof-1', replacementId: 'prof-3', expectedRevision: 2, expectedReplacementRevision: 2, expectedActive: true, expectedSelectionGeneration: 0 },
     ]);
+  });
+
+  test('replacement confirmation expires after an active selection ABA', async ({ page }) => {
+    await openMobileMenusFixture(page, {
+      sheet: { kind: 'profile-delete', profileId: 'prof-1', profileName: '日常订阅' },
+    });
+    await page.getByText('切换为其他配置并删除').click();
+    await page.getByRole('button', { name: '选择替代配置', exact: true }).click();
+    await page.getByRole('option', { name: '备用本地配置' }).click();
+    await page.evaluate(() => {
+      const host = (window as unknown as { __TAURI_INTERNALS__: {
+        invoke(cmd: string, args?: object): Promise<unknown>;
+      } }).__TAURI_INTERNALS__;
+      const invoke = host.invoke;
+      host.invoke = async (cmd, args) => {
+        if (cmd === 'proxy_config_remove') document.body.dataset.unexpectedRemoval = 'true';
+        const result = await invoke(cmd, args);
+        return cmd === 'app_config_get' ? { ...result as object, selectionGeneration: 2 } : result;
+      };
+    });
+    await page.getByRole('button', { name: '切换并删除', exact: true }).click();
+    await expect(page.getByRole('button', { name: '重新预检' })).toBeVisible();
+    expect(await page.evaluate(() => document.body.dataset.unexpectedRemoval)).toBeUndefined();
+  });
+
+  test('replacement with same ID but a newer revision requires another preview', async ({ page }) => {
+    await openMobileMenusFixture(page, {
+      sheet: { kind: 'profile-delete', profileId: 'prof-1', profileName: '日常订阅' },
+    });
+    await page.getByText('切换为其他配置并删除').click();
+    await page.getByRole('button', { name: '选择替代配置', exact: true }).click();
+    await page.getByRole('option', { name: '备用本地配置' }).click();
+    await page.evaluate(() => {
+      window.addEventListener('fixture-remove', () => document.body.dataset.unexpectedRemoval = 'true');
+      window.dispatchEvent(new Event('fixture-replacement-edited'));
+    });
+    await page.getByRole('button', { name: '切换并删除', exact: true }).click();
+    await expect(page.getByRole('button', { name: '重新预检' })).toBeVisible();
+    expect(await page.evaluate(() => document.body.dataset.unexpectedRemoval)).toBeUndefined();
   });
 
   test('traffic period menu uses the shared surface and returns focus on close', async ({ page, browserName }) => {

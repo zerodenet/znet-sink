@@ -10,58 +10,89 @@ function between(start, end) {
   assert.ok(from >= 0 && to > from);
   return source.slice(from, to);
 }
-const projection = new Function(stripTypeScriptTypes(
+const diagnostics = readFileSync('src/lib/features/mobile-v2/subscription-detail.ts', 'utf8').replaceAll('export function', 'function');
+const inventory = between('const NON_PROXY_OUTBOUND_TYPES', 'function extractReadableLogFields(');
+const projection = new Function('subscriptionHistory', stripTypeScriptTypes(diagnostics + inventory +
   between('export function projectMobileProfile(', 'function subscriptionProgressRequestId(')
     .replace('export function', 'function'),
-) + '\nreturn projectMobileProfile;')();
-const methods = between('async ensureSubscriptionsLoaded(', 'async ensureRulesLoaded(')
+) + '\nreturn projectMobileProfile;')(sub => ({ unknown: sub?.lastErrorReason === 'unknown' }));
+const methods = between('private reconcilePreview(', 'async previewProfile(')
+  + between('async ensureSubscriptionsLoaded(', 'async ensureRulesLoaded(')
   + between('async updateProfileAutoUpdate(', 'async selectNodeInGroup(')
   + between('private acceptConfigReceipt(', 'private async selectImportedProfile(');
 
-function importSubject({ stale, sheet = true } = {}) {
+const syncedOutbounds = [{ tag: 'one', type: 'vless' }];
+
+function importSubject({ stale, sheet = true, initial, active = 'other', select, diagnostic } = {}) {
   const url = 'https://example.invalid/sub';
-  const saved = { id: 'pending', revision: 3, subscription: { url, nodeCount: 0, lastError: 'invalid content' } };
+  const saved = { id: 'pending', revision: 3, subscription: { url, nodeCount: 0, lastError: 'failed', lastErrorReason: 'subscription_http' } };
+  Object.assign(saved.subscription, diagnostic);
+  let row = initial ? { ...saved, content: { outbounds: syncedOutbounds },
+    subscription: { url, nodeCount: syncedOutbounds.length, ...initial } } : saved;
   const additions = [];
   const updates = [];
+  const nav = { sheet: sheet ? { kind: 'profile-add' } : null, currentRoute: {}, finishImport() {} };
+  const reopen = () => {
+    nav.currentRoute = {};
+    nav.sheet = sheet ? { kind: 'profile-add' } : null;
+  };
   const bindings = {
-    DEV_DEMO_ALLOWED: false, mobileNav: { sheet: sheet ? { kind: 'profile-add' } : null },
-    getAppConfig: async () => ({}), isUnknownConfigApply: () => false,
+    DEV_DEMO_ALLOWED: false, mobileNav: nav,
+    configWriteFailure: error => ({ rejectedBeforeSave: error.code === 'invalid_argument' }),
+    subscriptionUnconfirmed: () => false,
+    subscriptionHistory: () => null,
+    getAppConfig: async () => ({ activeProxyConfigId: active, selectionGeneration: 4 }), isUnknownConfigApply: () => false,
+    select,
     formatMobileErrorMessage: error => error.message,
     addSubscriptionConfig: async input => {
       additions.push(input);
-      if (input.url !== url) throw Error('rejected before save');
-      return { config: saved };
+      if (input.url !== url) throw { code: 'invalid_argument' };
+      return { config: row, contentUpdated: !!initial, ruleSetsUpdated: 0, applyOutcome: null };
     },
     getProxyConfig: async id => {
       assert.equal(id, saved.id);
       if (stale === 'deleted') throw { code: 'not_found' };
       if (stale === 'completed') return { ...saved, content: {} };
       if (stale === 'managed') return { ...saved, managedSource: {} };
-      if (stale === 'changed') return { ...saved, subscription: { url: url + '/other' } };
-      return saved;
+      if (stale === 'changed') return { ...saved, subscription: { ...saved.subscription, url: url + '/other' } };
+      return row;
     },
-    updateProxyConfig: async input => { updates.push(input); },
-    syncSubscriptionConfig: async id => {
+    updateProxyConfig: async input => {
+      updates.push(input);
+      row = { ...saved, revision: 4, subscription: { url, nodeCount: 0 } };
+      return [row, null];
+    },
+    syncSubscriptionConfig: async (id, requestId, guard) => {
       assert.equal(id, saved.id);
-      return { config: { ...saved, content: {}, subscription: { url, nodeCount: 2 } } };
+      const { expectedUrl, ...rest } = guard;
+      assert.equal(expectedUrl === url, true);
+      assert.deepEqual(rest, { expectedActiveId: 'other', expectedSelectionGeneration: 4, expectedRevision: 4 });
+      row = { ...saved, revision: 5, content: { outbounds: syncedOutbounds }, subscription: { url, nodeCount: syncedOutbounds.length } };
+      return { config: row, contentUpdated: true, ruleSetsUpdated: 0, applyOutcome: null };
     },
     projectMobileProfile: projection,
   };
   const code = between('export function validateSubscriptionHttpUrl(', 'export interface MobileFlowCloseResult')
     .replaceAll('export function', 'function')
-    + between('function subscriptionProgressRequestId(', 'function launchProgressLabel(')
+    + inventory + diagnostics
+    + between('function ruleFailureLabel(', 'function launchProgressLabel(')
+    + between('export function shouldAutoActivateImportedSubscription(', 'export function isAutomaticPolicyGroupKind(').replaceAll('export function', 'function')
     + `class Store {
-      profiles = []; selectionInFlight = true;
-      pendingImportSubscriptionByUrl = new Map(); uncertainImportUrls = new Set();
-      listenForImportProgress() {} cancelProgressToast() {} completeProgressToast() {}
+      profiles = []; selectionInFlight = false; isConnected = true;
+      ${between('private async readProfile(', 'private reviewProfile(')}
+      importSeq = 0; importAttempts = new WeakMap(); uncertainImportUrls = new Set();
+      listenForImportProgress() {} cancelProgressToast() {} completeProgressToast(key, message) { this.completed = message; }
+      updateProgressToast() {} ensureSubscriptionsLoaded() {} selectImportedProfile() { return select(); }
+      ${between('private reconcilePreview(', 'async previewProfile(')}
       openErrorSheet(options) { this.retry = options.onRetry; } isImportSubpage() { return false; }
       ${between('private acceptConfigReceipt(', 'private async selectImportedProfile(')}
-      ${between('getPendingImportSubscriptionId(', 'async importLocalConfig(')}
+      ${between('subscriptionLocked(profile: MobileProfileItem)', 'async updateProfileSubscription(')}
+      ${between('private async runImport(', 'private async submitLocal(')}
     }`;
   const store = new Function(
     ...Object.keys(bindings), stripTypeScriptTypes(code) + '\nreturn new Store();',
   )(...Object.values(bindings));
-  return { store, additions, updates, url };
+  return { store, additions, updates, url, reopen };
 }
 
 test('remote import never sets or clears a decryption password on add or retry', async () => {
@@ -76,47 +107,120 @@ test('remote import never sets or clears a decryption password on add or retry',
   }
 });
 
+test('routing, validation, and partial-node diagnostics never infer transport or a zero inventory', () => {
+  const warning = (lastErrorReason, kind) => projection({ id: 'new', content: {}, subscription: {
+    nodeCount: 1, lastError: 'fixture-only', lastErrorReason, lastErrorDetail: { source: 'main', kind },
+  } }, 'old').syncFailure;
+  assert.match(warning('kernel_config_schema', 'validate'), /结构/);
+  assert.match(warning('kernel_dns_validation', 'validate'), /DNS/);
+  assert.match(warning('subscription_parse', 'route'), /路由配置不完整/);
+  assert.doesNotMatch(warning('subscription_parse', 'provider_type'), /不是 HTTP/);
+  assert.doesNotMatch(warning('subscription_parse', { nodes: { invalid: 1 } }), /没有可用节点/);
+  assert.equal(warning('fixture-only', 'route'), undefined);
+});
+
+test('failure detail belongs only to the submitted row, never the old active row', async () => {
+  for (const reason of ['subscription_parse', 'untrusted']) {
+    const { store, url } = importSubject({ diagnostic: { lastErrorReason: reason,
+      lastErrorDetail: { source: 'main', kind: 'provider_missing' } } });
+    store.profiles = [{ id: 'other', active: true, syncFailure: 'fixture-only' }];
+    assert.equal(await store.importSubscriptionLink(url), false);
+    assert.equal(store.profiles.find(p => p.active).id, 'other');
+    if (reason === 'subscription_parse') assert.match(store.importErrorDetail, /代理提供者引用或返回结果不完整/);
+    else assert.equal(store.importErrorDetail, undefined);
+  }
+});
+
+for (const routingState of ['pending', 'blocked']) {
+  test(routingState + ': saved nodes succeed without selecting or exposing host errors', async () => {
+    let selections = 0;
+    const initial = routingState === 'blocked'
+      ? { routingState, lastError: 'fixture-only', lastErrorReason: 'rule_convert' } : { routingState };
+    const { store, url } = importSubject({ initial, active: null, select: () => ++selections });
+    assert.equal(await store.importSubscriptionLink(url), true);
+    assert.equal(selections, 0);
+    assert.equal(store.importError, null);
+    assert.equal(store.profiles[0].active, false);
+    assert.equal(store.profiles[0].routingState, routingState);
+    assert.doesNotMatch(store.profiles[0].syncFailure ?? '', /fixture-only/);
+  });
+}
+
+test('a ready inventory with a partial node warning survives a selection failure', async () => {
+  let selections = 0;
+  const initial = { routingState: null, nodeWarning: { source: 'main', kind: { nodes: { invalid: 2, duplicate: 'fixture-only' } } } };
+  const { store, url } = importSubject({ initial, active: null, select: () => { selections++; throw { code: 'config_apply_failed' }; } });
+  assert.equal(await store.importSubscriptionLink(url), true);
+  assert.equal(selections, 1);
+  assert.equal(store.importError, null);
+  assert.match(store.completed, /已导入/);
+  assert.match(store.profiles[0].syncFailure, /部分节点.*2/);
+  assert.doesNotMatch(store.profiles[0].syncFailure, /没有可用节点|fixture-only/);
+});
+
+test('a saved entry with zero nodes cannot be a successful import', async () => {
+  const { store, url } = importSubject({ initial: { nodeCount: 0 } });
+  assert.equal(await store.importSubscriptionLink(url), false);
+});
+
+test('inactive import does not replace a disconnected selection', async () => {
+  let selections = 0;
+  const { store, url } = importSubject({ initial: {}, select: () => ++selections });
+  store.isConnected = false;
+  store.profiles = [{ id: 'other', active: true }];
+  assert.equal(await store.importSubscriptionLink(url), true);
+  assert.equal(selections, 0);
+  assert.equal(store.profiles.find(p => p.active).id, 'other');
+});
+
 test('a cleared website resets the saved option on retry', async () => {
   const { store, updates, url } = importSubject();
   await store.importSubscriptionLink(url);
   await store.importSubscriptionLink(url, undefined, {
-    existingSubscriptionId: store.getPendingImportSubscriptionId(url), websiteUrl: undefined,
+    existingSubscriptionId: 'pending', websiteUrl: undefined,
   });
   assert.ok(updates[0].subscription.websiteUrl === '');
 });
 
 for (const stale of ['changed', 'deleted', 'completed', 'managed']) {
-  test('stale retry is released: ' + stale, async () => {
-    const { store, updates, url } = importSubject({ stale });
+  test('stale retry blocks further writes in the same form: ' + stale, async () => {
+    const { store, updates, additions, url } = importSubject({ stale });
     await store.importSubscriptionLink(url);
     assert.equal(await store.importSubscriptionLink(url), false);
     assert.equal(updates.length, 0);
-    assert.equal(store.getPendingImportSubscriptionId(url), undefined);
+    assert.match(store.importError, /已变化/);
+    assert.equal(await store.importSubscriptionLink(url), false);
+    assert.equal(updates.length, 0);
+    assert.equal(additions.length, 1);
   });
 }
 
 test('even an explicit ID cannot cross a link or account query', async () => {
   const { store, updates, url } = importSubject();
   await store.importSubscriptionLink(url);
-  const id = store.getPendingImportSubscriptionId(url);
+  const id = 'pending';
   assert.equal(await store.importSubscriptionLink(url + '?other', undefined, { existingSubscriptionId: id }), false);
   assert.equal(updates.length, 0);
-  assert.equal(store.getPendingImportSubscriptionId(url), id);
-  assert.equal(store.getPendingImportSubscriptionId(url + '?other'), undefined);
+  assert.match(store.importError, /已变化/);
+  assert.equal(await store.importSubscriptionLink(url), true);
+  assert.equal(updates[0].id, id);
 });
 
 test('cancel and explicit new do not update a previously failed entry', async () => {
-  const { store, updates, url } = importSubject();
+  const { store, updates, url, reopen, additions } = importSubject();
   await store.importSubscriptionLink(url);
-  store.clearPendingImportSubscription();
+  reopen();
   await store.importSubscriptionLink(url);
+  reopen();
   await store.importSubscriptionLink(url, undefined, { existingSubscriptionId: undefined });
+  assert.equal(additions.length, 3);
   assert.equal(updates.length, 0);
 });
 
 test('a fresh link submission does not silently inherit a dismissed retry', async () => {
-  const { store, updates, url } = importSubject({ sheet: false });
+  const { store, updates, url, reopen } = importSubject({ sheet: false });
   await store.importSubscriptionLink(url);
+  reopen();
   await store.importSubscriptionLink(url);
   assert.equal(updates.length, 0);
 });
@@ -133,23 +237,26 @@ test('failed entries remain manageable after refresh but never become activation
     subscription: { lastError: 'failed', nodeCount: 0 } }] }, { value: {} });
   assert.equal(rows.length, 1);
   assert.equal(fallback(rows), null);
+  assert.equal(fallback([{ id: 'pending', routingState: 'pending' }, { id: 'blocked', routingState: 'blocked' }]), null);
+  assert.equal(fallback([{ id: 'ready', routingState: null, hasContent: true }]), 'ready');
   assert.equal(fallback([...rows, { id: 'ready' }]), 'ready');
 });
 
-test('link retry is explicit and independent of form reset', async () => {
+test('link retry updates the pending subscription on its original route', async () => {
   const { store, updates, url } = importSubject({ sheet: false });
   await store.importSubscriptionLink(url);
-  store.clearPendingImportSubscription();
   assert.equal(await store.retry(), true);
   assert.equal(updates.length, 1);
 });
 
 test('a rejected link never inherits another pending subscription ID', async () => {
-  const { store, url } = importSubject();
+  const { store, url, additions, updates } = importSubject();
   assert.equal(await store.importSubscriptionLink(url), false);
   assert.equal(await store.importSubscriptionLink(url + '/other'), false);
-  assert.equal(store.getPendingImportSubscriptionId(url + '/other'), undefined);
-  assert.equal(store.getPendingImportSubscriptionId(url), 'pending');
+  assert.deepEqual(additions.map(input => input.url), [url, url + '/other']);
+  assert.equal(updates.length, 0);
+  assert.equal(await store.importSubscriptionLink(url), true);
+  assert.equal(updates[0].id, 'pending');
 });
 
 test('retry distinguishes cleared form fields from options absent at other entry points', async () => {
@@ -166,8 +273,9 @@ test('retry distinguishes cleared form fields from options absent at other entry
       id: 'pending', expectedRevision: 3, name: 'Retry',
       subscription: { url, enabled: true, updateIntervalSecs: 0, ...expected },
     }]);
-    assert.equal(store.getPendingImportSubscriptionId(url), undefined);
-    assert.equal(store.profiles[0].nodeCount, 2);
+    assert.equal(store.profiles[0].nodeCount, syncedOutbounds.length);
+    assert.equal(await store.importSubscriptionLink(url), false);
+    assert.equal(updates.length, 1);
   }
 });
 
@@ -181,7 +289,7 @@ function setup({ kind = 'subscription', active = false, content = null, details 
   let resolveList;
   const pending = new Promise(resolve => { resolveList = resolve; });
   const Subject = new Function('getProxyConfig', 'updateProxyConfig', 'listProxyConfigs',
-    'hasTauriBackend', 'projectMobileProfile',
+    'hasTauriBackend', 'projectMobileProfile', 'subscriptionUnconfirmed', 'mobileNav',
     stripTypeScriptTypes(`class Subject { ${methods} }`) + '\nreturn Subject;',
   )(
     async id => { calls.push(['get', id]); if (failure === 'read') throw Error('synthetic read failure'); return config; },
@@ -192,12 +300,12 @@ function setup({ kind = 'subscription', active = false, content = null, details 
     },
     () => details === 'delayed' ? pending : details === 'failed'
       ? Promise.reject(new Error('synthetic detail failure')) : Promise.resolve([config]),
-    () => true, projection,
+    () => true, projection, () => false, {},
   );
   const state = new Subject();
   Object.assign(state, {
     demoMode: false, liveSessionEpoch: 1, subscriptionsHydrated: false,
-    subscriptionsInFlight: false,
+    subscriptionsInFlight: false, subscriptionReadSeq: 0,
     profiles: [{ id: config.id, name: config.name, kind, active, hasContent: content !== null }],
     toasts: [], showToast(message) { this.toasts.push(message); },
   });

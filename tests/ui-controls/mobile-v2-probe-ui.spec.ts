@@ -1,8 +1,10 @@
 import { expect, test } from '@playwright/test';
+import { installBootstrapFixture } from '../mobile-launch/bootstrap-fixture';
 import { mobileAppConfig } from './mobile-app-config';
 
 test('Probe UI: shared targets, collapsed groups, motion, completion and cancellation', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  await installBootstrapFixture(page);
   await page.addInitScript(config => {
     localStorage.setItem('zero_mobile_v2_onboarding_enabled', 'false');
     const scope = { profileId: config.activeProxyConfigId, configRevision: '1', coreInstanceId: 1 };
@@ -15,16 +17,7 @@ test('Probe UI: shared targets, collapsed groups, motion, completion and cancell
     const control = { state: 'running', count: 0, starts: 0, revision: '1' };
     const invoke = async (command: string, args?: { request?: { targetTags: string[] }; since?: number }): Promise<unknown> => {
       switch (command) {
-        case 'mobile_bootstrap_snapshot': return {
-          revision: 1, generation: 1, scope, activeProfileId: scope.profileId, appConfig: config,
-          platform: await invoke('gui_mobile_platform_snapshot'),
-          profiles: [{ id: scope.profileId, active: true, name: 'Fixture', kind: 'local',
-            nodeCount: nodes.length, createdAtMs: 0, updatedAtMs: 0, hasContent: true, hasDecryptPassword: false }],
-          configNodes: nodes.map(node => ({ isSelector: false, ...node })), configPolicyGroups: groups,
-          runtimePolicyGroups: [], runtimeAvailable: false, probeHistory: await invoke('gui_probe_history'),
-          proxyMode: await invoke('gui_proxy_mode_status'), tunStatus: await invoke('gui_tun_status'),
-          connectionStatus: { connected: false, state: 'disconnected', core_available: true, active_proxy_config_id: scope.profileId },
-        };
+        case 'mobile_bootstrap_snapshot': return window.fixtureBootstrap(invoke);
         case 'app_config_get': return config;
         case 'gui_mobile_platform_snapshot': return { mobile: true, platform: 'android', vpnSupported: true };
         case 'gui_connection_status': return { connected: false, state: 'disconnected', core_available: true };

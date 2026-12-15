@@ -1,4 +1,5 @@
 import { mobileAppConfig } from './mobile-app-config';
+import { installBootstrapFixture } from '../mobile-launch/bootstrap-fixture';
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import { mobileDetail } from './subscription-mobile';
 import {
@@ -17,6 +18,35 @@ async function advanceLeg(page: Page, actor: Locator, segments: number) {
 interface PolishFixtureCall {
   command: string;
   args?: Record<string, unknown>;
+}
+
+type BootError = 'invalid-snapshot' | 'raw-js' | 'other';
+
+async function observeBoot(page: Page) {
+  await page.addInitScript(() => {
+    const errors = new Set<BootError>();
+    const state = window as unknown as {
+      __uiPolishCalls: PolishFixtureCall[];
+      __ZNET_LAUNCH_TRACE__?: { webMarks: { stage: string }[] };
+      readBootHistory: () => object;
+    };
+    state.readBootHistory = () => ({
+      calls: state.__uiPolishCalls.filter(call => call.command === 'mobile_bootstrap_snapshot').length,
+      committed: !!state.__ZNET_LAUNCH_TRACE__?.webMarks.some(mark => mark.stage === 'bootstrap_committed'),
+      errors: [...errors],
+    });
+    new MutationObserver(() => {
+      for (const toast of document.querySelectorAll('[data-slot="mobile-status-toast"][data-toast-tone="error"]')) {
+        const message = toast.querySelector('[data-kubai-toast-text]')?.textContent?.trim();
+        if (message) errors.add(message === '读取启动状态失败' ? 'invalid-snapshot'
+          : /Cannot read properties|proxyMode/.test(message) ? 'raw-js' : 'other');
+      }
+    }).observe(document, { childList: true, subtree: true, characterData: true, attributeFilter: ['data-toast-tone'] });
+  });
+}
+
+function bootHistory(page: Page) {
+  return page.evaluate(() => (window as unknown as { readBootHistory: () => object }).readBootHistory());
 }
 
 interface FixtureClientRelease {
@@ -63,13 +93,16 @@ async function openUiPolishFixture(
     subscriptionAvatars?: boolean;
     probeFixture?: boolean;
     forceGuide?: boolean;
+    nullBootstrap?: boolean;
     dnsSettingsFixture?: boolean;
     clientReleases?: FixtureClientRelease[];
   },
 ) {
   await page.setViewportSize({ width: 390, height: 844 });
+  await installBootstrapFixture(page);
   await page.addInitScript((opts: {
     app: typeof mobileAppConfig;
+    nullBootstrap?: boolean;
     dualStackOverride?: boolean;
     sniff?: boolean;
     sniffOverrideDestination?: boolean;
@@ -128,7 +161,8 @@ async function openUiPolishFixture(
       tag, type: ['vless', 'trojan', 'shadowsocks', 'hysteria2'][index % 4],
       delayMs: [26, 32, 46, 51, 64, 73, 86, 105, 167, 192, 1204, -1][index],
     }));
-    const probeScope = { profileId: 'prof-1', configRevision: '1', coreInstanceId: 1 };
+    if (!opts.probeFixture && !opts.gridFixture && !opts.subscriptionAvatars) opts.app.activeProxyConfigId = null;
+    const probeScope = { profileId: opts.app.activeProxyConfigId, configRevision: '1', coreInstanceId: 1 };
     const connected = Boolean(opts.connected);
     let liveConnections: Array<Record<string, unknown>> = Array.isArray(opts.initialConnections)
       ? opts.initialConnections.map((item) => ({ ...item }))
@@ -169,7 +203,6 @@ async function openUiPolishFixture(
       },
     ];
     Object.assign(opts.app.systemProxy.tun, tunState);
-    if (!opts.probeFixture) opts.app.activeProxyConfigId = null;
 
     (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls = calls;
     (
@@ -243,17 +276,8 @@ async function openUiPolishFixture(
     ).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
       unregisterListener: () => {},
     };
-    (
-      window as unknown as {
-        __TAURI_INTERNALS__: {
-          transformCallback: (cb: (event: unknown) => void) => number;
-          invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
-        };
-      }
-    ).__TAURI_INTERNALS__ = {
-      transformCallback: () => ++callbackId,
-      invoke: async (command, args) => {
-        calls.push({ command, args });
+    const scene = {
+      async read(command: string, args?: Record<string, unknown>): Promise<unknown> {
         switch (command) {
           case 'plugin:app|version':
             return appVersion;
@@ -448,7 +472,7 @@ async function openUiPolishFixture(
               system_proxy_owned: opts.systemProxyEnabled ?? false,
               health: { healthy: connected, engine_version: coreVersion, outbound_devices: [] },
               stats: { upload_bps: 0, download_bps: 0, upload_total: 0, download_total: 0 },
-              active_proxy_config_id: 'prof-1',
+              active_proxy_config_id: opts.app.activeProxyConfigId,
               local_proxy_host: '127.0.0.1',
               local_proxy_port: 7890,
               last_error: null,
@@ -470,7 +494,7 @@ async function openUiPolishFixture(
               limit: 80,
             };
           case 'app_config_get':
-            return structuredClone(opts.app);
+            return structuredClone({ ...opts.app, selectionGeneration: 0 });
           case 'gui_user_rule_sets_list':
             return { revision: '1', ruleSets: [] };
           case 'builtin_rule_set_list':
@@ -752,6 +776,16 @@ async function openUiPolishFixture(
         }
       },
     };
+    (window as unknown as { __TAURI_INTERNALS__: object }).__TAURI_INTERNALS__ = {
+      transformCallback: () => ++callbackId,
+      invoke: async (command: string, args?: Record<string, unknown>) => {
+        calls.push({ command, args });
+        if (command === 'mobile_bootstrap_snapshot') {
+          return opts.nullBootstrap ? null : window.fixtureBootstrap(scene.read);
+        }
+        return scene.read(command, args);
+      },
+    };
   }, { ...options, app: mobileAppConfig });
 
   await page.goto(`/mobile-v2-ui-polish.html?view=${view}${options?.forceGuide ? '&onboarding=1' : ''}`);
@@ -969,9 +1003,19 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     });
   }
 
+  test('a null bootstrap surfaces the contract error in the guide', async ({ page }) => {
+    await observeBoot(page);
+    await openUiPolishFixture(page, 'shell-toast', { forceGuide: true, nullBootstrap: true });
+    await expect.poll(() => bootHistory(page)).toEqual({ calls: 1, committed: false, errors: ['invalid-snapshot'] });
+    await expect(page.locator('[data-toast-tone="error"]')).toHaveCount(0);
+    expect(await bootHistory(page)).toEqual({ calls: 1, committed: false, errors: ['invalid-snapshot'] });
+  });
+
   for (const [width, step] of [[478, 4], [320, 4], [390, 6]] as const) {
     test(`power guide arrow points at the center from outside the ring (${width}px)`, async ({ page }) => {
+      await observeBoot(page);
       await openUiPolishFixture(page, 'shell-toast', { probeFixture: step === 6, forceGuide: true });
+      await expect.poll(() => bootHistory(page)).toEqual({ calls: 1, committed: true, errors: [] });
       await page.setViewportSize({ width, height: 826 });
       const tour = page.locator('[data-onboarding-step]');
       for (let i = 1; i < step; i++) {
@@ -979,6 +1023,11 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
         await tour.getByRole('button', { name: '下一步', exact: true }).click();
       }
       await expect(tour).toHaveAttribute('data-onboarding-step', String(step));
+      if (step === 4) {
+        await expect(tour).toContainText('4 / 4');
+        await expect(tour).toContainText('打开开关开始连接');
+        await expect(tour.getByRole('button', { name: '去导入配置' })).toBeVisible();
+      }
       await expect(tour.locator('svg > circle[fill="none"]')).toBeVisible();
       await expect.poll(() => tour.evaluate((el) => {
         const ring = el.querySelector<SVGCircleElement>('svg > circle[fill="none"]')!;
@@ -1009,6 +1058,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
       });
       expect(metrics.clearance).toBeGreaterThan(5);
       expect(metrics.alignment).toBeGreaterThan(0.99);
+      expect(await bootHistory(page)).toEqual({ calls: 1, committed: true, errors: [] });
     });
   }
 
@@ -1150,17 +1200,23 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
       };
       const invoke = host.__TAURI_INTERNALS__.invoke;
       let saved: Record<string, unknown> | undefined;
+      let selected = false;
       host.__TAURI_INTERNALS__.invoke = async (command, args) => {
         if (command === 'proxy_config_import') {
           host.__uiPolishCalls.push({ command, args });
           const input = args?.input as { name: string; content: string };
           saved = {
-            id: 'clipboard-fixture-profile', name: input.name, format: 'zero', active: true,
+            id: 'clipboard-fixture-profile', revision: 1, name: input.name, format: 'zero', active: false,
             createdAtUnixMs: 0, updatedAtUnixMs: 0, content: JSON.parse(input.content),
           };
           return [saved, null];
         }
-        if (command === 'app_config_get' && saved) return { ...await invoke(command, args) as object, activeProxyConfigId: saved.id };
+        if (command === 'proxy_config_set_active' && saved && args?.id === saved.id) {
+          host.__uiPolishCalls.push({ command, args });
+          selected = true;
+          return { trigger: 'switch-config', profileId: saved.id, status: 'not-submitted' };
+        }
+        if (command === 'app_config_get' && saved && selected) return { ...await invoke(command, args) as object, activeProxyConfigId: saved.id, selectionGeneration: 1 };
         if (command === 'proxy_config_get' && saved && args?.id === saved.id) return saved;
         if (command === 'proxy_config_list' && saved) return [saved];
         return invoke(command, args);
@@ -1229,7 +1285,12 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(read).toHaveCount(0);
     expect((await calls()).filter(({ command }) => command === 'proxy_config_import')).toEqual([
       { command: 'proxy_config_import', args: { input: {
-        name: '剪贴板配置', content, activate: true, preserveRules: true,
+        name: '剪贴板配置', content, activate: false, preserveRules: true,
+      } } },
+    ]);
+    expect((await calls()).filter(({ command }) => command === 'proxy_config_set_active')).toEqual([
+      { command: 'proxy_config_set_active', args: { id: 'clipboard-fixture-profile', operationId: expect.stringMatching(/^[0-9a-f]{32}$/), guard: {
+        expectedActiveId: null, expectedSelectionGeneration: 0, expectedRevision: 1,
       } } },
     ]);
   });
@@ -1351,7 +1412,11 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
       if (addSheet) {
         const add = page.getByRole('button', { name: '导入订阅', exact: true });
         await add.click();
-        await expect(page.getByRole('alert')).toContainText('测试拒绝添加配置');
+        const error = page.getByRole('dialog', { name: '导入订阅失败' });
+        await expect(error).toContainText('保存结果未确认，请先核对配置列表。');
+        await expect(page.locator('[data-profile-add-sheet] [role=alert]')).toHaveCount(0);
+        await expect(page.getByText('测试拒绝添加配置')).toHaveCount(0);
+        await error.getByRole('button', { name: '稍后' }).click();
         await page.getByRole('radio', { name: '本地' }).click();
         await expect(page.getByRole('alert')).toHaveCount(0);
         await page.getByRole('radio', { name: '远程' }).click();

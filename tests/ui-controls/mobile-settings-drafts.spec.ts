@@ -76,11 +76,17 @@ for (const form of cases) {
     await controls(page, 'release');
     await expect(page.getByRole('heading', { name: '设置正在提交' })).toHaveCount(0);
     await expect(page.locator('.secondary-pane:not(.inactive) .secondary-header h1')).toHaveText(form.entry);
-    await expect(page.getByRole('button', { name: form.kind === 'dns' ? '已保存，待内核' : '已保存，启动后生效', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: form.kind === 'dns' ? '已保存（待生效）' : '已保存，启动后生效', exact: true })).toBeVisible();
+    if (form.kind === 'dns') await expect(page.getByText('已保存，待内核确认', { exact: true })).toBeVisible();
     expect(await writes(page)).toBe(1);
     expect(await nativeBack(page)).toBe(false);
     await expect(page.getByRole('heading', { name: '放弃未保存的设置？' })).toHaveCount(0);
     await expect(page.locator('.secondary-pane:not(.inactive) .secondary-header h1')).toHaveText('设置');
+    if (form.kind === 'dns') {
+      await openForm(page, form);
+      await retained(page, form);
+      expect(await writes(page)).toBe(1);
+    }
   });
   test(`${form.entry}: failed/unknown save preserves input and guard, never automatically repeats`, async ({ page }) => {
     await openSettings(page); await openForm(page, form); await edit(page, form); await controls(page, 'fail');

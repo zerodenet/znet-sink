@@ -28,6 +28,8 @@ pub struct AppConfig {
     pub schema_version: u32,
     #[serde(default)]
     pub active_proxy_config_id: Option<String>,
+    #[serde(default)]
+    pub selection_generation: u64,
     /// Durable in-flight runtime selection. The active reference remains the
     /// last confirmed selection until a bound apply receipt commits this intent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -79,6 +81,7 @@ impl Default for AppConfig {
         Self {
             schema_version: APP_CONFIG_SCHEMA_VERSION,
             active_proxy_config_id: None,
+            selection_generation: 0,
             pending_proxy_config_activation: None,
             ui: AppUiConfig::default(),
             startup: AppStartupConfig::default(),

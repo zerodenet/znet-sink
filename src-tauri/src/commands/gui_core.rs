@@ -11,6 +11,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::client_core::{ClientCoreSnapshot, ClientScope, NodeScreenSnapshot};
 #[cfg(feature = "tool-node-probe")]
 use crate::client_core::{ProbeJobId, ProbeJobKind, ProbeJobSnapshot, StartProbeRequest};
+use crate::configuration::runtime_apply::{self, ApplyOutcome, ApplyStatus};
 use crate::errors::{AppError, AppResult};
 use crate::kernel::adapter::KernelAdapter;
 use crate::kernel::zero::{self, build_traffic_snapshot, TrafficSample, ZeroAdapter};
@@ -22,6 +23,7 @@ use crate::models::gui_core::{
     GuiDnsQueryFilter, GuiDnsQueryRecord, GuiFeatureStatus, GuiPolicyGroup,
     GuiPolicySelectionResult, GuiTrafficSnapshot, GuiTrafficStats, GuiZeroCapabilities,
 };
+use crate::models::proxy_config::ProxyConfig;
 use crate::models::zero_runtime::GuiTunStatus;
 use crate::services::common;
 use crate::services::{core_config, core_process, diagnostic_storage};
@@ -118,21 +120,16 @@ pub async fn gui_probe_job_start(
     expected_scope: Option<ClientScope>,
 ) -> AppResult<ProbeJobSnapshot> {
     let _operation = state.proxy_config_operation().lock().await;
+    let scope = state.client_core_snapshot().scope;
     state.ensure_client_scope(expected_scope.as_ref())?;
     if request.kind == ProbeJobKind::ScheduledPolicyObservation {
         return Err(AppError::invalid_argument(
             "scheduled policy observations are recorded from kernel events and cannot be started manually",
         ));
     }
-    #[cfg(target_os = "android")]
-    let temporary_runtime = request.kind == ProbeJobKind::Outbound
-        && !crate::mobile_host::android_vpn::is_proxy_running().await;
-    #[cfg(not(target_os = "android"))]
-    let temporary_runtime = false;
+    let temporary_runtime = probe_requires_offline_session(&state, &scope, request.kind).await?;
     #[cfg(target_os = "android")]
     if temporary_runtime {
-        // Offline Android outbound probing uses an isolated temporary Zero Core probe session
-        // and only requires an active proxy configuration.
         let _ = crate::mobile_host::android_vpn::prepare_android_probe_start_request(
             state.inner(),
             &request.target_tags,
@@ -141,7 +138,7 @@ pub async fn gui_probe_job_start(
     let (request, budget) =
         probe::normalize_start_request(state.inner(), request, temporary_runtime)?;
     let outcome = state
-        .start_client_probe_scoped(request, expected_scope.as_ref())
+        .start_client_probe_scoped(request, Some(&scope))
         .map_err(AppError::client_core)?;
     if outcome.created {
         if let Err(error) = state.probe_runtime().checkpoint(state.inner()) {
@@ -153,9 +150,35 @@ pub async fn gui_probe_job_start(
             app_handle,
             outcome.job.clone(),
             budget,
+            temporary_runtime,
         ));
     }
     Ok(outcome.job)
+}
+
+#[cfg(feature = "tool-node-probe")]
+async fn probe_requires_offline_session(
+    state: &AppState,
+    scope: &ClientScope,
+    _kind: ProbeJobKind,
+) -> AppResult<bool> {
+    let unbound = || AppError::conflict("probe_job", "", "运行配置未确认，请先应用配置再测速");
+    #[cfg(target_os = "android")]
+    {
+        let native = crate::services::policy_screen::native_snapshot().await?;
+        if _kind == ProbeJobKind::Outbound
+            && crate::mobile_host::android_vpn::confirmed_idle(&native)
+        {
+            return Ok(true);
+        }
+        crate::services::policy_screen::native_observation_since(state, scope, &native)
+            .ok_or_else(unbound)?;
+    }
+    #[cfg(not(target_os = "android"))]
+    crate::services::policy_screen::observation_since(state, scope, default_opts(state))
+        .await
+        .ok_or_else(unbound)?;
+    Ok(false)
 }
 
 fn default_opts(state: &AppState) -> crate::models::core::CoreIpcOptions {
@@ -310,10 +333,60 @@ pub async fn gui_select_policy(
     state: State<'_, AppState>,
     policy_tag: String,
     target_tag: String,
-    expected_scope: Option<ClientScope>,
+    expected_scope: ClientScope,
 ) -> AppResult<GuiPolicySelectionResult> {
+    let result = select_policy_inner(
+        state.inner(),
+        policy_tag,
+        target_tag,
+        Some(expected_scope),
+        select_running_policy,
+    )
+    .await?;
+    if result.accepted {
+        crate::services::runtime_state::schedule_refresh(
+            &app_handle,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
+    }
+    Ok(result)
+}
+
+fn policy_selection_unknown() -> AppError {
+    AppError {
+        code: "policy_selection_unknown",
+        message: "切换结果未确认，请核对运行状态和配置".into(),
+        details: None,
+    }
+}
+
+struct PolicySource<'a> {
+    app: &'a crate::models::app_config::AppConfig,
+    active: &'a ProxyConfig,
+    scope: &'a ClientScope,
+    generation: u64,
+}
+
+async fn select_policy_inner(
+    state: &AppState,
+    policy_tag: String,
+    target_tag: String,
+    expected_scope: Option<ClientScope>,
+    select_running: impl AsyncFnOnce(
+        &AppState,
+        PolicySource<'_>,
+        String,
+        String,
+    ) -> AppResult<Option<GuiPolicySelectionResult>>,
+) -> AppResult<GuiPolicySelectionResult> {
+    // Same lock order as runtime_apply::abandon_stopped, including offline writes.
+    #[cfg(target_os = "android")]
+    let _lifecycle = crate::mobile_host::android_vpn::lock_vpn_lifecycle().await;
     let _operation = state.runtime_apply_lock().lock().await;
-    state.ensure_client_scope(expected_scope.as_ref())?;
+    let expected =
+        expected_scope.ok_or_else(|| AppError::invalid_argument("请刷新策略组后重选"))?;
+    let generation = state.client_core_snapshot().scope_generation.0;
+    state.ensure_client_scope_generation(&expected, generation)?;
     let policy_tag = policy_tag.trim().to_string();
     let target_tag = target_tag.trim().to_string();
     if policy_tag.is_empty() || target_tag.is_empty() {
@@ -321,51 +394,40 @@ pub async fn gui_select_policy(
             "policyTag and targetTag are required",
         ));
     }
-    let active = state
-        .get_active_proxy_config()?
-        .ok_or_else(|| AppError::invalid_argument("无活动配置"))?;
-    let opts = default_opts(state.inner());
-    #[cfg(target_os = "android")]
-    let running = {
-        let observed = crate::mobile_host::android_vpn::owned_profile_for_policy_select().await?;
-        if observed.as_ref().is_some_and(|id| id != &active.id) {
-            return Err(AppError::conflict(
-                "proxy_config",
-                &active.id,
-                "运行配置并非当前选中的配置",
-            ));
+    // A matching scope does not exclude a pending refresh of this same profile.
+    let (app, active) = runtime_apply::admitted_runtime(state)?;
+    let active = active.ok_or_else(|| AppError::invalid_argument("无活动配置"))?;
+    if expected.profile_id.as_ref().map(|id| &id.0) != Some(&active.id) {
+        return Err(AppError::invalid_argument("活动配置已变化，请刷新后重选"));
+    }
+    crate::services::policy_screen::require_saved_member(&active, &policy_tag, &target_tag)?;
+    let source = PolicySource {
+        app: &app,
+        active: &active,
+        scope: &expected,
+        generation,
+    };
+    let result = if let Some(result) =
+        select_running(state, source, policy_tag.clone(), target_tag.clone()).await?
+    {
+        if result.policy_tag != policy_tag || result.target_tag != target_tag {
+            return Err(policy_selection_unknown());
         }
-        observed.is_some()
-    };
-    #[cfg(not(target_os = "android"))]
-    let running = match core_process::refresh_status(state.inner())?.state {
-        CoreProcessState::Running => true,
-        CoreProcessState::Starting => return Err(AppError::internal("内核正在启动，请稍后核对")),
-        _ => false,
-    };
-    let result = if running {
-        ZeroAdapter::new()
-            .select_policy(policy_tag.clone(), target_tag.clone(), opts)
-            .await?
-    } else {
-        let config = active
-            .content
-            .as_ref()
-            .ok_or_else(|| AppError::invalid_argument("配置没有正文"))?;
-        let allowed = config["outbound_groups"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|group| {
-                group["tag"].as_str() == Some(&policy_tag)
-                    && group["type"].as_str() == Some("select")
-                    && group["outbounds"].as_array().is_some_and(|members| {
-                        members.iter().any(|m| m.as_str() == Some(&target_tag))
-                    })
+        if !result.accepted {
+            return Ok(GuiPolicySelectionResult {
+                selected: None,
+                message: None,
+                ..result
             });
-        if !allowed {
-            return Err(AppError::invalid_argument("策略组不支持该节点的手动选择"));
         }
+        if result.selected.as_deref() != Some(&target_tag) {
+            return Err(policy_selection_unknown());
+        }
+        GuiPolicySelectionResult {
+            message: None,
+            ..result
+        }
+    } else {
         GuiPolicySelectionResult {
             policy_tag: policy_tag.clone(),
             target_tag: target_tag.clone(),
@@ -374,20 +436,73 @@ pub async fn gui_select_policy(
             message: None,
         }
     };
-    if result.accepted {
-        state.ensure_client_scope(expected_scope.as_ref())?;
-        let selected = result.selected.as_deref().unwrap_or(&target_tag);
-        crate::services::proxy_config::record_active_selection(
-            state.inner(),
-            &policy_tag,
-            selected,
-        )?;
-        crate::services::runtime_state::schedule_refresh(
-            &app_handle,
-            crate::services::runtime_state::RefreshScope::Full,
-        );
-    }
+    crate::services::policy_screen::remember_selection(
+        state,
+        &expected,
+        generation,
+        &active,
+        app.selection_generation,
+        &result,
+    )
+    .map_err(|_| policy_selection_unknown())?;
     Ok(result)
+}
+
+async fn select_running_policy(
+    state: &AppState,
+    source: PolicySource<'_>,
+    policy_tag: String,
+    target_tag: String,
+) -> AppResult<Option<GuiPolicySelectionResult>> {
+    #[cfg(target_os = "android")]
+    let running = {
+        let observed = crate::mobile_host::android_vpn::owned_profile_for_policy_select()
+            .await
+            .map_err(|_| policy_selection_unknown())?;
+        if observed.as_ref().is_some_and(|id| id != &source.active.id) {
+            return Err(policy_selection_unknown());
+        }
+        observed.is_some()
+    };
+    #[cfg(not(target_os = "android"))]
+    // None authorizes a local write, so require lifecycle admission, not UI status.
+    let running = match state.runtime_host().configuration_state()? {
+        CoreProcessState::Running => true,
+        CoreProcessState::NotStarted | CoreProcessState::Exited => false,
+        CoreProcessState::Starting | CoreProcessState::Failed => {
+            return Err(policy_selection_unknown());
+        }
+    };
+    if !running {
+        return Ok(None);
+    }
+    select_live_policy(state, source, policy_tag, target_tag).await
+}
+
+async fn select_live_policy(
+    state: &AppState,
+    source: PolicySource<'_>,
+    policy_tag: String,
+    target_tag: String,
+) -> AppResult<Option<GuiPolicySelectionResult>> {
+    let options = core_config::ipc_options_from_app_config(&source.app.core);
+    let adapter = ZeroAdapter::new();
+    let groups =
+        crate::services::policy_screen::read_groups(None, source.scope, options.clone()).await?;
+    crate::services::policy_screen::require_matching_groups(
+        source.active.content.as_ref(),
+        &groups,
+    )?;
+    // Save-only refreshes can commit without holding the runtime apply lock.
+    state
+        .db()
+        .check_runtime_snapshot(source.app, Some(source.active))?;
+    state.ensure_client_scope_generation(source.scope, source.generation)?;
+    adapter
+        .select_policy(policy_tag, target_tag, options)
+        .await
+        .map(Some)
+        .map_err(|_| policy_selection_unknown())
 }
 
 #[tauri::command]
@@ -657,40 +772,37 @@ fn validate_dns_settings(input: &GuiDnsSettingsInput) -> AppResult<()> {
     Ok(())
 }
 
+type DnsWriteReply = (ProxyConfig, Option<ApplyOutcome>);
+
 fn rollback_proxy_config(
     state: &AppState,
-    mut previous: crate::models::proxy_config::ProxyConfig,
-    reason: &str,
-) -> AppResult<crate::models::proxy_config::ProxyConfig> {
+    mut previous: ProxyConfig,
+    saved_revision: u64,
+) -> AppResult<ProxyConfig> {
     state
         .db()
-        .upsert_proxy_config(&mut previous, None, false)
+        .upsert_proxy_config(&mut previous, Some(saved_revision), false)
         .and_then(|_| state.sync_memory_from_db())
-        .map_err(|rollback_err| AppError {
+        .map_err(|_| AppError {
             code: "config_apply_uncertain",
-            message: format!(
-                "运行应用失败（{reason}），且恢复已保存配置失败（{}）",
-                rollback_err.message
-            ),
+            message: "DNS 配置恢复结果尚未确认".into(),
             details: None,
         })?;
     Ok(previous)
 }
 
-pub(crate) async fn set_proxy_dns_preference_inner(
+async fn write_proxy_dns(
     state: &AppState,
-    input: SetProxyDnsPreferenceInput,
-) -> AppResult<(
-    crate::models::proxy_config::ProxyConfig,
-    Option<crate::configuration::runtime_apply::ApplyOutcome>,
-)> {
+    id: String,
+    expected_revision: u64,
+    edit: impl FnOnce(&mut ProxyConfig) -> AppResult<()>,
+) -> AppResult<DnsWriteReply> {
     let _apply_guard = state.runtime_apply_lock().lock().await;
     let previous = state
-        .get_proxy_config(&input.config_id)?
-        .ok_or_else(|| AppError::not_found("proxy_config", input.config_id.clone()))?;
-
+        .get_proxy_config(&id)?
+        .ok_or_else(|| AppError::not_found("proxy_config", id))?;
     let mut config = previous.clone();
-    config.dns_preference = input.preference;
+    edit(&mut config)?;
     config.updated_at_unix_ms = crate::services::common::now_unix_ms();
 
     let app = state.get_app_config()?;
@@ -706,48 +818,64 @@ pub(crate) async fn set_proxy_dns_preference_inner(
 
     state
         .db()
-        .upsert_proxy_config(&mut config, Some(input.expected_revision), false)?;
+        .upsert_proxy_config(&mut config, Some(expected_revision), false)?;
     state.sync_memory_from_db()?;
 
     let is_active = app.active_proxy_config_id.as_deref() == Some(config.id.as_str());
     let outcome = if is_active {
-        match crate::configuration::runtime_apply::apply_active_locked(
-            state,
-            crate::configuration::runtime_apply::ApplyTrigger::ConfigEdited,
+        Some(
+            runtime_apply::apply_active_locked(state, runtime_apply::ApplyTrigger::ConfigEdited)
+                .await,
         )
-        .await
-        {
-            Ok(mut outcome) => {
-                if outcome.status == crate::configuration::runtime_apply::ApplyStatus::Failed {
-                    let reason = outcome
-                        .message
-                        .clone()
-                        .unwrap_or_else(|| "内核拒绝应用候选 DNS 配置".to_string());
-                    let restored = rollback_proxy_config(state, previous, &reason)?;
-                    outcome.message =
-                        Some(format!("应用失败，已恢复原保存配置与运行状态：{reason}"));
-                    return Ok((
-                        crate::services::proxy_config::redact_for_ui(restored),
-                        Some(outcome),
-                    ));
-                }
-                Some(outcome)
-            }
-            Err(error) => {
-                if error.code != "config_apply_uncertain" {
-                    let _ = rollback_proxy_config(state, previous, &error.message);
-                }
-                return Err(error);
-            }
-        }
     } else {
         None
     };
+    finish_dns_write(state, previous, config, outcome.transpose())
+}
 
-    Ok((
-        crate::services::proxy_config::redact_for_ui(config),
-        outcome,
-    ))
+fn finish_dns_write(
+    state: &AppState,
+    previous: ProxyConfig,
+    mut saved: ProxyConfig,
+    outcome: AppResult<Option<ApplyOutcome>>,
+) -> AppResult<DnsWriteReply> {
+    let mut outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            if !matches!(
+                error.code,
+                "config_apply_uncertain" | "subscription_local_recovery_pending"
+            ) {
+                rollback_proxy_config(state, previous, saved.revision)?;
+            }
+            return Err(error);
+        }
+    };
+    if let Some(receipt) = &mut outcome {
+        receipt.message = match receipt.status {
+            ApplyStatus::Failed => {
+                saved = rollback_proxy_config(state, previous, saved.revision)?;
+                Some("应用失败，已恢复原保存配置".into())
+            }
+            ApplyStatus::Unknown | ApplyStatus::InProgress => {
+                Some("配置结果尚未确认，请核对".into())
+            }
+            ApplyStatus::NotSubmitted | ApplyStatus::Succeeded => None,
+        };
+    }
+    Ok((crate::services::proxy_config::redact_for_ui(saved), outcome))
+}
+
+pub(crate) async fn set_proxy_dns_preference_inner(
+    state: &AppState,
+    input: SetProxyDnsPreferenceInput,
+) -> AppResult<DnsWriteReply> {
+    write_proxy_dns(state, input.config_id, input.expected_revision, |config| {
+        config.dns_preference = input.preference;
+        Ok(())
+    })
+    .await
+    .map_err(super::proxy_config::operation_error)
 }
 
 /// Update persisted per-configuration DNS precedence (`auto` / `use-client` /
@@ -771,123 +899,66 @@ pub async fn gui_set_proxy_dns_preference(
 pub(crate) async fn save_proxy_dns_inner(
     state: &AppState,
     input: SaveProxyDnsInput,
-) -> AppResult<(
-    crate::models::proxy_config::ProxyConfig,
-    Option<crate::configuration::runtime_apply::ApplyOutcome>,
-)> {
-    let _apply_guard = state.runtime_apply_lock().lock().await;
-    let previous = state
-        .get_proxy_config(&input.config_id)?
-        .ok_or_else(|| AppError::not_found("proxy_config", input.config_id.clone()))?;
-
-    if previous.is_managed() {
-        return Err(AppError::invalid_argument(
-            "插件托管配置为只读，无法直接修改其 DNS 内容；请通过 DNS 来源策略切换客户端/配置 DNS",
-        ));
-    }
-
-    let mut config = previous.clone();
-    let mut content = config.content.clone().ok_or_else(|| {
-        AppError::invalid_argument("当前代理配置尚未获取有效内容，请先更新或编辑配置")
-    })?;
-    let root = content
-        .as_object_mut()
-        .ok_or_else(|| AppError::invalid_argument("代理配置内容必须是 JSON 对象"))?;
-
-    match input.dns {
-        Some(dns_cfg) => {
-            dns_cfg.validate_client_shape()?;
-            let dns_value = serde_json::to_value(&dns_cfg)
-                .map_err(|e| AppError::internal(format!("序列化代理配置 DNS 失败：{e}")))?;
-            let runtime = root
-                .entry("runtime".to_string())
-                .or_insert_with(|| serde_json::json!({}))
-                .as_object_mut()
-                .ok_or_else(|| AppError::invalid_argument("代理配置的 runtime 必须是 JSON 对象"))?;
-            runtime.insert("dns".to_string(), dns_value);
-            config.dns_preference = input
-                .dns_preference
-                .unwrap_or(crate::models::proxy_config::ProxyDnsPreference::UseProfile);
+) -> AppResult<DnsWriteReply> {
+    write_proxy_dns(state, input.config_id, input.expected_revision, |config| {
+        if config.is_managed() {
+            return Err(AppError::invalid_argument(
+                "插件托管配置为只读，无法直接修改其 DNS 内容；请通过 DNS 来源策略切换客户端/配置 DNS",
+            ));
         }
-        None => {
-            if let Some(runtime) = root
-                .get_mut("runtime")
-                .and_then(serde_json::Value::as_object_mut)
-            {
-                runtime.remove("dns");
+
+        let content = config.content.as_mut().ok_or_else(|| {
+            AppError::invalid_argument("当前代理配置尚未获取有效内容，请先更新或编辑配置")
+        })?;
+        let root = content
+            .as_object_mut()
+            .ok_or_else(|| AppError::invalid_argument("代理配置内容必须是 JSON 对象"))?;
+
+        match input.dns {
+            Some(dns_cfg) => {
+                dns_cfg.validate_client_shape()?;
+                let dns_value = serde_json::to_value(&dns_cfg)
+                    .map_err(|_| AppError::internal("序列化代理配置 DNS 失败"))?;
+                let runtime = root
+                    .entry("runtime".to_string())
+                    .or_insert_with(|| serde_json::json!({}))
+                    .as_object_mut()
+                    .ok_or_else(|| {
+                        AppError::invalid_argument("代理配置的 runtime 必须是 JSON 对象")
+                    })?;
+                runtime.insert("dns".to_string(), dns_value);
+                config.dns_preference = input
+                    .dns_preference
+                    .unwrap_or(crate::models::proxy_config::ProxyDnsPreference::UseProfile);
             }
-            config.dns_preference = input
-                .dns_preference
-                .unwrap_or(crate::models::proxy_config::ProxyDnsPreference::UseClient);
-        }
-    }
-
-    config.content = Some(content);
-    let app = state.get_app_config()?;
-    let candidate = crate::configuration::compose::build_runtime_config(
-        &app,
-        &config,
-        state.db().data_dir(),
-        None,
-    )?;
-    crate::configuration::compose::validate_kernel_candidate(&candidate)?;
-    config.capabilities =
-        crate::services::subscription_parser::inspect_capabilities(config.content.as_ref());
-    config.updated_at_unix_ms = crate::services::common::now_unix_ms();
-
-    let app = state.get_app_config()?;
-    let log_path = crate::services::core_config::managed_core_log_path().ok();
-    crate::configuration::compose::build_runtime_config(
-        &app,
-        &config,
-        state.db().data_dir(),
-        log_path.as_deref(),
-    )?;
-
-    state
-        .db()
-        .upsert_proxy_config(&mut config, Some(input.expected_revision), false)?;
-    state.sync_memory_from_db()?;
-
-    let is_active = app.active_proxy_config_id.as_deref() == Some(config.id.as_str());
-    let outcome = if is_active {
-        match crate::configuration::runtime_apply::apply_active_locked(
-            state,
-            crate::configuration::runtime_apply::ApplyTrigger::ConfigEdited,
-        )
-        .await
-        {
-            Ok(mut outcome) => {
-                if outcome.status == crate::configuration::runtime_apply::ApplyStatus::Failed {
-                    let reason = outcome
-                        .message
-                        .clone()
-                        .unwrap_or_else(|| "内核拒绝应用候选 DNS 配置".to_string());
-                    let restored = rollback_proxy_config(state, previous, &reason)?;
-                    outcome.message =
-                        Some(format!("应用失败，已恢复原保存配置与运行状态：{reason}"));
-                    return Ok((
-                        crate::services::proxy_config::redact_for_ui(restored),
-                        Some(outcome),
-                    ));
+            None => {
+                if let Some(runtime) = root
+                    .get_mut("runtime")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    runtime.remove("dns");
                 }
-                Some(outcome)
-            }
-            Err(error) => {
-                if error.code != "config_apply_uncertain" {
-                    let _ = rollback_proxy_config(state, previous, &error.message);
-                }
-                return Err(error);
+                config.dns_preference = input
+                    .dns_preference
+                    .unwrap_or(crate::models::proxy_config::ProxyDnsPreference::UseClient);
             }
         }
-    } else {
-        None
-    };
 
-    Ok((
-        crate::services::proxy_config::redact_for_ui(config),
-        outcome,
-    ))
+        let app = state.get_app_config()?;
+        let candidate = crate::configuration::compose::build_runtime_config(
+            &app,
+            config,
+            state.db().data_dir(),
+            None,
+        )?;
+        crate::configuration::compose::validate_kernel_candidate(&candidate)?;
+        config.capabilities =
+            crate::services::subscription_parser::inspect_capabilities(config.content.as_ref());
+
+        Ok(())
+    })
+    .await
+    .map_err(super::proxy_config::operation_error)
 }
 
 /// Save or clear (`dns: null` to restore inheritance) `runtime.dns` directly on
@@ -1582,7 +1653,7 @@ mod dns_scope_tests {
     use crate::models::dns_config::{
         ClientDnsConfig, ClientDnsDispatch, ClientDnsPolicy, ClientDnsServer,
     };
-    use crate::models::proxy_config::{ManagedSource, ProxyConfig};
+    use crate::models::proxy_config::ManagedSource;
     use crate::services::app_database::AppDatabase;
     use base64::{engine::general_purpose::STANDARD, Engine};
     use serde_json::json;
@@ -1658,6 +1729,783 @@ mod dns_scope_tests {
             created_at_unix_ms: 1,
             updated_at_unix_ms: 1,
             capabilities: Default::default(),
+        }
+    }
+
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    async fn check_policy_after_stop(wait_failed: bool) {
+        use crate::runtime_host::{stop_managed_child_headless, Host};
+        use crate::services::with_test_data_dir;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+        let mut row = dog_sub_config("a", false);
+        row.content.as_mut().unwrap()["outbound_groups"][0]["type"] = json!("select");
+        db.upsert_proxy_config(&mut row, None, true).unwrap();
+        let socket = dir.path().join("policy.sock");
+        let mut app = db.load_all().unwrap().app_config;
+        app.core.socket = Some(socket.display().to_string());
+        db.save_app_config(&app).unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let host = state.runtime_host();
+        let before = state.get_active_proxy_config().unwrap().unwrap();
+        let select = |scope| {
+            select_policy_inner(
+                &state,
+                "Proxy".into(),
+                "hk-1".into(),
+                Some(scope),
+                select_running_policy,
+            )
+        };
+        let stop = || with_test_data_dir(dir.path(), || stop_managed_child_headless(&state, true));
+        host.install_test_managed_http_proxy(socket.to_str().unwrap(), "test", "127.0.0.1", 0);
+        let child = host.owned_endpoint().unwrap();
+        let scope = state.client_core_snapshot().scope;
+        if wait_failed {
+            with_test_data_dir(dir.path(), || Host::fail_test_stop_wait(&state));
+            assert_eq!(host.owned_endpoint().unwrap(), child);
+            assert_eq!(
+                host.process_status().unwrap().state,
+                CoreProcessState::Failed
+            );
+        } else {
+            let marker = dir.path().join("system-proxy-guard.json");
+            std::fs::write(&marker, b"{").unwrap();
+            assert!(stop().is_err());
+            std::fs::remove_file(marker).unwrap();
+            assert!(host.owned_endpoint().is_none());
+            assert_eq!(
+                host.process_status().unwrap().state,
+                CoreProcessState::Exited
+            );
+        }
+        assert_eq!(scope, state.client_core_snapshot().scope);
+        let result = select(scope).await;
+        let memory = state.get_active_proxy_config().unwrap().unwrap();
+        let reopen = || {
+            AppState::open_in_dir(dir.path())
+                .unwrap()
+                .get_active_proxy_config()
+                .unwrap()
+                .unwrap()
+        };
+        let saved = reopen();
+        if wait_failed {
+            assert_eq!(host.owned_endpoint().unwrap(), child);
+        }
+        assert_eq!(stop().unwrap().state, CoreProcessState::Exited);
+        assert!(host.owned_endpoint().is_none());
+        assert_eq!(
+            (
+                result.map(|r| r.accepted).map_err(|e| e.code),
+                memory.revision,
+                saved.revision,
+                saved.selections.len()
+            ),
+            (Err("conflict"), before.revision, before.revision, 0)
+        );
+        assert!(memory == before && saved == before);
+        let accepted = select(state.client_core_snapshot().scope).await.unwrap();
+        assert!(accepted.accepted);
+        assert_eq!(accepted.selected.as_deref(), Some("hk-1"));
+        let saved = reopen();
+        assert_eq!(saved.revision, before.revision + 1);
+        assert_eq!(saved.selections["Proxy"], "hk-1");
+        assert!(state.get_active_proxy_config().unwrap().unwrap() == saved);
+    }
+
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    #[tokio::test]
+    async fn policy_stop_wait_failed_with_live_child() {
+        check_policy_after_stop(true).await;
+    }
+
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    #[tokio::test]
+    async fn policy_stop_cleanup_failed_after_reap() {
+        check_policy_after_stop(false).await;
+    }
+
+    #[tokio::test]
+    async fn policy_saved_without_reload_rejects_removed_member() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+        let mut row = dog_sub_config("current", false);
+        row.content.as_mut().unwrap()["outbound_groups"][0]["type"] = json!("select");
+        db.upsert_proxy_config(&mut row, None, true).unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let old = state.client_core_snapshot().scope;
+        db.update_proxy_config_tx(&row.id, |config| {
+            config.content.as_mut().unwrap()["outbound_groups"][0]["outbounds"] = json!(["direct"]);
+            Ok(true)
+        })
+        .unwrap();
+        state.sync_memory_from_db().unwrap();
+        let saved = state.get_active_proxy_config().unwrap().unwrap();
+        let scope = state.client_core_snapshot().scope;
+        assert_eq!(old.profile_id, scope.profile_id);
+        assert_ne!(old.config_revision, scope.config_revision);
+        let mut writes = 0;
+        let result = select_policy_inner(
+            &state,
+            "Proxy".into(),
+            "hk-1".into(),
+            Some(scope),
+            async |_, _, policy_tag, target_tag| {
+                writes += 1;
+                Ok(Some(GuiPolicySelectionResult {
+                    policy_tag,
+                    selected: Some(target_tag.clone()),
+                    target_tag,
+                    accepted: true,
+                    message: None,
+                }))
+            },
+        )
+        .await;
+        let reopened = AppState::open_in_dir(dir.path()).unwrap();
+        let after = reopened.get_active_proxy_config().unwrap().unwrap();
+        assert_eq!(
+            (
+                writes,
+                result.is_ok(),
+                after.revision,
+                after.selections.len()
+            ),
+            (0, false, saved.revision, 0)
+        );
+    }
+
+    #[tokio::test]
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
+    async fn policy_live_readback_fences_saved_refresh_and_old_instance() {
+        use crate::kernel::{connection, protocol};
+        use crate::services::policy_screen;
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        use std::sync::{Arc, Mutex};
+
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+        let socket = dir.path().join("policy.sock");
+        let mut app = db.load_all().unwrap().app_config;
+        app.core.socket = Some(socket.to_string_lossy().into_owned());
+        db.save_app_config(&app).unwrap();
+        let mut row = dog_sub_config("current", false);
+        row.subscription = Some(
+            serde_json::from_value(json!({
+                "url":"https://example.invalid/sub"
+            }))
+            .unwrap(),
+        );
+        row.content.as_mut().unwrap()["outbound_groups"][0]["outbounds"] =
+            json!(["hk-1", "direct"]);
+        db.upsert_proxy_config(&mut row, None, true).unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let endpoint = protocol::endpoint_from_options(Some(&default_opts(&state))).unwrap();
+        let listener = UnixListener::bind(socket).unwrap();
+        let live = Arc::new(Mutex::new((json!(["hk-1", "direct"]), 0)));
+        let peer = live.clone();
+        let worker =
+            std::thread::spawn(move || {
+                let (mut writer, _) = listener.accept().unwrap();
+                writer
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                for line in BufReader::new(writer.try_clone().unwrap()).lines() {
+                    let Ok(line) = line else { break };
+                    let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    let mut runtime = peer.lock().unwrap();
+                    let result = match request["type"].as_str().unwrap() {
+                        "subscribe" => json!("subscribed"),
+                        "query" if request["request"].get("runtime").is_some() => json!({
+                            "runtime":{"core_instance_id":"fixture"}
+                        }),
+                        "query" if request["request"].get("policies").is_some() => json!({
+                            "policies":[{"tag":"Proxy", "kind":"selector", "outbounds":runtime.0,
+                                "url_test_members":[{"tag":"hk-1","alive":false,"latency_ms":73,
+                                    "last_checked_unix_ms":crate::services::common::now_unix_ms(),
+                                    "last_error":"timeout"}]}]
+                        }),
+                        "command" if request["method"] == "policies.select" => {
+                            runtime.1 += 1;
+                            json!({"accepted":true,"selected":request["params"]["target_tag"]})
+                        }
+                        _ => panic!("unexpected policy operation"),
+                    };
+                    writeln!(writer, "{}", json!({
+                    "api_id":zero_api::API_ID, "id":request["id"], "ok":true, "result":result
+                })).unwrap();
+                }
+            });
+        let reopen = || {
+            AppState::open_in_dir(dir.path())
+                .unwrap()
+                .get_active_proxy_config()
+                .unwrap()
+                .unwrap()
+        };
+        let select = |scope, target: &str| {
+            select_policy_inner(
+                &state,
+                "Proxy".into(),
+                target.to_owned(),
+                Some(scope),
+                select_live_policy,
+            )
+        };
+        let native = serde_json::from_value(json!({
+            "proxyRunning":true,"profileId":row.id,"coreInstanceId":"fixture","configRevision":"9"
+        }))
+        .unwrap();
+        let scope = state.client_core_snapshot().scope;
+        let bound = || policy_screen::native_observation_since(&state, &scope, &native).is_some();
+        assert!(!bound());
+        state.bind_observation(&row, "fixture", Some("8"), false);
+        assert!(!bound());
+        state.bind_observation(&row, "fixture", Some("9"), false);
+        assert!(bound());
+        state.bind_observation(&row, "fixture", None, true);
+        assert!(state.observation_since(&scope, "fixture", None).is_none());
+        state.client_core_instance_started();
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        let initial = policy_screen::snapshot(&state).await.unwrap();
+        assert_eq!(initial[0].outbounds[0].delay_ms, Some(73));
+        let original = initial[0].scope.clone().unwrap();
+        let generation = state.get_app_config().unwrap().selection_generation;
+        // The peer still runs A. Neither a port nor a protocol edit changes membership.
+        // With the reload toggle removed, a save-only refresh passes no apply trigger.
+        for protocol in ["socks5", "http"] {
+            let (saved, outcome) = runtime_apply::apply_subscription_refresh(
+                &state,
+                &reopen(),
+                generation,
+                None,
+                None,
+                |row| {
+                    let params = &mut row.content.as_mut().unwrap()["outbounds"][1]["protocol"];
+                    params["port"] = json!(1081);
+                    params["type"] = json!(protocol);
+                    Ok(true)
+                },
+                || panic!("save-only refresh must not apply"),
+            )
+            .await
+            .unwrap();
+            assert!(outcome.is_none() && reopen() == saved);
+            let groups = policy_screen::snapshot(&state).await.unwrap();
+            let scope = groups[0].scope.clone().unwrap();
+            assert_ne!(scope.config_revision, original.config_revision);
+            let member = &groups[0].outbounds[0];
+            let at = crate::services::common::now_unix_ms();
+            let mut event = crate::models::gui_core::GuiPolicyProbeCompletedEvent {
+                policy_tag: groups[0].name.clone(),
+                members: initial[0].outbounds.clone(),
+                selected: None,
+                trigger: Some("scheduled".into()),
+                operation_id: None,
+                url: None,
+                started_at_unix_ms: Some(at),
+                completed_at_unix_ms: Some(at),
+                duration_ms: Some(1),
+            };
+            use crate::services::probe::record_policy_history;
+            assert!(record_policy_history(&state, Some("fixture"), &event).is_none());
+            #[cfg(feature = "tool-node-probe")]
+            for kind in [ProbeJobKind::Outbound, ProbeJobKind::ManualPolicy] {
+                assert_eq!(
+                    probe_requires_offline_session(&state, &scope, kind)
+                        .await
+                        .unwrap_err()
+                        .code,
+                    "conflict"
+                );
+            }
+            let restored = AppState::open_in_dir(dir.path()).unwrap();
+            restored.restore_client_probe_observations(
+                crate::services::probe_history::load_from_dir(dir.path()).unwrap(),
+            );
+            assert_eq!(
+                restored.client_probe_observations_for_config(&scope).len(),
+                0
+            );
+            assert!(
+                member.alive.is_none()
+                    && member.delay_ms.is_none()
+                    && member.last_error.is_none()
+                    && member.last_checked_unix_ms.is_none()
+                    && member.failure_kind.is_none()
+            );
+            assert!(select(scope.clone(), "hk-1").await.unwrap().accepted);
+            let selected = reopen();
+            assert!(selected.content == saved.content);
+            assert_eq!(selected.revision, saved.revision + 1);
+            assert_eq!(selected.selections["Proxy"], "hk-1");
+            assert_eq!(state.client_core_snapshot().scope, scope);
+            let mut composed = selected.content.clone().unwrap();
+            crate::configuration::compose::apply_selections(&mut composed, &selected.selections)
+                .unwrap();
+            assert!(composed["outbound_groups"][0]["selected"] == "hk-1");
+            if protocol == "http" {
+                // Confirm the new candidate on the same instance. Late A is still rejected.
+                state.bind_observation(&selected, "fixture", None, false);
+                assert!(record_policy_history(&state, Some("fixture"), &event).is_none());
+                #[cfg(feature = "tool-node-probe")]
+                assert!(
+                    !probe_requires_offline_session(&state, &scope, ProbeJobKind::Outbound)
+                        .await
+                        .unwrap()
+                );
+                tokio::time::sleep(Duration::from_millis(2)).await;
+                let fresh = crate::services::common::now_unix_ms();
+                event.started_at_unix_ms = Some(fresh);
+                event.completed_at_unix_ms = Some(fresh);
+                event.members = policy_screen::snapshot(&state).await.unwrap()[0]
+                    .outbounds
+                    .clone();
+                assert_eq!(event.members[0].alive, Some(false));
+                assert!(record_policy_history(&state, None, &event).is_none());
+                assert!(record_policy_history(&state, Some("old"), &event).is_none());
+                assert!(record_policy_history(&state, Some("fixture"), &event).is_some());
+                assert_eq!(state.client_probe_observations_for_config(&scope).len(), 2);
+            }
+        }
+        assert_eq!(live.lock().unwrap().1, 2);
+        live.lock().unwrap().1 = 0;
+        for (kind, members, target) in [
+            ("url_test", json!(["hk-1", "direct"]), "hk-1"),
+            ("selector", json!(["direct"]), "hk-1"),
+            ("selector", json!(["direct", "hk-1"]), "direct"),
+        ] {
+            // Save-only changes pass no apply trigger; the peer still reports A.
+            let (saved, outcome) = runtime_apply::apply_subscription_refresh(
+                &state,
+                &reopen(),
+                generation,
+                None,
+                None,
+                |row| {
+                    let group = &mut row.content.as_mut().unwrap()["outbound_groups"][0];
+                    group["type"] = json!(kind);
+                    group["outbounds"] = members;
+                    Ok(true)
+                },
+                || panic!("save-only refresh must not apply"),
+            )
+            .await
+            .unwrap();
+            assert!(outcome.is_none());
+            let scope = state.client_core_snapshot().scope;
+            assert_ne!(scope.config_revision, original.config_revision);
+            assert_eq!(
+                policy_screen::snapshot(&state).await.unwrap_err().code,
+                "conflict"
+            );
+            assert!(select(scope, target).await.is_err());
+            assert_eq!(live.lock().unwrap().1, 0);
+            assert!(state.get_active_proxy_config().unwrap().unwrap() == saved);
+            assert!(reopen() == saved);
+        }
+        // The peer now reports the applied replacement, without restarting.
+        live.lock().unwrap().0 = json!(["direct", "hk-1"]);
+        let before = reopen();
+        let scope = policy_screen::snapshot(&state).await.unwrap()[0]
+            .scope
+            .clone()
+            .unwrap();
+        assert_eq!(scope.core_instance_id, original.core_instance_id);
+        for (writes, target) in [(1, "direct"), (2, "hk-1")] {
+            let fresh = policy_screen::snapshot(&state).await.unwrap();
+            assert_eq!(fresh[0].scope.as_ref(), Some(&scope));
+            assert!(select(scope.clone(), target).await.unwrap().accepted);
+            assert_eq!(live.lock().unwrap().1, writes);
+            let saved = reopen();
+            assert_eq!(saved.revision, before.revision + writes);
+            assert_eq!(saved.selections["Proxy"], target);
+            assert_eq!(state.client_core_snapshot().scope, scope);
+        }
+        let selected = reopen();
+        state.client_core_instance_started();
+        assert!(select(scope, "direct").await.is_err());
+        assert_eq!(live.lock().unwrap().1, 2);
+        assert!(reopen() == selected);
+        connection::reset_endpoint(&endpoint);
+        worker.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn policy_scope_required_before_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+        let mut row = dog_sub_config("a", false);
+        db.upsert_proxy_config(&mut row, None, true).unwrap();
+        let original = AppState::open_in_dir(dir.path())
+            .unwrap()
+            .client_core_snapshot()
+            .scope;
+        let mut next = dog_sub_config("b", false);
+        db.upsert_proxy_config(&mut next, None, true).unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let mut calls = 0;
+        for expected in [Some(original), None] {
+            let result = select_policy_inner(
+                &state,
+                "Proxy".into(),
+                "hk-1".into(),
+                expected,
+                async |_, _, policy_tag, target_tag| {
+                    calls += 1;
+                    Ok(Some(GuiPolicySelectionResult {
+                        policy_tag,
+                        target_tag,
+                        accepted: true,
+                        selected: Some("hk-1".into()),
+                        message: None,
+                    }))
+                },
+            )
+            .await;
+            assert!(result.is_err());
+        }
+        assert_eq!(calls, 0);
+        assert!(state
+            .get_active_proxy_config()
+            .unwrap()
+            .unwrap()
+            .selections
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn policy_receipt_requires_exact_target_and_redacts_rejection() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+        let mut row = dog_sub_config("a", false);
+        db.upsert_proxy_config(&mut row, None, true).unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        for (accepted, selected) in [(false, None), (true, None), (true, Some("other"))] {
+            let result = select_policy_inner(
+                &state,
+                "Proxy".into(),
+                "hk-1".into(),
+                Some(state.client_core_snapshot().scope),
+                async |_, _, policy_tag, target_tag| {
+                    Ok(Some(GuiPolicySelectionResult {
+                        policy_tag,
+                        target_tag,
+                        accepted,
+                        selected: selected.map(String::from),
+                        message: Some("synthetic-marker".into()),
+                    }))
+                },
+            )
+            .await;
+            assert!(!serde_json::to_string(&result)
+                .unwrap()
+                .contains("synthetic-marker"));
+            if accepted {
+                assert!(result.is_err());
+            } else {
+                assert!(!result.unwrap().accepted);
+            }
+            assert!(state
+                .get_active_proxy_config()
+                .unwrap()
+                .unwrap()
+                .selections
+                .is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn policy_dispatch_racing_reservation_or_switch_is_unconfirmed() {
+        for reserve in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = AppDatabase::open_in(dir.path()).unwrap();
+            let mut row = dog_sub_config("a", false);
+            db.upsert_proxy_config(&mut row, None, true).unwrap();
+            let mut next = dog_sub_config("b", false);
+            db.upsert_proxy_config(&mut next, None, false).unwrap();
+            let state = AppState::open_in_dir(dir.path()).unwrap();
+            let mut dispatched = 0;
+            let result = select_policy_inner(
+                &state,
+                "Proxy".into(),
+                "hk-1".into(),
+                Some(state.client_core_snapshot().scope),
+                async |_, _, policy_tag, target_tag| {
+                    dispatched += 1;
+                    if reserve {
+                        db.compare_exchange_pending_activation(
+                            None,
+                            Some(crate::models::app_config::PendingProxyConfigActivation {
+                                target_id: next.id.clone(),
+                                target_revision: next.revision,
+                                started_at_unix_ms: 1,
+                            }),
+                        )
+                        .unwrap();
+                    } else {
+                        db.set_active_proxy_config(Some(&next.id)).unwrap();
+                    }
+                    Ok(Some(GuiPolicySelectionResult {
+                        policy_tag,
+                        target_tag,
+                        accepted: true,
+                        selected: Some("hk-1".into()),
+                        message: None,
+                    }))
+                },
+            )
+            .await;
+            assert_eq!(dispatched, 1);
+            assert!(result.is_err());
+            let reopened = AppDatabase::open_in(dir.path())
+                .unwrap()
+                .load_all()
+                .unwrap();
+            assert!(reopened
+                .proxy_configs
+                .iter()
+                .all(|p| p.selections.is_empty()));
+            assert_eq!(
+                reopened
+                    .app_config
+                    .pending_proxy_config_activation
+                    .is_some(),
+                reserve
+            );
+            assert_eq!(result.unwrap_err().code, "policy_selection_unknown");
+        }
+    }
+
+    #[tokio::test]
+    async fn policy_dispatch_requires_admission_even_with_matching_scope() {
+        for (refresh, switch, stale_mirror) in [
+            (false, false, false),
+            (true, false, true),
+            (true, false, false),
+            (false, true, true),
+        ] {
+            let pending = refresh || switch;
+            let dir = tempfile::tempdir().unwrap();
+            let db = AppDatabase::open_in(dir.path()).unwrap();
+            let mut row = dog_sub_config("current", false);
+            row.subscription = Some(
+                serde_json::from_value(json!({
+                    "url": "https://example.invalid/sub"
+                }))
+                .unwrap(),
+            );
+            db.upsert_proxy_config(&mut row, None, true).unwrap();
+            let state = AppState::open_in_dir(dir.path()).unwrap();
+            let generation = state.get_app_config().unwrap().selection_generation;
+            if switch {
+                db.compare_exchange_pending_activation(
+                    None,
+                    Some(crate::models::app_config::PendingProxyConfigActivation {
+                        target_id: row.id.clone(),
+                        target_revision: row.revision,
+                        started_at_unix_ms: 1,
+                    }),
+                )
+                .unwrap();
+            }
+            if refresh {
+                db.update_proxy_config_tx(&row.id, |config| {
+                    config.subscription.as_mut().unwrap().pending_apply =
+                        Some(crate::models::proxy_config::SubscriptionApplyPending {
+                            candidate_revision: config.revision + 2,
+                            started_at_unix_ms: 1,
+                        });
+                    Ok(true)
+                })
+                .unwrap();
+                if !stale_mirror {
+                    state.sync_memory_from_db().unwrap();
+                }
+            }
+            let scope = state.client_core_snapshot().scope;
+            let mut writes = 0;
+            let result = select_policy_inner(
+                &state,
+                "Proxy".into(),
+                "hk-1".into(),
+                Some(scope.clone()),
+                async |_, _, policy_tag, target_tag| {
+                    writes += 1;
+                    Ok(Some(GuiPolicySelectionResult {
+                        policy_tag,
+                        target_tag,
+                        accepted: true,
+                        selected: Some("hk-1".into()),
+                        message: None,
+                    }))
+                },
+            )
+            .await;
+            assert_eq!(writes, usize::from(!pending));
+            assert_eq!(result.is_ok(), !pending);
+            assert_eq!(state.client_core_snapshot().scope, scope);
+            let reopened = AppState::open_in_dir(dir.path()).unwrap();
+            assert_eq!(
+                reopened.get_app_config().unwrap().selection_generation,
+                generation
+            );
+            let saved = reopened.get_active_proxy_config().unwrap().unwrap();
+            assert_eq!(saved.selections.contains_key("Proxy"), !pending);
+            assert_eq!(saved.subscription.unwrap().pending_apply.is_some(), refresh);
+            assert_eq!(
+                reopened
+                    .get_app_config()
+                    .unwrap()
+                    .pending_proxy_config_activation
+                    .is_some(),
+                switch
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn dns_write_replies_do_not_export_rule_history_or_error_details() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+        let mut row = dog_sub_config("current", false);
+        use crate::services::rule_artifact;
+        let marker = "TEST_ONLY_HISTORY";
+        let zrs = rule_artifact::compile_rule_payload(
+            b"payload:\n  - DOMAIN-SUFFIX,example.invalid\n",
+            "clash-classical-yaml",
+            "unused",
+        )
+        .unwrap();
+        let meta = rule_artifact::store_verified_zrs(&db, &Default::default(), &zrs).unwrap();
+        row.rule_sets.push(
+            serde_json::from_value(json!({
+                "name":"unused", "tag":"unused", "source":{"kind":"local"}, "lastError":marker,
+                "artifactSha256": meta.sha256
+            }))
+            .unwrap(),
+        );
+        row.subscription = Some(
+            serde_json::from_value(json!({
+                "url":"https://example.invalid/sub", "lastError":marker,
+                "lastErrorReason":"subscription_download"
+            }))
+            .unwrap(),
+        );
+        db.upsert_proxy_config(&mut row, None, false).unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let first = set_proxy_dns_preference_inner(
+            &state,
+            SetProxyDnsPreferenceInput {
+                config_id: row.id.clone(),
+                expected_revision: row.revision,
+                preference: crate::models::proxy_config::ProxyDnsPreference::UseClient,
+            },
+        )
+        .await
+        .unwrap();
+        let second = save_proxy_dns_inner(
+            &state,
+            SaveProxyDnsInput {
+                config_id: row.id.clone(),
+                expected_revision: first.0.revision,
+                dns: None,
+                dns_preference: None,
+            },
+        )
+        .await
+        .unwrap();
+        let error = save_proxy_dns_inner(
+            &state,
+            SaveProxyDnsInput {
+                config_id: marker.into(),
+                expected_revision: 1,
+                dns: None,
+                dns_preference: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        let persisted = state.get_proxy_config(&row.id).unwrap().unwrap();
+        assert!(persisted.rule_sets[0].last_error.as_deref() == Some(marker));
+        let sub = persisted.subscription.unwrap();
+        assert!(sub.last_error.as_deref() == Some(marker));
+        for reply in [&first, &second] {
+            let projected = reply.0.subscription.as_ref().unwrap();
+            assert_eq!(projected.last_error_reason, sub.last_error_reason);
+            assert_eq!(projected.url, sub.url);
+            assert!(projected.last_error.is_some());
+            assert!(reply.0.rule_sets[0].last_error.is_some());
+        }
+        let leaks = [
+            serde_json::to_string(&first).unwrap(),
+            serde_json::to_string(&second).unwrap(),
+            serde_json::to_string(&error).unwrap(),
+        ]
+        .iter()
+        .filter(|reply| reply.contains(marker))
+        .count();
+        assert_eq!(leaks, 0);
+    }
+
+    #[test]
+    fn dns_rollback_requires_definite_failure_and_the_saved_revision() {
+        use crate::models::proxy_config::ProxyDnsPreference;
+        for (status, conflict) in [
+            (ApplyStatus::Failed, false),
+            (ApplyStatus::Failed, true),
+            (ApplyStatus::Unknown, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = AppDatabase::open_in(dir.path()).unwrap();
+            let mut previous = dog_sub_config("current", false);
+            db.upsert_proxy_config(&mut previous, None, true).unwrap();
+            let mut saved = previous.clone();
+            saved.dns_preference = ProxyDnsPreference::UseClient;
+            db.upsert_proxy_config(&mut saved, Some(previous.revision), false)
+                .unwrap();
+            let state = AppState::open_in_dir(dir.path()).unwrap();
+            if conflict {
+                let mut newer = saved.clone();
+                newer.dns_preference = ProxyDnsPreference::UseProfile;
+                db.upsert_proxy_config(&mut newer, Some(saved.revision), false)
+                    .unwrap();
+            }
+            let receipt = ApplyOutcome {
+                status,
+                trigger: runtime_apply::ApplyTrigger::ConfigEdited,
+                profile_id: Some(saved.id.clone()),
+                core_instance_id: None,
+                config_revision: None,
+                message: Some("TEST_ONLY_REASON".into()),
+            };
+            let reply =
+                finish_dns_write(&state, previous.clone(), saved.clone(), Ok(Some(receipt)));
+            let reopened = AppState::open_in_dir(dir.path()).unwrap();
+            let current = reopened.get_active_proxy_config().unwrap().unwrap();
+            if conflict {
+                assert_eq!(reply.unwrap_err().code, "config_apply_uncertain");
+                assert_eq!(current.dns_preference, ProxyDnsPreference::UseProfile);
+                continue;
+            }
+            let (row, outcome) = reply.unwrap();
+            let outcome = outcome.unwrap();
+            assert_eq!(outcome.status, status);
+            assert!(!outcome.message.unwrap().contains("TEST_ONLY_REASON"));
+            let rollback = status == ApplyStatus::Failed;
+            assert_eq!(current.revision, saved.revision + u64::from(rollback));
+            assert_eq!(row.revision, current.revision);
+            assert_eq!(
+                current.dns_preference,
+                if rollback {
+                    previous.dns_preference
+                } else {
+                    saved.dns_preference
+                }
+            );
         }
     }
 

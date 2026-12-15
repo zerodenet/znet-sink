@@ -1,4 +1,5 @@
 import { mobileAppConfig } from './mobile-app-config';
+import { installBootstrapFixture } from '../mobile-launch/bootstrap-fixture';
 import { expect, type Page } from '@playwright/test';
 
 /** Mobile themes applied through `data-mobile-theme`, independent from the desktop `dark` class. */
@@ -6,6 +7,7 @@ export type MobileMenuTheme = 'light' | 'dark' | 'orange' | 'pink' | 'lavender' 
 
 export interface MobileMenusFixtureOptions {
   detailSubscriptionId?: string;
+  coldStart?: boolean;
   theme?: MobileMenuTheme;
   /** Desktop `dark` class on `<html>`; deliberately allowed to disagree with the mobile theme. */
   desktopDark?: boolean;
@@ -41,6 +43,7 @@ export async function seedStaticExitDraft(page: Page, draft = STATIC_EXIT_SEED) 
  * is started; only the commands the settings pages and sheets read are answered.
  */
 export async function openMobileMenusFixture(page: Page, options: MobileMenusFixtureOptions = {}) {
+  await installBootstrapFixture(page);
   const opts = { theme: 'light' as MobileMenuTheme, desktopDark: false, width: 390, height: 800, ...options };
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: opts.width, height: opts.height });
@@ -74,13 +77,16 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
       profiles[1].content = null;
       profiles[1].revision++;
     });
+    window.addEventListener('fixture-replacement-edited', () => { profiles[2].revision++; });
     let callbackId = 0;
     const w = window as unknown as Record<string, unknown>;
     w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
     w.__TAURI_INTERNALS__ = {
       transformCallback: () => ++callbackId,
-      invoke: async (command: string, args?: Record<string, unknown>) => {
+      invoke: async function read(command: string, args?: Record<string, unknown>): Promise<unknown> {
         switch (command) {
+          case 'mobile_bootstrap_snapshot':
+            return window.fixtureBootstrap(read);
           case 'plugin:app|version':
             return '0.0.3-dev.202612101010';
           case 'plugin:event|listen':
@@ -109,7 +115,7 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
           case 'logs_list':
             return { items: [], hasMore: false };
           case 'app_config_get':
-            return structuredClone({ ...app, userRouteRules: routes });
+            return structuredClone({ ...app, selectionGeneration: 0, userRouteRules: routes });
           case 'gui_user_rule_sets_list':
             return { revision: '1', ruleSets: ruleSets.map(({ id, name }) => ({ tag: id, name, source: { kind: 'local', rulesText: 'example.test' } })) };
           case 'builtin_rule_set_list':
@@ -164,7 +170,7 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
     };
   }, { app: mobileAppConfig, longName: LONG_PROFILE_NAME, theme: opts.theme, ruleSets: opts.ruleSets ?? [], detailSubscriptionId: opts.detailSubscriptionId });
 
-  await page.goto('/mobile-v2-ui-polish.html?view=shell-toast');
+  await page.goto('/mobile-v2-ui-polish.html?view=shell-toast' + (opts.coldStart ? '&cold-start' : ''));
   await expect(page.locator('[data-fixture-ready="true"]')).toBeVisible();
   await page.evaluate(({ theme, desktopDark }) => {
     document.documentElement.dataset.mobileTheme = theme;

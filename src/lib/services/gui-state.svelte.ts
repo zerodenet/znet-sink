@@ -1,5 +1,6 @@
 import { NetworkProbeState } from '$lib/features/probes/network.svelte';
 import { PolicyState } from '$lib/features/policies/state.svelte';
+import { sameProbeScope } from '$lib/features/nodes/scope';
 import { RuntimeObservation } from '$lib/features/runtime/observation.svelte';
 import { runtimeSignals } from '$lib/features/observations/runtime-signals.svelte';
 import {
@@ -985,17 +986,20 @@ class GuiStateStore {
     if (group?.kind?.toLowerCase() !== 'selector' || !group.outbounds.some((item) => item.tag === targetTag)) {
       return { ok: false, message: '只能选择手动策略组中的直接成员' };
     }
+    if (!group.scope) return { ok: false, message: '所属配置未确认，请刷新后重选' };
+    const expected = { ...group.scope };
     this.isSelectingPolicy = true;
     try {
-      const result = await guiSelectPolicy(policyTag, targetTag);
-      if (!result.accepted) return { ok: false, message: result.message || '内核未接受此选择' };
+      const result = await guiSelectPolicy(policyTag, targetTag, expected);
+      if (!result.accepted) return { ok: false, message: '内核未接受此选择，请核对策略组' };
       const refreshed = await this.refreshPolicyGroups();
-      return refreshed && this.policyGroups.find((item) => item.name === policyTag)?.selected === targetTag
+      const current = this.policyGroups.find((item) => item.name === policyTag);
+      return refreshed && current?.scope && sameProbeScope(expected, current.scope) && current.selected === targetTag
         ? { ok: true }
         : { ok: false, message: '选择已提交，但尚未确认实际出口，请重新检查' };
-    } catch (error) {
+    } catch {
       await this.refreshPolicyGroups();
-      return { ok: false, message: this.errorMessage(error) };
+      return { ok: false, message: '切换结果未确认，请核对运行状态和配置' };
     } finally { this.isSelectingPolicy = false; }
   }
 

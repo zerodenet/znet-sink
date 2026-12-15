@@ -33,6 +33,26 @@ pub fn operation(
     bytes: usize,
     timeout: Duration,
 ) -> Result<Lease, Error> {
+    cancellable_operation(
+        manager,
+        identity,
+        permission,
+        calls,
+        bytes,
+        timeout,
+        Arc::new(AtomicBool::new(false)),
+    )
+}
+
+pub(crate) fn cancellable_operation(
+    manager: &Manager,
+    identity: &str,
+    permission: Permission,
+    calls: u32,
+    bytes: usize,
+    timeout: Duration,
+    cancelled: Arc<AtomicBool>,
+) -> Result<Lease, Error> {
     let grants = BTreeSet::from([permission]);
     let policy = manager.admit(identity.into(), grants.clone(), grants.clone(), &grants)?;
     policy.authorize(grants, timeout.min(Duration::from_secs(3600)))?;
@@ -42,6 +62,6 @@ pub fn operation(
             resource_bytes: bytes.saturating_add(8192),
             timeout,
         },
-        Arc::new(AtomicBool::new(false)),
+        cancelled,
     )
 }

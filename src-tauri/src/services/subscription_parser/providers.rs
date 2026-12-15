@@ -1,18 +1,20 @@
 //! Pure, budgeted provider parsing and group expansion. The proxy-config
 //! service owns all network I/O and durable publication.
 use super::{
-    convert_clash_proxy, decode_base64, is_base64_budget_exceeded_error, normalize_outbound_ref,
-    string_field, uri_list, ConvertedClashProxy,
+    decode_base64, is_base64_budget_exceeded_error, normalize_outbound_ref, string_field, uri_list,
+    ConvertedClashProxy,
 };
 use crate::errors::{AppError, AppResult};
+use crate::models::proxy_config::{MainFailure, SubscriptionDiagnostic};
 use crate::services::proxy_config::subscription_options as advanced;
 use serde_json::{json, Map, Value};
 
-const MAX_CLASH_PROXY_PROVIDERS: usize = 16;
+pub(super) const MAX_CLASH_PROXY_PROVIDERS: usize = 16;
 
 pub(super) struct ClashProxyProvider {
     pub(super) name: String,
     pub(super) url: String,
+    pub(super) inline_payload: Option<Vec<Value>>,
     prefix: Option<String>,
     filter: Option<String>,
     exclude_filter: Option<String>,
@@ -28,7 +30,20 @@ fn valid_http_url(url: &str) -> bool {
 }
 
 fn convert_clash_proxy_entry(raw: &Value) -> Option<ConvertedClashProxy> {
-    let outbound = convert_clash_proxy(raw)?;
+    convert_entry_counted(raw, &mut 0)
+}
+
+pub(super) fn convert_entry_counted(
+    raw: &Value,
+    unsupported: &mut usize,
+) -> Option<ConvertedClashProxy> {
+    if raw
+        .get("dialer-proxy")
+        .is_some_and(|v| v.as_str().is_none_or(|s| s.trim().is_empty()))
+    {
+        return None;
+    }
+    let outbound = super::convert_clash_proxy_counted(raw, unsupported)?;
     let tag = outbound.get("tag")?.as_str()?.to_owned();
     let dialer_proxy = raw
         .as_object()
@@ -40,70 +55,294 @@ fn convert_clash_proxy_entry(raw: &Value) -> Option<ConvertedClashProxy> {
     })
 }
 
-pub(super) fn extract_clash_proxy_providers(
-    root: &Map<String, Value>,
-) -> AppResult<Vec<ClashProxyProvider>> {
-    let Some(providers) = root.get("proxy-providers").and_then(Value::as_object) else {
-        return Ok(Vec::new());
+pub(super) fn provider_error(kind: MainFailure, index: Option<usize>) -> AppError {
+    let mut error = super::ClashImport::Provider.error("proxy_provider");
+    error.details = Some(json!(SubscriptionDiagnostic::Main { kind, index }));
+    error
+}
+
+// serde_yaml resolves aliases but leaves the YAML merge key in JSON maps.
+// Move fields, without recursively expanding aliases. Explicit keys win;
+// among defaults the first map wins. Never ignore an unresolved merge.
+fn merge_provider_defaults(provider: &mut Map<String, Value>) -> Result<(), MainFailure> {
+    let Some(defaults) = provider.remove("<<") else {
+        return Ok(());
     };
+    let inherits_url = !provider.contains_key("url");
+    let maps = match defaults {
+        Value::Array(items) => items,
+        other => vec![other],
+    };
+    for item in maps {
+        let Value::Object(fields) = item else {
+            return Err(MainFailure::ProviderMerge);
+        };
+        if fields.contains_key("<<") {
+            return Err(MainFailure::ProviderMerge);
+        }
+        for (key, value) in fields {
+            provider.entry(key).or_insert(value);
+        }
+    }
+    // A newly reachable URL must not cause e.g. a requested download proxy,
+    // header or exclude-type to be silently ignored. Only admit the subset
+    // whose effects this extractor can carry through to resolution.
+    if inherits_url && provider.contains_key("url") {
+        for (key, value) in provider.iter() {
+            match key.as_str() {
+                "type" | "url" | "filter" | "exclude-filter" | "exclude_filter" => {}
+                "prefix" if value.is_string() => {}
+                "override"
+                    if value.as_object().is_some_and(|map| {
+                        !provider.contains_key("prefix")
+                            && map.len() == 1
+                            && map.get("additional-prefix").is_some_and(Value::is_string)
+                    }) => {}
+                _ => return Err(MainFailure::ProviderMerge),
+            }
+        }
+        if provider.contains_key("exclude-filter") && provider.contains_key("exclude_filter") {
+            return Err(MainFailure::ProviderMerge);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn extract_clash_proxy_providers(
+    root: &mut Map<String, Value>,
+) -> AppResult<Vec<ClashProxyProvider>> {
+    let providers = root
+        .get_mut("proxy-providers")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| provider_error(MainFailure::ProviderTable, None))?;
+    if providers.len() > MAX_CLASH_PROXY_PROVIDERS {
+        return Err(provider_error(MainFailure::ProviderLimit, None));
+    }
     let mut extracted = Vec::new();
-    for (name, raw_provider) in providers {
-        if extracted.len() >= MAX_CLASH_PROXY_PROVIDERS {
-            warn_skipped_clash_proxy_provider();
-            continue;
-        }
-        let Some(provider) = raw_provider.as_object() else {
-            warn_skipped_clash_proxy_provider();
-            continue;
-        };
-        let provider_type = string_field(provider, "type")
-            .unwrap_or_else(|| "http".to_string())
-            .to_ascii_lowercase();
-        if provider_type != "http" {
-            warn_skipped_clash_proxy_provider();
-            continue;
-        }
-        let Some(url) = string_field(provider, "url") else {
-            warn_skipped_clash_proxy_provider();
-            continue;
-        };
-        if !valid_http_url(&url) {
-            warn_skipped_clash_proxy_provider();
-            continue;
-        }
-        let override_obj = provider.get("override").and_then(Value::as_object);
-        let prefix = raw_non_empty_string_field(provider, "prefix")
-            .or_else(|| {
-                override_obj.and_then(|o| raw_non_empty_string_field(o, "additional-prefix"))
-            })
-            .or_else(|| {
-                override_obj.and_then(|o| raw_non_empty_string_field(o, "additional_prefix"))
-            });
-        let filter = optional_string_filter_field(provider, "proxy-provider", name, &["filter"])?;
-        let exclude_filter = optional_string_filter_field(
-            provider,
-            "proxy-provider",
-            name,
-            &["exclude-filter", "exclude_filter"],
-        )?;
-        extracted.push(ClashProxyProvider {
-            name: name.to_string(),
-            url,
-            prefix,
-            filter,
-            exclude_filter,
-        });
+    for (offset, (name, raw_provider)) in providers.iter_mut().enumerate() {
+        extracted.push(declaration(name, raw_provider, offset + 1, false)?);
     }
     Ok(extracted)
 }
 
-fn warn_skipped_clash_proxy_provider() {
-    crate::services::file_logger::emit(
-        "warn",
-        "subscription",
-        "subscription.proxy_provider.definition_skipped",
-        None,
+// Only issue a request if the declared request and filtering semantics can be honored.
+pub(super) fn inventory_declaration(
+    name: &str,
+    raw: &mut Value,
+    index: usize,
+) -> AppResult<ClashProxyProvider> {
+    let p = declaration(name, raw, index, true)?;
+    let invalid = |kind| provider_error(kind, Some(index));
+    if name != name.trim()
+        || [
+            "proxy",
+            "header",
+            "headers",
+            "exclude-type",
+            "exclude_type",
+            "override-expr",
+            "dialer-proxy",
+            "size-limit",
+            "size_limit",
+        ]
+        .iter()
+        .any(|key| raw.get(*key).is_some())
+        || raw.get("prefix").is_some_and(|v| !v.is_string())
+        || (raw.get("exclude-filter").is_some() && raw.get("exclude_filter").is_some())
+        || raw.get("override").is_some_and(|v| {
+            v.as_object().is_none_or(|o| {
+                o.len() > 1
+                    || o.iter().any(|(k, v)| {
+                        !matches!(k.as_str(), "additional-prefix" | "additional_prefix")
+                            || !v.is_string()
+                            || raw.get("prefix").is_some()
+                    })
+            })
+        })
+    {
+        return Err(invalid(MainFailure::ProviderEntry));
+    }
+    for (pattern, kind) in [
+        (&p.filter, MainFailure::ProviderFilter),
+        (&p.exclude_filter, MainFailure::ProviderExclude),
+    ] {
+        if let Some(pattern) = pattern {
+            advanced::ClashRegex::compile(pattern).map_err(|_| invalid(kind))?;
+        }
+    }
+    Ok(p)
+}
+
+fn declaration(
+    name: &str,
+    raw_provider: &mut Value,
+    index: usize,
+    allow_inline: bool,
+) -> AppResult<ClashProxyProvider> {
+    let invalid = |kind| provider_error(kind, Some(index));
+    if name.trim().is_empty() {
+        return Err(invalid(MainFailure::ProviderName));
+    }
+    let provider = raw_provider
+        .as_object_mut()
+        .ok_or_else(|| invalid(MainFailure::ProviderEntry))?;
+    merge_provider_defaults(provider).map_err(invalid)?;
+    let kind = provider
+        .get("type")
+        .map(|v| v.as_str().unwrap_or_default().trim())
+        .unwrap_or("http");
+    let (url, inline_payload) = if allow_inline && kind.eq_ignore_ascii_case("inline") {
+        let Some(Value::Array(items)) = provider.remove("payload") else {
+            return Err(invalid(MainFailure::ProviderShape));
+        };
+        (String::new(), Some(items))
+    } else {
+        if !kind.eq_ignore_ascii_case("http") {
+            return Err(invalid(MainFailure::ProviderType));
+        }
+        let url = string_field(provider, "url")
+            .ok_or_else(|| invalid(MainFailure::ProviderUrlMissing))?;
+        if !valid_http_url(&url) || url.len() > 8192 || url.chars().any(char::is_control) {
+            return Err(invalid(MainFailure::ProviderUrlInvalid));
+        }
+        (url, None)
+    };
+    let override_obj = provider.get("override").and_then(Value::as_object);
+    let prefix = raw_non_empty_string_field(provider, "prefix")
+        .or_else(|| override_obj.and_then(|o| raw_non_empty_string_field(o, "additional-prefix")))
+        .or_else(|| override_obj.and_then(|o| raw_non_empty_string_field(o, "additional_prefix")));
+    let filter = optional_string_filter_field(provider, "proxy-provider", name, &["filter"])
+        .map_err(|_| invalid(MainFailure::ProviderFilter))?;
+    let exclude_filter = optional_string_filter_field(
+        provider,
+        "proxy-provider",
+        name,
+        &["exclude-filter", "exclude_filter"],
+    )
+    .map_err(|_| invalid(MainFailure::ProviderExclude))?;
+    Ok(ClashProxyProvider {
+        name: name.to_string(),
+        url,
+        inline_payload,
+        prefix,
+        filter,
+        exclude_filter,
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn provider_merge_preserves_precedence_and_safe_diagnostics() {
+    use super::{parse_failure, parse_provider_source, SubscriptionFormat};
+    let plan = |entry: &str| {
+        let source = format!(
+            "defaults: &d {{type: http, url: 'https://example.invalid/p', filter: inherited}}
+proxy-providers: {{Z: *d, PRIVATE: {entry}}}"
+        );
+        parse_provider_source(&source, SubscriptionFormat::Auto)
+    };
+    let valid = plan("{<<: [*d, {type: file}], filter: explicit}")
+        .unwrap()
+        .unwrap();
+    assert_eq!(valid.providers[1].filter.as_deref(), Some("explicit"));
+    assert_eq!(valid.providers[1].url, "https://example.invalid/p");
+    for (entry, kind) in [
+        ("{<<: *d, type: file}", MainFailure::ProviderType),
+        (
+            "{<<: *d, url: 'file:///PRIVATE'}",
+            MainFailure::ProviderUrlInvalid,
+        ),
+        (
+            "{<<: *d, exclude-type: PRIVATE}",
+            MainFailure::ProviderMerge,
+        ),
+        ("{<<: *d, filter: [PRIVATE]}", MainFailure::ProviderFilter),
+    ] {
+        let error = parse_failure(plan(entry).err().unwrap(), MainFailure::ProviderSource);
+        assert!(!error.message.contains("PRIVATE"));
+        assert_eq!(
+            error.details,
+            Some(json!(SubscriptionDiagnostic::Main {
+                kind,
+                index: Some(2)
+            }))
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn provider_payload_bom_and_declaration_index() {
+    use super::{parse_failure, parse_provider_source, SubscriptionFormat};
+    use base64::{engine::general_purpose, Engine as _};
+    let body = "proxies: [{name: node, type: socks5, server: example.invalid, port: 1080}]";
+    let encoded = format!("\u{feff}{}", general_purpose::STANDARD.encode(body));
+    assert_eq!(
+        parse_clash_proxy_provider_payload(&encoded, 1)
+            .unwrap()
+            .len(),
+        1
     );
+    let source = "proxy-providers: {Z: &d {url: 'https://example.invalid/p'}, PRIVATE: *d}";
+    let plan = parse_provider_source(source, SubscriptionFormat::Auto)
+        .unwrap()
+        .unwrap();
+    let error = plan
+        .resolve(
+            vec![
+                ("PRIVATE".into(), "{message: PRIVATE, proxies: []}".into()),
+                ("Z".into(), body.into()),
+            ],
+            true,
+        )
+        .unwrap_err();
+    let error = parse_failure(error, MainFailure::ProviderResolve);
+    assert_eq!(
+        error.details,
+        Some(json!({
+            "source": "main", "kind": "provider_envelope", "index": 2
+        }))
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn provider_inventory_and_default_group_are_not_silently_replaced() {
+    use super::{parse_provider_source, SubscriptionFormat};
+    let source = "proxy-providers: {private: {url: 'https://example.invalid/sub'}}
+proxies: [{name: inline, type: socks5, server: example.invalid, port: 1080}]
+proxy-groups:
+  - {name: pool, use: [private], filter: '^missing$'}
+  - {name: fallback, proxies: [inline]}";
+    let plan = |text: &str| parse_provider_source(text, SubscriptionFormat::Auto);
+    let payload = || {
+        (
+            "private".to_owned(),
+            "proxies: [{name: node, type: socks5, server: example.invalid, port: 1080}]".to_owned(),
+        )
+    };
+    let resolve = |suffix: &str, bodies| {
+        plan(&format!("{source}{suffix}"))
+            .unwrap()
+            .unwrap()
+            .resolve(bodies, true)
+    };
+    for (suffix, bodies, reason) in [
+        ("", vec![], "provider_missing"),
+        ("", vec![payload(), payload()], "provider_missing"),
+        ("", vec![payload()], "group_pruned"),
+        ("\nrules: ['MATCH,pool']", vec![payload()], "rule_target_group_pruned"),
+    ] {
+        let error = resolve(suffix, bodies).err().unwrap();
+        assert!(error.message.contains(reason));
+        assert!(!error.message.contains("private"));
+    }
+    let valid = resolve("\nrules: ['MATCH,fallback']", vec![payload()]).unwrap();
+    assert_eq!(valid.content["route"]["final"]["outbound"], "fallback");
+    let bad = source.replace("https://", "file://");
+    let error = plan(&bad).err().unwrap();
+    assert!(error.message.contains("proxy_provider"));
+    assert!(!error.message.contains("private"));
 }
 
 fn raw_non_empty_string_field(obj: &Map<String, Value>, key: &str) -> Option<String> {
@@ -140,6 +379,28 @@ fn compile_optional_clash_regex(
 }
 
 const MAX_CLASH_PROVIDER_PROXIES: usize = 8_192;
+
+pub(super) fn filter_inventory(
+    provider: &ClashProxyProvider,
+    mut proxies: Vec<ConvertedClashProxy>,
+    budget: &mut usize,
+    invalid: &mut usize,
+) -> AppResult<Vec<ConvertedClashProxy>> {
+    if proxies.len() > MAX_CLASH_PROVIDER_PROXIES {
+        return Err(provider_error(MainFailure::ProviderLimit, None));
+    }
+    let prefix = provider
+        .prefix
+        .as_deref()
+        .unwrap_or_default()
+        .chars()
+        .count();
+    let before = proxies.len();
+    proxies
+        .retain(|node| node.tag.chars().count() + prefix <= advanced::MAX_CLASH_REGEX_INPUT_CHARS);
+    *invalid += before - proxies.len();
+    apply_proxy_provider_filters_and_prefix(provider, proxies, budget)
+}
 
 pub(super) fn apply_proxy_provider_filters_and_prefix(
     provider: &ClashProxyProvider,
@@ -205,25 +466,38 @@ pub(super) fn apply_proxy_provider_filters_and_prefix(
 
 pub(super) fn parse_clash_proxy_provider_payload(
     content: &str,
+    index: usize,
 ) -> AppResult<Vec<ConvertedClashProxy>> {
-    let trimmed = content.trim();
+    payload(content, index, None)
+}
+
+pub(super) fn payload(
+    content: &str,
+    index: usize,
+    mut skipped: Option<&mut usize>,
+) -> AppResult<Vec<ConvertedClashProxy>> {
+    let invalid = |kind| provider_error(kind, Some(index));
+    let trimmed = super::normalized_text(content);
     if trimmed.is_empty() {
-        return Err(AppError::invalid_argument(
-            "proxy-provider response must not be empty",
-        ));
+        return Err(invalid(MainFailure::ProviderEmpty));
     }
 
     // 1. Raw Clash YAML (`proxies:` mapping or top-level YAML sequence of proxy objects).
-    if let Some(nodes) = try_parse_clash_yaml_proxy_list(trimmed) {
-        return Ok(nodes);
-    }
+    let mut failure = match try_parse_clash_yaml_proxy_list(trimmed, skipped.as_deref_mut()) {
+        Ok(nodes) => return Ok(nodes),
+        Err(kind) => kind,
+    };
 
     // 2. Base64-encoded Clash YAML.
     match decode_base64(trimmed) {
         Ok(decoded_bytes) => {
             if let Ok(decoded_text) = String::from_utf8(decoded_bytes) {
-                if let Some(nodes) = try_parse_clash_yaml_proxy_list(decoded_text.trim()) {
-                    return Ok(nodes);
+                match try_parse_clash_yaml_proxy_list(
+                    super::normalized_text(&decoded_text),
+                    skipped.as_deref_mut(),
+                ) {
+                    Ok(nodes) => return Ok(nodes),
+                    Err(kind) => failure = kind,
                 }
             }
         }
@@ -233,7 +507,8 @@ pub(super) fn parse_clash_proxy_provider_payload(
 
     // 3. Base64-encoded URI list (e.g., edgetunnel `&b64`).
     if let Some(decoded_uri_text) = uri_list::decode_base64_uri_list_text(trimmed)? {
-        let outbounds = uri_list::parse_raw_uri_list_outbounds(&decoded_uri_text)?;
+        let outbounds = uri_list::parse_lines(&decoded_uri_text, skipped)
+            .map_err(|_| invalid(MainFailure::ProviderBase64Uri))?;
         return Ok(outbounds
             .into_iter()
             .filter_map(converted_proxy_from_zero_outbound)
@@ -241,36 +516,60 @@ pub(super) fn parse_clash_proxy_provider_payload(
     }
 
     // 4. Plaintext URI list.
-    if uri_list::looks_like_uri_list_text(trimmed) {
-        let outbounds = uri_list::parse_raw_uri_list_outbounds(trimmed)?;
+    if uri_list::looks_like_uri_list_text(trimmed)
+        || (skipped.is_some()
+            && uri_list::looks_like_uri_line(trimmed.lines().next().unwrap_or_default()))
+    {
+        let outbounds = uri_list::parse_lines(trimmed, skipped)
+            .map_err(|_| invalid(MainFailure::ProviderUri))?;
         return Ok(outbounds
             .into_iter()
             .filter_map(converted_proxy_from_zero_outbound)
             .collect());
     }
 
-    Err(AppError::invalid_argument(
-        "无法识别代理提供者格式，请检查提供者链接并使用 Clash YAML 或节点 URI 列表",
-    ))
+    Err(invalid(failure))
 }
 
-fn try_parse_clash_yaml_proxy_list(raw: &str) -> Option<Vec<ConvertedClashProxy>> {
-    let yaml: Value = serde_yaml::from_str(raw).ok()?;
+fn try_parse_clash_yaml_proxy_list(
+    raw: &str,
+    skipped: Option<&mut usize>,
+) -> Result<Vec<ConvertedClashProxy>, MainFailure> {
+    let yaml: Value = serde_yaml::from_str(raw).map_err(|_| MainFailure::ProviderFormat)?;
     if super::is_response_envelope(&yaml) {
-        return None;
+        return Err(MainFailure::ProviderEnvelope);
+    }
+    if !yaml.is_array() && !yaml.is_object() {
+        return Err(MainFailure::ProviderFormat);
     }
     let items = yaml
         .as_object()
         .and_then(|obj| obj.get("proxies"))
         .and_then(Value::as_array)
-        .or_else(|| yaml.as_array())?;
+        .or_else(|| yaml.as_array())
+        .ok_or(MainFailure::ProviderShape)?;
+    Ok(convert_items(items, skipped))
+}
+
+pub(super) fn convert_items(
+    items: &[Value],
+    skipped: Option<&mut usize>,
+) -> Vec<ConvertedClashProxy> {
     let converted: Vec<ConvertedClashProxy> =
         items.iter().filter_map(convert_clash_proxy_entry).collect();
-    if converted.is_empty() {
-        None
-    } else {
-        Some(converted)
+    if converted.len() < items.len() {
+        if let Some(count) = skipped {
+            *count += items.len() - converted.len();
+        }
+        crate::services::file_logger::emit(
+            "warn",
+            "subscription",
+            "subscription.clash.provider_nodes_skipped",
+            Some(json!({"unsupported": items.len() - converted.len()})),
+        );
     }
+    // A recognized list with no supported nodes is a distinct failure at resolve.
+    converted
 }
 
 fn converted_proxy_from_zero_outbound(outbound: Value) -> Option<ConvertedClashProxy> {

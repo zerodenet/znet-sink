@@ -1,6 +1,18 @@
 import { createLatestRequestGate } from '$lib/services/latest-request-gate.js';
 import { retainConfiguredPolicyGroups, shouldApplyPolicyProbeEvent } from '$lib/services/node-state-reconcile';
-import type { ConfigProxyNode, PolicyGroup, ProxyModeStatus } from '$lib/types/gui-api';
+import type { ClientScope, ConfigProxyNode, PolicyGroup, ProxyModeStatus } from '$lib/types/gui-api';
+
+export function samePolicyScope(a?: ClientScope | null, b?: ClientScope | null): boolean {
+  return !!a?.profileId && a.profileId === b?.profileId && a.coreInstanceId === b.coreInstanceId
+    && String(a.configRevision) === String(b.configRevision);
+}
+
+/** Only a guarded batch can supply a missing row scope. Never overwrite a conflicting one. */
+export function scopedPolicyGroups(groups: PolicyGroup[], scope: ClientScope): PolicyGroup[] {
+  const consistent = groups.every(group => !group.scope || samePolicyScope(group.scope, scope));
+  return groups.map(group => ({ ...group, scope: consistent ? scope : undefined }));
+}
+
 interface Ports {
  getGuiProxyModeStatus(): Promise<ProxyModeStatus>;
  getConfigProxyNodes(): Promise<ConfigProxyNode[]>;
@@ -66,6 +78,7 @@ export class PolicyState {
       const groups = await this.ports.getConfigPolicyGroups();
       if (this.configPolicyGroupsRefreshGate.canApply(request)) {
         this.configPolicyGroups = groups; this.configGroupsError = null;
+        return groups;
       }
     } catch (error) {
       if (this.configPolicyGroupsRefreshGate.canApply(request)) this.configGroupsError = this.ports.errorMessage(error);
@@ -85,7 +98,7 @@ export class PolicyState {
       }
     } catch (e: any) {
       if (this.policyGroupsRefreshGate.canApply(request)) this.policyGroupsError = this.ports.errorMessage(e);
-      console.warn('[gui-state] policy groups failed:', this.ports.errorMessage(e));
+      console.warn('[gui-state] policy groups failed');
     }
     return false;
   }
@@ -108,40 +121,10 @@ export class PolicyState {
   }
 
   applyPolicyProbeCompleted(event: import('$lib/types/gui-api').PolicyProbeCompletedEvent) {
-    const existing = this.policyGroups.find((group) => group.name === event.policyTag);
+    // A tag is only a refresh hint. The event has no configuration identity,
+    // so even a newer timestamp cannot authorize members or selection.
     if (!shouldApplyPolicyProbeEvent(this.configPolicyGroups, this.policyGroups, event.policyTag)) return;
-    this.policyGroupsRefreshGate.reset();
-    const previousMembers = new Map(existing?.outbounds.map((member) => [member.tag, member]) ?? []);
-    const outbounds = event.members.map((member) => {
-      const previous = previousMembers.get(member.tag);
-      const checked = member.lastCheckedUnixMs ?? event.completedAtUnixMs;
-      // A delayed automatic event must not undo a newer manual diagnostic
-      // already reconciled by the host's policy projection.
-      if (previous?.lastCheckedUnixMs != null && (checked == null
-        || previous.lastCheckedUnixMs > checked
-        || previous.lastCheckedUnixMs === checked && previous.alive === false)) return previous;
-      return {
-        ...previous,
-        tag: member.tag,
-        type: member.type ?? previous?.type ?? 'unknown',
-        alive: member.alive,
-        delayMs: member.alive === false ? null : (member.delayMs ?? null),
-        lastCheckedUnixMs: checked,
-        lastError: member.alive === true ? undefined : member.lastError,
-        failureKind: member.alive === true ? undefined : member.failureKind,
-      };
-    });
-    const updated = {
-      ...existing,
-      name: event.policyTag,
-      kind: existing?.kind ?? 'url_test',
-      selected: event.selected ?? existing?.selected,
-      outbounds,
-    };
-    this.policyGroups = existing
-      ? this.policyGroups.map((group) => group.name === event.policyTag ? updated : group)
-      : [...this.policyGroups, updated];
-    this.policyGroupsUpdatedAt = Date.now();
+    return this.refreshPolicyGroups();
   }
 
 }

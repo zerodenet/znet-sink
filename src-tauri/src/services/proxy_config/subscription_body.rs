@@ -6,22 +6,39 @@ use std::sync::Weak;
 use znet_client_capabilities::network::Response;
 use znet_client_core::capability::Lease;
 
+fn invalid(kind: MainFailure, message: &'static str) -> AppError {
+    main_failure(AppError::invalid_argument(message), kind)
+}
+
 pub(super) fn decode(
     response: &mut Response,
     limit: usize,
     lease: &Lease,
     token: &Weak<SyncToken>,
 ) -> AppResult<()> {
-    let valid = || lease.check(None).is_ok() && token.upgrade().is_some_and(|t| t.is_valid());
+    decode_counted(response, &mut { limit }, lease, token)
+}
+
+/// Debit bytes as they are decoded, including partial output of corrupt gzip.
+pub(super) fn decode_counted(
+    response: &mut Response,
+    remaining: &mut usize,
+    lease: &Lease,
+    token: &Weak<SyncToken>,
+) -> AppResult<()> {
+    let limit = *remaining;
     let check = || {
-        if valid() {
+        let failure = |kind| main_failure(AppError::internal("订阅读取已取消或超时，请重试"), kind);
+        lease.check(None).map_err(|e| failure(capability_failure(e, None)))?;
+        if token.upgrade().is_some_and(|t| t.is_valid()) {
             Ok(())
         } else {
-            Err(AppError::internal("订阅读取已取消或超时，请重试"))
+            Err(failure(MainFailure::DecodeCancelled))
         }
     };
+    let valid = || check().is_ok();
     check()?;
-    let too_large = || AppError::invalid_argument("订阅响应超过大小上限，请精简订阅后重试");
+    let too_large = || invalid(MainFailure::TooLarge, "订阅响应超过大小上限，请精简订阅后重试");
     if response.body.len() > MAX_SUBSCRIPTION_BYTES {
         return Err(too_large());
     }
@@ -30,6 +47,7 @@ pub(super) fn decode(
         .get("content-encoding")
         .map_or("identity", |s| s.trim());
     if encoding.eq_ignore_ascii_case("identity") {
+        *remaining = remaining.saturating_sub(response.body.len());
         return if response.body.len() <= limit {
             Ok(())
         } else {
@@ -37,7 +55,7 @@ pub(super) fn decode(
         };
     }
     if !encoding.eq_ignore_ascii_case("gzip") {
-        return Err(AppError::invalid_argument(
+        return Err(invalid(MainFailure::Encoding,
             "不支持此订阅响应编码，请让提供方返回未压缩或 gzip 内容",
         ));
     }
@@ -54,11 +72,12 @@ pub(super) fn decode(
         let result = decoder.read(&mut chunk);
         check()?;
         let n = result.map_err(|_| {
-            AppError::invalid_argument("订阅 gzip 数据损坏或不完整，请重新获取订阅")
+            invalid(MainFailure::Gzip, "订阅 gzip 数据损坏或不完整，请重新获取订阅")
         })?;
         if n == 0 {
             break;
         }
+        *remaining = remaining.saturating_sub(n);
         if n > limit - decoded.len() {
             return Err(too_large());
         }
@@ -103,12 +122,12 @@ pub(super) fn text(body: Vec<u8>) -> AppResult<String> {
                 .get(prefix.len())
                 .is_some_and(|c| *c == b'>' || c.is_ascii_whitespace())
         {
-            return Err(AppError::invalid_argument(
+            return Err(invalid(MainFailure::Html,
                 "订阅返回了 HTML 网页，请检查订阅是否失效，并使用客户端订阅链接而非登录页",
             ));
         }
     }
     String::from_utf8(body).map_err(|_| {
-        AppError::invalid_argument("订阅内容不是 UTF-8 文本，请检查订阅链接和响应编码")
+        invalid(MainFailure::Utf8, "订阅内容不是 UTF-8 文本，请检查订阅链接和响应编码")
     })
 }

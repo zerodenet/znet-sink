@@ -558,11 +558,12 @@ pub(crate) async fn run_probe_job(
     app_handle: AppHandle,
     job: ProbeJobSnapshot,
     budget: Option<OutboundProbeBudget>,
+    temporary_runtime: bool,
 ) {
     match job.kind {
         ProbeJobKind::Outbound => {
             if let Some(budget) = budget {
-                run_outbound_probe_job(app_handle, job, budget).await;
+                run_outbound_probe_job(app_handle, job, budget, temporary_runtime).await;
             }
         }
         ProbeJobKind::ManualPolicy => run_policy_probe_job(app_handle, job).await,
@@ -574,6 +575,7 @@ async fn run_outbound_probe_job(
     app_handle: AppHandle,
     job: ProbeJobSnapshot,
     budget: OutboundProbeBudget,
+    _temporary_runtime: bool,
 ) {
     let state = app_handle.state::<AppState>();
     let Some(mut cancelled) = state.probe_runtime().cancellation(job.id) else {
@@ -581,7 +583,8 @@ async fn run_outbound_probe_job(
     };
     let started = Instant::now();
     #[cfg(target_os = "android")]
-    let session = if crate::mobile_host::android_vpn::is_proxy_running().await {
+    // Never upgrade a saved-config offline job to an unverified live dispatch.
+    let session = if !_temporary_runtime {
         None
     } else {
         match crate::mobile_host::android_vpn::start_probe_session(

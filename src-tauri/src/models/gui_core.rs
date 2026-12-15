@@ -337,6 +337,9 @@ pub struct GuiProtocolCapability {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GuiPolicyGroup {
+    /// Bound by the host that observed this group, never taken from Zero.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<crate::client_core::ClientScope>,
     pub name: String,
     pub kind: String,
     pub selected: Option<String>,

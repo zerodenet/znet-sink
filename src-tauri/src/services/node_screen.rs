@@ -28,6 +28,7 @@ pub struct MobileBootstrapProfile {
     updated_at_ms: u64,
     active: bool,
     has_content: bool,
+    routing_state: Option<crate::models::proxy_config::RoutingState>,
     #[serde(rename = "hasDecryptPassword")]
     has_decrypt_secret: bool,
 }
@@ -50,6 +51,7 @@ fn bootstrap_profile(
         updated_at_ms: config.updated_at_unix_ms,
         active: active_id == Some(config.id.as_str()),
         has_content: config.content.is_some(),
+        routing_state: config.subscription.as_ref().and_then(|s| s.routing_state.clone()),
         has_decrypt_secret: config
             .subscription
             .as_ref()
@@ -137,8 +139,22 @@ pub async fn mobile_bootstrap_snapshot(
         let platform = crate::mobile_host::android_vpn::reconcile_native_snapshot(&native);
         if native.proxy_running {
             let options = core_config::ipc_options_from_app_config(&app_config.core);
-            runtime_policy_groups = adapter.policy_groups(options).await?;
-            runtime_available = true;
+            let mut groups = adapter.policy_groups(options).await?;
+            // Bootstrap grants the outer scope to the entire batch. Keep the
+            // connection snapshot usable even when only saved groups changed.
+            if super::policy_screen::confirm_native_read(&client.scope, &native)
+                .await
+                .is_ok()
+                && super::policy_screen::require_matching_groups(active_content.as_ref(), &groups)
+                    .is_ok()
+            {
+                super::policy_screen::retain_bound_health(
+                    &mut groups,
+                    super::policy_screen::native_observation_since(state, &client.scope, &native),
+                );
+                runtime_policy_groups = groups;
+                runtime_available = true;
+            }
             connection_status =
                 Some(crate::mobile_host::android_vpn::connection_status(state).await?);
             tun_status = Some(crate::mobile_host::android_vpn::tun_status(state).await?);
@@ -262,7 +278,15 @@ pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeS
         match if cfg!(target_os = "ios") {
             Err(crate::mobile_host::unavailable("gui_policy_groups"))
         } else {
-            adapter.policy_groups(options).await
+            super::policy_screen::read_groups(Some(state), &client.scope, options)
+                .await
+                .and_then(|groups| {
+                    super::policy_screen::require_matching_groups(
+                        active_content.as_ref(),
+                        &groups,
+                    )?;
+                    Ok(groups)
+                })
         } {
             Ok(groups) => (groups, true, None, None),
             Err(error) => (
@@ -763,6 +787,7 @@ mod tests {
 
     fn group(name: &str, kind: &str, members: Vec<GuiPolicyMember>) -> GuiPolicyGroup {
         GuiPolicyGroup {
+            scope: None,
             name: name.to_string(),
             kind: kind.to_string(),
             selected: None,

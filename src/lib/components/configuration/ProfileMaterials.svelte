@@ -13,7 +13,8 @@
   import { guiState } from '$lib/services/gui-state.svelte';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
   import { isUnknownConfigApply } from '$lib/services/apply-outcome';
-  import { getAppConfig, getAppErrorMessage, guiValidateConfig, handleAppError } from '$lib/services/core';
+  import { getAppConfig, getAppErrorMessage, guiValidateConfig } from '$lib/services/core';
+  import { selectionFailure } from '$lib/services/subscription-outcome.svelte';
   import {
     createProxyConfig,
     getProxyConfig,
@@ -54,6 +55,9 @@
 
   let configs = $state<ProxyConfig[]>([]);
   let activeConfigId = $state<string | null>(null);
+  let selectionGeneration = $state<number>();
+  let deleteGeneration = $state<number>();
+  let deletingActive = $state(false);
   let loading = $state(true);
   let loadError = $state<string | null>(null);
   let activatingId = $state<string | null>(null);
@@ -114,11 +118,7 @@
     ),
   );
   const activeProfile = $derived(configs.find((item) => item.id === activeConfigId) ?? null);
-  const replacementOptions = $derived(
-    configs
-      .filter((item) => item.id !== deleteTarget?.id && item.content != null)
-      .map((item) => ({ value: item.id, label: item.name })),
-  );
+  let replacementOptions = $state<{ value: string; label: string; revision: number }[]>([]);
 
   onMount(() => {
     if (editorOnly) {
@@ -154,6 +154,7 @@
       if (!alive || sequence !== readSequence) return;
       configs = next;
       activeConfigId = appConfig.activeProxyConfigId;
+      selectionGeneration = appConfig.selectionGeneration;
       locationConfirmed =
         !target ||
         (!!before &&
@@ -250,10 +251,10 @@
         const name = draftName.trim() || selected.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '导入配置';
         editorSaving = true;
         try {
-          const [created] = await importProxyConfig({ name, path: selected });
+          await importProxyConfig({ name, path: selected });
           await refresh();
           await onsaved?.();
-          toast.success(`已导入配置 ${created.name}`);
+          toast.success('已导入配置');
           showEditor = false;
           onclosed?.();
         } finally {
@@ -338,11 +339,11 @@
     if (!canEdit || busy) return;
     activatingId = id;
     try {
-      await setActiveProxyConfig(id);
+      await setActiveProxyConfig(id).catch(error => { throw new Error(selectionFailure(error)); });
       await refresh();
       await guiState.refreshNodeStateAfterConfigChange();
     } catch (error) {
-      handleAppError(error, '切换当前代理配置失败');
+      toast.error('配置或运行状态未确认，请刷新核对，不要重复提交。');
     } finally {
       activatingId = null;
     }
@@ -351,6 +352,10 @@
   function requestRemove(profile: ProxyConfig) {
     if (!canRemove || busy) return;
     deleteTarget = profile;
+    deletingActive = profile.id === activeConfigId;
+    deleteGeneration = selectionGeneration;
+    replacementOptions = configs.filter(item => item.id !== profile.id && item.content != null)
+      .map(item => ({ value: item.id, label: item.name, revision: item.revision }));
     replacementId = '';
     deleteError = '';
   }
@@ -361,9 +366,13 @@
     deleteError = '';
     try {
       const target = deleteTarget;
-      const isTargetActive = target.id === activeConfigId;
+      const isTargetActive = deletingActive;
+      if (deleteGeneration == null || deleteGeneration !== selectionGeneration) throw { code: 'conflict' };
       await removeProxyConfig({
         id: target.id,
+        expectedRevision: target.revision, expectedActive: isTargetActive,
+        expectedSelectionGeneration: deleteGeneration,
+        expectedReplacementRevision: replacementOptions.find(item => item.value === replacementId)?.revision,
         replacementId: isTargetActive && replacementId ? replacementId : null,
       });
       deleteTarget = null;
@@ -371,7 +380,7 @@
       if (isTargetActive) {
         await guiState.refreshNodeStateAfterConfigChange();
       }
-      toast.success(`已删除配置 ${target.name}`);
+      toast.success('已删除配置');
     } catch (error) {
       deleteError = getAppErrorMessage(error, '删除配置失败');
     } finally {
@@ -574,7 +583,7 @@
 <Dialog.Root open={deleteTarget !== null} onOpenChange={(open) => { if (!open && !deleting) deleteTarget = null; }}>
   <Dialog.Content>
     {#if deleteTarget}
-      {@const isTargetActive = deleteTarget.id === activeConfigId}
+      {@const isTargetActive = deletingActive}
       <Dialog.Header>
         <Dialog.Title>删除配置「{deleteTarget.name}」</Dialog.Title>
         <Dialog.Description>

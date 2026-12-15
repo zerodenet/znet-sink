@@ -26,5 +26,7 @@ pub fn status(
     refresh_status(state.inner())
 }
 
+#[cfg(all(test, unix, not(any(target_os = "android", target_os = "ios"))))]
+mod activation_behavior;
 #[cfg(all(test, unix))]
 mod startup_tests;

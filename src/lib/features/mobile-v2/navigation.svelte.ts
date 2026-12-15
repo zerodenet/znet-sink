@@ -352,6 +352,17 @@ class MobileV2NavigationStore {
 		}
 	}
 
+	finishImport() {
+		if (this.sheet) return;
+		const stack = this.stacks[this.activeTab];
+		const page = stack.at(-1)?.page;
+		if (!page || !['import', 'import-link', 'import-file', 'import-clipboard', 'import-qr'].includes(page)) return;
+		const depth = this.currentDepth;
+		const count = page !== 'import' && stack.at(-2)?.page === 'import' ? 2 : 1;
+		this.stacks[this.activeTab] = stack.slice(0, -count);
+		this.syncHistory(depth);
+	}
+
 	back(options?: { fromPopState?: boolean }): boolean {
 		const prevDepth = this.currentDepth;
 		if (this.sheet) {

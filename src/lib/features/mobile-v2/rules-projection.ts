@@ -696,6 +696,7 @@ function parseConditionTree(
         values: extractStringValues(condition).map((v) => v.toUpperCase()),
       };
     }
+    case 'clash_process_name':
     case 'process_name': {
       return {
         type: 'PROCESS-NAME',

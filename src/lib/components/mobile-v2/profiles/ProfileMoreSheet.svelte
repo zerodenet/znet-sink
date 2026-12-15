@@ -179,7 +179,7 @@
 				link.remove();
 				URL.revokeObjectURL(objectUrl);
 				closeSheet();
-				mobileApp.showToast('已导出配置文件', `${safeName}${ext}`);
+				mobileApp.showToast('已导出配置文件');
 				return;
 			}
 

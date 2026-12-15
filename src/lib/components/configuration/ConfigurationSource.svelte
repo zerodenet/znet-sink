@@ -2,7 +2,8 @@
   import type { ProxyConfig } from '$lib/types/domain';
   import { pluginLabel } from '$lib/features/configuration/catalog';
   import { describeSubscriptionInterval } from '$lib/features/configuration/subscription-interval';
-  import { subscriptionUsage, subscriptionFailureSummary } from '$lib/features/mobile/subscription-usage';
+  import { subscriptionUsage } from '$lib/features/mobile/subscription-usage';
+  import { subscriptionHistory } from '$lib/services/subscription-outcome.svelte';
   import { Button } from '$lib/components/ui/button';
 
   let {
@@ -32,7 +33,7 @@
   const usage = $derived(sub ? subscriptionUsage(sub) : null);
   const used = $derived(usage?.used ?? null);
   const ratio = $derived(usage?.percent ?? null);
-  const failure = $derived(subscriptionFailureSummary(sub?.lastError));
+  const failure = $derived(subscriptionHistory(sub));
 
   function bytes(value: number | null | undefined): string {
     if (value == null) return '未知';

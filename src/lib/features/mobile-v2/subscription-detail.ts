@@ -1,0 +1,160 @@
+// Never interpolate host strings (including diagnostic keys) into a sheet.
+const main = {
+  html: '正文解码：返回网页', utf8: '正文解码：不是 UTF-8 文本', empty_body: '响应正文为空',
+  encoding: '响应编码不支持', gzip: '压缩正文损坏或不完整', too_large: '响应或解码大小超限',
+  decrypt: '正文解密失败', no_usable_nodes: '没有可用节点', yaml_syntax: 'YAML 或封装解码失败',
+  json_response: '返回的 JSON 不是可用配置', plain_zero: '不支持明文 Zero 配置',
+  clash: 'Clash 配置无效', sing_box: 'sing-box 配置无效或协议不支持', surge: 'Surge 配置无效或协议不支持',
+  uri: '节点链接格式或协议不支持', base64: 'Base64 配置无效', unknown_format: '无法识别配置格式',
+  parse: '配置解析失败', provider_source: '代理提供者声明解析失败', provider_resolve: '代理提供者合并失败',
+  proxy_provider: '代理提供者声明或内容无效', provider_missing: '代理提供者引用或返回结果不完整',
+  group_filter: '分组或提供者筛选失败', group_pruned: '分组无法保留', relay: '节点中继关系无效',
+  proxy_list: '节点列表缺失或结构无效', rule_list: '规则列表结构无效', rule_non_string: '规则不是文本',
+  rule_final_position: '最终规则不在末尾', rule_arity: '规则字段数不符', rule_option: '规则选项不支持',
+  rule_target_missing: '规则目标不可用', rule_target_group_pruned: '规则目标分组未能保留',
+  rule_kind: '规则类型或条件无法转换', rule_provider_missing: '规则集声明缺失或无效',
+  rule_provider_type: '规则集来源类型不支持', rule_provider_behavior: '规则集行为类型不支持',
+  rule_provider_format: '规则集声明格式不支持', rule_provider_url: '规则集地址缺失或无效',
+  invalid_304: '服务器返回不可复用的 304', compose: '配置组合失败', validate: '候选配置校验失败',
+  route: '下载路由不可用', transport: '网络传输失败',
+  transport_timeout: '网络请求超时', transport_connect: '建立连接失败',
+  transport_response_body: '响应正文读取失败', transport_other: '其他网络传输错误',
+  admission_denied: '请求未获准入', permission_denied: '请求权限不足', disabled: '下载能力未启用',
+  busy: '下载能力繁忙', revoked: '请求授权已撤销', expired: '请求授权已过期',
+  deadline: '已到请求截止时间', cancelled: '请求已取消', budget_exceeded: '请求超出限制',
+  invalid_request: '请求无效', decode_cancelled: '解码时同步已失效', worker: '下载任务中断',
+};
+const formats = {
+  zero_base64_json: 'Zero JSON', clash_yaml: 'Clash YAML', uri: '节点 URI', sing_box: 'sing-box', surge: 'Surge',
+};
+const agents = {
+  clash_meta: 'Clash.Meta', mihomo: 'mihomo', clash_verge: 'Clash Verge', sing_box: 'sing-box',
+  v2ray: 'v2rayN', shadowrocket: 'Shadowrocket', surge: 'Surge', zero: 'Zero',
+  zero_combo: 'Zero 组合兼容',
+};
+
+export function mainDownloadLabel(value: unknown, savedSource?: unknown) {
+  const data = value as { builtinAgent?: unknown; attempts?: unknown;
+    source?: { parsedFormat?: unknown; base64Wrapped?: unknown } } | null;
+  const agent = label(agents, data?.builtinAgent);
+  const source = data?.source ?? (savedSource as { parsedFormat?: unknown; base64Wrapped?: unknown } | null);
+  const format = label(formats, source?.parsedFormat);
+  const wrapped = source?.base64Wrapped;
+  const attempts = data?.attempts;
+  const parts = [
+    format && typeof wrapped === 'boolean' && (data?.source ? '解析分支：' : '已保存格式：') + format +
+      (wrapped ? '（Base64）' : '（无 Base64）'),
+    agent && '内置 UA：' + agent,
+    position(attempts) && attempts <= 8 && '尝试 UA 数：' + attempts,
+  ].filter(Boolean);
+  return parts.length ? parts.join('，') + '。' : undefined;
+}
+const providerFailures = {
+  provider_table: '声明集合不是映射',
+  provider_limit: '声明数量超过安全上限',
+  provider_name: '声明名称为空',
+  provider_entry: '声明不是映射',
+  provider_merge: '声明合并结构无效或不支持',
+  provider_type: '不支持此来源类型',
+  provider_url_missing: '缺少有效的地址文本',
+  provider_url_invalid: '地址格式或安全校验未通过',
+  provider_filter: '包含筛选条件不是文本',
+  provider_exclude: '排除筛选条件不是文本',
+  provider_empty: '内容为空',
+  provider_envelope: '内容含响应封装字段',
+  provider_shape: '节点列表缺失或结构无效',
+  provider_format: '无法识别正文格式',
+  provider_uri: '节点链接格式或协议不支持',
+  provider_base64_uri: '解码后的节点链接格式或协议不支持',
+};
+const sets = {
+  lease: '请求授权失败', route: '下载路由不可用', budget: '请求超限', policy: '请求受限',
+  transport: '网络传输失败', take: '读取响应失败', worker: '下载任务中断', invalid_304: '无法复用 304 响应',
+  http_408: '请求超时（408）', http_429: '请求过多（429）', http_4xx: '服务器返回 4xx',
+  http_5xx: '服务器返回 5xx', http_other: '响应状态异常', empty_body: '响应正文为空',
+  encoding: '响应编码不支持', utf8: '不是 UTF-8 文本', yaml: 'YAML 解析失败', shape: '正文结构无效',
+  unsupported_format: '格式不支持', empty_set: '没有有效条目', ir: '规则中间格式无效',
+  compile: '编译失败', encode: '编译结果编码失败', checksum: '校验和错误', verify: '产物验证失败',
+  write: '写入失败', readback: '回读失败', metadata: '元数据保存失败',
+};
+const entries = {
+  non_string: '条目不是文本', missing_value: '缺少条件值', unsupported_kind: '类型不支持',
+  unsupported_option: '选项不支持', unsupported_no_resolve: '不支持禁用解析选项', extra_arguments: '参数过多',
+};
+const categories = {
+  final: '最终规则', rule_set: '规则集引用', non_string: '非文本',
+  domain: '域名', domain_suffix: '域名后缀', domain_keyword: '域名关键词', ip_cidr: 'IP 网段', ip_cidr6: 'IPv6 网段',
+  process_name: '进程名', process_path: '进程路径', domain_regex: '域名正则', domain_wildcard: '域名通配符',
+  ip_asn: '自治系统', ip_suffix: 'IP 后缀', geoip: '地理地址', geosite: '站点分类', src_ip_cidr: '源网段',
+  dst_port: '目标端口', src_port: '源端口', network: '网络类型', user_agent: '客户端标识', url_regex: '地址正则',
+  logical: '逻辑组合', other: '其他类型',
+};
+
+function label(labels: Record<string, string>, key: unknown) {
+  return typeof key === 'string' && Object.prototype.hasOwnProperty.call(labels, key) ? labels[key] : undefined;
+}
+function position(n: unknown): n is number {
+  return typeof n === 'number' && Number.isSafeInteger(n) && n > 0;
+}
+
+function nodeCounts(kind: unknown) {
+  const nodes = (kind as { nodes?: { unsupported?: unknown; invalid?: unknown; duplicate?: unknown } } | null)?.nodes;
+  if (!nodes) return '';
+  return [
+    position(nodes.unsupported) && '协议不支持 ' + nodes.unsupported,
+    position(nodes.invalid) && '节点字段或选项无法转换 ' + nodes.invalid,
+    position(nodes.duplicate) && '重复或保留标识 ' + nodes.duplicate,
+  ].filter(Boolean).join('，');
+}
+
+export function nodeWarningLabel(detail: unknown) {
+  const data = detail as { source?: unknown; kind?: unknown } | null;
+  const counts = data?.source === 'main' && nodeCounts(data.kind);
+  return counts ? '部分节点未导入：' + counts + '。' : undefined;
+}
+
+export function subscriptionDetail(reason: unknown, detail: unknown, ruleFailure: boolean): string | undefined {
+  const data = detail as {
+    source?: unknown; kind?: unknown; index?: unknown; total?: unknown; failure?: unknown; category?: unknown; fields?: unknown;
+  } | null;
+  if (data?.source === 'rule' && reason === 'subscription_parse' && position(data.index)) {
+    const cause = label(main, data.kind);
+    const category = label(categories, data.category);
+    const fields = position(data.fields) ? '，字段数：' + data.fields : '';
+    if (cause) return '主订阅第 ' + data.index + ' 条规则：' + cause + (category ? '（' + category + '）' : '') + fields + '。';
+  }
+  if (data?.source === 'main' && !ruleFailure) {
+    if (data.kind === 'validate') {
+      if (reason === 'kernel_config_schema') return '候选配置结构未通过内核校验。';
+      if (reason === 'kernel_dns_validation') return '候选配置的 DNS 设置未通过内核校验。';
+    }
+    if (reason === 'subscription_parse' && data.kind === 'route') return '主订阅解析：路由配置不完整。';
+    const provider = reason === 'provider_download' || reason === 'provider_http';
+    const stage = provider ? '代理提供者' : reason === 'subscription_parse' ? '主订阅解析'
+      : reason === 'subscription_candidate' ? '候选配置' : reason === 'subscription_download' || reason === 'subscription_http' ? '主订阅下载' : null;
+    if (!stage) return;
+    const providerCause = label(providerFailures, data.kind);
+    if (providerCause && reason === 'subscription_parse') {
+      const where = position(data.index) ? '第 ' + data.index + ' 个' : '';
+      return '主订阅' + where + '代理提供者：' + providerCause + '。';
+    }
+    const counts = reason === 'subscription_parse' && nodeCounts(data.kind);
+    if (counts) return '主订阅节点转换：' + counts + '。';
+    const status = (data.kind as { http?: { status?: unknown } } | null)?.http?.status;
+    const cause = position(status) && status >= 100 && status <= 599 ? '服务器响应状态 ' + status : label(main, data.kind);
+    const unit = provider ? ' 个' : data.kind === 'group_filter' ? ' 个分组' : ' 条规则';
+    const where = position(data.index) ? '第 ' + data.index + unit : '';
+    if (cause) return stage + where + '：' + cause + '。';
+  }
+  if (data?.source !== 'rules' || !ruleFailure || !position(data.index) || !position(data.total) || data.index > data.total) return;
+  const prefix = '必要规则集（' + data.index + '/' + data.total + '）';
+  const entry = (data.failure as { classical?: { index?: unknown; kind?: unknown; rule?: unknown; arguments?: unknown } } | null)?.classical;
+  const cause = label(entries, entry?.kind);
+  if (entry && cause && position(entry.index)) {
+    const category = label(categories, entry.rule);
+    const count = position(entry.arguments) ? '，参数个数：' + entry.arguments : '';
+    return prefix + '第 ' + entry.index + ' 条：' + cause + (category ? '（' + category + '）' : '') + count + '。';
+  }
+  const failure = label(sets, data.failure);
+  if (failure) return prefix + '：' + failure + '。';
+}

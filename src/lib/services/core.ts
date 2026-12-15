@@ -101,6 +101,24 @@ export interface MobileBootstrapSnapshot {
   launchTrace?: import('$lib/features/mobile-v2/launch-trace').HostLaunchTraceSnapshot | null;
 }
 
+function isBootstrapRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isBootstrapScope(value: unknown): boolean {
+  return isBootstrapRecord(value) && (value.profileId == null || typeof value.profileId === 'string') &&
+    (typeof value.configRevision === 'string' || typeof value.configRevision === 'number') &&
+    typeof value.coreInstanceId === 'number';
+}
+
+// The first settings projection reads these paths even when the runtime is offline.
+function hasBootstrapSettings(value: unknown): boolean {
+  if (!isBootstrapRecord(value) || !isBootstrapRecord(value.core) || !isBootstrapRecord(value.core.urlTest) ||
+      !isBootstrapRecord(value.systemProxy) || !isBootstrapRecord(value.systemProxy.localProxy)) return false;
+  const tun = value.systemProxy.tun;
+  return isBootstrapRecord(tun) && (tun.enabled === undefined || typeof tun.enabled === 'boolean');
+}
+
 export async function getMobileBootstrapSnapshot(reason?: string): Promise<MobileBootstrapSnapshot> {
   const raw = await invoke<Omit<MobileBootstrapSnapshot, 'proxyMode' | 'connectionStatus' | 'configPolicyGroups' | 'runtimePolicyGroups' | 'tunStatus'> & {
     proxyMode: Record<string, unknown> | null;
@@ -109,6 +127,19 @@ export async function getMobileBootstrapSnapshot(reason?: string): Promise<Mobil
     runtimePolicyGroups: Record<string, unknown>[];
     tunStatus: GuiTunStatus | null;
   }>('mobile_bootstrap_snapshot', { reason });
+
+  // Validate resolved IPC data before mapping or committing any part of the snapshot.
+  if (!isBootstrapRecord(raw) || typeof raw.revision !== 'number' || typeof raw.generation !== 'number' ||
+      !isBootstrapScope(raw.scope) || !isBootstrapRecord(raw.platform) ||
+      (raw.activeProfileId !== null && typeof raw.activeProfileId !== 'string') ||
+      typeof raw.runtimeAvailable !== 'boolean' || !hasBootstrapSettings(raw.appConfig) ||
+      !isBootstrapRecord(raw.probeHistory) ||
+      !isBootstrapScope(raw.probeHistory.scope) ||
+      ![raw.profiles, raw.configNodes, raw.configPolicyGroups, raw.runtimePolicyGroups, raw.probeHistory.observations]
+        .every(rows => Array.isArray(rows) && rows.every(isBootstrapRecord)) ||
+      ![raw.proxyMode, raw.connectionStatus, raw.tunStatus].every(status => status === null || isBootstrapRecord(status))) {
+    throw new Error('读取启动状态失败');
+  }
   return { ...raw,
     proxyMode: raw.proxyMode ? mapProxyModeStatus(raw.proxyMode) : null,
     connectionStatus: raw.connectionStatus ? mapConnectionStatus(raw.connectionStatus) : null,
@@ -452,8 +483,11 @@ export async function getConfigPolicyGroups(): Promise<PolicyGroup[]> {
 }
 
 export async function getGuiPolicyGroups(): Promise<PolicyGroup[]> {
-  const raw = await invoke<Record<string, unknown>[]>('gui_policy_groups');
-  return mapPolicyGroups(raw);
+  try {
+    return mapPolicyGroups(await invoke<Record<string, unknown>[]>('gui_policy_groups'));
+  } catch {
+    throw new Error('未能读取运行策略组，请刷新后核对');
+  }
 }
 
 // Core health
@@ -470,8 +504,21 @@ export async function getGuiZeroCapabilities(): Promise<GuiZeroCapabilities> {
 
 // Policy selection
 
-export async function guiSelectPolicy(policyTag: string, targetTag: string, expectedScope?: ClientScope): Promise<GuiPolicySelectionResult> {
-  return invoke('gui_select_policy', { policyTag, targetTag, expectedScope });
+export async function guiSelectPolicy(policyTag: string, targetTag: string, expectedScope: ClientScope): Promise<GuiPolicySelectionResult> {
+  if (!isBootstrapScope(expectedScope) || !expectedScope.profileId ||
+      !Number.isSafeInteger(expectedScope.coreInstanceId) || expectedScope.coreInstanceId < 0 ||
+      (typeof expectedScope.configRevision === 'number' && !Number.isSafeInteger(expectedScope.configRevision)) ||
+      !/^(0|[1-9][0-9]*)$/.test(String(expectedScope.configRevision))) {
+    throw new Error('所属配置未确认，请刷新后重选');
+  }
+  const unknown = '切换结果未确认，请核对运行状态和配置';
+  const result = await invoke<GuiPolicySelectionResult>('gui_select_policy', {
+    policyTag, targetTag, expectedScope: { ...expectedScope, configRevision: String(expectedScope.configRevision) },
+  }).catch(() => { throw new Error(unknown); });
+  if (result?.policyTag !== policyTag || result.targetTag !== targetTag) throw new Error(unknown);
+  if (result.accepted === false) return { policyTag, targetTag, accepted: false };
+  if (result.accepted !== true || result.selected !== targetTag) throw new Error(unknown);
+  return { policyTag, targetTag, selected: targetTag, accepted: true };
 }
 
 
@@ -940,6 +987,7 @@ function mapPolicyGroups(raw: Record<string, unknown>[]): PolicyGroup[] {
   return raw.map((group) => {
     const members = valuesFromContainer(group, ['outbounds', 'members', 'targets', 'children', 'proxies', 'items']);
     return {
+      scope: isBootstrapScope(group.scope) ? group.scope as ClientScope : undefined,
       name: stringFrom(group, ['tag', 'policy_tag', 'policyTag', 'name', 'id']) ?? 'unknown',
       selected: stringFrom(group, ['selected', 'current', 'now', 'target']),
       kind: stringFrom(group, ['kind', 'type', 'policy_kind', 'policyKind']),

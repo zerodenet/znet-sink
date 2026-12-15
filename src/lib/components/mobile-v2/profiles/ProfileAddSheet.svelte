@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { tick, untrack } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
 	import {
 		Check,
 		ChevronDown,
@@ -17,7 +17,7 @@
 	import * as Sheet from '$lib/components/ui/sheet';
 	import { Switch } from '$lib/components/ui/switch';
 	import {
-		AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY,
+		DEFAULT_SUBSCRIPTION_USER_AGENT_HINT,
 		clampProfileName,
 		deriveSubscriptionNameFromUrl,
 		formatSubscriptionUserAgentLabel,
@@ -30,11 +30,11 @@
 		type DetectedImportSourceFormat,
 	} from '$lib/features/mobile-v2/qr-scanner';
 	import {
-		formatMobileErrorMessage,
 		mobileApp,
 		validateProfileWebsiteUrl,
 	} from '$lib/features/mobile-v2/state.svelte';
 	import { readTextFromClipboard } from '$lib/services/clipboard';
+	import ErrorSheet from '../home/ErrorSheet.svelte';
 	import QrScanSheet from './QrScanSheet.svelte';
 
 	type AddTab = 'remote' | 'local';
@@ -92,7 +92,6 @@
 	let sendDeviceId = $state(false);
 	let preserveRules = $state(true);
 	let fetchSiteIcon = $state(false);
-	let pendingSubscriptionId = $state<string | null>(null);
 
 	// Local tab state
 	let localName = $state('');
@@ -107,7 +106,14 @@
 	let qrScanOpen = $state(false);
 	let clipboardError = $state<string | null>(null);
 	let submitError = $state<string | null>(null);
-	let submitting = $state(false);
+	let submitting = $derived(mobileApp.importBusy);
+	// Bits UI defers outside dismissal; the write may settle before that callback.
+	let protectedPointer = false;
+	let mounted = true;
+	onDestroy(() => {
+		mounted = false;
+		mobileApp.detachImportView();
+	});
 	let pasteSeq = 0;
 	let fileSeq = 0;
 	const feedback = $derived(submitError ?? clipboardError);
@@ -391,8 +397,6 @@
 		sendDeviceId = false;
 		preserveRules = true;
 		fetchSiteIcon = false;
-		pendingSubscriptionId = null;
-		mobileApp.clearPendingImportSubscription();
 		intervalPickerOpen = false;
 		advancedOpen = false;
 		localName = '';
@@ -408,7 +412,6 @@
 
 	function setRemoteSource(text: string) {
 		clearFeedback();
-		if (remoteSource.trim() !== text.trim()) pendingSubscriptionId = null;
 		remoteSource = text;
 		syncRemoteNameFromSource(text);
 		if (remoteSourceRef instanceof HTMLTextAreaElement) {
@@ -450,18 +453,72 @@
 				result.reason === 'clipboard-too-large'
 					? '剪贴板内容过大，请改用本地文件导入。'
 					: '系统限制了剪贴板读取，请长按输入框手动粘贴。';
-		} catch (err) {
+		} catch {
 			if (seq !== pasteSeq) return;
-			if (import.meta.env.DEV) {
-				console.debug('[profile-add] clipboard read failed', err instanceof Error ? err.name : 'unknown');
-			}
 			clipboardError = '读取剪贴板失败，请长按输入框手动粘贴。';
 		} finally {
 			if (seq === pasteSeq) pasting = false;
 		}
 	}
 
-	async function handleSubmitRemote() {
+	// Keep the original sheet mounted: it owns the draft and saved-import retry guards.
+	let importFailure = $state<{
+		title: string; message: string; detail?: string; onRetry?: () => Promise<void>;
+	} | null>(null);
+	let submitTrigger: HTMLButtonElement | undefined;
+
+	async function dismissFailure() {
+		importFailure = null;
+		await tick();
+		submitTrigger?.focus({ preventScroll: true });
+	}
+
+	$effect(() => {
+		if (!importFailure) return;
+		function consumeBack(event: Event) {
+			if (event instanceof KeyboardEvent && event.key !== 'Escape') return;
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			void dismissFailure();
+		}
+		window.addEventListener('mobile:back', consumeBack, true);
+		window.addEventListener('keydown', consumeBack, true);
+		return () => {
+			window.removeEventListener('mobile:back', consumeBack, true);
+			window.removeEventListener('keydown', consumeBack, true);
+		};
+	});
+
+	async function submitImport(trigger: HTMLButtonElement, title: string, fallback: string, action: () => Promise<boolean>) {
+		const owner = mobileNav.sheet;
+		let message = fallback;
+		let detail: string | undefined;
+		let onRetry: (() => Promise<void>) | undefined;
+		try {
+			const ok = await action();
+			if (!mounted || mobileNav.sheet !== owner) return;
+			if (ok) {
+				resetForm();
+				closeSheet();
+				return;
+			}
+			message = mobileApp.importError || fallback;
+			detail = mobileApp.importErrorDetail;
+			if (mobileApp.importRetryable) {
+				onRetry = async () => {
+					if (!mounted || mobileNav.sheet !== owner || importFailure?.onRetry !== onRetry || mobileApp.importBusy) return;
+					importFailure = null;
+					await submitImport(trigger, title, fallback, action);
+				};
+			}
+		} catch {
+			if (!mounted || mobileNav.sheet !== owner) return;
+		}
+		submitTrigger = trigger;
+		importFailure = { title, message, detail, onRetry };
+	}
+
+	async function handleSubmitRemote(trigger: HTMLButtonElement) {
 		if (!canSubmitRemote || !detected) return;
 		clearFeedback();
 		const trimmed = remoteSource.trim();
@@ -479,13 +536,12 @@
 			}
 			return;
 		}
-		submitting = true;
-		try {
-			let ok = false;
-			if (detected.kind === 'url') {
+		const isSubscription = detected.kind === 'url';
+		const title = isSubscription ? '导入订阅失败' : '导入配置失败';
+		await submitImport(trigger, title, '添加配置失败，请检查链接、配置内容或网络连接后重试。', () => {
+			if (isSubscription) {
 				const selectedUserAgent = userAgent.trim() || undefined;
-				ok = await mobileApp.importSubscriptionLink(trimmed, remoteName.trim() || undefined, {
-					existingSubscriptionId: pendingSubscriptionId ?? undefined,
+				return mobileApp.importSubscriptionLink(trimmed, remoteName.trim() || undefined, {
 					updateIntervalSecs: autoUpdateHours > 0 ? autoUpdateHours * 3600 : undefined,
 					userAgent: selectedUserAgent,
 					websiteUrl: websiteUrlValidation.ok ? websiteUrlValidation.normalized : undefined,
@@ -494,31 +550,9 @@
 					preserveRules,
 					fetchSiteIcon,
 				});
-				if (!ok) {
-					pendingSubscriptionId =
-						mobileApp.getPendingImportSubscriptionId(trimmed) ?? null;
-				}
-			} else {
-				ok = await mobileApp.importLocalConfig(trimmed, remoteName.trim() || '导入配置', {
-					preserveRules,
-				});
 			}
-			if (ok) {
-				resetForm();
-				closeSheet();
-			} else {
-				submitError =
-					mobileApp.lastActionError ||
-					'添加配置失败，请检查链接、配置内容或网络连接后重试。';
-			}
-		} catch (err) {
-			submitError = formatMobileErrorMessage(
-				err,
-				'添加配置失败，请检查链接、配置内容或网络连接后重试。',
-			);
-		} finally {
-			submitting = false;
-		}
+			return mobileApp.importLocalConfig(trimmed, remoteName.trim() || '导入配置', { preserveRules });
+		});
 	}
 
 	async function handleLocalFileChange(event: Event) {
@@ -538,7 +572,7 @@
 				autoLocalName = clampProfileName(file.name.replace(/\.(yaml|yml|json|txt)$/i, ''));
 				localName = autoLocalName;
 			}
-			mobileApp.showToast('已选择文件', file.name);
+			mobileApp.showToast('已选择文件');
 		} catch {
 			if (seq !== fileSeq) return;
 			clearPickedFile();
@@ -546,54 +580,20 @@
 		}
 	}
 
-	async function handleSubmitLocalFile() {
-		if (!pickedFile || submitting) return;
+	async function handleSubmitLocalFile(trigger: HTMLButtonElement) {
+		const file = pickedFile;
+		if (!file || submitting) return;
 		submitError = null;
-		submitting = true;
-		try {
-			const name = localName.trim() || pickedFile.name;
-			const ok = await mobileApp.importLocalConfig(pickedFile.content, name, {
-				preserveRules: localPreserveRules,
-			});
-			if (ok) {
-				resetForm();
-				closeSheet();
-			} else {
-				submitError =
-					mobileApp.lastActionError ||
-					'导入本地文件失败，请检查文件格式是否完整。';
-			}
-		} catch (err) {
-			submitError = formatMobileErrorMessage(
-				err,
-				'导入本地文件失败，请检查文件格式是否完整。',
-			);
-		} finally {
-			submitting = false;
-		}
+		await submitImport(trigger, '导入本地文件失败', '导入本地文件失败，请检查文件格式是否完整。', () =>
+			mobileApp.importLocalConfig(file.content, localName.trim() || file.name, { preserveRules: localPreserveRules }));
 	}
 
-	async function handleCreateEmptyLocal() {
+	async function handleCreateEmptyLocal(trigger: HTMLButtonElement) {
 		if (submitting) return;
 		fileSeq++;
 		submitError = null;
-		submitting = true;
-		try {
-			const name = localName.trim() || '新建本地配置';
-			const ok = await mobileApp.createEmptyLocalProfile(name, {
-				preserveRules: localPreserveRules,
-			});
-			if (ok) {
-				resetForm();
-				closeSheet();
-			} else {
-				submitError = mobileApp.lastActionError || '创建空白本地配置失败，请稍后重试。';
-			}
-		} catch (err) {
-			submitError = formatMobileErrorMessage(err, '创建空白本地配置失败，请稍后重试。');
-		} finally {
-			submitting = false;
-		}
+		await submitImport(trigger, '创建空白本地配置失败', '创建空白本地配置失败，请稍后重试。', () =>
+			mobileApp.createEmptyLocalProfile(localName.trim() || '新建本地配置', { preserveRules: localPreserveRules }));
 	}
 </script>
 
@@ -605,10 +605,12 @@
 	{/if}
 {/snippet}
 
+<svelte:window onpointerdowncapture={() => { protectedPointer = submitting || !!importFailure; }} />
+
 <Sheet.Root
 	{open}
 	onOpenChange={(next) => {
-		if (!next && submitting) return;
+		if (!next && (submitting || importFailure)) return;
 		open = next;
 		if (!next) {
 			resetForm();
@@ -617,7 +619,14 @@
 	}}
 >
 	<!-- Keep the slide animation, but never interpolate the form height when Android resizes for its keyboard. -->
-	<Sheet.Content variant="mobile" data-profile-add-sheet="" class="flex h-[88dvh] max-h-none flex-col overflow-hidden transition-none">
+	<Sheet.Content
+		escapeKeydownBehavior={submitting ? 'ignore' : 'close'}
+		interactOutsideBehavior={submitting || importFailure ? 'ignore' : 'close'}
+		onInteractOutside={(event) => {
+			if (protectedPointer) event.preventDefault();
+		}}
+		data-profile-add-error={importFailure ? '' : undefined}
+		variant="mobile" data-profile-add-sheet="" class="flex h-[88dvh] max-h-none flex-col overflow-hidden transition-none">
 		<Sheet.Title class="mb-3 shrink-0 text-center text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">
 			导入订阅
 		</Sheet.Title>
@@ -696,13 +705,11 @@
 							bind:value={remoteSource}
 							oninput={() => {
 								clearFeedback();
-								pendingSubscriptionId = null;
 								syncRemoteNameFromSource(remoteSource);
 								syncRemoteSourceHeight(remoteSourceRef);
 							}}
 							onchange={() => {
 								clearFeedback();
-								pendingSubscriptionId = null;
 								syncRemoteNameFromSource(remoteSource);
 								syncRemoteSourceHeight(remoteSourceRef);
 							}}
@@ -916,11 +923,11 @@
 								<span class="min-w-0 flex-1">
 									<span class="block text-[16px] leading-[22px] font-normal text-m-text">User-Agent</span>
 									<span class="font-num tnum block truncate text-[13px] leading-[18px] font-normal text-m-sub">
-										{formatSubscriptionUserAgentLabel(userAgent, { url: remoteSource })}
+										{formatSubscriptionUserAgentLabel(userAgent)}
 									</span>
 									{#if !userAgent.trim()}
 										<span class="mt-0.5 block text-[12px] leading-[17px] font-normal text-m-muted">
-											可识别：{AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY}
+											{DEFAULT_SUBSCRIPTION_USER_AGENT_HINT}
 										</span>
 									{/if}
 								</span>
@@ -1080,7 +1087,7 @@
 					type="button"
 					disabled={!canSubmitRemote}
 					class="flex h-[50px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-accent-solid text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
-					onclick={() => void handleSubmitRemote()}
+					onclick={(event) => void handleSubmitRemote(event.currentTarget)}
 				>
 					{submitting ? (mobileApp.activeImportStageLabel ?? '正在导入…') : '导入订阅'}
 				</button>
@@ -1124,6 +1131,7 @@
 						data-slot="surface-button"
 						type="button"
 						class="m-divider-row flex min-h-[60px] w-full items-center gap-3.5 px-4 py-2.5 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
+						disabled={submitting}
 						onclick={() => {
 							mobileNav.open('import-clipboard', {
 								preserveRules: localPreserveRules ? '1' : '0',
@@ -1150,7 +1158,7 @@
 						type="button"
 						disabled={submitting}
 						class="m-divider-row flex min-h-[60px] w-full items-center gap-3.5 px-4 py-2.5 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg"
-						onclick={() => void handleCreateEmptyLocal()}
+						onclick={(event) => void handleCreateEmptyLocal(event.currentTarget)}
 					>
 						<span
 							class="grid size-10 flex-none place-items-center rounded-xl bg-m-fill text-m-body"
@@ -1281,7 +1289,7 @@
 							type="button"
 							disabled={!canSubmitLocalFile}
 							class="flex h-[50px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-accent-solid text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
-							onclick={() => void handleSubmitLocalFile()}
+							onclick={(event) => void handleSubmitLocalFile(event.currentTarget)}
 						>
 							{submitting ? (mobileApp.activeImportStageLabel ?? '正在导入…') : '添加所选文件'}
 						</button>
@@ -1291,5 +1299,9 @@
 		{/if}
 	</Sheet.Content>
 </Sheet.Root>
+
+{#if importFailure}
+	<ErrorSheet {...importFailure} nested onDismiss={dismissFailure} />
+{/if}
 
 <QrScanSheet bind:open={qrScanOpen} onDetected={handleQrDetected} />

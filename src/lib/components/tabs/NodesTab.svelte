@@ -421,12 +421,13 @@
       } else {
         // Only the explicitly opened selector receives a membership change.
         const policyTag = selectedGroup!;
-        const result = await guiSelectPolicy(policyTag, node.tag);
-        if (!result.accepted) reportActionError(result.message ?? '内核未接受此选择');
+        if (!screen.nodeScreen) return reportActionError('所属配置未确认，请刷新后重选');
+        const result = await guiSelectPolicy(policyTag, node.tag, controlScope(screen.nodeScreen.scope));
+        if (!result.accepted) reportActionError('内核未接受此选择');
       }
       await refreshNodeScreen('policy_select');
     } catch (e) {
-      reportActionError((e as { message?: string }).message ?? '切换节点失败');
+      reportActionError(viewingGlobal ? (e as { message?: string }).message ?? '切换节点失败' : '切换节点未确认，请刷新后核对');
     } finally {
       switching = null;
     }
@@ -526,7 +527,9 @@
   const mobileScopeKey = $derived(JSON.stringify([screen.nodeScreen?.scope ?? null,nodeLocation?.binding.binding,locationConfirmed]));
   const retryTargets = $derived(lastProbeJob && screen.nodeScreen ? failedProbeTargets(lastProbeJob, screen.nodeScreen.scope) : []);
   async function handleMobileSelect(node: ProxyNode, policyTag: string) {
+    const scope = screen.nodeScreen?.scope;
     if(!await ensureLocated())return;
+    if (!scope || !screen.nodeScreen || !sameProbeScope(scope, screen.nodeScreen.scope)) return reportActionError('所属配置已变化，请刷新后重选');
     const group = groups.find(candidate => candidate.name === policyTag);
     if (switching || !isCoreAvailable || !store.isActionOperable('policies.select')) return;
     if (group?.available===false || group?.kind?.toLowerCase() !== 'selector' || !group.outbounds.some(member => member.tag === node.tag)) {
@@ -534,10 +537,10 @@
     }
     switching=node.id; lastError=null;
     try {
-      const result=await guiSelectPolicy(policyTag,node.tag,screen.nodeScreen ? controlScope(screen.nodeScreen.scope) : undefined);
-      if (!result.accepted) reportActionError(result.message ?? '此组选择尚未确认');
+      const result=await guiSelectPolicy(policyTag,node.tag,controlScope(scope));
+      if (!result.accepted) reportActionError('内核未接受此选择');
       await refreshNodeScreen('mobile_policy_select');
-    } catch (error) { reportActionError(error instanceof Error ? error.message : String(error)); }
+    } catch { reportActionError('切换节点未确认，请刷新后核对'); }
     finally { switching=null; }
   }
   async function handleMobileGroupProbe(group: PolicyGroup) {

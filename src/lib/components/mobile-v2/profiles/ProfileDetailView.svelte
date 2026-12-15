@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { ProxyDnsPreference } from '$lib/types/domain';
 	import DnsPreferenceSelect from './DnsPreferenceSelect.svelte';
-	import { onDestroy } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import {
 		Check,
 		ChevronDown,
@@ -18,7 +18,7 @@
 	import { copyTextToClipboard } from '$lib/services/clipboard';
 	import { openExternalUrl } from '$lib/services/platform';
 	import {
-		AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY,
+		DEFAULT_SUBSCRIPTION_USER_AGENT_HINT,
 		formatLocalProfileImportTime,
 		formatRelativeUpdated,
 		formatSubscriptionTraffic,
@@ -29,7 +29,6 @@
 	} from '$lib/features/mobile-v2/helpers';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import {
-		formatMobileErrorMessage,
 		mobileApp,
 		validateProfileWebsiteUrl,
 	} from '$lib/features/mobile-v2/state.svelte';
@@ -71,6 +70,7 @@
 		profileId ? mobileApp.profiles.find((p) => p.id === profileId) : mobileApp.activeProfile,
 	);
 	const switching = $derived(mobileApp.isSwitchingProfile);
+	let baseline = $state.raw<typeof profile>(undefined);
 	const updating = $derived(Boolean(profile && mobileApp.isUpdatingProfile(profile.id)));
 	const unconfirmed = $derived(Boolean(profile && mobileApp.subscriptionLocked(profile)));
 
@@ -78,6 +78,7 @@
 		if (!profile) return;
 		const key = [
 			profile.id,
+			profile.revision,
 			profile.name,
 			profile.url ?? '',
 			profile.userAgent ?? '',
@@ -90,6 +91,8 @@
 			String(profile.fetchSiteIcon),
 		].join('::');
 		if (syncedProfileKey !== key) {
+			if (baseline?.id === profile.id && untrack(() => hasDraftChanges)) return;
+			baseline = profile;
 			syncedProfileKey = key;
 			draftName = profile.name;
 			draftUrl = profile.url ?? '';
@@ -120,19 +123,13 @@
 		return check.ok && check.normalized ? check.normalized : null;
 	});
 
-	const activeResolvedAutoUserAgent = $derived(
-		!draftUserAgent.trim() &&
-			!profile?.userAgent?.trim() &&
-			trimmedUrl === (profile?.url ?? '').trim()
-			? profile?.lastResolvedUserAgent
-			: undefined,
-	);
-	const userAgentDisplayLabel = $derived(
-		formatSubscriptionUserAgentLabel(draftUserAgent, {
-			url: draftUrl,
-			lastResolvedUserAgent: activeResolvedAutoUserAgent,
-		}),
-	);
+	const userAgentDisplayLabel = $derived(formatSubscriptionUserAgentLabel(
+		draftUserAgent,
+		profile?.subscriptionFormat,
+		trimmedUrl === profile?.url && !draftClearDecryptPassword && !draftDecryptPassword &&
+			draftSendDeviceId === (profile.sendDeviceId ?? false) && draftPreserveRules === (profile.preserveRules ?? true)
+			? profile.cachedAgent : undefined,
+	));
 	const hasCustomUserAgent = $derived(
 		draftUserAgent.trim().length > 0 && !isSubscriptionUserAgentPreset(draftUserAgent),
 	);
@@ -165,6 +162,7 @@
 	});
 
 	const hasDraftChanges = $derived.by(() => {
+		const profile = baseline;
 		if (!profile) return false;
 		if (trimmedName !== profile.name) return true;
 		if (draftPreserveRules !== (profile.preserveRules ?? true)) return true;
@@ -194,10 +192,21 @@
 
 	async function handleSaveEdits() {
 		if (!profile || !canSave) return;
+		if (!baseline || baseline.id !== profile.id || baseline.revision !== profile.revision || baseline.url !== profile.url) {
+			saveError = '配置已变化，请核对后重新编辑。';
+			return;
+		}
 		clearSaveFeedback();
 		const seq = feedbackSeq;
 		saving = true;
 		try {
+			// A bootstrap summary can omit both preferences. Display defaults are not edits.
+			const preferences = {
+				...(draftPreserveRules !== (profile.preserveRules ?? true)
+					? { preserveRules: draftPreserveRules } : {}),
+				...(draftDnsPreference !== (profile.dnsPreference ?? 'auto')
+					? { dnsPreference: draftDnsPreference } : {}),
+			};
 			const ok = isSubscription
 				? await mobileApp.updateSubscriptionOptions(profile.id, {
 						name: trimmedName,
@@ -211,25 +220,25 @@
 						clearDecryptPassword: draftClearDecryptPassword ? true : undefined,
 						probeAfterUpdate: draftProbeAfterUpdate,
 						sendDeviceId: draftSendDeviceId,
-						preserveRules: draftPreserveRules,
-						dnsPreference: draftDnsPreference,
+						...preferences,
 						fetchSiteIcon: draftFetchSiteIcon,
 					})
 				: await mobileApp.updateSubscriptionOptions(profile.id, {
 						name: trimmedName,
-						preserveRules: draftPreserveRules,
-						dnsPreference: draftDnsPreference,
+						...preferences,
 					});
 			if (seq !== feedbackSeq) return;
 			if (!ok) {
 				saveError = mobileApp.lastActionError || '保存修改失败，请检查名称或订阅链接后重试。';
 			} else {
+				syncedProfileKey = null;
+				baseline = undefined;
 				draftDecryptPassword = '';
 				draftClearDecryptPassword = false;
 			}
 		} catch (err) {
 			if (seq === feedbackSeq) {
-				saveError = formatMobileErrorMessage(err, '保存修改失败，请稍后重试。');
+				saveError = '保存修改失败，请稍后重试。';
 			}
 		} finally {
 			saving = false;
@@ -240,7 +249,7 @@
 		try {
 			await openExternalUrl(url);
 		} catch (err) {
-			mobileApp.showToast(formatMobileErrorMessage(err, '无法打开官网链接'));
+			mobileApp.showToast('无法打开官网链接');
 		}
 	}
 
@@ -403,7 +412,7 @@
 										</span>
 										{#if !draftUserAgent.trim()}
 											<span class="mt-0.5 block text-[12px] leading-[17px] font-normal text-m-muted">
-												可识别：{AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY}
+												{DEFAULT_SUBSCRIPTION_USER_AGENT_HINT}
 											</span>
 										{/if}
 									</span>
@@ -764,8 +773,10 @@
 			</Card>
 
 			<div class="mx-4 flex flex-col gap-3">
-				{#if unconfirmed}
+				{#if unconfirmed && !saveError}
 					<p role="alert" class="text-m-sub">应用结果尚未确认，请核对已保存配置和运行状态，不要重复提交。</p>
+				{:else if (profile.syncFailure || profile.mainDownload) && !saveError}
+					<p role={profile.syncFailure ? 'alert' : 'status'}>上次同步：{[profile.syncFailure, profile.mainDownload].filter(Boolean).join(' ')}</p>
 				{/if}
 				{#if !profile.active}
 					<button

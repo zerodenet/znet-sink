@@ -105,12 +105,19 @@ pub fn parse_local_rules_text(rules_text: &str, display_name: &str) -> AppResult
             .unwrap_or(trimmed)
             .trim_matches(['"', '\'']);
         if line.is_empty() {
-            continue;
+            return Err(AppError::invalid_argument(format!(
+                "第 {line_no} 行缺少规则"
+            )));
         }
 
         let (rule_type, value) = if let Some((kind_raw, rest)) = line.split_once(',') {
             let kind = kind_raw.trim().to_ascii_uppercase();
-            let val = rest.split(',').next().unwrap_or("").trim();
+            if rest.contains(',') {
+                return Err(AppError::invalid_argument(format!(
+                    "第 {line_no} 行包含无法保留的附加条件"
+                )));
+            }
+            let val = rest.trim();
             if val.is_empty() {
                 return Err(AppError::invalid_argument(format!(
                     "第 {line_no} 行缺少匹配值：{line}"
@@ -162,7 +169,7 @@ pub fn parse_local_rules_text(rules_text: &str, display_name: &str) -> AppResult
     });
     let ir_text = serde_json::to_string(&ir)
         .map_err(|e| AppError::internal(format!("规则集序列化失败：{e}")))?;
-    rule_artifact::convert_rule_text(&ir_text, "zero-rule-ir-v1", display_name, true)
+    rule_artifact::convert_rule_text(&ir_text, "zero-rule-ir-v1", display_name)
 }
 
 fn normalize_domain(raw: &str, line_no: usize) -> AppResult<String> {
@@ -295,10 +302,7 @@ pub async fn refresh_remote_user_rule_set(
     };
 
     let data_dir = db.data_dir().to_path_buf();
-    let has_valid_existing = rule_set
-        .artifact_sha256
-        .as_deref()
-        .is_some_and(|sha| rule_artifact::verify_cached_artifact(&data_dir, sha).is_ok());
+    let has_valid_existing = rule_artifact::verify_user_artifact(&data_dir, rule_set).is_ok();
 
     let validator = if has_valid_existing {
         Validators {
@@ -341,6 +345,12 @@ pub async fn refresh_remote_user_rule_set(
     let last_modified = response.headers.get("last-modified").cloned();
 
     if response.status == 304 {
+        if !has_valid_existing
+            || !response.sent_conditional_headers
+            || rule_artifact::verify_user_artifact(&data_dir, rule_set).is_err()
+        {
+            return Err(AppError::invalid_argument("规则集返回未经验证的 304 响应"));
+        }
         if etag.is_some() {
             rule_set.etag = etag;
         }
@@ -351,21 +361,28 @@ pub async fn refresh_remote_user_rule_set(
         return Ok(false);
     }
 
+    if response.status != 200 || response.body.is_empty() {
+        return Err(AppError::invalid_argument("规则集响应无效"));
+    }
     let raw_digest = rule_artifact::sha256_hex(&response.body);
-    if has_valid_existing && rule_set.raw_sha256.as_deref() == Some(raw_digest.as_str()) {
+    if has_valid_existing
+        && rule_set.raw_sha256.as_deref() == Some(raw_digest.as_str())
+        && rule_artifact::verify_user_artifact(&data_dir, rule_set).is_ok()
+    {
         rule_set.etag = etag.or(rule_set.etag.clone());
         rule_set.last_modified = last_modified.or(rule_set.last_modified.clone());
         rule_set.last_error = None;
         return Ok(false);
     }
 
-    let zrs_bytes =
-        rule_artifact::compile_rule_payload(&response.body, &format, &rule_set.name, true)?;
+    let zrs_bytes = rule_artifact::compile_rule_payload(&response.body, &format, &rule_set.name)?;
     let meta = rule_artifact::store_verified_zrs(&db, &publisher, &zrs_bytes)?;
-    let changed = rule_set.artifact_sha256.as_deref() != Some(meta.sha256.as_str());
+    let changed =
+        !has_valid_existing || rule_set.artifact_sha256.as_deref() != Some(meta.sha256.as_str());
     rule_set.etag = etag;
     rule_set.last_modified = last_modified;
     rule_set.raw_sha256 = Some(raw_digest);
+    rule_set.clash_conversion_verified = true;
     rule_set.artifact_sha256 = Some(meta.sha256);
     rule_set.entry_count = Some(meta.entry_count);
     rule_set.last_updated_at_unix_ms = Some(now);
@@ -422,6 +439,7 @@ pub async fn save_rule_set(
                 etag: None,
                 last_modified: None,
                 raw_sha256: Some(meta.sha256.clone()),
+                clash_conversion_verified: false,
                 artifact_sha256: Some(meta.sha256),
                 entry_count: Some(meta.entry_count),
                 last_checked_at_unix_ms: Some(now),
@@ -454,6 +472,7 @@ pub async fn save_rule_set(
                     etag: None,
                     last_modified: None,
                     raw_sha256: None,
+                    clash_conversion_verified: false,
                     artifact_sha256: None,
                     entry_count: None,
                     last_checked_at_unix_ms: None,
@@ -462,9 +481,7 @@ pub async fn save_rule_set(
                 }
             };
             let need_fetch = !same_remote
-                || candidate.artifact_sha256.as_deref().is_none_or(|sha| {
-                    rule_artifact::verify_cached_artifact(state.db().data_dir(), sha).is_err()
-                });
+                || rule_artifact::verify_user_artifact(state.db().data_dir(), &candidate).is_err();
             if need_fetch {
                 if let Err(err) = refresh_remote_user_rule_set(
                     state.capabilities().clone(),
@@ -517,7 +534,10 @@ pub async fn save_rule_set(
         if prepared.artifact_sha256.is_none()
             && matches!(prepared.source, UserRuleSetSource::Remote { .. })
             && next.user_rule_sets[pos].source == prepared.source
+            && rule_artifact::verify_user_artifact(state.db().data_dir(), &next.user_rule_sets[pos])
+                .is_ok()
         {
+            prepared.clash_conversion_verified = next.user_rule_sets[pos].clash_conversion_verified;
             prepared.artifact_sha256 = next.user_rule_sets[pos].artifact_sha256.clone();
             prepared.entry_count = next.user_rule_sets[pos].entry_count;
             prepared.etag = next.user_rule_sets[pos].etag.clone();
@@ -977,20 +997,12 @@ fn compute_user_route_statuses(
         }
     }
     for rs in &proxy.rule_sets {
-        if rs
-            .artifact_sha256
-            .as_deref()
-            .is_some_and(|sha| rule_artifact::verify_cached_artifact(data_dir, sha).is_ok())
-        {
+        if rule_artifact::verify_profile_artifact(data_dir, rs).is_ok() {
             available_tags.insert(rs.tag.clone());
         }
     }
     for rs in &app.user_rule_sets {
-        if rs
-            .artifact_sha256
-            .as_deref()
-            .is_some_and(|sha| rule_artifact::verify_cached_artifact(data_dir, sha).is_ok())
-        {
+        if rule_artifact::verify_user_artifact(data_dir, rs).is_ok() {
             available_tags.insert(rs.tag.clone());
         }
     }
@@ -1174,7 +1186,7 @@ mod tests {
             DOMAIN,api.example.org
             DOMAIN-SUFFIX,github.com
             DOMAIN-KEYWORD,openai
-            IP-CIDR,172.16.0.0/12,no-resolve
+            IP-CIDR,172.16.0.0/12
             IP-CIDR6,2001:db8::/32
         "#;
         let ir = parse_local_rules_text(text, "corp").unwrap();
@@ -1200,6 +1212,8 @@ mod tests {
     #[test]
     fn parse_local_rules_rejects_empty_or_invalid_lines() {
         assert!(parse_local_rules_text("   \n# comment only\n", "empty").is_err());
+        assert!(parse_local_rules_text("example.org\n- ''", "bad").is_err());
+        assert!(parse_local_rules_text("IP-CIDR,172.16.0.0/12,no-resolve", "bad").is_err());
         let err = parse_local_rules_text("PROCESS-NAME,curl.exe", "bad").unwrap_err();
         assert!(err.message.contains("第 1 行"));
     }

@@ -25,7 +25,7 @@ function assertContains(path, expectedSnippet, message) {
 
 assertUsesTag(
   'src/lib/components/tabs/NodesTab.svelte',
-  'guiSelectPolicy(policyTag, node.tag)',
+  'guiSelectPolicy(policyTag, node.tag, controlScope(screen.nodeScreen.scope))',
 );
 assertUsesTag(
   'src/lib/components/NodeSelector.svelte',

@@ -45,7 +45,8 @@ export function subscriptionHost(rows: ProxyConfig[], source: SubscriptionOption
       main.revision = 3;
       sub.pendingApply = pending;
       if (scenario === 'failed') {
-        throw { code: 'config_apply_uncertain', message: '运行回执已返回，但订阅保存结果未能确认；不会自动重试' };
+        throw { code: 'config_apply_uncertain', message: '配置结果尚未确认，请核对',
+          details: { reason: 'subscription_finalize_failed' } };
       }
       return { config: structuredClone(main), contentUpdated: true, ruleSetsUpdated: 0,
         applyOutcome: { status: 'unknown', trigger: 'subscription-updated', profileId: main.id } };

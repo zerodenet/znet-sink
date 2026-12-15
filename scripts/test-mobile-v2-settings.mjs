@@ -6,6 +6,8 @@ import { test } from 'node:test';
 
 register('./lib-alias-loader.mjs', import.meta.url);
 
+await import('./test-mobile-main-policy.mjs');
+
 const stateSrc = readFileSync('src/lib/features/mobile-v2/state.svelte.ts', 'utf8');
 const coreSrc = readFileSync('src/lib/services/core.ts', 'utf8');
 const dnsConfigSrc = readFileSync('src/lib/services/dns-config.ts', 'utf8');
@@ -3328,107 +3330,6 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   assert.equal(topoJson.includes(':1080') || topoJson.includes(':8080'), false, 'topology must never expose port');
   assert.equal(/clash|karing/i.test(topoJson), false, 'topology must never include Clash or Karing brand');
 
-  // 3. Shared mainstream User-Agent presets & custom UA preservation
-  const helpersSrc = readFileSync('src/lib/features/mobile-v2/helpers.ts', 'utf8');
-  const uaStart = helpersSrc.indexOf('export interface SubscriptionUserAgentPreset {');
-  const uaEnd = helpersSrc.indexOf('export function clampProfileName(');
-  assert.ok(uaStart >= 0 && uaEnd > uaStart, 'SUBSCRIPTION_USER_AGENT_PRESETS must exist in helpers.ts');
-  const uaJs = stripTypeScriptTypes(
-    helpersSrc.slice(uaStart, uaEnd).replace(/\bexport\s+(?=(?:type|interface|function|const)\b)/g, ''),
-    { mode: 'strip' },
-  );
-  const ua = new Function(
-    `${uaJs}\nreturn { AUTO_SUBSCRIPTION_USER_AGENT_CLIENTS, AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY, SUBSCRIPTION_USER_AGENT_PRESETS, predictAutoSubscriptionUserAgent, isSubscriptionUserAgentPreset, formatSubscriptionUserAgentLabel };`,
-  )();
-
-  assert.deepEqual(ua.AUTO_SUBSCRIPTION_USER_AGENT_CLIENTS, [
-    'Clash.Meta',
-    'Mihomo',
-    'Clash Verge',
-    'sing-box',
-    'v2rayN',
-    'Shadowrocket',
-    'Surge',
-    'Zero',
-  ]);
-  assert.equal(
-    ua.AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY,
-    'Clash.Meta · Mihomo · Clash Verge · sing-box · v2rayN · Shadowrocket · Surge · Zero',
-  );
-  assert.deepEqual(
-    ua.SUBSCRIPTION_USER_AGENT_PRESETS.map((p) => [p.value, p.label, p.description]),
-    [
-      ['', '自动（智能识别主流客户端）', `可识别：${ua.AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY}`],
-      ['Clash.Meta', 'Clash Meta / Mihomo', 'Clash.Meta'],
-      ['mihomo/1.19.28', 'Mihomo (1.19)', 'mihomo/1.19.28'],
-      ['clash-verge/v2.2.3', 'Clash Verge', 'clash-verge/v2.2.3'],
-      ['sing-box/1.11.0', 'sing-box', 'sing-box/1.11.0'],
-      ['v2rayN/7.0', 'v2rayN', 'v2rayN/7.0'],
-      ['Shadowrocket/2099', 'Shadowrocket', 'Shadowrocket/2099'],
-      ['Surge/5', 'Surge', 'Surge/5'],
-      ['Zero/0.0.3', 'Zero', 'Zero/0.0.3'],
-    ],
-  );
-  assert.equal(ua.predictAutoSubscriptionUserAgent(''), 'Clash.Meta');
-  assert.equal(
-    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/api?target=singbox&token=demo'),
-    'sing-box/1.11.0',
-  );
-  assert.equal(
-    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/sing-box/profile'),
-    'sing-box/1.11.0',
-  );
-  assert.equal(
-    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/api?id=1&sb'),
-    'sing-box/1.11.0',
-  );
-  assert.equal(
-    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/api?sub=v2ray'),
-    'v2rayN/7.0',
-  );
-  assert.equal(
-    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/api?token=demo&b64'),
-    'v2rayN/7.0',
-  );
-  assert.equal(
-    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/shadowrocket/sub'),
-    'Shadowrocket/2099',
-  );
-  assert.equal(
-    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/surge/profile.conf'),
-    'Surge/5',
-  );
-  assert.equal(
-    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/api?token=sbox-plain'),
-    'Clash.Meta',
-  );
-  assert.equal(ua.formatSubscriptionUserAgentLabel(''), '自动（智能识别主流客户端）');
-  assert.equal(
-    ua.formatSubscriptionUserAgentLabel('', { url: '' }),
-    '自动 · 默认优先 Clash.Meta',
-  );
-  assert.equal(
-    ua.formatSubscriptionUserAgentLabel('', { url: 'https://sub.example.com/sub' }),
-    '自动 · 优先 Clash.Meta',
-  );
-  assert.equal(
-    ua.formatSubscriptionUserAgentLabel('', { url: 'https://sub.example.com/api?target=singbox' }),
-    '自动 · 优先 sing-box/1.11.0',
-  );
-  assert.equal(
-    ua.formatSubscriptionUserAgentLabel('', {
-      url: 'https://sub.example.com/sub',
-      lastResolvedUserAgent: 'Clash.Meta',
-    }),
-    '自动 · 已识别 Clash.Meta',
-  );
-  assert.equal(ua.formatSubscriptionUserAgentLabel('Clash.Meta'), 'Clash Meta / Mihomo（Clash.Meta）');
-  assert.equal(ua.formatSubscriptionUserAgentLabel('mihomo/1.19.28'), 'Mihomo (1.19)（mihomo/1.19.28）');
-  assert.equal(ua.formatSubscriptionUserAgentLabel('Surge/5'), 'Surge（Surge/5）');
-  assert.equal(ua.isSubscriptionUserAgentPreset('mihomo/1.19.28'), true);
-  assert.equal(ua.isSubscriptionUserAgentPreset('Surge/5'), true);
-  assert.equal(ua.formatSubscriptionUserAgentLabel('CustomClient/9.9'), 'CustomClient/9.9');
-  assert.equal(ua.isSubscriptionUserAgentPreset('CustomClient/9.9'), false);
 
   // 4. Component & Routing Contracts + 5-Theme / Zero dark: / Plan A Guards
   const navSrc = readFileSync('src/lib/features/mobile-v2/navigation.svelte.ts', 'utf8');
@@ -3557,11 +3458,10 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   ]) {
     assert.match(src, /SUBSCRIPTION_USER_AGENT_PRESETS/, `${name} must reuse SUBSCRIPTION_USER_AGENT_PRESETS`);
     assert.match(src, /formatSubscriptionUserAgentLabel/, `${name} must reuse formatSubscriptionUserAgentLabel`);
-    assert.match(src, /AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY/, `${name} must display AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY`);
-    assert.match(src, /可识别：\{AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY\}/, `${name} must show recognizable clients directly`);
+    assert.match(src, /\{DEFAULT_SUBSCRIPTION_USER_AGENT_HINT\}/, name);
+    assert.doesNotMatch(src, /lastResolvedUserAgent|predictAutoSubscriptionUserAgent|可识别：/, name);
     assert.match(src, /\{preset\.description\}/, `${name} must show each preset actual UA string or auto chain`);
   }
-  assert.match(detailViewSrc, /lastResolvedUserAgent/);
   assert.match(detailViewSrc, /isSubscriptionUserAgentPreset/);
   assert.match(detailViewSrc, /当前自定义：/);
 
@@ -9739,8 +9639,8 @@ test('Remote subscription auto-activation, inactive profile self-healing, Kubai 
       profiles: [{ active: true }],
       isConnected: false,
     }),
-    true,
-    'must activate newly imported subscription when disconnected',
+    false,
+    'must preserve an existing active profile even when disconnected',
   );
   assert.equal(
     helpers.shouldAutoActivateImportedSubscription({
@@ -10852,6 +10752,22 @@ test('Mobile v2 in-flight async action disable & gray-out guards (probe, refresh
   assert.doesNotMatch(detailSrc, /使用代理拉取订阅/);
   assert.doesNotMatch(readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8'), /使用代理拉取订阅/);
   assert.doesNotMatch(readFileSync('src/lib/components/mobile-v2/profiles/ImportLinkView.svelte', 'utf8'), /使用代理拉取订阅/);
+});
+
+test('Mobile process rule projection preserves Clash and native condition kinds', async () => {
+  const { projectActiveProfileRules } = await import('../src/lib/features/mobile-v2/rules-projection.ts');
+  const rules = ['clash_process_name', 'process_name'].map((type, i) => ({
+    condition: { type, values: ['Org.Example.App'] },
+    action: { type: 'route', outbound: i ? 'B' : 'A' },
+  }));
+  const result = projectActiveProfileRules({
+    activeConfigId: 'active',
+    configs: [{ id: 'active', name: 'active', content: { route: { rules } } }],
+  });
+  assert.deepEqual(result.explicitRules.map(r => [r.type, r.conditionKind, r.values, r.rawOutbound]), [
+    ['PROCESS-NAME', 'clash_process_name', ['Org.Example.App'], 'A'],
+    ['PROCESS-NAME', 'process_name', ['Org.Example.App'], 'B'],
+  ]);
 });
 
 test('Mobile v2 RulesView dual-view refactor: pure rules-projection.ts, 2-col policy group cards, real active-profile route rules, and honest RuleDetailView', async () => {

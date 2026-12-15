@@ -48,6 +48,7 @@ pub fn build_runtime_config(
     data_dir: &Path,
     managed_log_path: Option<&Path>,
 ) -> AppResult<RuntimeConfigBundle> {
+    crate::services::proxy_config::require_routing_ready(proxy_config)?;
     let raw = proxy_config.content.as_ref().ok_or_else(|| {
         AppError::invalid_argument(format!(
             "proxy config '{}' has no content yet; update or edit it first",
@@ -633,10 +634,7 @@ fn materialize_rule_sets(
     let mut verified_user_rule_sets = Vec::new();
     let mut override_tags: HashSet<&str> = rule_sets.iter().map(|r| r.tag.as_str()).collect();
     for rs in user_rule_sets {
-        let Some(sha) = rs.artifact_sha256.as_deref() else {
-            continue;
-        };
-        if let Ok(path) = rule_artifact::verify_cached_artifact(data_dir, sha) {
+        if let Ok(path) = rule_artifact::verify_user_artifact(data_dir, rs) {
             override_tags.insert(rs.tag.as_str());
             verified_user_rule_sets.push((rs.tag.clone(), path));
         }
@@ -673,13 +671,7 @@ fn materialize_rule_sets(
         if present_tags.contains(&rs.tag) {
             continue;
         }
-        let sha = rs.artifact_sha256.as_deref().ok_or_else(|| {
-            AppError::invalid_argument(format!(
-                "rule set '{}' has no verified local artifact yet",
-                rs.tag
-            ))
-        })?;
-        let path = rule_artifact::verify_cached_artifact(data_dir, sha)?;
+        let path = rule_artifact::verify_profile_artifact(data_dir, rs)?;
         array.push(json!({
             "tag": rs.tag,
             "type": "file",
@@ -860,7 +852,6 @@ mod tests {
             b"payload:\n  - DOMAIN-SUFFIX,example.org\n",
             "clash-classical-yaml",
             "custom",
-            true,
         )
         .unwrap();
         let meta = rule_artifact::store_verified_zrs(&db, &Default::default(), &zrs).unwrap();
@@ -893,6 +884,7 @@ mod tests {
             etag: None,
             last_modified: None,
             raw_sha256: None,
+            clash_conversion_verified: false,
             artifact_sha256: Some(meta.sha256.clone()),
             entry_count: Some(meta.entry_count),
             last_checked_at_unix_ms: None,
@@ -901,6 +893,8 @@ mod tests {
         });
 
         let app = AppConfig::default();
+        assert!(build_runtime_config(&app, &cfg, dir.path(), None).is_err());
+        cfg.rule_sets[0].clash_conversion_verified = true;
         let bundle = build_runtime_config(&app, &cfg, dir.path(), None).unwrap();
         assert_eq!(
             bundle
@@ -1065,7 +1059,6 @@ mod tests {
             b"payload:\n  - DOMAIN-SUFFIX,sub.example\n",
             "clash-classical-yaml",
             "shared-rs",
-            true,
         )
         .unwrap();
         let publisher = Default::default();
@@ -1074,7 +1067,6 @@ mod tests {
             b"payload:\n  - DOMAIN-SUFFIX,user.example\n",
             "clash-classical-yaml",
             "shared-rs",
-            true,
         )
         .unwrap();
         let user_meta = rule_artifact::store_verified_zrs(&db, &publisher, &user_zrs).unwrap();
@@ -1100,6 +1092,7 @@ mod tests {
             etag: None,
             last_modified: None,
             raw_sha256: None,
+            clash_conversion_verified: false,
             artifact_sha256: Some(sub_meta.sha256.clone()),
             entry_count: Some(sub_meta.entry_count),
             last_checked_at_unix_ms: None,
@@ -1119,6 +1112,7 @@ mod tests {
             etag: None,
             last_modified: None,
             raw_sha256: Some(user_meta.sha256.clone()),
+            clash_conversion_verified: false,
             artifact_sha256: Some(user_meta.sha256.clone()),
             entry_count: Some(user_meta.entry_count),
             last_checked_at_unix_ms: None,

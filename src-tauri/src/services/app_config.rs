@@ -101,6 +101,7 @@ pub(crate) async fn commit_and_apply_locked(
         return Ok((next, None));
     }
 
+    runtime_apply::admitted_runtime(state)?;
     let dns_changed = old.dns != next.dns
         || old.dns_customized != next.dns_customized
         || old.dns_disabled != next.dns_disabled;

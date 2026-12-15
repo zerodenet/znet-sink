@@ -7,6 +7,8 @@ pub mod android_jni;
 mod control;
 mod owner;
 #[cfg(any(target_os = "android", test))]
+mod package_lookup;
+#[cfg(any(target_os = "android", test))]
 mod protect_retry;
 
 pub use control::ControlHandle;

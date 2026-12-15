@@ -66,8 +66,8 @@ test('a lost frontend invoke response cannot trigger rollback of an already comm
 
 test('selection distinguishes saved, confirmed, rejected and uncertain results', async () => {
   const { selectionMessage, checkApply } = await import('../src/lib/services/apply-outcome.ts');
-  assert.match(selectionMessage({status: 'not-submitted'}, 'A'), /将在内核启动时应用/);
-  assert.equal(selectionMessage({status: 'succeeded'}, 'A'), '已启用 A');
+  assert.equal(selectionMessage({status: 'not-submitted', profileId: 'private-canary'}, 'private-canary'), '已选择配置，将在内核启动时应用');
+  assert.equal(selectionMessage({status: 'succeeded', profileId: 'private-canary'}, 'private-canary'), '已启用配置');
   for (const status of ['failed', 'unknown', 'in-progress']) {
     assert.throws(() => checkApply({status, message: 'reason'}), /reason/);
   }

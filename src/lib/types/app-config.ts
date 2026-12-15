@@ -8,6 +8,7 @@ import type { ReleasePreferences } from './mobile-release';
 export interface AppConfig {
   schemaVersion: number;
   activeProxyConfigId: string | null;
+  selectionGeneration?: number;
   pendingProxyConfigActivation?: { targetId: string; targetRevision: number; startedAtUnixMs: number } | null;
   ui: AppUiConfig;
   startup: AppStartupConfig;
