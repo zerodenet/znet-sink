@@ -253,8 +253,7 @@ pub fn prepare_version(
         let app_config = state.get_app_config()?;
         core_config::resolve_executable_path(&app_config.core)
     };
-    let preflight_config_path =
-        prepare_preflight_config_file(&state, &workspace.root).unwrap_or(None);
+    let preflight_config_path = prepare_preflight_config_file(&state, &workspace.root)?;
     let default_install_dir = data_dir()?.join("core");
     let managed_default_dir = same_path(&dir, &default_install_dir);
     let target_is_current_core = current_executable_path
@@ -527,16 +526,27 @@ fn prepare_preflight_config_file(
     if !active_profile.has_content() {
         return Ok(None);
     }
-    let dir = data_dir()?;
+    let dir = state.db().data_dir();
     let log_path = core_config::managed_core_log_path().ok();
     let bundle = crate::configuration::compose::build_runtime_config(
         &app_config,
         &active_profile,
-        &dir,
+        dir,
         log_path.as_deref(),
-    )?;
+    )
+    .map_err(|error| {
+        AppError::internal(format!(
+            "候选内核升级预检配置合成失败，已中止升级：{}",
+            error.message
+        ))
+    })?;
     let path = workspace_root.join("preflight-active-config.json");
-    core_config::write_core_config(&path, &bundle.kernel_config)?;
+    core_config::write_core_config(&path, &bundle.kernel_config).map_err(|error| {
+        AppError::internal(format!(
+            "候选内核升级预检配置写入失败，已中止升级：{}",
+            error.message
+        ))
+    })?;
     Ok(Some(path))
 }
 
@@ -562,11 +572,15 @@ pub fn inspect_interrupted_upgrade(
     }
 }
 
-pub fn recover_interrupted_upgrade() -> AppResult<Option<transaction::RecoveredInterruptedUpgrade>>
+pub fn recover_interrupted_upgrade_with<F>(
+    restore_config: F,
+) -> AppResult<Option<transaction::RecoveredInterruptedUpgrade>>
+where
+    F: FnOnce(crate::models::app_config::AppConfig) -> AppResult<()>,
 {
     crate::mobile_host::require_desktop_runtime("kernel_recover_interrupted_upgrade")?;
     let root = data_dir()?.join("kernel-rollback");
-    transaction::recover_interrupted_upgrade(&root)
+    transaction::recover_interrupted_upgrade_with(&root, restore_config)
 }
 
 fn platform_asset_name() -> &'static str {
@@ -1238,5 +1252,75 @@ mod tests {
         let (resolved, version) = validate_local_executable(&path_to_string(&good)).unwrap();
         assert_eq!(resolved, path_to_string(&good));
         assert_eq!(version, "0.0.4-dev.1");
+    }
+
+    #[test]
+    fn preflight_config_distinguishes_no_active_config_from_composition_or_write_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let state = crate::state::app_state::AppState::open_in_dir(dir.path()).unwrap();
+
+        // 1. Genuinely no active config -> Ok(None).
+        assert!(prepare_preflight_config_file(&state, workspace.path())
+            .unwrap()
+            .is_none());
+
+        // 2. Active config with uncomposable content -> Err (never swallowed as None).
+        let mut broken = crate::models::proxy_config::ProxyConfig {
+            id: "cfg-broken-preflight".into(),
+            name: "Broken".into(),
+            position: 0,
+            content: Some(serde_json::json!({
+                "outbounds": [{ "tag": "bad", "protocol": { "type": "shadowsocks", "plugin": "sh" } }],
+                "route": { "rules": [], "final": { "type": "direct" } }
+            })),
+            subscription: None,
+            selections: Default::default(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: Default::default(),
+            dns_preference: Default::default(),
+            proxy_mode: None,
+            content_redacted: None,
+            managed_source: None,
+            revision: 1,
+            created_at_unix_ms: 1,
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
+        };
+        state
+            .db()
+            .upsert_proxy_config(&mut broken, None, false)
+            .unwrap();
+        state
+            .db()
+            .set_active_proxy_config(Some(&broken.id))
+            .unwrap();
+        state.sync_memory_from_db().unwrap();
+
+        let err = prepare_preflight_config_file(&state, workspace.path()).unwrap_err();
+        assert!(err.message.contains("升级预检配置合成失败"));
+
+        // 3. Valid active config with unwritable workspace path -> Err (not swallowed as None).
+        let mut valid = broken;
+        valid.content = Some(serde_json::json!({
+            "outbounds": [{ "tag": "direct", "protocol": { "type": "direct" } }],
+            "route": { "rules": [], "final": { "type": "direct" } }
+        }));
+        state
+            .db()
+            .upsert_proxy_config(&mut valid, None, false)
+            .unwrap();
+        state.sync_memory_from_db().unwrap();
+
+        let ok_path = prepare_preflight_config_file(&state, workspace.path())
+            .unwrap()
+            .expect("valid active config must materialize preflight JSON");
+        assert!(ok_path.is_file());
+
+        // Passing a file path instead of a directory makes write fail loudly.
+        let file_as_dir = workspace.path().join("not-a-dir");
+        fs::write(&file_as_dir, b"file").unwrap();
+        let write_err = prepare_preflight_config_file(&state, &file_as_dir).unwrap_err();
+        assert!(write_err.message.contains("升级预检配置写入失败"));
     }
 }

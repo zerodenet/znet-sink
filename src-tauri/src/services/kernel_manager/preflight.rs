@@ -26,7 +26,13 @@ pub(super) fn validate(binary: &Path, version: &str, config: Option<&Path>) -> A
             "所选内核不支持客户端托管生命周期，请选择较新的内核版本；当前内核保持不变",
         ));
     }
-    if let Some(path) = config.filter(|path| path.is_file()) {
+    if let Some(path) = config {
+        if !path.is_file() {
+            return Err(AppError::internal(format!(
+                "候选内核预检配置文件缺失，当前内核保持不变：{}",
+                path.display()
+            )));
+        }
         let path = path
             .to_str()
             .ok_or_else(|| AppError::invalid_argument("kernel config path is not UTF-8"))?;

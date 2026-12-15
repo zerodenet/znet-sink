@@ -249,6 +249,54 @@ fn damaged_upgrade_entry_is_quarantined_by_explicit_recovery() {
 
     let recovered = recover_interrupted_upgrade(&backups).unwrap().unwrap();
     assert!(!recovered.restored_files);
+    assert!(!recovered.restored_config);
     assert!(recovered.backup_path.exists());
     assert!(ensure_no_interrupted_upgrade(&backups).is_ok());
+}
+
+#[test]
+fn corrupt_or_failing_config_restore_keeps_receipt_pending_until_actually_recovered() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("core");
+    let backups = dir.path().join("backups");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("zero"), b"old binary").unwrap();
+
+    let tx = BundleTransaction::prepare(&target, &backups, &["zero".into()]).unwrap();
+    let backup_dir = tx.backup_path().to_path_buf();
+    fs::write(target.join("zero"), b"new binary").unwrap();
+    // Corrupt previous-app-config.json must fail recovery BEFORE marking rolled_back.
+    fs::write(backup_dir.join("previous-app-config.json"), b"{corrupt").unwrap();
+    drop(tx);
+
+    assert!(recover_interrupted_upgrade_with(&backups, |_| Ok(())).is_err());
+    // Receipt remains pending so recovery is not falsely reported complete.
+    assert!(inspect_interrupted_upgrade(&backups).unwrap().is_some());
+
+    // Replace with valid previous app config, but simulate config DB write-back failure.
+    let valid_cfg = crate::models::app_config::AppConfig::default();
+    fs::write(
+        backup_dir.join("previous-app-config.json"),
+        serde_json::to_vec(&valid_cfg).unwrap(),
+    )
+    .unwrap();
+    let err = recover_interrupted_upgrade_with(&backups, |_| {
+        Err(AppError::internal("simulated db write error"))
+    })
+    .unwrap_err();
+    assert!(err.message.contains("旧应用配置写回失败"));
+    // Receipt must STILL remain pending so the user can retry once DB is writable.
+    assert!(inspect_interrupted_upgrade(&backups).unwrap().is_some());
+
+    // Now succeed: both files and config restore, receipt becomes terminal, and retry is no-op.
+    let outcome = recover_interrupted_upgrade_with(&backups, |_| Ok(()))
+        .unwrap()
+        .unwrap();
+    assert!(outcome.restored_files);
+    assert!(outcome.restored_config);
+    assert_eq!(fs::read(target.join("zero")).unwrap(), b"old binary");
+    assert!(ensure_no_interrupted_upgrade(&backups).is_ok());
+    assert!(recover_interrupted_upgrade_with(&backups, |_| Ok(()))
+        .unwrap()
+        .is_none());
 }

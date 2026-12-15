@@ -104,13 +104,40 @@ pub async fn kernel_recover_interrupted_upgrade(
     app: tauri::AppHandle,
 ) -> AppResult<KernelUpgradeRecoveryResult> {
     let _operation = state.proxy_config_operation().lock().await;
-    let _ = core_process::stop(app.clone(), state.clone());
-    let recovered =
-        tauri::async_runtime::spawn_blocking(kernel_manager::recover_interrupted_upgrade)
-            .await
-            .map_err(|e| {
-                crate::errors::AppError::internal(format!("recovery thread panicked: {e}"))
-            })??;
+    // Inspect BEFORE stopping any running kernel so repeated/no-op recovery
+    // clicks never disrupt a healthy running core.
+    let pending = tauri::async_runtime::spawn_blocking(kernel_manager::inspect_interrupted_upgrade)
+        .await
+        .map_err(|e| {
+            crate::errors::AppError::internal(format!("recovery inspect thread panicked: {e}"))
+        })??;
+    if !pending.blocked {
+        return Ok(KernelUpgradeRecoveryResult {
+            recovered: false,
+            restored_files: false,
+            restored_config: false,
+            backup_path: None,
+            message: "当前没有需要恢复的中断升级记录".to_string(),
+        });
+    }
+
+    // Propagate stop errors instead of overwriting a running binary.
+    core_process::stop(app.clone(), state.clone()).map_err(|error| {
+        crate::errors::AppError::internal(format!(
+            "无法停止正在运行的内核，已中止恢复以避免损坏运行中文件：{}",
+            error.message
+        ))
+    })?;
+
+    let state_clone = state.inner().clone();
+    let recovered = tauri::async_runtime::spawn_blocking(move || {
+        kernel_manager::recover_interrupted_upgrade_with(|previous| {
+            app_config::replace(&state_clone, previous)
+        })
+    })
+    .await
+    .map_err(|e| crate::errors::AppError::internal(format!("recovery thread panicked: {e}")))??;
+
     let Some(outcome) = recovered else {
         return Ok(KernelUpgradeRecoveryResult {
             recovered: false,
@@ -120,20 +147,17 @@ pub async fn kernel_recover_interrupted_upgrade(
             message: "当前没有需要恢复的中断升级记录".to_string(),
         });
     };
-    let mut restored_config = false;
-    if let Some(previous) = outcome.previous_app_config {
-        if app_config::replace(state.inner(), previous).is_ok() {
-            restored_config = true;
-        }
-    }
     runtime_state::schedule_refresh(&app, runtime_state::RefreshScope::Full);
     Ok(KernelUpgradeRecoveryResult {
         recovered: true,
         restored_files: outcome.restored_files,
-        restored_config,
+        restored_config: outcome.restored_config,
         backup_path: Some(outcome.backup_path.display().to_string()),
-        message: if outcome.restored_files {
+        message: if outcome.restored_files && outcome.restored_config {
             "已从中断升级备份恢复先前的内核文件与配置，现在可以正常启动或重新升级".to_string()
+        } else if outcome.restored_files {
+            "已从中断升级备份恢复先前的内核文件（无待恢复的旧应用配置），现在可以正常启动或重新升级"
+                .to_string()
         } else {
             "已隔离损坏的升级记录，现在可以正常启动内核或重新安装".to_string()
         },

@@ -190,6 +190,11 @@ impl BundleTransaction {
     }
 
     pub fn rollback(&mut self) -> AppResult<()> {
+        self.restore_files()?;
+        self.mark_rolled_back()
+    }
+
+    fn restore_files(&self) -> AppResult<()> {
         let _files = super::install::lock_installed_files()?;
         let mut failures = Vec::new();
         for entry in &self.receipt.entries {
@@ -215,6 +220,10 @@ impl BundleTransaction {
                 failures.join("; ")
             )));
         }
+        Ok(())
+    }
+
+    fn mark_rolled_back(&mut self) -> AppResult<()> {
         self.receipt.state = "rolled_back".into();
         write_receipt(&self.backup, &self.receipt)?;
         if let Some(backup_root) = self.backup.parent() {
@@ -231,9 +240,11 @@ pub struct InterruptedUpgradeReport {
     pub message: String,
 }
 
+#[derive(Debug)]
 pub struct RecoveredInterruptedUpgrade {
     pub backup_path: PathBuf,
     pub restored_files: bool,
+    pub restored_config: bool,
     pub previous_app_config: Option<crate::models::app_config::AppConfig>,
 }
 
@@ -281,29 +292,74 @@ pub fn inspect_interrupted_upgrade(
 pub fn recover_interrupted_upgrade(
     backup_root: &Path,
 ) -> AppResult<Option<RecoveredInterruptedUpgrade>> {
+    recover_interrupted_upgrade_with(backup_root, |_| Ok(()))
+}
+
+pub fn recover_interrupted_upgrade_with<F>(
+    backup_root: &Path,
+    restore_config: F,
+) -> AppResult<Option<RecoveredInterruptedUpgrade>>
+where
+    F: FnOnce(crate::models::app_config::AppConfig) -> AppResult<()>,
+{
     let Some(report) = inspect_interrupted_upgrade(backup_root)? else {
         return Ok(None);
     };
     let backup = report.backup_path;
     let receipt_path = backup.join("receipt.json");
-    let previous_app_config = fs::read(backup.join("previous-app-config.json"))
-        .ok()
-        .and_then(|bytes| {
-            serde_json::from_slice::<crate::models::app_config::AppConfig>(&bytes).ok()
-        });
+    let config_backup_path = backup.join("previous-app-config.json");
 
     if report.can_restore_backup {
+        // Parse receipt and backup app config strictly BEFORE mutating files
+        // or marking the transaction rolled_back.
         let bytes = fs::read(&receipt_path).map_err(storage_error)?;
         let receipt: Receipt = serde_json::from_slice(&bytes)
             .map_err(|e| AppError::internal(format!("failed to parse upgrade receipt: {e}")))?;
+        let previous_app_config = match fs::read(&config_backup_path) {
+            Ok(config_bytes) => {
+                let parsed =
+                    serde_json::from_slice::<crate::models::app_config::AppConfig>(&config_bytes)
+                        .map_err(|error| {
+                        AppError::internal(format!(
+                            "备份中的旧应用配置已损坏，未标记恢复完成（备份保留于 {}）：{error}",
+                            backup.display()
+                        ))
+                    })?;
+                Some(parsed)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(AppError::internal(format!(
+                    "无法读取备份中的旧应用配置，未标记恢复完成（备份保留于 {}）：{error}",
+                    backup.display()
+                )));
+            }
+        };
+
         let mut tx = BundleTransaction {
             backup: backup.clone(),
             receipt,
         };
-        tx.rollback()?;
+        tx.restore_files()?;
+
+        let mut restored_config = false;
+        if let Some(previous) = previous_app_config.clone() {
+            restore_config(previous).map_err(|error| {
+                AppError::internal(format!(
+                    "旧内核文件已还原，但旧应用配置写回失败，未标记恢复完成（备份保留于 {}）：{}",
+                    backup.display(),
+                    error.message
+                ))
+            })?;
+            restored_config = true;
+        }
+
+        // Only mark the transaction terminal after both files and config succeed.
+        tx.mark_rolled_back()?;
         return Ok(Some(RecoveredInterruptedUpgrade {
             backup_path: backup,
             restored_files: true,
+            restored_config,
             previous_app_config,
         }));
     }
@@ -330,7 +386,8 @@ pub fn recover_interrupted_upgrade(
     Ok(Some(RecoveredInterruptedUpgrade {
         backup_path: quarantine,
         restored_files: false,
-        previous_app_config,
+        restored_config: false,
+        previous_app_config: None,
     }))
 }
 
