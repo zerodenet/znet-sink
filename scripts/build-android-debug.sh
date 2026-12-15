@@ -198,8 +198,9 @@ retry_gradle_rate_limit() {
       return 1
     fi
     base_seconds=$((30 * (1 << (attempt - 1))))
-    if (( base_seconds > 300 )); then base_seconds=300; fi
+    if (( base_seconds > 60 )); then base_seconds=60; fi
     wait_seconds=$((base_seconds + RANDOM % 20))
+    if (( wait_seconds > 60 )); then wait_seconds=60; fi
     echo "Gradle dependency download rate limited (attempt ${attempt}/${max_attempts}). Retrying in ${wait_seconds}s." >&2
     sleep "$wait_seconds"
     attempt=$((attempt + 1))
