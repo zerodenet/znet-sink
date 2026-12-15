@@ -141,6 +141,8 @@ import {
   formatRelativeTime,
   isNodeProbeTimedOut,
   sameProbeConfiguration,
+  resolveMobilePolicyGroupProjection,
+  isMobileRulesProjectionReady,
   type NodeProbeErrorKind,
   type RestoredProbeObservation,
 } from './helpers';
@@ -3076,6 +3078,8 @@ class MobileV2AppStore {
   rulesLoadError = $state<string | null>(null);
   rulesLoadWarning = $state<string | null>(null);
   private rulesRefreshSeq = 0;
+  private rulesInFlightToken = 0;
+  private rulesProjectionOwner: { profileId: string | null; revision: number | null } | null = null;
   private rulesViewStateMap = new Map<
     number,
     {
@@ -3158,6 +3162,7 @@ class MobileV2AppStore {
   private switchingProfileId = $state<string | null>(null);
   private switchingProxyMode = $state(false);
   private selectingNodeKey = $state<string | null>(null);
+  private nodeSelectionSeq = 0;
   private savingIpv6 = $state(false);
   private savingTunBypassLan = $state(false);
   private probeTargetsByGroup = new Map<string, string[]>();
@@ -3273,6 +3278,7 @@ class MobileV2AppStore {
         this.activeProfile?.name ?? demo.DEMO_PROFILES[0]?.name ?? 'get-gate-pro',
       );
       this.rules = this.rulesProjection.rules;
+      this.rulesProjectionOwner = { profileId: this.rulesProjection.profileId, revision: null };
       this.rulesLoadState = 'ready';
       this.rulesLoadError = null;
       this.rulesLoadWarning = null;
@@ -3323,6 +3329,7 @@ class MobileV2AppStore {
       this.groups = [];
       this.rules = [];
       this.rulesProjection = createEmptyRulesProjection();
+      this.rulesProjectionOwner = null;
       this.rulesLoadState = 'idle';
       this.rulesLoadError = null;
       this.rulesLoadWarning = null;
@@ -3781,6 +3788,20 @@ class MobileV2AppStore {
     return countProjectedRulesByPolicy(this.rulesProjection.explicitRules, this.groups);
   }
 
+  /** True only when the projected rules belong to the active profile revision. */
+  get rulesHydrated(): boolean {
+    if (this.demoMode) return this.rulesLoadState === 'ready' && !this.rulesLoadError;
+    const activeProfile = this.activeProfile;
+    return isMobileRulesProjectionReady({
+      loadState: this.rulesLoadState,
+      loadError: this.rulesLoadError,
+      owner: this.rulesProjectionOwner,
+      activeProfileId: activeProfile?.id ?? null,
+      activeProfileRevision: activeProfile?.revision ?? null,
+      projectionProfileId: this.rulesProjection.profileId,
+    });
+  }
+
   get selectedBypassPackageSet(): Set<string> {
     return new Set(this.selectedBypassPackages);
   }
@@ -4036,6 +4057,13 @@ class MobileV2AppStore {
         this.manualProbeObservations.clear();
       }
 
+      this.rulesRefreshSeq++;
+      this.rulesProjection = createEmptyRulesProjection();
+      this.rules = [];
+      this.rulesProjectionOwner = null;
+      this.rulesLoadState = 'idle';
+      this.rulesLoadError = null;
+      this.rulesLoadWarning = null;
       this.lastBootstrapKey = commitKey;
       this.syncNodesFromGuiState();
       markWebLaunchStage('bootstrap_nodes_projected', { revision: snap.revision });
@@ -4125,25 +4153,38 @@ class MobileV2AppStore {
       return;
     }
     if (!force && (this.rulesLoadState === 'ready' || this.rulesInFlight)) return;
+    const inFlightToken = ++this.rulesInFlightToken;
     this.rulesInFlight = true;
     const epoch = this.liveSessionEpoch;
     const rulesReqSeq = ++this.rulesRefreshSeq;
+    const activeProfile = this.explicitActiveProfile ?? null;
+    const activeProfileId = activeProfile?.id ?? null;
+    const activeProfileRevision = activeProfile?.revision ?? null;
     if (this.rulesLoadState === 'idle') {
       this.rulesLoadState = 'loading';
     }
+    const profileCurrent = () => {
+      const current = this.explicitActiveProfile ?? null;
+      return (current?.id ?? null) === activeProfileId && (current?.revision ?? null) === activeProfileRevision;
+    };
     try {
-      const activeProfile = this.explicitActiveProfile ?? null;
       const [activeCfgRes, ruleRes, appRes] = await Promise.allSettled([
         activeProfile ? getProxyConfig(activeProfile.id) : Promise.resolve(null),
         Promise.all([listUserRuleSets(), listBuiltinRuleSets()]).then(([user, builtins]) => ({ user, builtins })),
         getAppConfig(),
       ]);
-      if (rulesReqSeq !== this.rulesRefreshSeq || epoch !== this.liveSessionEpoch) return;
+      if (rulesReqSeq !== this.rulesRefreshSeq || epoch !== this.liveSessionEpoch || !profileCurrent()) return;
       if (activeCfgRes.status === 'fulfilled' && appRes.status === 'fulfilled') {
         const activeCfg = activeCfgRes.value;
-        if ((activeProfile?.id ?? null) !== appRes.value.activeProxyConfigId) {
+        if (activeProfileId !== appRes.value.activeProxyConfigId) {
           this.rulesLoadState = 'error';
           this.rulesLoadError = '当前配置已切换，请刷新后再查看规则';
+          return;
+        }
+        if (activeCfg && activeProfile && activeProfileId !== activeCfg.id) return;
+        if (activeCfg && activeProfileRevision != null && activeCfg.revision !== activeProfileRevision) {
+          this.rulesLoadState = 'error';
+          this.rulesLoadError = '当前配置已变更，请刷新后再查看规则';
           return;
         }
         const metadata = ruleRes.status === 'fulfilled'
@@ -4157,6 +4198,7 @@ class MobileV2AppStore {
         });
         this.rulesProjection = projection;
         this.rules = projection.rules;
+        this.rulesProjectionOwner = { profileId: activeProfileId, revision: activeProfileRevision };
         this.rulesLoadState = 'ready';
         this.rulesLoadError = null;
         this.rulesLoadWarning =
@@ -4164,6 +4206,7 @@ class MobileV2AppStore {
             ? '部分规则集条目信息未能加载，仅显示配置中的原始标签。'
             : null;
       } else {
+        this.rulesProjectionOwner = null;
         this.rulesLoadState = 'error';
         this.rulesLoadError = formatMobileErrorMessage(
           activeCfgRes.status === 'rejected' ? activeCfgRes.reason : appRes.status === 'rejected' ? appRes.reason : null,
@@ -4172,7 +4215,7 @@ class MobileV2AppStore {
         this.rulesLoadWarning = null;
       }
     } finally {
-      this.rulesInFlight = false;
+      if (this.rulesInFlightToken === inFlightToken) this.rulesInFlight = false;
     }
   }
 
@@ -4464,12 +4507,18 @@ class MobileV2AppStore {
           });
           this.rulesProjection = projection;
           this.rules = projection.rules;
+          const activeProfile = this.explicitActiveProfile;
+          this.rulesProjectionOwner = {
+            profileId: activeProfile?.id ?? null,
+            revision: activeProfile?.revision ?? null,
+          };
           this.rulesLoadState = 'ready';
           this.rulesLoadError = null;
           this.rulesLoadWarning = ruleRes.status === 'rejected'
             ? '部分规则集条目信息未能加载，仅显示配置中的原始标签。' : null;
         }
       } else if (profilesCurrent) {
+        this.rulesProjectionOwner = null;
         this.rulesLoadState = 'error';
         this.rulesLoadError = formatMobileErrorMessage(
           profRes.status === 'rejected' ? profRes.reason : cfgRes.status === 'rejected' ? cfgRes.reason : null,
@@ -4477,6 +4526,8 @@ class MobileV2AppStore {
         );
         this.rulesLoadWarning = null;
       }
+
+      if (!profilesCurrent) return;
 
       // Cold-start backfill: hydrate latest persisted probe observations for the active profile
       // before projecting nodes & policy groups so latencies restore immediately without showing `—`.
@@ -4509,7 +4560,7 @@ class MobileV2AppStore {
         });
       }
     } finally {
-      this.loading = false;
+      if (readSeq === this.profileListSeq) this.loading = false;
       this.initialized = true;
     }
   }
@@ -5021,11 +5072,18 @@ class MobileV2AppStore {
     const livePolicyGroups = Array.isArray(guiState.policyGroups) ? guiState.policyGroups : [];
     const configPolicyGroups = Array.isArray(guiState.configPolicyGroups) ? guiState.configPolicyGroups : [];
     const configNodes = Array.isArray(guiState.configNodes) ? guiState.configNodes : [];
-    const rawGroups = livePolicyGroups.length > 0 ? livePolicyGroups : configPolicyGroups;
-    const groupScope = rawGroups[0]?.scope;
-    this.projectedPolicyScope = groupScope && groupScope.profileId === activeProfileId
-      && samePolicyScope(groupScope, this.probeHistoryScope)
-      && rawGroups.every(group => samePolicyScope(group.scope, groupScope)) ? { ...groupScope } : null;
+    const activeScope = activeProfileId && this.probeHistoryScope?.profileId === activeProfileId
+      ? this.probeHistoryScope
+      : null;
+    const policyProjection = resolveMobilePolicyGroupProjection({
+      activeProfileId,
+      activeScope,
+      runtimeGroupsError: Boolean(guiState.policyGroupsError),
+      livePolicyGroups,
+      configPolicyGroups,
+    });
+    const rawGroups = policyProjection.groups;
+    this.projectedPolicyScope = policyProjection.scope;
     const rawGroupSkeletons = rawGroups.map((g) => ({
       name: g.name,
       members: g.outbounds.map((m) => m.tag),
@@ -6224,6 +6282,8 @@ class MobileV2AppStore {
     };
     this.selectionInFlight = true;
     this.switchingProfileId = profileId;
+    this.nodeSelectionSeq++;
+    this.selectingNodeKey = null;
     let stage: 'read' | 'submit' | 'verify' = 'read';
     try {
       const { config, active, pending, hostGeneration } = await this.readProfile(profileId);
@@ -6253,6 +6313,7 @@ class MobileV2AppStore {
       stage = 'verify';
       await this.verifySelection(config, outcome, guard);
       stage = 'read';
+      await guiState.refreshNodeStateAfterConfigChange();
       if (automatic) await guiState.refreshAll();
       await this.refreshAll();
       if (!current() || this.explicitActiveProfile?.id !== profileId || this.explicitActiveProfile.revision !== config.revision) return review(false);
@@ -7309,6 +7370,12 @@ class MobileV2AppStore {
       return true;
     }
     const opKey = `${groupName}::${nodeTag}`;
+    const selectionSeq = ++this.nodeSelectionSeq;
+    const profileGeneration = this.profileSelectionGeneration;
+    const activeProfileId = this.explicitActiveProfile?.id ?? null;
+    const staleSelection = () => selectionSeq !== this.nodeSelectionSeq
+      || profileGeneration !== this.profileSelectionGeneration
+      || (this.explicitActiveProfile?.id ?? null) !== activeProfileId;
     this.selectingNodeKey = opKey;
     try {
       if (this.groups.length === 0) {
@@ -7332,12 +7399,12 @@ class MobileV2AppStore {
         && (!guiState.policyGroups.length || allowsTarget(guiState.policyGroups))
         && this.groups.some(g => g.name === groupName && !isAutomaticPolicyGroupKind(g.kind) && g.members.includes(nodeTag));
       if (!scope || !stillCurrent() || !(await this.ensureActiveProfile()) || !stillCurrent()) {
-        this.showToast('当前配置未确认，请刷新后重选', { tone: 'error' });
+        if (!staleSelection()) this.showToast('当前配置未确认，请刷新后重选', { tone: 'error' });
         return false;
       }
       const res = await guiSelectPolicy(groupName, nodeTag, scope);
       if (res?.accepted !== true || res.selected !== nodeTag || !stillCurrent()) {
-        this.showToast(
+        if (!staleSelection()) this.showToast(
           '切换节点未确认，请检查内核状态',
           { tone: 'error' },
         );
@@ -7356,12 +7423,12 @@ class MobileV2AppStore {
       await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
       return true;
     } catch {
-      this.showToast('切换节点未确认，请检查内核状态', {
+      if (!staleSelection()) this.showToast('切换节点未确认，请检查内核状态', {
         tone: 'error',
       });
       return false;
     } finally {
-      if (this.selectingNodeKey === opKey) {
+      if (this.nodeSelectionSeq === selectionSeq) {
         this.selectingNodeKey = null;
       }
     }

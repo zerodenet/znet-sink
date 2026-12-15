@@ -447,12 +447,16 @@
 				</div>
 				<div class="mt-1.5 flex items-baseline gap-0.5 truncate text-[12px] leading-[17px] font-normal tracking-normal text-m-body">
 					<strong class="font-num tnum text-[17px] leading-[22px] font-medium tracking-normal text-m-text">
-						{mobileApp.ruleCounts.total}
+						{mobileApp.rulesHydrated ? mobileApp.ruleCounts.total : '—'}
 					</strong>
 					<span>条规则</span>
 				</div>
 				<div class="font-num tnum mt-1 truncate text-[12px] leading-[17px] font-normal tracking-normal text-m-muted">
-					自动 {mobileApp.ruleCounts.auto} · 直连 {mobileApp.ruleCounts.direct}
+					{#if mobileApp.rulesHydrated}
+						自动 {mobileApp.ruleCounts.auto} · 直连 {mobileApp.ruleCounts.direct}
+					{:else}
+						自动 — · 直连 —
+					{/if}
 				</div>
 			</button>
 		</Card>

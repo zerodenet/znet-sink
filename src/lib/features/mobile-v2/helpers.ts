@@ -1,7 +1,7 @@
 import appPackage from '../../../../package.json' with { type: 'json' };
 import { subscriptionUsage } from '../mobile/subscription-usage';
 import { parseNodeName } from '$lib/services/node-utils';
-import type { ClientScope, ProbeObservation } from '$lib/types/gui-api';
+import type { ClientScope, PolicyGroup, ProbeObservation } from '$lib/types/gui-api';
 
 export type RegionCode = 'HK' | 'JP' | 'US' | 'SG' | 'KR' | 'DE' | 'GB' | 'TW' | 'FR' | 'NL' | 'CA' | 'AU' | 'IN';
 
@@ -730,4 +730,98 @@ export function computeGroupLastProbeAtMs(
 
   walk(groupName);
   return latestMs;
+}
+
+export interface MobilePolicyGroupProjection {
+  groups: PolicyGroup[];
+  scope: ClientScope | null;
+  runtimeConfirmed: boolean;
+}
+
+function sameClientScope(a?: ClientScope | null, b?: ClientScope | null): boolean {
+  return !!a?.profileId && a.profileId === b?.profileId && a.coreInstanceId === b?.coreInstanceId
+    && String(a.configRevision) === String(b.configRevision);
+}
+
+function normalizedPolicyGroupKind(kind?: string | null): string {
+  const value = (kind ?? '').trim().toLowerCase();
+  if (value === 'select' || value === 'selector') return 'selector';
+  if (value === 'urltest' || value === 'url_test' || value === 'url-test') return 'url_test';
+  if (value === 'loadbalance' || value === 'load_balance' || value === 'load-balance') return 'loadbalance';
+  return value;
+}
+
+function samePolicyGroupSkeleton(a: PolicyGroup, b: PolicyGroup): boolean {
+  return normalizedPolicyGroupKind(a.kind) === normalizedPolicyGroupKind(b.kind)
+    && a.outbounds.length === b.outbounds.length
+    && a.outbounds.every((member, index) => member.tag === b.outbounds[index]?.tag);
+}
+
+/**
+ * Select the policy groups that may be projected for the active mobile profile.
+ * Runtime groups are usable only when their scope and exact skeleton match the
+ * active config. Otherwise the config skeleton is displayed without merging old
+ * runtime members, and selection scope stays unconfirmed.
+ */
+export function resolveMobilePolicyGroupProjection(input: {
+  activeProfileId: string | null;
+  activeScope: ClientScope | null;
+  runtimeGroupsError: boolean;
+  livePolicyGroups: readonly PolicyGroup[];
+  configPolicyGroups: readonly PolicyGroup[];
+}): MobilePolicyGroupProjection {
+  const live = [...input.livePolicyGroups];
+  const config = [...input.configPolicyGroups];
+  const activeScope = input.activeProfileId && input.activeScope?.profileId === input.activeProfileId
+    ? input.activeScope
+    : null;
+  const configByName = new Map(config.map((group) => [group.name, group]));
+  const runtimeConfirmed = live.length > 0
+    && live.length === config.length
+    && !input.runtimeGroupsError
+    && activeScope != null
+    && live.every((group) => {
+      if (!sameClientScope(group.scope, activeScope)) return false;
+      const skeleton = configByName.get(group.name);
+      return Boolean(skeleton && samePolicyGroupSkeleton(group, skeleton));
+    });
+
+  if (runtimeConfirmed) {
+    return { groups: live, scope: { ...activeScope! }, runtimeConfirmed: true };
+  }
+
+  if (live.length > 0) {
+    // A runtime snapshot exists but cannot be bound to this active config.
+    // Keep the config skeleton for display, but do not authorize selection.
+    return { groups: config, scope: null, runtimeConfirmed: false };
+  }
+
+  if (!input.runtimeGroupsError && activeScope && config.length > 0) {
+    const configScope = config[0]?.scope;
+    if (configScope && configScope.profileId === input.activeProfileId
+        && sameClientScope(configScope, activeScope)
+        && config.every((group) => sameClientScope(group.scope, configScope))) {
+      return { groups: config, scope: { ...activeScope }, runtimeConfirmed: false };
+    }
+  }
+  return { groups: config, scope: null, runtimeConfirmed: false };
+}
+
+export interface MobileRulesHydrationState {
+  loadState: 'idle' | 'loading' | 'ready' | 'error';
+  loadError: string | null;
+  owner: { profileId: string | null; revision: number | null } | null;
+  activeProfileId: string | null;
+  activeProfileRevision: number | null;
+  projectionProfileId: string | null;
+}
+
+/** Rule counts are displayable only when they describe the active profile revision. */
+export function isMobileRulesProjectionReady(input: MobileRulesHydrationState): boolean {
+  return input.loadState === 'ready'
+    && !input.loadError
+    && input.owner != null
+    && input.owner.profileId === input.activeProfileId
+    && input.owner.revision === input.activeProfileRevision
+    && input.projectionProfileId === input.activeProfileId;
 }
