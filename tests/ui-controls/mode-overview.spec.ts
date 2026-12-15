@@ -265,3 +265,27 @@ test('professional live connection summary opens the existing connections page',
   await expect(page.getByLabel('当前页面')).toHaveText('connections');
   await expect(page.getByLabel('模式操作')).toHaveText('');
 });
+
+test('Lite overview opens the dedicated Nodes page', async ({ page }) => {
+  await page.goto('/?panel=mode-overview');
+  const current = page.getByLabel('当前页面');
+  await expect(current).not.toHaveText('nodes');
+  await page.getByRole('button', { name: '打开节点页面' }).click();
+  await expect(current).toHaveText('nodes');
+});
+
+test('a quiet traffic stream expires before the overview clock and resumes on a new sample', async ({ page }) => {
+  await page.clock.install();
+  await page.goto('/?panel=mode-overview');
+  const rate = page.locator('.lite-live-up');
+  const sample = () => page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-traffic-sample', {
+    detail: { up: 128, down: 0, upRate: 193_000, downRate: 32_000 },
+  })));
+  await expect(rate).toBeVisible();
+  await sample();
+  await expect(rate).toContainText('193 KB/s');
+  await page.clock.fastForward(10_100);
+  await expect(page.locator('.lite-live-rates')).toHaveText(/—.*—/);
+  await sample();
+  await expect(rate).toContainText('193 KB/s');
+});

@@ -463,9 +463,11 @@ export function buildOverview(input: OverviewInput) {
 }
 export type OverviewModel = ReturnType<typeof buildOverview>;
 
+export const TRAFFIC_SAMPLE_TTL_MS = 10_000;
+
 export function trafficUnavailableReason(model: OverviewModel, supported: boolean, sampledAt: number, live: boolean, now: number): string | null {
   return !supported ? '内核不支持流量查询' : !model.ready ? '内核未就绪，暂停展示实时速率'
-    : !sampledAt ? '等待第一份流量采样' : now - sampledAt > 10_000 ? '流量采样已过期，等待恢复'
+    : !sampledAt ? '等待第一份流量采样' : now - sampledAt > TRAFFIC_SAMPLE_TTL_MS ? '流量采样已过期，等待恢复'
     : !live ? '正在建立流量采样基线' : null;
 }
 

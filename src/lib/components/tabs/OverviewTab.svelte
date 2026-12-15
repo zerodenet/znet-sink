@@ -18,7 +18,7 @@
   import OverviewController from '$lib/components/overview/OverviewController.svelte';
   import RuntimePerformance from '$lib/components/RuntimePerformance.svelte';
   import SystemProxyRecovery from '$lib/components/core/SystemProxyRecovery.svelte';
-  import { buildOverview, capturePresentation, presentTrafficObservation } from '$lib/components/overview/model';
+  import { buildOverview, capturePresentation, presentTrafficObservation, TRAFFIC_SAMPLE_TTL_MS } from '$lib/components/overview/model';
   import * as SegmentedControl from '$lib/components/AppSegmentedControl';
   import * as Select from '$lib/components/ui/select';
   import { Button } from '$lib/components/ui/button';
@@ -30,12 +30,26 @@
     tunError: guiState.tunStatusError, selfTest: guiState.selfTest, selfTestAt: guiState.selfTestUpdatedAt,
     mode: guiState.proxyMode, groups: guiState.policyGroups, groupsAt: guiState.policyGroupsUpdatedAt, groupsError: guiState.policyGroupsError,
     deviceLoad: runtimeSignals.deviceLoad, deviceLoadAt: runtimeSignals.deviceLoadUpdatedAt, passiveRelayAlerts: runtimeSignals.passiveRelayHealth }));
+  // The general overview clock ticks less often than samples expire. Keep
+  // the expiry deadline local to traffic so a quiet stream cannot look live.
+  let trafficClock = $state(Date.now());
+  $effect(() => {
+    const sampledAt = overviewData.lastSampleAtUnixMs;
+    const observedAt = Date.now();
+    trafficClock = observedAt;
+    const remaining = sampledAt + TRAFFIC_SAMPLE_TTL_MS + 1 - observedAt;
+    if (!sampledAt || remaining <= 0) return;
+    const expiry = window.setTimeout(() => {
+      if (document.visibilityState !== 'hidden') trafficClock = Date.now();
+    }, remaining);
+    return () => window.clearTimeout(expiry);
+  });
   const trafficState = $derived(presentTrafficObservation(
     model,
     guiState.supportsTrafficStats,
     overviewData.lastSampleAtUnixMs,
     overviewData.isLive,
-    now,
+    Math.max(now, trafficClock),
     overviewData.isRecovering,
     overviewData.recoveryError,
   ));

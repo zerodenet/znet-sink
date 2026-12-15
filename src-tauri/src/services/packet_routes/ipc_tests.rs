@@ -15,8 +15,19 @@ struct Peer {
     _directory: tempfile::TempDir,
 }
 impl Peer {
-    fn new(mut response: impl FnMut(&Value) -> Option<Value> + Send + 'static) -> Self {
+    fn new(response: impl FnMut(&Value) -> Option<Value> + Send + 'static) -> Self {
+        Self::prepared(response, |_, _| {})
+    }
+
+    fn prepared(
+        mut response: impl FnMut(&Value) -> Option<Value> + Send + 'static,
+        prepare: impl FnOnce(&CloseLedger, &std::path::Path),
+    ) -> Self {
         let directory = tempfile::tempdir_in("/tmp").unwrap();
+        // Prepare durable state before starting the transport's accept deadline.
+        let journal_path = directory.path().join("packet-close-pending-v1.json");
+        let ledger = Arc::new(CloseLedger::at(&journal_path));
+        prepare(&ledger, &journal_path);
         let path = directory.path().join("endpoint.sock");
         let listener = UnixListener::bind(&path).unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -60,9 +71,7 @@ impl Peer {
             }
         });
         Self {
-            ledger: Arc::new(CloseLedger::at(
-                &directory.path().join("packet-close-pending-v1.json"),
-            )),
+            ledger,
             options: CoreIpcOptions {
                 socket: Some(path.to_string_lossy().into_owned()),
                 timeout_ms: Some(2000),
@@ -540,12 +549,26 @@ async fn unknown_barrier_survives_local_generation_profile_change_and_only_fixed
 }
 #[tokio::test]
 async fn full_close_ledger_keeps_reading_pages_and_does_not_send_a_new_command() {
-    let peer = Peer::new(read);
-    for index in 0..ledger::CAPACITY {
-        let mut target = target();
-        target.route_id = format!("pending:{index}");
-        peer.ledger.reserve(&target).unwrap();
-    }
+    let peer = Peer::prepared(read, |ledger, path| {
+        // Load a nearly-full journal in one locked publication, then exercise
+        // the real reservation that crosses the capacity boundary.
+        let mut pending = target();
+        pending.route_id = "pending:0".into();
+        let first = ledger.reserve(&pending).unwrap().record;
+        {
+            let mut locked = journal::acquire(path).unwrap();
+            for index in 1..ledger::CAPACITY - 1 {
+                let mut row = first.clone();
+                row.target.route_id = format!("pending:{index}");
+                row.operation_id = format!("packet-close-{index:032x}");
+                locked.records.push(row);
+            }
+            journal::save(path, &locked.records).unwrap();
+        }
+        pending.route_id = "pending:last".into();
+        ledger.reserve(&pending).unwrap();
+        assert_eq!(journal::load(path).unwrap().len(), ledger::CAPACITY);
+    });
     let page = snapshot_with_ledger(
         Some("p1".into()),
         peer.options.clone(),
