@@ -1240,10 +1240,20 @@ where
     validate_composed_candidate(&app_cfg, &preview_cfg, state.db().data_dir())?;
     authorize()?;
 
+    // Acquire `runtime_apply_lock` ONLY for the short local DB commit + apply
+    // phase when this managed config is currently active.
+    let _apply_guard = if app.is_some() && is_active_config(state, &id)? {
+        Some(state.runtime_apply_lock().lock().await)
+    } else {
+        None
+    };
+
     // Use atomic transactional update for existing managed configs so
     // concurrent `selections`, `dns_preference`, `endpoint_preferences`, and
     // `proxy_mode` updates are never clobbered by a plugin sync.
+    let mut previous_snapshot: Option<ProxyConfig> = None;
     let mut cfg = if let Some(updated) = state.db().update_proxy_config_tx(&id, |prev| {
+        previous_snapshot = Some(prev.clone());
         prev.name = name.clone();
         prev.content = Some(parsed.content.clone());
         prev.rule_sets = synced_rule_sets.clone();
@@ -1272,9 +1282,26 @@ where
     state.sync_memory_from_db()?;
 
     if app.is_some() && is_active_config(state, &id)? {
-        check_switch(
-            &runtime_apply::apply_active(state, ApplyTrigger::SubscriptionUpdated).await?,
-        )?;
+        let outcome = if _apply_guard.is_some() {
+            runtime_apply::apply_active_locked(state, ApplyTrigger::SubscriptionUpdated).await?
+        } else {
+            runtime_apply::apply_active(state, ApplyTrigger::SubscriptionUpdated).await?
+        };
+        if let Err(err) = check_switch(&outcome) {
+            // Roll back persisted DB & memory state ONLY on explicit kernel
+            // rejection (`ApplyStatus::Failed`). On `Unknown`/`InProgress` the
+            // kernel may already have committed the replacement, so never roll back.
+            if outcome.status == crate::configuration::runtime_apply::ApplyStatus::Failed {
+                rollback_managed_config_after_rejection(
+                    state,
+                    &id,
+                    previous_snapshot.as_ref(),
+                    now,
+                    outcome.message.as_deref(),
+                );
+            }
+            return Err(err);
+        }
     }
     if let Some(handle) = app {
         let _ = handle.emit("proxy-configs:updated", &id);
@@ -1283,6 +1310,45 @@ where
     // Refresh returned copy if needed without exposing sealed content.
     cfg.content_redacted = None;
     Ok(redact_for_ui(cfg))
+}
+
+fn rollback_managed_config_after_rejection(
+    state: &AppState,
+    id: &str,
+    previous: Option<&ProxyConfig>,
+    checked_at_unix_ms: u64,
+    error_message: Option<&str>,
+) {
+    match previous {
+        Some(prev) => {
+            let _ = state.db().update_proxy_config_tx(id, |cfg| {
+                cfg.name = prev.name.clone();
+                cfg.content = prev.content.clone();
+                cfg.rule_sets = prev.rule_sets.clone();
+                cfg.managed_source = prev.managed_source.clone();
+                cfg.capabilities = prev.capabilities.clone();
+                if let (Some(curr_sub), Some(prev_sub)) =
+                    (cfg.subscription.as_mut(), prev.subscription.as_ref())
+                {
+                    curr_sub.url = prev_sub.url.clone();
+                    curr_sub.format = prev_sub.format;
+                    curr_sub.last_updated_at_unix_ms = prev_sub.last_updated_at_unix_ms;
+                    curr_sub.node_count = prev_sub.node_count;
+                    curr_sub.used_bytes = prev_sub.used_bytes;
+                    curr_sub.total_bytes = prev_sub.total_bytes;
+                    curr_sub.expire_at_unix_ms = prev_sub.expire_at_unix_ms;
+                    curr_sub.last_checked_at_unix_ms = Some(checked_at_unix_ms);
+                    curr_sub.last_error = error_message.map(str::to_string);
+                }
+                cfg.updated_at_unix_ms = now_unix_ms();
+                Ok(true)
+            });
+        }
+        None => {
+            let _ = state.db().delete_proxy_config(id, None);
+        }
+    }
+    let _ = state.sync_memory_from_db();
 }
 
 pub fn update_managed_metadata<F>(
@@ -1929,5 +1995,105 @@ mod tests {
         assert!(ops
             .iter()
             .any(|op| op.capability == "configuration.prepare"));
+    }
+
+    #[tokio::test]
+    async fn managed_config_rollback_restores_db_and_memory_preserving_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let id = managed_config_id("zboard", "prov-1", "sub-1");
+        let now = now_unix_ms();
+
+        let mut original = ProxyConfig {
+            id: id.clone(),
+            name: "Managed V1".into(),
+            position: 0,
+            content: Some(sample_json("node-v1")),
+            subscription: Some(SubscriptionOptions {
+                url: "https://example.invalid/managed".into(),
+                enabled: false,
+                update_interval_secs: 0,
+                format: SubscriptionFormat::Auto,
+                user_agent: None,
+                etag: None,
+                last_modified: None,
+                content_sha256: None,
+                last_updated_at_unix_ms: Some(now),
+                last_checked_at_unix_ms: Some(now),
+                last_error: None,
+                node_count: Some(1),
+                upload_bytes: None,
+                download_bytes: None,
+                used_bytes: None,
+                total_bytes: None,
+                expire_at_unix_ms: None,
+            }),
+            selections: BTreeMap::from([("Proxy".into(), "node-v1".into())]),
+            rule_sets: Vec::new(),
+            endpoint_preferences: BTreeMap::new(),
+            dns_preference: crate::models::proxy_config::ProxyDnsPreference::UseClient,
+            proxy_mode: Some(crate::models::proxy_config::ProxyModePreference {
+                mode: crate::models::gui_core::GuiProxyMode::Rule,
+                global_outbound: None,
+            }),
+            content_redacted: None,
+            managed_source: Some(ManagedSource {
+                plugin_id: "zboard".into(),
+                provider_id: "prov-1".into(),
+                remote_subscription_id: "sub-1".into(),
+                revision: Some("rev-1".into()),
+                source_name: Some("ZBoard".into()),
+                sealed: true,
+            }),
+            revision: 1,
+            created_at_unix_ms: now,
+            updated_at_unix_ms: now,
+            capabilities: Default::default(),
+        };
+        state
+            .db()
+            .upsert_proxy_config(&mut original, None, false)
+            .unwrap();
+        state.sync_memory_from_db().unwrap();
+
+        // Simulate writing a new managed payload into SQLite before kernel rejection.
+        state
+            .db()
+            .update_proxy_config_tx(&id, |cfg| {
+                cfg.name = "Managed V2".into();
+                cfg.content = Some(sample_json("node-v2-rejected"));
+                Ok(true)
+            })
+            .unwrap();
+        state.sync_memory_from_db().unwrap();
+
+        rollback_managed_config_after_rejection(
+            &state,
+            &id,
+            Some(&original),
+            now + 5000,
+            Some("kernel rejected v2"),
+        );
+
+        // Memory, DB, and a fresh reopen all match the original V1 content & user preferences.
+        let in_mem = state.get_proxy_config(&id).unwrap().unwrap();
+        assert_eq!(in_mem.name, "Managed V1");
+        assert_eq!(in_mem.content, Some(sample_json("node-v1")));
+        assert_eq!(
+            in_mem.selections.get("Proxy").map(String::as_str),
+            Some("node-v1")
+        );
+        assert_eq!(
+            in_mem.dns_preference,
+            crate::models::proxy_config::ProxyDnsPreference::UseClient
+        );
+        assert_eq!(
+            in_mem.subscription.as_ref().unwrap().last_error.as_deref(),
+            Some("kernel rejected v2")
+        );
+
+        let reopened = AppState::open_in_dir(dir.path()).unwrap();
+        let on_disk = reopened.get_proxy_config(&id).unwrap().unwrap();
+        assert_eq!(on_disk.content, Some(sample_json("node-v1")));
     }
 }

@@ -54,22 +54,77 @@ async fn real_kernel_startup_switch_and_rejected_replacement() {
     let dir = std::path::PathBuf::from(std::env::var_os("ZNET_SINK_DATA_DIR").unwrap());
     assert!(dir.join("isolated-test-marker").exists());
     let kernel = std::env::var("ZNET_TEST_KERNEL").unwrap();
-    let sockets = tempfile::tempdir_in("/tmp").unwrap();
+    let sockets = {
+        #[cfg(unix)]
+        {
+            tempfile::tempdir_in("/tmp").unwrap()
+        }
+        #[cfg(not(unix))]
+        {
+            tempfile::tempdir().unwrap()
+        }
+    };
     let mut app = AppConfig::default();
     app.core.executable_path = Some(kernel.clone());
-    app.core.socket = Some(
-        sockets
-            .path()
-            .join("kernel.sock")
-            .to_string_lossy()
-            .into_owned(),
-    );
+    #[cfg(unix)]
+    {
+        app.core.socket = Some(
+            sockets
+                .path()
+                .join("kernel.sock")
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    #[cfg(windows)]
+    {
+        let _ = &sockets;
+        app.core.socket = Some(format!(
+            r"\\.\pipe\znet-startup-test-{}",
+            std::process::id()
+        ));
+    }
     app.system_proxy.local_proxy.port = 0;
     let options = core_config::ipc_options_from_app_config(&app.core);
     let state = AppState::new(app.clone());
     let one = create(&state, "first", "direct").await;
     let two = create(&state, "second", "rule").await;
-    let rejected = create(&state, "bad", "invalid-mode").await;
+
+    // 1. Pre-persistence admission rejects invalid schema before writing to SQLite.
+    let invalid_create = proxy_config::create(
+        &state,
+        CreateProxyConfigInput {
+            name: "bad-admission".into(),
+            content: json!({
+                "mode":{"type":"invalid-mode"},
+                "outbounds":[{"tag":"bad-admission","protocol":{"type":"direct"}}],
+                "route":{"rules":[],"final":{"type":"direct"}}
+            }),
+            activate: false,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(invalid_create.code, "native_validation_failed");
+
+    // 2. Seed a pre-existing broken row directly in SQLite (simulating legacy/corrupted
+    //    stored data or a newer-schema config rejected by the running kernel) to verify
+    //    live kernel replacement rejection and preservation of the active profile.
+    let mut rejected_row = state.get_proxy_config(&one).unwrap().unwrap();
+    rejected_row.id = "cfg-runtime-rejected".into();
+    rejected_row.name = "bad-runtime".into();
+    rejected_row.position = 99;
+    rejected_row.content = Some(json!({
+        "mode":{"type":"invalid-mode"},
+        "outbounds":[{"tag":"bad-runtime","protocol":{"type":"direct"}}],
+        "route":{"rules":[],"final":{"type":"direct"}}
+    }));
+    state
+        .db()
+        .upsert_proxy_config(&mut rejected_row, None, false)
+        .unwrap();
+    state.sync_memory_from_db().unwrap();
+    let rejected = rejected_row.id;
     assert_eq!(
         proxy_config::set_active(&state, Some(one.clone()))
             .await

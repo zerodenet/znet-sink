@@ -24,5 +24,5 @@ pub fn status(
     refresh_status(state.inner())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod startup_tests;

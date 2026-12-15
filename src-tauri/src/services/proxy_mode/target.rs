@@ -16,7 +16,7 @@ pub(super) fn validate(content: &Value, target: &str) -> AppResult<()> {
         .into_iter()
         .map(|node| node.tag)
         .collect();
-    // Preserve legacy flat config support in the existing mode command.
+    // Preserve legacy flat config support and outbound-capable endpoints.
     for key in ["outbounds", "proxies"] {
         for row in content
             .get(key)
@@ -29,6 +29,22 @@ pub(super) fn validate(content: &Value, target: &str) -> AppResult<()> {
                 .or_else(|| row.get("name"))
                 .and_then(Value::as_str)
             {
+                known.insert(tag.to_owned());
+            }
+        }
+    }
+    for row in content
+        .get("endpoints")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let outbound_allowed = row
+            .pointer("/directions/outbound")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        if outbound_allowed {
+            if let Some(tag) = row.get("tag").and_then(Value::as_str) {
                 known.insert(tag.to_owned());
             }
         }

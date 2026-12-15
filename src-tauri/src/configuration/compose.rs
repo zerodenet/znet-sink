@@ -485,8 +485,9 @@ pub fn apply_proxy_mode_preference(
     config: &mut Value,
     preference: Option<&crate::models::proxy_config::ProxyModePreference>,
 ) {
-    let Some(pref) = preference else {
-        // Normalize legacy `route.mode` into top-level `mode` when absent.
+    if preference.is_none() {
+        // Normalize legacy `route.mode` into top-level `mode` when absent, and
+        // reconcile invalid global targets identically to `proxy_mode::status`.
         if config.get("mode").is_none() {
             if let Some(legacy) = config.pointer("/route/mode").and_then(Value::as_str) {
                 let mode = match legacy.trim().to_ascii_lowercase().as_str() {
@@ -501,22 +502,13 @@ pub fn apply_proxy_mode_preference(
             }
         }
         return;
-    };
-    if crate::services::proxy_mode::apply_route_mode(
-        config,
-        &pref.mode,
-        pref.global_outbound.as_deref(),
-    )
-    .is_err()
-    {
-        // If a saved global outbound was removed in a subscription refresh, fall
-        // back to `rule` mode cleanly rather than failing the whole profile.
-        let _ = crate::services::proxy_mode::apply_route_mode(
-            config,
-            &crate::models::gui_core::GuiProxyMode::Rule,
-            None,
-        );
     }
+    let resolved = crate::services::proxy_mode::resolve_effective_mode(config, preference);
+    let _ = crate::services::proxy_mode::apply_route_mode(
+        config,
+        &resolved.mode,
+        resolved.global_outbound.as_deref(),
+    );
 }
 
 fn materialize_rule_sets(
@@ -773,7 +765,83 @@ fn sanitize_untrusted_profile_config(
         }
     }
 
+    // Prevent untrusted profile/subscription-sourced `endpoints` from opening
+    // non-loopback listening sockets (e.g., WireGuard endpoints with `listen`
+    // that Zero converts into active UDP inbounds) without explicit user action.
+    // Client-owned `user_endpoints` are merged AFTER this sanitization step and
+    // retain full user-configured inbound listeners.
+    if let Some(endpoints) = config.get_mut("endpoints").and_then(Value::as_array_mut) {
+        let mut sanitized = Vec::with_capacity(endpoints.len());
+        for mut entry in endpoints.drain(..) {
+            let matches_user_owned = user_endpoints.iter().any(|ue| {
+                ue.get("tag") == entry.get("tag") && user_endpoints::same_definition(ue, &entry)
+            });
+            if matches_user_owned {
+                sanitized.push(entry);
+                continue;
+            }
+            if endpoint_declares_non_loopback_listener(&entry) {
+                let outbound_enabled = entry
+                    .pointer("/directions/outbound")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                if !outbound_enabled {
+                    // Pure inbound non-loopback listener from an untrusted
+                    // subscription: drop it completely.
+                    continue;
+                }
+                if let Some(obj) = entry.as_object_mut() {
+                    obj.remove("listen");
+                    match obj.get_mut("directions").and_then(Value::as_object_mut) {
+                        Some(dirs) => {
+                            dirs.insert("inbound".to_string(), Value::Bool(false));
+                            dirs.entry("outbound".to_string())
+                                .or_insert(Value::Bool(true));
+                        }
+                        None => {
+                            obj.insert(
+                                "directions".to_string(),
+                                json!({ "inbound": false, "outbound": true }),
+                            );
+                        }
+                    }
+                }
+            }
+            sanitized.push(entry);
+        }
+        *endpoints = sanitized;
+    }
+
     Ok(())
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim().trim_matches(|c| c == '[' || c == ']');
+    trimmed.eq_ignore_ascii_case("localhost")
+        || trimmed
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+fn endpoint_declares_non_loopback_listener(entry: &Value) -> bool {
+    if let Some(listen) = entry.get("listen").filter(|v| !v.is_null()) {
+        let host = if let Some(addr) = listen.get("address").and_then(Value::as_str) {
+            Some(addr)
+        } else if let Some(raw) = listen.as_str() {
+            if let Some(bracketed) = raw.strip_prefix('[') {
+                bracketed.split_once(']').map(|(h, _)| h)
+            } else {
+                raw.rsplit_once(':').map(|(h, _)| h).or(Some(raw))
+            }
+        } else {
+            None
+        };
+        return match host {
+            Some(h) => !is_loopback_host(h),
+            None => true,
+        };
+    }
+    false
 }
 
 /// Enforce client-owned runtime host boundaries:
@@ -1004,6 +1072,115 @@ mod tests {
             .unwrap()
             .kernel_config;
         assert_eq!(fallback["mode"]["type"], "rule");
+    }
+
+    #[test]
+    fn untrusted_profile_endpoint_non_loopback_listeners_are_stripped_while_user_endpoints_stay_intact(
+    ) {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = sample_proxy_config();
+        cfg.content.as_mut().unwrap()["endpoints"] = json!([
+            {
+                "tag": "sub-wg-dual",
+                "enabled": true,
+                "listen": { "address": "0.0.0.0", "port": 51820 },
+                "directions": { "inbound": true, "outbound": true },
+                "protocol": {
+                    "type": "wireguard",
+                    "private_key": STANDARD.encode([1; 32]),
+                    "addresses": ["10.9.0.2/32"],
+                    "peers": [{
+                        "public_key": STANDARD.encode([2; 32]),
+                        "endpoint": "198.51.100.1:51820",
+                        "allowed_ips": ["10.9.0.0/24"]
+                    }]
+                }
+            },
+            {
+                "tag": "sub-wg-inbound-only",
+                "enabled": true,
+                "listen": { "address": "::", "port": 51821 },
+                "directions": { "inbound": true, "outbound": false },
+                "protocol": {
+                    "type": "wireguard",
+                    "private_key": STANDARD.encode([3; 32]),
+                    "addresses": ["10.9.1.2/32"],
+                    "peers": [{
+                        "public_key": STANDARD.encode([4; 32]),
+                        "allowed_ips": ["10.9.1.0/24"]
+                    }]
+                }
+            },
+            {
+                "tag": "sub-wg-loopback",
+                "enabled": true,
+                "listen": { "address": "127.0.0.1", "port": 51822 },
+                "directions": { "inbound": true, "outbound": true },
+                "protocol": {
+                    "type": "wireguard",
+                    "private_key": STANDARD.encode([5; 32]),
+                    "addresses": ["10.9.2.2/32"],
+                    "peers": [{
+                        "public_key": STANDARD.encode([6; 32]),
+                        "endpoint": "198.51.100.2:51822",
+                        "allowed_ips": ["10.9.2.0/24"]
+                    }]
+                }
+            }
+        ]);
+
+        let mut app = AppConfig::default();
+        app.user_endpoints = vec![json!({
+            "tag": "user-wg-server",
+            "enabled": true,
+            "listen": { "address": "0.0.0.0", "port": 51830 },
+            "directions": { "inbound": true, "outbound": true },
+            "protocol": {
+                "type": "wireguard",
+                "private_key": STANDARD.encode([7; 32]),
+                "addresses": ["10.10.0.1/32"],
+                "peers": [{
+                    "public_key": STANDARD.encode([8; 32]),
+                    "endpoint": "198.51.100.3:51830",
+                    "allowed_ips": ["10.10.0.0/24"]
+                }]
+            }
+        })];
+
+        let composed = build_runtime_config(&app, &cfg, dir.path(), None)
+            .unwrap()
+            .kernel_config;
+        let endpoints = composed["endpoints"].as_array().unwrap();
+
+        // Dual-direction subscription WG has non-loopback `listen` stripped & inbound disabled.
+        let dual = endpoints
+            .iter()
+            .find(|e| e["tag"] == "sub-wg-dual")
+            .unwrap();
+        assert!(dual.get("listen").is_none());
+        assert_eq!(dual["directions"]["inbound"], false);
+        assert_eq!(dual["directions"]["outbound"], true);
+
+        // Pure inbound-only non-loopback subscription WG is dropped entirely.
+        assert!(endpoints.iter().all(|e| e["tag"] != "sub-wg-inbound-only"));
+
+        // Loopback subscription WG listener is allowed.
+        let loopback = endpoints
+            .iter()
+            .find(|e| e["tag"] == "sub-wg-loopback")
+            .unwrap();
+        assert_eq!(loopback["listen"]["address"], "127.0.0.1");
+        assert_eq!(loopback["directions"]["inbound"], true);
+
+        // User-authored WG endpoint retains its explicit 0.0.0.0:51830 listener.
+        let user_ep = endpoints
+            .iter()
+            .find(|e| e["tag"] == "user-wg-server")
+            .unwrap();
+        assert_eq!(user_ep["listen"]["address"], "0.0.0.0");
+        assert_eq!(user_ep["listen"]["port"], 51830);
+        assert_eq!(user_ep["directions"]["inbound"], true);
     }
 
     #[test]

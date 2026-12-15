@@ -23,9 +23,18 @@ const GROUP_KEYS: &[&str] = &[
 const OUTBOUND_KEYS: &[&str] = &["outbounds", "proxies"];
 
 pub async fn status(state: &AppState) -> AppResult<GuiProxyModeStatus> {
-    let active = active_proxy_config(state)?;
+    let (app, active) = state.snapshot_app_and_active()?;
     let core_running = core_process::refresh_status(state)?.state == CoreProcessState::Running;
-    Ok(build_status_from_active(active.as_ref(), false, core_running, false, false, None).await)
+    Ok(build_status_from_active(
+        active.as_ref(),
+        &app.user_endpoints,
+        false,
+        core_running,
+        false,
+        false,
+        None,
+    )
+    .await)
 }
 
 pub async fn set(
@@ -37,13 +46,15 @@ pub async fn set(
     state.ensure_client_scope(input.expected_scope.as_ref())?;
     let core_was_running =
         core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
-    let previous = active_proxy_config(state.inner())?
-        .ok_or_else(|| AppError::invalid_argument("no active proxy config"))?;
+    let (app, active) = state.snapshot_app_and_active()?;
+    let previous = active.ok_or_else(|| AppError::invalid_argument("no active proxy config"))?;
     let content = previous.content.as_ref().ok_or_else(|| {
         AppError::invalid_argument("active proxy config does not contain JSON content")
     })?;
     let normalized_outbound = common::normalize_optional(input.global_outbound);
     let mut validated_preview = content.clone();
+    let _ =
+        crate::configuration::user_endpoints::merge(&mut validated_preview, &app.user_endpoints);
     apply_route_mode(
         &mut validated_preview,
         &input.mode,
@@ -87,8 +98,10 @@ pub async fn set(
             .await
             .and_then(|result| result.require_restored())?;
     }
+    let (latest_app, latest_active) = state.snapshot_app_and_active()?;
     Ok(build_status_from_active(
-        active_proxy_config(state.inner())?.as_ref(),
+        latest_active.as_ref(),
+        &latest_app.user_endpoints,
         true,
         core_process::refresh_status(state.inner())?.state == CoreProcessState::Running,
         restart,
@@ -98,12 +111,114 @@ pub async fn set(
     .await)
 }
 
-fn active_proxy_config(state: &AppState) -> AppResult<Option<ProxyConfig>> {
-    state.get_active_proxy_config()
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EffectiveProxyMode {
+    pub mode: GuiProxyMode,
+    pub global_outbound: Option<String>,
+    pub reason: Option<String>,
+}
+
+/// Single authoritative effective proxy-mode resolver shared by runtime
+/// composition (`compose.rs`), status queries (`proxy_mode::status`),
+/// `runtime_state`, and the desktop tray.
+pub(crate) fn resolve_effective_mode(
+    content: &Value,
+    preference: Option<&crate::models::proxy_config::ProxyModePreference>,
+) -> EffectiveProxyMode {
+    if let Some(pref) = preference {
+        return match pref.mode {
+            GuiProxyMode::Global => {
+                if let Some(target) = pref
+                    .global_outbound
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if target::validate(content, target).is_ok() {
+                        EffectiveProxyMode {
+                            mode: GuiProxyMode::Global,
+                            global_outbound: Some(target.to_string()),
+                            reason: None,
+                        }
+                    } else {
+                        EffectiveProxyMode {
+                            mode: GuiProxyMode::Rule,
+                            global_outbound: None,
+                            reason: Some(format!(
+                                "原全局出口「{target}」已不存在，已自动回退到规则模式"
+                            )),
+                        }
+                    }
+                } else {
+                    let resolved = resolve_global_outbound(content, None);
+                    if target::validate(content, &resolved).is_ok() {
+                        EffectiveProxyMode {
+                            mode: GuiProxyMode::Global,
+                            global_outbound: Some(resolved),
+                            reason: None,
+                        }
+                    } else {
+                        EffectiveProxyMode {
+                            mode: GuiProxyMode::Rule,
+                            global_outbound: None,
+                            reason: Some("当前配置无可用全局出口，已自动回退到规则模式".into()),
+                        }
+                    }
+                }
+            }
+            GuiProxyMode::Rule => EffectiveProxyMode {
+                mode: GuiProxyMode::Rule,
+                global_outbound: None,
+                reason: None,
+            },
+            GuiProxyMode::Direct => EffectiveProxyMode {
+                mode: GuiProxyMode::Direct,
+                global_outbound: None,
+                reason: None,
+            },
+        };
+    }
+
+    let detected = detect_route_mode(content).unwrap_or(DetectedRouteMode {
+        mode: GuiProxyMode::Rule,
+        reason: None,
+    });
+    match detected.mode {
+        GuiProxyMode::Global => {
+            let outbound = route_global_outbound(content);
+            if let Some(target) = outbound.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if target::validate(content, target).is_ok() {
+                    return EffectiveProxyMode {
+                        mode: GuiProxyMode::Global,
+                        global_outbound: Some(target.to_string()),
+                        reason: detected.reason,
+                    };
+                }
+                return EffectiveProxyMode {
+                    mode: GuiProxyMode::Rule,
+                    global_outbound: None,
+                    reason: Some(format!(
+                        "原全局出口「{target}」已不存在，已自动回退到规则模式"
+                    )),
+                };
+            }
+            EffectiveProxyMode {
+                mode: GuiProxyMode::Global,
+                global_outbound: outbound,
+                reason: detected.reason,
+            }
+        }
+        mode => EffectiveProxyMode {
+            mode,
+            global_outbound: route_global_outbound(content),
+            reason: detected.reason,
+        },
+    }
 }
 
 async fn build_status_from_active(
     active: Option<&ProxyConfig>,
+    user_endpoints: &[Value],
     exported: bool,
     core_running: bool,
     restarted_core: bool,
@@ -135,25 +250,26 @@ async fn build_status_from_active(
         .content
         .as_ref()
         .and_then(|content| content.get("route"));
-    let detected = active.content.as_ref().and_then(detect_route_mode);
-    let mode = active
-        .proxy_mode
-        .as_ref()
-        .map(|pref| pref.mode.clone())
-        .or_else(|| detected.as_ref().map(|d| d.mode.clone()))
-        .unwrap_or(GuiProxyMode::Rule);
-    let mode_reason = if active.proxy_mode.is_some() {
-        reason.clone()
-    } else {
-        detected
-            .and_then(|detected| detected.reason)
-            .or_else(|| reason.clone())
+    let resolved = active.content.as_ref().map(|raw| {
+        let mut merged = raw.clone();
+        let _ = crate::configuration::user_endpoints::merge(&mut merged, user_endpoints);
+        resolve_effective_mode(&merged, active.proxy_mode.as_ref())
+    });
+    let (mode, global_outbound, mode_reason) = match resolved {
+        Some(eff) => (eff.mode, eff.global_outbound, eff.reason.or(reason)),
+        None => (
+            active
+                .proxy_mode
+                .as_ref()
+                .map(|pref| pref.mode.clone())
+                .unwrap_or(GuiProxyMode::Rule),
+            active
+                .proxy_mode
+                .as_ref()
+                .and_then(|pref| pref.global_outbound.clone()),
+            reason,
+        ),
     };
-    let global_outbound = active
-        .proxy_mode
-        .as_ref()
-        .and_then(|pref| pref.global_outbound.clone())
-        .or_else(|| active.content.as_ref().and_then(route_global_outbound));
 
     GuiProxyModeStatus {
         mode: Some(mode),
@@ -411,4 +527,65 @@ fn detect_mode_value(mode_value: &Value) -> Option<DetectedRouteMode> {
             reason: Some(format!("unknown route mode `{raw_mode}`, treated as rule")),
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::proxy_config::ProxyModePreference;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn missing_global_outbound_falls_back_consistently_in_status_and_compose() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let mut cfg = ProxyConfig {
+            id: "cfg-mode-fallback".into(),
+            name: "Sub".into(),
+            position: 0,
+            content: Some(json!({
+                "outbounds": [
+                    { "tag": "direct", "protocol": { "type": "direct" } },
+                    { "tag": "hk-1", "protocol": { "type": "socks5", "server": "127.0.0.1", "port": 1080 } }
+                ],
+                "route": { "rules": [], "final": { "type": "route", "outbound": "hk-1" } }
+            })),
+            subscription: None,
+            selections: Default::default(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: Default::default(),
+            dns_preference: Default::default(),
+            proxy_mode: Some(ProxyModePreference {
+                mode: GuiProxyMode::Global,
+                global_outbound: Some("removed-jp-node".into()),
+            }),
+            content_redacted: None,
+            managed_source: None,
+            revision: 1,
+            created_at_unix_ms: 1,
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
+        };
+        state
+            .db()
+            .upsert_proxy_config(&mut cfg, None, false)
+            .unwrap();
+        state.db().set_active_proxy_config(Some(&cfg.id)).unwrap();
+        state.sync_memory_from_db().unwrap();
+
+        let status = status(&state).await.unwrap();
+        assert_eq!(status.mode, Some(GuiProxyMode::Rule));
+        assert_eq!(status.global_outbound, None);
+        assert!(status
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("removed-jp-node")));
+
+        let app = state.get_app_config().unwrap();
+        let composed =
+            crate::configuration::compose::build_runtime_config(&app, &cfg, dir.path(), None)
+                .unwrap()
+                .kernel_config;
+        assert_eq!(composed["mode"]["type"], "rule");
+    }
 }

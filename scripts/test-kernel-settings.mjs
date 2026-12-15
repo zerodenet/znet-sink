@@ -9,6 +9,8 @@ const draggableModal = read('src/lib/components/DraggableModal.svelte');
 const kernelVersionService = read('src/lib/services/kernel-version.ts');
 const releaseCheckPolicy = read('src/lib/services/release-check-policy.ts');
 const updaterService = read('src/lib/services/updater.svelte.ts');
+const settingsPanel = read('src/lib/components/SettingsPanel.svelte');
+const appConfigPanel = read('src/lib/components/settings/AppConfigPanel.svelte');
 const advancedPanel = read('src/lib/components/settings/ConfigEditorPanel.svelte');
 const transfer = read('src/lib/components/settings/KernelSettingsTransfer.svelte');
 const service = read('src/lib/services/core.ts');
@@ -20,12 +22,15 @@ const tunRuntime = read('src-tauri/src/kernel/zero/runtime.rs');
 const tunPanel = read('src/lib/components/settings/TunSettingsPanel.svelte');
 
 assert.ok(
-  advancedPanel.includes('<KernelSettingsTransfer />') &&
-    transfer.includes('配置迁移') &&
+  appConfigPanel.includes('<KernelSettingsTransfer variant="row" />') &&
+    !advancedPanel.includes('KernelSettingsTransfer') &&
+    settingsPanel.includes("{ id: 'general', label: '应用' }") &&
+    !settingsPanel.includes("section.id !== 'general'") &&
+    transfer.includes('设置备份与迁移') &&
     transfer.includes('importSettings') &&
     transfer.includes('exportSettings') &&
-    transfer.includes('导入或导出 DNS、TUN 和客户端运行偏好'),
-  'advanced settings must expose the portable migration actions with concise copy',
+    transfer.includes('导入或导出 DNS、Hosts、TUN 及客户端偏好'),
+  'general application settings (shared by Lite and Pro) must expose the portable settings backup/migration actions without duplicating them in advanced config',
 );
 assert.ok(
   !versionPanel.includes('KernelSettingsTransfer') &&
