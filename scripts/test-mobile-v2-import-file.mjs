@@ -2,6 +2,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
+import {
+  MOBILE_LOCAL_CONFIG_ACCEPT,
+  MOBILE_LOCAL_CONFIG_MAX_BYTES,
+  isBinaryLocalConfigText,
+  validateMobileLocalConfigFile,
+} from '../src/lib/features/mobile-v2/local-config-file.ts';
 
 const source = readFileSync('src/lib/features/mobile-v2/state.svelte.ts', 'utf8');
 function methods(start, end) {
@@ -119,3 +125,42 @@ for (const code of ['invalid_argument', 'config_apply_uncertain']) {
     assert.equal(calls.length, code === 'invalid_argument' ? 2 : 1);
   });
 }
+
+
+test('mobile local config picker keeps YAML extensions selectable on Android DocumentsUI', () => {
+  assert.match(MOBILE_LOCAL_CONFIG_ACCEPT, /^\.yaml,\.yml,\.json,\.txt,/);
+  for (const mime of ['text/yaml', 'application/yaml', 'application/x-yaml', 'text/x-yaml', 'application/json', 'text/plain', 'application/octet-stream']) {
+    assert.ok(MOBILE_LOCAL_CONFIG_ACCEPT.split(',').includes(mime), `accept must include ${mime}`);
+  }
+  for (const file of ['src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'src/lib/components/mobile-v2/profiles/ImportFileView.svelte']) {
+    const src = readFileSync(file, 'utf8');
+    assert.ok(src.includes(`accept="${MOBILE_LOCAL_CONFIG_ACCEPT}"`), `${file} must use the fixed accept list`);
+    assert.match(src, /validateMobileLocalConfigFile\(file\)/);
+    assert.match(src, /isBinaryLocalConfigText\(content\)/);
+  }
+});
+
+test('mobile local config validation preserves supported formats and rejects binary and oversize files', () => {
+  for (const name of ['config.yaml', 'config.YML', 'config.json', 'config.txt']) {
+    assert.deepEqual(validateMobileLocalConfigFile({ name, size: 1 }), { ok: true });
+  }
+  assert.equal(validateMobileLocalConfigFile({ name: 'config.yaml', size: MOBILE_LOCAL_CONFIG_MAX_BYTES }).ok, true);
+  for (const name of ['config.bin', 'config.png', 'config.yaml.exe', 'config']) {
+    const result = validateMobileLocalConfigFile({ name, size: 1 });
+    assert.equal(result.ok, false);
+    assert.match(result.message, /YAML、JSON 或 TXT/);
+  }
+  const oversize = validateMobileLocalConfigFile({ name: 'config.yaml', size: MOBILE_LOCAL_CONFIG_MAX_BYTES + 1 });
+  assert.equal(oversize.ok, false);
+  assert.match(oversize.message, /16 MB/);
+  assert.equal(isBinaryLocalConfigText('proxies: []\n'), false);
+  assert.equal(isBinaryLocalConfigText('proxies: []\u0000'), true);
+  assert.equal(isBinaryLocalConfigText('\uFFFD\uFFFD'), true);
+});
+
+test('cancelling the mobile local file picker keeps the previous selection', () => {
+  const addSheet = readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8');
+  assert.match(addSheet, /async function handleLocalFileChange\(event: Event\) \{[\s\S]*?if \(!file \|\| submitting\) return;[\s\S]*?clearPickedFile\(\);/);
+  const importFile = readFileSync('src/lib/components/mobile-v2/profiles/ImportFileView.svelte', 'utf8');
+  assert.match(importFile, /async function handleLocalFile\(event: Event\) \{[\s\S]*?if \(!file\) return;[\s\S]*?pickedFile = \{/);
+});

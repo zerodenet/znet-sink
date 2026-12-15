@@ -1453,6 +1453,27 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(page.locator('#profile-add-local-name')).toHaveValue('');
   });
 
+  test('ProfileAddSheet keeps the old file on cancel and rejects non-target binary files', async ({ page }) => {
+    await openUiPolishFixture(page, 'add-sheet');
+    await page.getByRole('radio', { name: '本地' }).click();
+    const file = page.locator('[data-profile-add-sheet] input[type=file]');
+    await expect(file).toHaveAttribute('accept', /\.yaml,\.yml,\.json,\.txt/);
+    await expect(file).toHaveAttribute('accept', /application\/octet-stream/);
+    for (const name of ['first.yaml', 'second.yml', 'third.json', 'fourth.txt']) {
+      await file.setInputFiles({ name, mimeType: 'application/octet-stream', buffer: Buffer.from('proxies: []\n') });
+      await expect(page.getByText(new RegExp(`已选：${name.replaceAll('.', '\\.')}`))).toBeVisible();
+    }
+    await file.setInputFiles([]);
+    await expect(page.getByText(/已选：fourth\.txt/)).toBeVisible();
+    await file.setInputFiles({ name: 'bad.png', mimeType: 'image/png', buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]) });
+    await expect(page.getByText('仅支持 YAML、JSON 或 TXT 配置文件')).toBeVisible();
+    await expect(page.getByText(/已选：/)).toHaveCount(0);
+    await file.setInputFiles({ name: 'first.yaml', mimeType: 'application/octet-stream', buffer: Buffer.from('proxies: []\n') });
+    await file.setInputFiles({ name: 'bad.yaml', mimeType: 'application/octet-stream', buffer: Buffer.from([0, 1, 2, 3]) });
+    await expect(page.getByText('仅支持 UTF-8 文本配置文件')).toBeVisible();
+    await expect(page.getByText(/已选：/)).toHaveCount(0);
+  });
+
   test('ProfileAddSheet follows viewport resize without a second height transition', async ({ page }) => {
     await openUiPolishFixture(page, 'add-sheet');
     const sheet = page.locator('[data-profile-add-sheet]');

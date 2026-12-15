@@ -5,6 +5,10 @@
 	import { Switch } from '$lib/components/ui/switch';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
+	import {
+		isBinaryLocalConfigText,
+		validateMobileLocalConfigFile,
+	} from '$lib/features/mobile-v2/local-config-file';
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
 
 	interface FileCandidate {
@@ -35,7 +39,16 @@
 		const file = input?.files?.[0];
 		if (!file) return;
 		try {
+			const check = validateMobileLocalConfigFile(file);
+			if (!check.ok) {
+				mobileApp.showToast(check.message);
+				return;
+			}
 			const content = await file.text();
+			if (isBinaryLocalConfigText(content)) {
+				mobileApp.showToast('仅支持 UTF-8 文本配置文件');
+				return;
+			}
 			const sizeKb = Math.max(1, Math.round(file.size / 1024));
 			pickedFile = {
 				name: file.name,
@@ -152,7 +165,7 @@
 			<Input
 				bind:ref={fileInputRef}
 				type="file"
-				accept=".yaml,.yml,.json,.txt"
+				accept=".yaml,.yml,.json,.txt,text/yaml,application/yaml,application/x-yaml,text/x-yaml,application/json,text/plain,application/octet-stream"
 				aria-label="选择本机配置文件"
 				onchange={handleLocalFile}
 				class="sr-only"

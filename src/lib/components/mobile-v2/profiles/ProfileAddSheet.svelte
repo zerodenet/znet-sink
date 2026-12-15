@@ -26,6 +26,10 @@
 	} from '$lib/features/mobile-v2/helpers';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import {
+		isBinaryLocalConfigText,
+		validateMobileLocalConfigFile,
+	} from '$lib/features/mobile-v2/local-config-file';
+	import {
 		detectMobileImportSourceFormat,
 		type DetectedImportSourceFormat,
 	} from '$lib/features/mobile-v2/qr-scanner';
@@ -563,9 +567,21 @@
 		const seq = ++fileSeq;
 		clearFeedback();
 		clearPickedFile();
+		const check = validateMobileLocalConfigFile(file);
+		if (!check.ok) {
+			await tick();
+			submitError = check.message;
+			return;
+		}
 		try {
 			const content = await file.text();
 			if (seq !== fileSeq) return;
+			if (isBinaryLocalConfigText(content)) {
+				clearPickedFile();
+				await tick();
+				submitError = '仅支持 UTF-8 文本配置文件';
+				return;
+			}
 			const sizeKb = Math.max(1, Math.round(file.size / 1024));
 			pickedFile = { name: file.name, content, sizeKb };
 			if (!localName.trim()) {
@@ -1179,7 +1195,7 @@
 				<Input
 					bind:ref={fileInputRef}
 					type="file"
-					accept=".yaml,.yml,.json,.txt"
+					accept=".yaml,.yml,.json,.txt,text/yaml,application/yaml,application/x-yaml,text/x-yaml,application/json,text/plain,application/octet-stream"
 					aria-label="选择本地配置文件"
 					onchange={handleLocalFileChange}
 					class="sr-only"
