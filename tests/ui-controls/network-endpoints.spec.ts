@@ -434,6 +434,7 @@ test('tailscale endpoint renders zero.endpoint.tailscale.v1 protocol details and
   const tsCard = page.getByRole('article', { name: '端点 ts-office', exact: true });
   await expect(tsCard).toBeVisible();
   await expect(tsCard).toContainText('tailscale');
+  await expect(tsCard.getByLabel('本机隧道 IP')).toContainText('100.64.0.12 · fd7a:115c:a1e0::12');
   await menu(tsCard, '协议详情');
   const detailDialog = page.getByRole('dialog');
   await expect(detailDialog).toContainText('Tailscale 节点状态');

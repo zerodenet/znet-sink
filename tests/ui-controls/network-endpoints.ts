@@ -88,7 +88,11 @@ export const endpointGateway: EndpointGateway = {
     capabilities.globalLimitations=[params().has('old-control') ? 'endpoint_live_direction_contraction_requires_stop' : 'endpoint_live_outbound_direction_contraction_requires_stop'];
     if (params().has('observe-only')) endpoints.forEach(row => { row.supported.operations=['list','get','details']; });
     window.dispatchEvent(new Event('fixture-endpoint-catalog-complete'));
-    return {capabilities,endpoints:structuredClone(endpoints),profileId:'profile-a',editableEndpointIds:params().has('unowned')?[]:endpoints.map(row=>row.endpoint_id),localOverrideIds:Object.keys(localOverrides),configuredAddresses:Object.fromEntries(endpoints.filter(row=>row.tag==='wg-a').map(row=>[row.endpoint_id,showAddresses?['10.66.0.2/32','fd66:1234:5678:90ab::2/128']:[]]))};
+    return {capabilities,endpoints:structuredClone(endpoints),profileId:'profile-a',editableEndpointIds:params().has('unowned')?[]:endpoints.map(row=>row.endpoint_id),localOverrideIds:Object.keys(localOverrides),configuredAddresses:Object.fromEntries(endpoints.flatMap(row=>{
+      if (row.tag === 'wg-a') return [[row.endpoint_id, showAddresses ? ['10.66.0.2/32', 'fd66:1234:5678:90ab::2/128'] : []]];
+      if (row.protocol === 'tailscale') return [[row.endpoint_id, showAddresses ? ['100.64.0.12', 'fd7a:115c:a1e0::12'] : []]];
+      return [];
+    }))};
   },
   async control(input) {
     window.dispatchEvent(new CustomEvent('fixture-save',{detail:input}));

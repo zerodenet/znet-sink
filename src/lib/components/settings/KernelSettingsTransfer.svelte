@@ -5,6 +5,8 @@
   import { exportClientKernelSettings, importClientKernelSettings } from '$lib/services/core';
   import { success, warning } from '$lib/services/toast.svelte';
 
+  let { variant = 'card' }: { variant?: 'card' | 'row' } = $props();
+
   let busy = $state(false);
   let status = $state('');
 
@@ -54,11 +56,11 @@
   }
 </script>
 
-<section class="transfer-card">
-  <div>
-    <strong>内核配置迁移</strong>
-    <span>导入或导出 DNS、TUN 和客户端运行偏好。</span>
-    {#if status}<small>{status}</small>{/if}
+<section class:transfer-card={variant === 'card'} class:transfer-row={variant === 'row'}>
+  <div class="transfer-copy">
+    <strong class:row-title={variant === 'row'}>设置备份与迁移</strong>
+    <span>导入或导出 DNS、Hosts、TUN 及客户端偏好。</span>
+    {#if status}<small role="status">{status}</small>{/if}
   </div>
   <div class="transfer-actions">
     <Button variant="outline" size="sm" onclick={importSettings} disabled={busy}>
@@ -83,18 +85,27 @@
     background: var(--surface);
   }
 
-  .transfer-card > div:first-child {
+  .transfer-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 0;
+  }
+
+  .transfer-copy {
     display: flex;
     min-width: 0;
     flex-direction: column;
-    gap: 3px;
+    gap: 2px;
   }
 
   strong { font-size: 12px; }
-  span, small { color: var(--muted-foreground); font-size: 10.5px; line-height: 1.45; }
+  .row-title { font-size: 13px; font-weight: 500; color: var(--foreground); }
+  span, small { color: var(--muted-foreground); font-size: 11.5px; line-height: 1.5; }
   .transfer-actions { display: flex; flex: none; gap: 6px; }
 
   @media (max-width: 720px) {
-    .transfer-card { align-items: stretch; flex-direction: column; }
+    .transfer-card, .transfer-row { align-items: stretch; flex-direction: column; }
   }
 </style>

@@ -55,3 +55,53 @@ pub(super) fn configured(source: &Value, endpoints: &[Value]) -> BTreeMap<String
         })
         .collect()
 }
+
+/// Extract runtime-assigned local Tailnet IP addresses from an
+/// `endpoint_details` payload (`zero.endpoint.tailscale.v1`).
+pub(super) fn from_tailscale_details(details: &Value) -> Vec<String> {
+    if details.get("schema_id").and_then(Value::as_str) != Some("zero.endpoint.tailscale.v1") {
+        return Vec::new();
+    }
+    let Some(items) = details
+        .pointer("/details/self_addresses")
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut seen = BTreeSet::new();
+    items
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|addr| !addr.is_empty())
+        .filter(|addr| seen.insert((*addr).to_string()))
+        .map(str::to_string)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn extracts_deduplicated_tailscale_self_addresses_only_for_tailscale_schema() {
+        let payload = json!({
+            "schema_id": "zero.endpoint.tailscale.v1",
+            "schema_version": 1,
+            "details": {
+                "self_addresses": [" 100.64.0.12 ", "fd7a:115c:a1e0::12", "100.64.0.12", ""]
+            }
+        });
+        assert_eq!(
+            from_tailscale_details(&payload),
+            vec!["100.64.0.12".to_string(), "fd7a:115c:a1e0::12".to_string()]
+        );
+
+        let wrong_schema = json!({
+            "schema_id": "zero.endpoint.wireguard.v1",
+            "details": { "self_addresses": ["100.64.0.12"] }
+        });
+        assert!(from_tailscale_details(&wrong_schema).is_empty());
+    }
+}

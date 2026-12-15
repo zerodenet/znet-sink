@@ -107,7 +107,20 @@
   let restoreOpen = $state(false);
   let restoreTarget = $state.raw<NetworkEndpoint | null>(null);
   const restartReason = $derived(operationReason(catalog, endpoint, { operation: 'restart' }));
-  const addresses = $derived(catalog.configuredAddresses?.[endpoint.endpoint_id] ?? []);
+  const runtimeTailscaleAddresses = $derived.by(() => {
+    if (endpoint.protocol !== 'tailscale' || !details || typeof details.details !== 'object' || !details.details) {
+      return [];
+    }
+    const raw = (details.details as { self_addresses?: unknown }).self_addresses;
+    return Array.isArray(raw)
+      ? raw.filter((value): value is string => typeof value === 'string' && value.trim().length > 0).map((value) => value.trim())
+      : [];
+  });
+  const addresses = $derived(
+    runtimeTailscaleAddresses.length > 0
+      ? runtimeTailscaleAddresses
+      : (catalog.configuredAddresses?.[endpoint.endpoint_id] ?? []),
+  );
   const recoverySummary = $derived(endpointRecoverySummary(endpoint));
   const isRecovering = $derived(!stale && recoverySummary !== null);
   const healthMessage = $derived(endpoint.last_error?.message || (isRecovering ? recoverySummary : null) ||
@@ -160,7 +173,7 @@
       </details>
     </div>
   </header>
-  <div class="local-addresses">{#if addresses.length}<MapPin size={12}/><span aria-label="本机隧道 IP" title={`本机隧道 IP（${stale ? '上次观测' : '当前配置值'}）：${addresses.join(' · ')}`}>{addresses.join(' · ')}</span>{/if}</div>
+  <div class="local-addresses">{#if addresses.length}<MapPin size={12}/><span aria-label="本机隧道 IP" title={`本机隧道 IP（${stale ? '上次观测' : endpoint.protocol === 'tailscale' ? 'Tailnet 分配地址' : '当前配置值'}）：${addresses.join(' · ')}`}>{addresses.join(' · ')}</span>{/if}</div>
   <div class="status-row">
     <span class="status" class:running={endpoint.state === 'running' && !stale && !isRecovering} class:recovering={isRecovering} class:failed={endpoint.state === 'failed'}><i></i>{endpoint.state === 'running' && stale ? '运行中 · 状态待同步' : endpointStateLabel(endpoint)}</span>
     <span class="health-indicator">

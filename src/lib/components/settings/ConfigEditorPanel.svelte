@@ -4,7 +4,6 @@
   import { Button } from '$lib/components/ui/button';
   import { AlertTriangle, Check, Loader2, RefreshCcw, RotateCcw, Send } from '@lucide/svelte';
   import MobileSettingsDraftGuard from '$lib/components/mobile/MobileSettingsDraftGuard.svelte';
-  import KernelSettingsTransfer from '$lib/components/settings/KernelSettingsTransfer.svelte';
   import { getAppConfig, getAppErrorMessage, guiValidateConfig } from '$lib/services/core';
   import { getProxyConfig, updateProxyConfig } from '$lib/services/config';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
@@ -235,8 +234,6 @@
       ></Textarea>
     </div>
   {/if}
-
-  <KernelSettingsTransfer />
 </div>
 
 <style>

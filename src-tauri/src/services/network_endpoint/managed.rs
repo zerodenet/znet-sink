@@ -56,7 +56,7 @@ pub async fn catalog(state: &AppState, options: CoreIpcOptions) -> AppResult<Man
             state,
             active_pair.as_ref().map(|(p, _)| p.id.as_str()),
             &catalog.endpoints,
-            options,
+            options.clone(),
         )
         .await
         {
@@ -71,10 +71,44 @@ pub async fn catalog(state: &AppState, options: CoreIpcOptions) -> AppResult<Man
 
     let mut editable_endpoint_ids = Vec::new();
     let mut local_override_ids = Vec::new();
-    let configured_addresses = active_pair
+    let mut configured_addresses = active_pair
         .as_ref()
         .map(|(_, source)| addresses::configured(source, &catalog.endpoints))
         .unwrap_or_default();
+
+    // Project live Tailnet self_addresses for running Tailscale endpoints onto
+    // the card summary so users don't have to open protocol details just to see
+    // their assigned Tailnet IP. Failures are non-fatal and leave addresses empty.
+    for row in &catalog.endpoints {
+        let Some(endpoint_id) = row["endpoint_id"].as_str() else {
+            continue;
+        };
+        if row["protocol"].as_str() != Some("tailscale")
+            || row["state"].as_str() != Some("running")
+            || configured_addresses.contains_key(endpoint_id)
+        {
+            continue;
+        }
+        let supports_details = row
+            .pointer("/supported/operations")
+            .and_then(Value::as_array)
+            .is_some_and(|ops| ops.iter().any(|op| op.as_str() == Some("details")));
+        if !supports_details {
+            continue;
+        }
+        if let Ok(detail) = crate::kernel::zero::queries::query_value(
+            serde_json::json!({"endpoint_details": {"endpoint_id": endpoint_id}}),
+            "endpoint_details",
+            Some(options.clone()),
+        )
+        .await
+        {
+            let addrs = addresses::from_tailscale_details(&detail);
+            if !addrs.is_empty() {
+                configured_addresses.insert(endpoint_id.to_owned(), addrs);
+            }
+        }
+    }
 
     if let Some((proxy, source)) = &active_pair {
         for row in &catalog.endpoints {

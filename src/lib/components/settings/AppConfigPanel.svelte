@@ -27,6 +27,7 @@
   import { warning } from '$lib/services/toast.svelte';
   import { inspectEndpointPolicies } from '$lib/features/endpoints/client';
   import type { EndpointPoliciesInspection } from '$lib/features/endpoints/library';
+  import KernelSettingsTransfer from '$lib/components/settings/KernelSettingsTransfer.svelte';
 
   type SettingsScope = 'general' | 'network' | 'logs';
   let { scope = 'general' }: { scope?: SettingsScope } = $props();
@@ -501,6 +502,13 @@
         />
       </div>
     {/if}
+  </div>
+
+  <div class="config-separator"></div>
+
+  <div class="config-section">
+    <div class="config-section-title">数据与迁移</div>
+    <KernelSettingsTransfer variant="row" />
   </div>
 
   <div class="config-separator"></div>
