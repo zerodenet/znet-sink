@@ -288,6 +288,8 @@
     bind:this={editor}
     bind:busy={userBusy}
     disabled={!!view.busy}
+    runtimeEndpoints={view.catalog?.endpoints ?? []}
+    catalogCapabilities={view.catalog?.capabilities ?? null}
     onChange={(rows) => (userEndpoints = rows)}
     onSaved={() => { void dnsSummary?.refresh(); void refreshHostAndDirectory(); }}
   />

@@ -282,4 +282,14 @@ fn unsupported_ipc_execution_error_is_actionable_and_retains_kernel_diagnostics(
         details: None,
     });
     assert_eq!(other.message, "another unsupported capability");
+
+    let timeout_raw = json!({"ok":false,"error":{"code":"internal","message":"Close: Timeout (Component, NotSubmitted); restored previous endpoint intent and resources"}});
+    let timeout = super::control_error(crate::errors::AppError {
+        code: "internal",
+        message: "[internal] Close: Timeout (Component, NotSubmitted); restored previous endpoint intent and resources".into(),
+        details: Some(timeout_raw.clone()),
+    });
+    assert!(timeout.message.contains("超时"));
+    assert!(timeout.message.contains("回滚"));
+    assert_eq!(timeout.details, Some(timeout_raw));
 }

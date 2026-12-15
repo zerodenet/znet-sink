@@ -18,18 +18,24 @@
   import { endpointForms } from './endpoint-forms';
   import { inspectEndpointImpact } from '$lib/services/config';
   import { getAppErrorMessage } from '$lib/services/core';
+  import type { NetworkEndpoint } from '$lib/features/endpoints/types';
   import type { EndpointImpactReport } from '$lib/types/domain';
+  import type { GuiZeroCapabilities } from '$lib/types/gui-api';
 
   let {
     onSaved,
     onChange,
     disabled = false,
     busy = $bindable(false),
+    runtimeEndpoints = [],
+    catalogCapabilities = null,
   }: {
     onSaved?: () => void;
     onChange?: (rows: UserEndpoint[]) => void;
     disabled?: boolean;
     busy?: boolean;
+    runtimeEndpoints?: NetworkEndpoint[];
+    catalogCapabilities?: GuiZeroCapabilities | null;
   } = $props();
 
   let library = $state<UserEndpointLibrary | null>(null);
@@ -56,6 +62,16 @@
   });
 
   const activeAdapter = $derived(draft ? endpointForms[draft.protocol.type] : undefined);
+  const activeRuntimeEndpoint = $derived.by(() => {
+    const targetTag = originalTag ?? draft?.tag?.trim();
+    if (!targetTag) return null;
+    return runtimeEndpoints.find((item) => item.tag === targetTag) ?? null;
+  });
+  const kernelCatalogUnsupported = $derived(
+    catalogCapabilities !== null &&
+      catalogCapabilities.available &&
+      !catalogCapabilities.features.includes('network_endpoint_catalog_v1'),
+  );
 
   export async function refresh() {
     busy = true;
@@ -250,6 +266,11 @@
           {#if error}
             <div class="editor-error" role="alert">{error}</div>
           {/if}
+          {#if kernelCatalogUnsupported}
+            <div class="editor-notice" role="status">
+              当前运行内核未声明端点目录能力，本地端点可保存但需升级兼容内核后才会接入运行态。
+            </div>
+          {/if}
 
           {#if originalTag === null && protocolOptions.length > 1}
             <div class="field">
@@ -313,6 +334,7 @@
               bind:endpoint={draft}
               disabled={busy}
               {originalTag}
+              runtimeEndpoint={activeRuntimeEndpoint}
               onImported={(imported) => syncPolicyInputsFromDraft(imported)}
               prepareForExport={() => {
                 const clone = JSON.parse(JSON.stringify(draft)) as UserEndpoint;
@@ -481,6 +503,7 @@
   .dir-caption { color: var(--muted-foreground); font-weight: 500; }
   .dir-check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
   .editor-error { padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--destructive) 10%, transparent); color: var(--destructive); font-size: 12px; }
+  .editor-notice { padding: 8px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, #d97706 35%, var(--border)); background: color-mix(in srgb, #f59e0b 10%, transparent); color: var(--foreground); font-size: 11.5px; line-height: 1.45; }
   .impact-box { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--destructive) 35%, var(--border)); background: color-mix(in srgb, var(--destructive) 7%, transparent); font-size: 12px; }
   .impact-box ul { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 3px; }
   .loading-copy, .unsupported { font-size: 12px; color: var(--muted-foreground); margin: 0; }
@@ -490,4 +513,9 @@
   .policy-head span { color: var(--muted-foreground); font-size: 11.5px; }
   .policy-dns-grid { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: end; }
   .field-hint { font-size: 11px; color: var(--muted-foreground); line-height: 1.4; }
+  @media (max-width: 520px) {
+    .base-grid, .policy-dns-grid { grid-template-columns: minmax(0, 1fr); }
+    .enabled-box { justify-content: space-between; }
+    .direction-row { flex-wrap: wrap; gap: 10px; }
+  }
 </style>

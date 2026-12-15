@@ -53,11 +53,12 @@ window.addEventListener('fixture-endpoint-read-state',event=>{
   readState={...readState,...(event as CustomEvent<typeof readState>).detail};
 });
 window.addEventListener('fixture-endpoint-facts',event=>{
-  const facts=(event as CustomEvent<{error?:boolean|string;addresses?:boolean;health?:NetworkEndpoint['health'];recovery?:NetworkEndpoint['recovery']}>).detail;
+  const facts=(event as CustomEvent<{tag?:string;error?:boolean|string;addresses?:boolean;health?:NetworkEndpoint['health'];recovery?:NetworkEndpoint['recovery']}>).detail;
+  const target = (facts.tag ? endpoints.find((row) => row.tag === facts.tag) : endpoints[0]) ?? endpoints[0];
   if(facts.addresses!==undefined)showAddresses=facts.addresses;
-  if(facts.error!==undefined)endpoints[0].last_error=typeof facts.error==='string'?{code:'operation',message:facts.error}:facts.error?{code:'transport',message:'端点握手暂时失败。'.repeat(20)}:null;
-  if(facts.health!==undefined)endpoints[0].health=facts.health;
-  if(facts.recovery!==undefined)endpoints[0].recovery=facts.recovery;
+  if(facts.error!==undefined)target.last_error=typeof facts.error==='string'?{code:'operation',message:facts.error}:facts.error?{code:'transport',message:'端点握手暂时失败。'.repeat(20)}:null;
+  if(facts.health!==undefined)target.health=facts.health;
+  if(facts.recovery!==undefined)target.recovery=facts.recovery;
 });
 
 window.addEventListener('fixture-reload-config', () => {
@@ -291,13 +292,38 @@ export const inspectEndpointPolicies = async (
   };
 };
 
-const tailscaleIdentities = new Map<string, { exists: boolean; managed: boolean; statePath: string }>();
+type FixtureTailscaleIdentity = {
+  status: 'absent' | 'valid_local' | 'corrupt' | 'incompatible_version' | 'unreadable';
+  fileExists: boolean;
+  localIdentityValid: boolean;
+  exists: boolean;
+  managed: boolean;
+  statePath: string | null;
+  formatVersion?: number | null;
+  reasonCode?: string | null;
+};
+
+const tailscaleIdentities = new Map<string, FixtureTailscaleIdentity>();
 window.addEventListener('fixture-tailscale-identity', (event) => {
-  const detail = (event as CustomEvent<{ key: string; exists: boolean; managed: boolean; statePath: string }>).detail;
+  const detail = (
+    event as CustomEvent<
+      Partial<FixtureTailscaleIdentity> & { key: string; managed?: boolean; statePath?: string | null }
+    >
+  ).detail;
+  const status = detail.status ?? (detail.localIdentityValid || detail.exists ? 'valid_local' : 'absent');
+  const localIdentityValid = detail.localIdentityValid ?? status === 'valid_local';
+  const fileExists =
+    detail.fileExists ??
+    (status === 'valid_local' || status === 'corrupt' || status === 'incompatible_version');
   tailscaleIdentities.set(detail.key, {
-    exists: detail.exists,
-    managed: detail.managed,
-    statePath: detail.statePath,
+    status,
+    fileExists,
+    localIdentityValid,
+    exists: localIdentityValid,
+    managed: detail.managed ?? true,
+    statePath: detail.statePath ?? null,
+    formatVersion: detail.formatVersion ?? (status === 'valid_local' ? 1 : null),
+    reasonCode: detail.reasonCode ?? null,
   });
 });
 
@@ -305,36 +331,56 @@ export const inspectTailscaleIdentity = async (tag?: string | null, statePath?: 
   const explicit = statePath?.trim() || '';
   if (explicit) {
     const known = tailscaleIdentities.get(explicit) ?? (tag ? tailscaleIdentities.get(tag) : undefined);
-    if (known && known.statePath === explicit) {
-      return { exists: known.exists, managed: known.managed, statePath: explicit };
+    if (known && (known.statePath === explicit || !known.statePath)) {
+      return { ...known, statePath: explicit };
     }
     return {
+      status: 'absent' as const,
+      fileExists: false,
+      localIdentityValid: false,
       exists: false,
       managed: explicit.includes('endpoint-state/tailscale/'),
       statePath: explicit,
+      formatVersion: null,
+      reasonCode: null,
     };
   }
   if (tag && tailscaleIdentities.has(tag)) {
-    const known = tailscaleIdentities.get(tag)!;
-    return { exists: known.exists, managed: known.managed, statePath: known.statePath };
+    return { ...tailscaleIdentities.get(tag)! };
   }
-  return { exists: false, managed: true, statePath: null };
+  return {
+    status: 'absent' as const,
+    fileExists: false,
+    localIdentityValid: false,
+    exists: false,
+    managed: true,
+    statePath: null,
+    formatVersion: null,
+    reasonCode: null,
+  };
 };
 
 export const resetTailscaleIdentity = async (tag: string) => {
   const existing = tailscaleIdentities.get(tag);
-  const deleted = Boolean(existing?.exists && existing?.managed);
+  const deleted = Boolean(existing?.fileExists && existing?.managed);
+  const cleared: FixtureTailscaleIdentity = {
+    status: 'absent',
+    fileExists: false,
+    localIdentityValid: false,
+    exists: false,
+    managed: existing?.managed ?? true,
+    statePath: existing?.statePath ?? null,
+    formatVersion: null,
+    reasonCode: null,
+  };
   if (existing && existing.managed) {
-    existing.exists = false;
-    if (existing.statePath) {
-      const byPath = tailscaleIdentities.get(existing.statePath);
-      if (byPath) byPath.exists = false;
+    tailscaleIdentities.set(tag, cleared);
+    if (existing.statePath && tailscaleIdentities.has(existing.statePath)) {
+      tailscaleIdentities.set(existing.statePath, { ...cleared });
     }
   }
   return {
     deleted,
-    exists: false,
-    managed: existing?.managed ?? true,
-    statePath: existing?.statePath ?? null,
+    ...cleared,
   };
 };

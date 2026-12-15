@@ -4,6 +4,7 @@ import {
   createWireGuardEndpoint,
   type UserEndpoint,
 } from '$lib/features/endpoints/library';
+import type { NetworkEndpoint } from '$lib/features/endpoints/types';
 import WireGuardForm from './WireGuardForm.svelte';
 import TailscaleForm from './TailscaleForm.svelte';
 
@@ -15,6 +16,7 @@ export const endpointForms: Record<
       endpoint: UserEndpoint;
       disabled?: boolean;
       originalTag?: string | null;
+      runtimeEndpoint?: NetworkEndpoint | null;
       onImported?: (endpoint: UserEndpoint) => void;
       prepareForExport?: () => UserEndpoint;
     }>;

@@ -595,19 +595,151 @@ test('tailscale identity form checks real on-disk state for nonexistent path, pe
     );
   });
 
-  // 2. Re-open existing enrolled endpoint -> shows persisted managed identity, allows clearing Auth Key, allows reset
+  // 2. Re-open existing enrolled endpoint -> shows valid local identity (distinct from online), allows clearing Auth Key, allows reset
   const localCard = page.getByRole('article', { name: '本地端点 ts-fresh', exact: true });
   await localCard.locator('summary').click();
   await localCard.getByRole('button', { name: '编辑端点' }).click();
   editor = page.getByRole('dialog', { name: '编辑本地端点 · ts-fresh' });
-  await expect(editor).toContainText('已持久化（自动管理）');
+  await expect(editor).toContainText('本地身份有效 · 当前离线');
   await expect(editor.getByRole('button', { name: '清除已保存密钥' })).toBeVisible();
   await expect(editor.getByRole('button', { name: '重置身份' })).toBeVisible();
 
   // 3. Reset identity -> immediately flips to unregistered state and removes clear-key / reset actions
   await editor.getByRole('button', { name: '重置身份' }).click();
-  await editor.getByRole('button', { name: '确认重置' }).click();
+  await editor.getByRole('button', { name: '确认清除' }).click();
   await expect(editor).toContainText('尚未注册（首次连接需 Auth Key）');
   await expect(editor.getByRole('button', { name: '清除已保存密钥' })).toHaveCount(0);
   await expect(editor.getByRole('button', { name: '重置身份' })).toHaveCount(0);
+  await editor.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+
+  // 4. Corrupt managed identity file -> blocks clearing Auth Key and offers one-click cleanup
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent('fixture-tailscale-identity', {
+        detail: {
+          key: 'ts-fresh',
+          status: 'corrupt',
+          fileExists: true,
+          localIdentityValid: false,
+          managed: true,
+          statePath: '/data/endpoint-state/tailscale/ts-fresh.json',
+          reasonCode: 'missing_fields',
+        },
+      }),
+    );
+  });
+  await localCard.locator('summary').click();
+  await localCard.getByRole('button', { name: '编辑端点' }).click();
+  editor = page.getByRole('dialog', { name: '编辑本地端点 · ts-fresh' });
+  await expect(editor).toContainText('身份文件已损坏（不可复用）');
+  await expect(editor.getByRole('button', { name: '清除已保存密钥' })).toHaveCount(0);
+  await expect(editor.getByRole('button', { name: '清除损坏文件' })).toBeVisible();
+  await editor.getByRole('button', { name: '清除损坏文件' }).click();
+  await editor.getByRole('button', { name: '确认清除' }).click();
+  await expect(editor).toContainText('尚未注册（首次连接需 Auth Key）');
+  await editor.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+
+  // 5. Incompatible version (v2) and unreadable file both refuse clearing Auth Key
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent('fixture-tailscale-identity', {
+        detail: {
+          key: '/custom/v2-state.json',
+          status: 'incompatible_version',
+          fileExists: true,
+          localIdentityValid: false,
+          managed: false,
+          statePath: '/custom/v2-state.json',
+          formatVersion: 2,
+          reasonCode: 'unsupported_version',
+        },
+      }),
+    );
+    window.dispatchEvent(
+      new CustomEvent('fixture-tailscale-identity', {
+        detail: {
+          key: '/custom/unreadable.json',
+          status: 'unreadable',
+          fileExists: true,
+          localIdentityValid: false,
+          managed: false,
+          statePath: '/custom/unreadable.json',
+          reasonCode: 'permission_denied',
+        },
+      }),
+    );
+  });
+  await localCard.locator('summary').click();
+  await localCard.getByRole('button', { name: '编辑端点' }).click();
+  editor = page.getByRole('dialog', { name: '编辑本地端点 · ts-fresh' });
+  await editor.locator('details.advanced summary').click();
+  await editor.getByLabel('状态文件路径（State Path，一般保持默认）').fill('/custom/v2-state.json');
+  await expect(editor).toContainText('身份文件版本不兼容（v2）');
+  await expect(editor.getByRole('button', { name: '清除已保存密钥' })).toHaveCount(0);
+  await editor.getByLabel('状态文件路径（State Path，一般保持默认）').fill('/custom/unreadable.json');
+  await expect(editor).toContainText('身份文件无读取权限');
+  await expect(editor.getByRole('button', { name: '清除已保存密钥' })).toHaveCount(0);
+  await editor.getByRole('button', { name: '取消', exact: true }).click();
+});
+
+test('tailscale form distinguishes valid local identity that is online vs revoked by control plane', async ({page}) => {
+  await open(page, '&tailscale=1');
+
+  // Create local definition matching runtime endpoint tag `ts-office`
+  await page.getByRole('button', { name: '创建端点', exact: true }).click();
+  let editor = page.getByRole('dialog', { name: '创建本地端点' });
+  await editor.getByRole('radio', { name: 'Tailscale', exact: true }).click();
+  await editor.getByLabel('端点名称（Tag）').fill('ts-office');
+  await editor.getByLabel('Auth Key').fill('tskey-auth-office-1234');
+  await editor.getByRole('button', { name: '保存端点', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+
+  // Mark local identity valid AND runtime healthy -> shows online & allows clearing Auth Key
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent('fixture-tailscale-identity', {
+        detail: {
+          key: 'ts-office',
+          status: 'valid_local',
+          fileExists: true,
+          localIdentityValid: true,
+          managed: true,
+          statePath: '/data/endpoint-state/tailscale/ts-office.json',
+        },
+      }),
+    );
+    window.dispatchEvent(
+      new CustomEvent('fixture-endpoint-facts', {
+        detail: { tag: 'ts-office', health: 'healthy', error: false },
+      }),
+    );
+  });
+  await page.getByRole('button', { name: '刷新端点', exact: true }).click();
+
+  const officeCard = page.getByRole('article', { name: '端点 ts-office', exact: true });
+  await menu(officeCard, '编辑本地端点');
+  editor = page.getByRole('dialog', { name: '编辑本地端点 · ts-office' });
+  await expect(editor).toContainText('本地身份有效 · 当前在线');
+  await expect(editor.getByRole('button', { name: '清除已保存密钥' })).toBeVisible();
+  await editor.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+
+  // Simulate control-plane revocation error while local file is still structurally valid
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent('fixture-endpoint-facts', {
+        detail: { tag: 'ts-office', health: 'degraded', error: '401 unauthorized: node key revoked' },
+      }),
+    );
+  });
+  await page.getByRole('button', { name: '刷新端点', exact: true }).click();
+
+  await menu(officeCard, '编辑本地端点');
+  editor = page.getByRole('dialog', { name: '编辑本地端点 · ts-office' });
+  await expect(editor).toContainText('本地身份已失效 · 需重新认证');
+  await expect(editor).toContainText('401 unauthorized: node key revoked');
+  await expect(editor.getByRole('button', { name: '清除已保存密钥' })).toHaveCount(0);
+  await editor.getByRole('button', { name: '取消', exact: true }).click();
 });

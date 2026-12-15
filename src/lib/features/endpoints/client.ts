@@ -29,10 +29,22 @@ export const inspectEndpointPolicies = (
 ): Promise<EndpointPoliciesInspection> =>
   invoke('gui_inspect_endpoint_policies', profileId ? { profileId } : {});
 
+export type TailscaleIdentityState =
+  | 'absent'
+  | 'valid_local'
+  | 'corrupt'
+  | 'incompatible_version'
+  | 'unreadable';
+
 export interface TailscaleIdentityStatus {
+  status: TailscaleIdentityState;
+  fileExists: boolean;
+  localIdentityValid: boolean;
   exists: boolean;
   managed: boolean;
   statePath?: string | null;
+  formatVersion?: number | null;
+  reasonCode?: string | null;
 }
 
 export const inspectTailscaleIdentity = (
@@ -46,5 +58,5 @@ export const inspectTailscaleIdentity = (
 
 export const resetTailscaleIdentity = (
   tag: string,
-): Promise<{ deleted: boolean; exists: boolean; managed: boolean; statePath?: string | null }> =>
+): Promise<TailscaleIdentityStatus & { deleted: boolean }> =>
   invoke('gui_reset_tailscale_identity', { tag });

@@ -1,15 +1,17 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { Eye, EyeOff, RotateCcw, ShieldAlert, ShieldCheck } from '@lucide/svelte';
+  import { Eye, EyeOff, RotateCcw, ShieldAlert, ShieldCheck, ShieldX } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import { Switch } from '$lib/components/ui/switch';
   import {
     inspectTailscaleIdentity,
     resetTailscaleIdentity,
+    type TailscaleIdentityState,
     type TailscaleIdentityStatus,
   } from '$lib/features/endpoints/client';
   import { parseCommaList, type TailscaleProtocol, type UserEndpoint } from '$lib/features/endpoints/library';
+  import type { NetworkEndpoint } from '$lib/features/endpoints/types';
   import { getAppErrorMessage } from '$lib/services/core';
   import { success, warning } from '$lib/services/toast.svelte';
 
@@ -17,15 +19,60 @@
     endpoint = $bindable(),
     disabled = false,
     originalTag = null,
+    runtimeEndpoint = null,
   }: {
     endpoint: UserEndpoint;
     disabled?: boolean;
     originalTag?: string | null;
+    runtimeEndpoint?: NetworkEndpoint | null;
     onImported?: (endpoint: UserEndpoint) => void;
     prepareForExport?: () => UserEndpoint;
   } = $props();
 
   const protocol = $derived(endpoint.protocol as TailscaleProtocol);
+
+  function defaultAbsentStatus(managed = true, statePath: string | null = null): TailscaleIdentityStatus {
+    return {
+      status: 'absent',
+      fileExists: false,
+      localIdentityValid: false,
+      exists: false,
+      managed,
+      statePath,
+      formatVersion: null,
+      reasonCode: null,
+    };
+  }
+
+  function normalizeIdentityStatus(raw: Partial<TailscaleIdentityStatus> | null | undefined, fallbackPath: string | null): TailscaleIdentityStatus {
+    if (!raw) return defaultAbsentStatus(!fallbackPath, fallbackPath);
+    const status: TailscaleIdentityState =
+      raw.status ?? (raw.localIdentityValid || raw.exists ? 'valid_local' : 'absent');
+    const localIdentityValid = raw.localIdentityValid ?? (status === 'valid_local');
+    const fileExists = raw.fileExists ?? (status === 'valid_local' || status === 'corrupt' || status === 'incompatible_version');
+    return {
+      status,
+      fileExists,
+      localIdentityValid,
+      exists: localIdentityValid,
+      managed: raw.managed ?? !fallbackPath,
+      statePath: raw.statePath ?? fallbackPath,
+      formatVersion: raw.formatVersion ?? null,
+      reasonCode: raw.reasonCode ?? null,
+    };
+  }
+
+  function detectRuntimeAuthIssue(ep: NetworkEndpoint | null): string | null {
+    if (!ep) return null;
+    const raw = [ep.last_error?.code, ep.last_error?.message, ep.last_error?.cause, ep.recovery?.error]
+      .filter((part): part is string => Boolean(part && part.trim()))
+      .join(' ');
+    if (!raw) return null;
+    if (/(unauthori[sz]|revok|needs[_ ]?login|auth[_ ]?key|expired|node[_ ]?key|machine[_ ]?key|invalid[_ ]?key|forbidden|\b401\b|\b403\b)/i.test(raw)) {
+      return ep.last_error?.message || ep.recovery?.error || '控制面要求重新认证';
+    }
+    return null;
+  }
 
   let routesText = $state(untrack(() => (protocol.advertise_routes ?? []).join(', ')));
   let mtuText = $state(untrack(() => String(protocol.mtu ?? 1280)));
@@ -33,38 +80,114 @@
   let showAuthKey = $state(false);
   let confirmingReset = $state(false);
   let resettingIdentity = $state(false);
-  let identityStatus = $state<TailscaleIdentityStatus>({
-    exists: false,
-    managed: true,
-    statePath: null,
-  });
+  let identityStatus = $state<TailscaleIdentityStatus>(defaultAbsentStatus());
   let identityChecked = $state(false);
   let identitySeq = 0;
 
   const trimmedStatePath = $derived(protocol.state_path?.trim() || '');
-  const hasSavedIdentity = $derived(identityChecked && identityStatus.exists);
-  const canResetIdentity = $derived(Boolean(originalTag) && hasSavedIdentity && identityStatus.managed);
+  const runtimeAuthIssue = $derived(detectRuntimeAuthIssue(runtimeEndpoint));
+  const hasValidLocalIdentity = $derived(
+    identityChecked && identityStatus.status === 'valid_local' && identityStatus.localIdentityValid,
+  );
+  const canClearAuthKey = $derived(hasValidLocalIdentity && !runtimeAuthIssue);
+  const canResetIdentity = $derived(
+    identityChecked &&
+      Boolean(originalTag) &&
+      identityStatus.managed &&
+      identityStatus.fileExists &&
+      (identityStatus.status === 'valid_local' ||
+        identityStatus.status === 'corrupt' ||
+        identityStatus.status === 'incompatible_version'),
+  );
+
+  const identityTone = $derived.by<'valid' | 'warn' | 'error'>(() => {
+    if (!identityChecked) return 'warn';
+    if (identityStatus.status === 'corrupt' || identityStatus.status === 'unreadable') return 'error';
+    if (identityStatus.status === 'valid_local') {
+      return runtimeAuthIssue ? 'error' : 'valid';
+    }
+    return 'warn';
+  });
+
   const identityLabel = $derived.by(() => {
     if (!identityChecked) return '检查本地身份状态…';
-    if (identityStatus.exists) {
-      return identityStatus.managed ? '已持久化（自动管理）' : '已检测到自定义身份文件';
+    switch (identityStatus.status) {
+      case 'valid_local': {
+        if (runtimeAuthIssue) return '本地身份已失效 · 需重新认证';
+        const scope = identityStatus.managed ? '本地身份有效' : '自定义身份有效';
+        if (runtimeEndpoint?.state === 'running') {
+          if (runtimeEndpoint.health === 'healthy') return `${scope} · 当前在线`;
+          if (runtimeEndpoint.health === 'degraded') return `${scope} · 运行受限`;
+          return `${scope} · 运行中`;
+        }
+        return `${scope} · 当前离线`;
+      }
+      case 'corrupt':
+        return '身份文件已损坏（不可复用）';
+      case 'incompatible_version':
+        return identityStatus.formatVersion != null
+          ? `身份文件版本不兼容（v${identityStatus.formatVersion}）`
+          : '身份文件版本不兼容';
+      case 'unreadable':
+        if (identityStatus.reasonCode === 'not_a_file') return '状态路径指向目录（无效）';
+        if (identityStatus.reasonCode === 'permission_denied') return '身份文件无读取权限';
+        return '无法读取身份文件';
+      case 'absent':
+      default:
+        if (trimmedStatePath && !identityStatus.managed) {
+          return '自定义路径尚无身份文件（需 Auth Key）';
+        }
+        return '尚未注册（首次连接需 Auth Key）';
     }
-    if (trimmedStatePath && !identityStatus.managed) {
-      return '自定义路径尚无身份文件（需 Auth Key）';
-    }
-    return '尚未注册（首次连接需 Auth Key）';
   });
+
+  const identityNotice = $derived.by(() => {
+    if (!identityChecked) return null;
+    if (identityStatus.status === 'corrupt') {
+      return identityStatus.managed
+        ? '本地身份文件已损坏或非有效 Zero 格式，内核无法加载。请先点击「清除损坏文件」并填写 Auth Key 重新注册。'
+        : '自定义路径下的身份文件已损坏或非有效 Zero 格式，请修复、替换或删除该文件后再保存。';
+    }
+    if (identityStatus.status === 'incompatible_version') {
+      const ver = identityStatus.formatVersion != null ? ` v${identityStatus.formatVersion}` : '';
+      return `检测到身份文件格式版本${ver}，当前客户端无法校验其密钥结构。请确认内核版本匹配，或重置身份后使用 Auth Key 重新注册。`;
+    }
+    if (identityStatus.status === 'unreadable') {
+      if (identityStatus.reasonCode === 'not_a_file') {
+        return '当前状态路径指向目录或非常规文件，请改为具体的 JSON 文件路径。';
+      }
+      if (identityStatus.reasonCode === 'permission_denied') {
+        return '当前无权读取该状态文件，请检查文件权限或更换路径。';
+      }
+      return '无法读取该状态文件，请确认路径有效后再保存。';
+    }
+    if (identityStatus.status === 'valid_local' && runtimeAuthIssue) {
+      return `运行态报告认证异常（${runtimeAuthIssue}）。本地密钥可能已被控制面撤销或过期，请填写新的 Auth Key 或重置身份后重新注册。`;
+    }
+    return null;
+  });
+
+  const resetActionLabel = $derived(identityStatus.status === 'corrupt' ? '清除损坏文件' : '重置身份');
 
   async function refreshIdentityStatus(tag: string | null, statePath: string) {
     const seq = ++identitySeq;
     try {
       const next = await inspectTailscaleIdentity(tag, statePath || null);
       if (seq !== identitySeq) return;
-      identityStatus = next;
+      identityStatus = normalizeIdentityStatus(next, statePath || null);
       identityChecked = true;
     } catch {
       if (seq !== identitySeq) return;
-      identityStatus = { exists: false, managed: !statePath, statePath: statePath || null };
+      identityStatus = {
+        status: 'unreadable',
+        fileExists: false,
+        localIdentityValid: false,
+        exists: false,
+        managed: !statePath,
+        statePath: statePath || null,
+        formatVersion: null,
+        reasonCode: 'inspection_failed',
+      };
       identityChecked = true;
     }
   }
@@ -86,11 +209,7 @@
     try {
       const result = await resetTailscaleIdentity(originalTag);
       confirmingReset = false;
-      identityStatus = {
-        exists: Boolean(result.exists),
-        managed: result.managed ?? true,
-        statePath: result.statePath ?? identityStatus.statePath,
-      };
+      identityStatus = normalizeIdentityStatus(result, result.statePath ?? identityStatus.statePath ?? null);
       identityChecked = true;
       success(
         result.deleted
@@ -121,7 +240,7 @@
   <div class="field">
     <div class="field-head">
       <label for="ts-auth-key">Auth Key</label>
-      {#if hasSavedIdentity && protocol.auth_key?.trim()}
+      {#if canClearAuthKey && protocol.auth_key?.trim()}
         <Button
           type="button"
           variant="ghost"
@@ -143,7 +262,7 @@
         {disabled}
         autocomplete="new-password"
         spellcheck={false}
-        placeholder={hasSavedIdentity ? '本地已有设备身份，仅重登时需重新填写' : 'tskey-auth-...'}
+        placeholder={canClearAuthKey ? '本地身份有效，仅重登或换号时需重新填写' : 'tskey-auth-...'}
         class="font-mono"
       />
       <Button
@@ -167,9 +286,11 @@
     </label>
     <div class="field">
       <span>设备身份状态</span>
-      <div class="identity-pill">
-        {#if hasSavedIdentity}
+      <div class="identity-pill" data-identity-status={identityStatus.status}>
+        {#if identityTone === 'valid'}
           <ShieldCheck class="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+        {:else if identityTone === 'error'}
+          <ShieldX class="size-3.5 shrink-0 text-destructive" />
         {:else}
           <ShieldAlert class="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
         {/if}
@@ -183,7 +304,7 @@
               disabled={disabled || resettingIdentity}
               onclick={handleResetIdentity}
             >
-              {resettingIdentity ? '重置中…' : '确认重置'}
+              {resettingIdentity ? '清理中…' : '确认清除'}
             </Button>
           {:else}
             <Button
@@ -191,17 +312,23 @@
               variant="ghost"
               size="xs"
               {disabled}
-              title="删除本地持久化的 Tailscale 设备密钥文件，以便重新注册"
+              title="删除本地持久化的 Tailscale 设备状态文件，以便重新注册"
               onclick={() => (confirmingReset = true)}
             >
               <RotateCcw class="size-3" />
-              <span>重置身份</span>
+              <span>{resetActionLabel}</span>
             </Button>
           {/if}
         {/if}
       </div>
     </div>
   </div>
+
+  {#if identityNotice}
+    <div class="identity-notice" class:is-error={identityTone === 'error'} role={identityTone === 'error' ? 'alert' : 'status'}>
+      {identityNotice}
+    </div>
+  {/if}
 
   <div class="toggle-grid">
     <div class="toggle-row">
@@ -338,8 +465,10 @@
   .field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--foreground); }
   .field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .input-action-row { display: flex; align-items: center; gap: 6px; }
-  .identity-pill { display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 12px; }
+  .identity-pill { display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 4px 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 12px; }
   .identity-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--foreground); }
+  .identity-notice { padding: 8px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, #d97706 35%, var(--border)); background: color-mix(in srgb, #f59e0b 9%, transparent); color: var(--foreground); font-size: 11.5px; line-height: 1.45; }
+  .identity-notice.is-error { border-color: color-mix(in srgb, var(--destructive) 35%, var(--border)); background: color-mix(in srgb, var(--destructive) 8%, transparent); color: var(--destructive); }
   .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .hint { font-size: 11px; color: var(--muted-foreground); line-height: 1.4; }
   .toggle-grid { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
@@ -350,4 +479,8 @@
   .advanced { border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
   .advanced summary { cursor: pointer; padding: 9px 11px; font-size: 12px; font-weight: 500; color: var(--foreground); }
   .advanced-body { display: flex; flex-direction: column; gap: 12px; padding: 4px 11px 12px; }
+  @media (max-width: 520px) {
+    .field-grid { grid-template-columns: minmax(0, 1fr); }
+    .identity-pill { flex-wrap: wrap; }
+  }
 </style>

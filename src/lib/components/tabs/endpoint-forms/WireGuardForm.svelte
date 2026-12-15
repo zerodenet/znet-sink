@@ -5,6 +5,7 @@
   import { Input } from '$lib/components/ui/input';
   import { Textarea } from '$lib/components/ui/textarea';
   import { parseCommaList, type UserEndpoint, type WireGuardProtocol } from '$lib/features/endpoints/library';
+  import type { NetworkEndpoint } from '$lib/features/endpoints/types';
   import {
     deriveWireGuardPublicKey,
     generateWireGuardKeypair,
@@ -23,6 +24,7 @@
     endpoint: UserEndpoint;
     disabled?: boolean;
     originalTag?: string | null;
+    runtimeEndpoint?: NetworkEndpoint | null;
     onImported?: (endpoint: UserEndpoint) => void;
     prepareForExport?: () => UserEndpoint;
   } = $props();
@@ -392,4 +394,7 @@
   .peers-head { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; font-size: 12px; }
   .peer-box { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
   .peer-box-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
+  @media (max-width: 520px) {
+    .field-grid { grid-template-columns: minmax(0, 1fr); }
+  }
 </style>

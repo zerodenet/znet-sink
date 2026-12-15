@@ -279,6 +279,15 @@ fn control_error(mut error: AppError) -> AppError {
         error.message =
             "当前内核的 IPC 端点控制入口未接入确认执行，操作已被拒绝；请使用修复此问题的内核版本"
                 .into();
+    } else if error.message.contains("Close: Timeout") {
+        let restored = error
+            .message
+            .contains("restored previous endpoint intent and resources");
+        error.message = if restored {
+            "内核停止或重启端点超时，已自动回滚至变更前状态；如持续出现请重试或检查内核版本".into()
+        } else {
+            "内核执行端点关闭操作超时，请稍后重试或刷新端点状态".into()
+        };
     }
     error
 }
