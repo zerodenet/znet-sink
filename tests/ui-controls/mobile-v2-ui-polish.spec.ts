@@ -1,5 +1,6 @@
 import { mobileAppConfig } from './mobile-app-config';
 import { test, expect, type Locator, type Page } from '@playwright/test';
+import { mobileDetail } from './subscription-mobile';
 import {
   LONG_RELEASE_NOTES,
   SHORT_RELEASE_NOTES,
@@ -1629,7 +1630,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(arc).toHaveCount(0);
   });
 
-  test('Remote import advanced options omit DNS source and decryption fields', async ({ page }) => {
+  test('Remote import advanced options omit node filter, reload, DNS source and decryption fields', async ({ page }) => {
     await openUiPolishFixture(page, 'shell-toast', { probeFixture: true });
     await page.getByRole('button', { name: '节点', exact: true }).click();
     await page.locator('header').first().getByRole('button', { name: '导入订阅' }).click();
@@ -1637,13 +1638,26 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await sheet.locator('#profile-add-remote-source').fill('https://example.invalid/sub');
     await sheet.getByRole('button', { name: /高级选项/ }).click();
     await expect(sheet.locator('#profile-add-website-url')).toBeVisible();
-    await expect(sheet.getByText('更新后重新加载', { exact: true })).toBeVisible();
+    await expect(sheet.getByText('节点过滤', { exact: true })).toHaveCount(0);
+    await expect(sheet.locator('#profile-add-node-filter')).toHaveCount(0);
+    await expect(sheet.getByText('更新后重新加载', { exact: true })).toHaveCount(0);
+    await expect(sheet.getByRole('switch', { name: '更新后重新加载' })).toHaveCount(0);
     await expect(sheet.getByRole('switch', { name: '保留订阅自带分流规则' })).toBeVisible();
     await expect(sheet.getByText(/DNS 来源|优先使用配置自带 DNS/)).toHaveCount(0);
     await expect(sheet.getByRole('combobox', { name: 'DNS 来源' })).toHaveCount(0);
     await expect(sheet.getByText('解密密码')).toHaveCount(0);
     await expect(sheet.getByPlaceholder('留空表示未加密')).toHaveCount(0);
     await expect(sheet.locator('input[type="password"]')).toHaveCount(0);
+  });
+
+  test('Subscription detail advanced options omit node filter and reload switch', async ({ page }) => {
+    await mobileDetail(page, { nodeCount: 1 });
+    await page.getByRole('button', { name: /高级选项/ }).click();
+    await expect(page.locator('#profile-detail-website-url')).toBeVisible();
+    await expect(page.getByText('节点过滤', { exact: true })).toHaveCount(0);
+    await expect(page.locator('#profile-detail-node-filter')).toHaveCount(0);
+    await expect(page.getByText('更新后重新加载', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('switch', { name: '更新后重新加载' })).toHaveCount(0);
   });
 
   test('Nodes header keeps import beside More and offers display settings and search', async ({ page }) => {

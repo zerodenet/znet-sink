@@ -87,9 +87,7 @@
 	let advancedOpen = $state(false);
 	let userAgent = $state('');
 	let uaPickerOpen = $state(false);
-	let nodeFilter = $state('');
 	let websiteUrl = $state('');
-	let reloadAfterUpdate = $state(true);
 	let probeAfterUpdate = $state(false);
 	let sendDeviceId = $state(false);
 	let preserveRules = $state(true);
@@ -352,7 +350,7 @@
 	// red error banner onscreen alongside a newly recognized source.
 	let lastTrackedRemoteInputKey: string | null = null;
 	$effect(() => {
-		const nextKey = `${remoteSource}\0${remoteName}\0${websiteUrl}\0${nodeFilter}\0${userAgent}\0${autoUpdateHours}`;
+		const nextKey = `${remoteSource}\0${remoteName}\0${websiteUrl}\0${userAgent}\0${autoUpdateHours}`;
 		if (lastTrackedRemoteInputKey !== null && lastTrackedRemoteInputKey !== nextKey) {
 			clipboardError = null;
 			submitError = null;
@@ -388,9 +386,7 @@
 		autoUpdateHours = 12;
 		userAgent = '';
 		uaPickerOpen = false;
-		nodeFilter = '';
 		websiteUrl = '';
-		reloadAfterUpdate = true;
 		probeAfterUpdate = false;
 		sendDeviceId = false;
 		preserveRules = true;
@@ -492,9 +488,7 @@
 					existingSubscriptionId: pendingSubscriptionId ?? undefined,
 					updateIntervalSecs: autoUpdateHours > 0 ? autoUpdateHours * 3600 : undefined,
 					userAgent: selectedUserAgent,
-					nodeFilter: nodeFilter.trim() || undefined,
 					websiteUrl: websiteUrlValidation.ok ? websiteUrlValidation.normalized : undefined,
-					reloadAfterUpdate,
 					probeAfterUpdate,
 					sendDeviceId,
 					preserveRules,
@@ -972,25 +966,7 @@
 							{/if}
 						</div>
 
-						<!-- 1. Node Filter -->
-						<label class="block min-h-[52px] border-b-[0.5px] border-m-line px-4 py-2 transition-colors focus-within:bg-m-fill/60">
-							<span class="block text-[13px] leading-[18px] font-normal text-m-sub">节点过滤</span>
-							<Input
-								id="profile-add-node-filter"
-								type="text"
-								bind:value={nodeFilter}
-								oninput={() => {
-									submitError = null;
-								}}
-								placeholder="关键词或排除规则，如 香港|日本,!过期"
-								autocomplete="off"
-								autocapitalize="off"
-								spellcheck={false}
-								class={INLINE_INPUT_CLASS}
-							/>
-						</label>
-
-						<!-- 2. Website URL -->
+						<!-- 1. Website URL -->
 						<div class="min-h-[52px] border-b-[0.5px] border-m-line px-4 py-2 transition-colors focus-within:bg-m-fill/60">
 							<label for="profile-add-website-url" class="block text-[13px] leading-[18px] font-normal text-m-sub">
 								官网
@@ -1017,23 +993,7 @@
 							{/if}
 						</div>
 
-						<!-- 3. Reload After Update -->
-						<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
-							<div class="min-w-0 flex-1">
-								<div class="text-[15px] leading-[21px] font-normal text-m-text">更新后重新加载</div>
-								<div class="mt-0.5 text-[12px] leading-[17px] font-normal text-m-muted">
-									当前配置更新后自动生效
-								</div>
-							</div>
-							<Switch
-								size="ios"
-								aria-label="更新后重新加载"
-								bind:checked={reloadAfterUpdate}
-								disabled={submitting}
-							/>
-						</div>
-
-						<!-- 4. Probe After Update -->
+						<!-- 2. Probe After Update -->
 						<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 							<div class="min-w-0 flex-1">
 								<div class="text-[15px] leading-[21px] font-normal text-m-text">更新后测延迟</div>
@@ -1050,7 +1010,7 @@
 							/>
 						</div>
 
-						<!-- 5. Send Device ID -->
+						<!-- 3. Send Device ID -->
 						<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 							<div class="min-w-0 flex-1">
 								<div class="text-[15px] leading-[21px] font-normal text-m-text">发送设备标识</div>
@@ -1066,7 +1026,7 @@
 							/>
 						</div>
 
-						<!-- 6. Fetch Site Icon -->
+						<!-- 4. Fetch Site Icon -->
 						<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 							<div class="min-w-0 flex-1">
 								<div class="text-[15px] leading-[21px] font-normal text-m-text">获取网站图标</div>
@@ -1083,7 +1043,7 @@
 						</div>
 						{/if}
 
-						<!-- 7. Preserve Subscription Rules -->
+						<!-- 5. Preserve Subscription Rules -->
 						<div class="flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5">
 							<div class="min-w-0 flex-1">
 								<div class="text-[15px] leading-[21px] font-normal text-m-text">保留订阅自带分流规则</div>

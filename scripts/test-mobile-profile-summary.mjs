@@ -66,11 +66,11 @@ function importSubject({ stale, sheet = true } = {}) {
 
 test('remote import never sets or clears a decryption password on add or retry', async () => {
   const { store, additions, updates, url } = importSubject();
-  const options = { nodeFilter: 'keep', decryptPassword: 'ignored' };
+  const options = { userAgent: 'TestAgent/1.0', decryptPassword: 'ignored' };
   assert.equal(await store.importSubscriptionLink(url, 'New', options), false);
   assert.equal(await store.importSubscriptionLink(url, 'Retry', { ...options, decryptPassword: undefined }), true);
   for (const input of [additions[0], updates[0].subscription]) {
-    assert.equal(input.nodeFilter, 'keep');
+    assert.equal(input.userAgent, 'TestAgent/1.0');
     assert.equal('decryptPassword' in input, false);
     assert.equal('clearDecryptPassword' in input, false);
   }
@@ -153,9 +153,9 @@ test('a rejected link never inherits another pending subscription ID', async () 
 });
 
 test('retry distinguishes cleared form fields from options absent at other entry points', async () => {
-  const changed = { userAgent: 'Custom', nodeFilter: 'first' };
+  const changed = { userAgent: 'Custom', sendDeviceId: true };
   for (const [options, expected] of [
-    [{ userAgent: undefined, nodeFilter: undefined }, { userAgent: null, nodeFilter: '' }],
+    [{ userAgent: undefined, websiteUrl: undefined }, { userAgent: null, websiteUrl: '' }],
     [{}, {}],
     [changed, changed],
   ]) {

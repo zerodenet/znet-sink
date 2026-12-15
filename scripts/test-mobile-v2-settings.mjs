@@ -2800,10 +2800,8 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
       updateIntervalSecs: 43200,
       userAgent: 'Zero/0.0.3',
       useProxy: true,
-      nodeFilter: '  香港|日本,!过期  ',
       websiteUrl: '  https://portal.example.com  ',
       decryptPassword: 'ignored',
-      reloadAfterUpdate: true,
       probeAfterUpdate: true,
       sendDeviceId: true,
       preserveRules: false,
@@ -2817,9 +2815,7 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
     updateIntervalSecs: 43200,
     userAgent: 'Zero/0.0.3',
     useProxy: true,
-    nodeFilter: '香港|日本,!过期',
     websiteUrl: 'https://portal.example.com',
-    reloadAfterUpdate: true,
     probeAfterUpdate: true,
     sendDeviceId: true,
     preserveRules: false,
@@ -2836,10 +2832,8 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
 
   // Blank optional strings are omitted cleanly
   const blankStrings = helpers.buildSubscriptionImportPayload('https://sub.example.com/c', 'C', {
-    nodeFilter: '   ',
     websiteUrl: '   ',
   });
-  assert.equal('nodeFilter' in blankStrings, false);
   assert.equal('websiteUrl' in blankStrings, false);
   assert.equal('decryptPassword' in blankStrings, false);
 
@@ -2863,10 +2857,8 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
   const domainSrc = readFileSync('src/lib/types/domain.ts', 'utf8');
   const demoDataSrc = readFileSync('src/lib/features/mobile-v2/demo-data.ts', 'utf8');
   for (const field of [
-    'nodeFilter?: string;',
     'websiteUrl?: string;',
     'hasDecryptPassword?: boolean;',
-    'reloadAfterUpdate?: boolean;',
     'probeAfterUpdate?: boolean;',
     'sendDeviceId?: boolean;',
     'preserveRules?: boolean;',
@@ -2880,10 +2872,8 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
 
   // 4. state.svelte.ts maps and forwards all 8 remote + 2 local fields
   for (const token of [
-    'nodeFilter: linkedSub?.nodeFilter',
     'websiteUrl: linkedSub?.websiteUrl',
     'hasDecryptPassword: linkedSub?.hasDecryptPassword',
-    'reloadAfterUpdate: linkedSub?.reloadAfterUpdate',
     'probeAfterUpdate: linkedSub?.probeAfterUpdate',
     'sendDeviceId: linkedSub?.sendDeviceId',
     'preserveRules: linkedSub ? linkedSub.preserveRules : p.preserveRules',
@@ -2911,9 +2901,7 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
 
     // Shared remote and local controls
     for (const label of [
-      '节点过滤',
       '官网',
-      '更新后重新加载',
       '更新后测延迟',
       '发送设备标识',
       '保留订阅自带分流规则',
@@ -2921,6 +2909,8 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
     ]) {
       assert.ok(src.includes(label), `${name} must render real control for "${label}"`);
     }
+    assert.doesNotMatch(src, /节点过滤|profile-(?:add|detail)-node-filter/, `${name} must not render the 节点过滤 control`);
+    assert.doesNotMatch(src, /更新后重新加载|当前配置更新后自动生效/, `${name} must not render the 更新后重新加载 switch`);
     assert.match(src, /handleProbeAfterUpdateChange/, `${name} must wire probeAfterUpdate handler`);
     // The 自动移除延迟失败的节点 switch was removed from the Android profile pages
     assert.ok(
@@ -3029,7 +3019,6 @@ test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Fr
   assert.equal(Array.from(withIcon.name).length, 32);
 
   // 5. state.svelte.ts: explicit "" clearing, no stale existingCfg.dnsPreference, retry dedup, honest lastProbeAtMs
-  assert.match(stateSrc, /const explicitNodeFilter =\s*options\.nodeFilter !== undefined \? options\.nodeFilter\.trim\(\) : undefined;/);
   assert.match(stateSrc, /const explicitWebsiteUrl =\s*options\.websiteUrl !== undefined \? \(normalizedWebsiteUrl \?\? ''\) : undefined;/);
   assert.doesNotMatch(stateSrc, /dnsPreference:\s*existingCfg\.dnsPreference,\s*\}\);\s*\}\s*\} else \{/);
   assert.match(stateSrc, /pendingImportSubscriptionByUrl/);
@@ -3060,7 +3049,7 @@ test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Fr
   const importFileSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportFileView.svelte', 'utf8');
   const importClipSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportClipboardView.svelte', 'utf8');
   assert.match(addSheetSrc, /const isRemoteUrlMode = \$derived\(!detected \|\| detected\.kind === 'url'\);/);
-  assert.match(addSheetSrc, /\{#if isRemoteUrlMode\}[\s\S]*?节点过滤/);
+  assert.doesNotMatch(addSheetSrc, /节点过滤|profile-add-node-filter/);
   assert.match(addSheetSrc, /mobileNav\.open\('import-clipboard',\s*\{\s*preserveRules:/);
   assert.match(importFileSrc, /保留配置自带分流规则/);
   assert.doesNotMatch(importFileSrc, /DNS 来源|dnsPreference/);
@@ -3075,12 +3064,9 @@ test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Fr
   const subSourcesSrc = readFileSync('src/lib/components/configuration/SubscriptionSources.svelte', 'utf8');
   assert.match(catalogSrc, /'uri'/);
   assert.match(subEditorSrc, /value:\s*'uri'/);
-  assert.match(subEditorSrc, /nodeFilter:\s*source\?\.nodeFilter/);
   assert.match(subEditorSrc, /websiteUrl:\s*source\?\.websiteUrl/);
   assert.match(subEditorSrc, /fetchSiteIcon:\s*source\?\.fetchSiteIcon/);
   assert.match(subSourcesSrc, /value:\s*'uri'/);
-  assert.match(subSourcesSrc, /nodeFilter:\s*sub\.nodeFilter/);
-  assert.match(subSourcesSrc, /nodeFilter:\s*existing\?\.nodeFilter/);
   assert.match(subSourcesSrc, /useProxy:\s*existing\?\.useProxy/);
 
   // 10. Global ui/progress and ui/sheet primitives default to desktop tokens and support variant="mobile"
@@ -10665,7 +10651,7 @@ test('P1-1: ProfileAddSheet clears stale submitError immediately when remote or 
   // setRemoteSource, remote textarea onchange/oninput, and advanced text inputs clear stale errors too.
   assert.match(addSheet, /function setRemoteSource\(text: string\) \{\s*clearFeedback\(\);/);
   assert.match(addSheet, /id="profile-add-remote-source"[\s\S]{0,320}oninput=\{\(\) => \{\s*clearFeedback\(\);[\s\S]{0,160}onchange=\{\(\) => \{\s*clearFeedback\(\);/);
-  assert.match(addSheet, /id="profile-add-node-filter"[\s\S]{0,180}oninput=\{\(\) => \{\s*submitError = null;/);
+  assert.match(addSheet, /id="profile-add-website-url"[\s\S]{0,180}oninput=\{\(\) => \{\s*submitError = null;/);
 });
 
 test('R3-T2-1: visibility-paused timers stop when hidden and recompute uptime accurately on resume', () => {

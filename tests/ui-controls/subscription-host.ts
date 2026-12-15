@@ -4,7 +4,7 @@ import type { ProxyConfig, SubscriptionOptions, UpdateProxyConfigInput } from '.
 export function subscriptionHost(rows: ProxyConfig[], source: SubscriptionOptions, scenario: string) {
   const [main, other] = rows;
   const pending = { candidateRevision: 2, startedAtUnixMs: 100 };
-  main.subscription = { ...source, reloadAfterUpdate: true };
+  main.subscription = { ...source };
   if (['prepared', 'stale', 'unsafe'].includes(scenario)) {
     main.subscription.pendingApply = pending;
     main.revision = scenario === 'unsafe' ? Number('18446744073709551615') : scenario === 'prepared' ? 3 : 4;

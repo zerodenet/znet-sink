@@ -39,10 +39,8 @@ export interface MobileProfileItem {
   userAgent?: string;
   lastResolvedUserAgent?: string;
   useProxy?: boolean;
-  nodeFilter?: string;
   websiteUrl?: string;
   hasDecryptPassword?: boolean;
-  reloadAfterUpdate?: boolean;
   probeAfterUpdate?: boolean;
   sendDeviceId?: boolean;
   preserveRules?: boolean;

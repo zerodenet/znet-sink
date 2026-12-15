@@ -126,9 +126,6 @@ pub struct SubscriptionOptions {
     /// Whether scheduled automatic refresh is enabled.
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Apply refreshed material only when this configuration is still active.
-    #[serde(default = "default_true")]
-    pub reload_after_update: bool,
     /// The host persisted intent before attempting an active refresh. This is
     /// not a runtime receipt and cannot be cleared by reading current identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -142,8 +139,6 @@ pub struct SubscriptionOptions {
     pub user_agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_proxy: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node_filter: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub website_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -358,8 +353,6 @@ pub struct AddSubscriptionInput {
     pub url: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default = "default_true")]
-    pub reload_after_update: bool,
     #[serde(default)]
     pub update_interval_secs: u64,
     #[serde(default)]
@@ -368,8 +361,6 @@ pub struct AddSubscriptionInput {
     pub user_agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_proxy: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node_filter: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub website_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -393,15 +384,12 @@ pub struct AddSubscriptionInput {
 pub struct SubscriptionOptionsPatch {
     pub url: Option<String>,
     pub enabled: Option<bool>,
-    pub reload_after_update: Option<bool>,
     pub update_interval_secs: Option<u64>,
     pub format: Option<String>,
     #[serde(default, deserialize_with = "deserialize_nullable_user_agent")]
     pub user_agent: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_proxy: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node_filter: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub website_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -534,24 +522,30 @@ mod subscription_option_tests {
     use serde_json::json;
 
     #[test]
-    fn v2_subscription_reload_distinguishes_omitted_and_explicit_off() {
-        let default: AddSubscriptionInput = serde_json::from_value(json!({
+    fn v2_options_reject_removed_subscription_controls() {
+        assert!(serde_json::from_value::<AddSubscriptionInput>(json!({
+            "name": "Example", "url": "https://example.invalid/sub", "reloadAfterUpdate": false
+        }))
+        .is_err());
+        assert!(serde_json::from_value::<AddSubscriptionInput>(json!({
+            "name": "Example", "url": "https://example.invalid/sub", "nodeFilter": "HK"
+        }))
+        .is_err());
+        assert!(
+            serde_json::from_value::<SubscriptionOptionsPatch>(json!({"reloadAfterUpdate": false}))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<SubscriptionOptionsPatch>(json!({"nodeFilter": "HK"})).is_err()
+        );
+        let input: AddSubscriptionInput = serde_json::from_value(json!({
             "name": "Example", "url": "https://example.invalid/sub"
         }))
         .unwrap();
-        assert!(default.reload_after_update);
-        let input: AddSubscriptionInput = serde_json::from_value(json!({
-            "name": "Example", "url": "https://example.invalid/sub", "reloadAfterUpdate": false
-        }))
-        .unwrap();
-        assert!(!input.reload_after_update);
-        let absent: SubscriptionOptionsPatch = serde_json::from_value(json!({})).unwrap();
-        assert_eq!(absent.reload_after_update, None);
-        let off: SubscriptionOptionsPatch =
-            serde_json::from_value(json!({"reloadAfterUpdate": false})).unwrap();
-        assert_eq!(off.reload_after_update, Some(false));
         let opts: SubscriptionOptions = serde_json::from_value(json!({"url": input.url})).unwrap();
-        assert!(opts.reload_after_update);
+        let serialized = serde_json::to_value(opts).unwrap();
+        assert!(serialized.get("reloadAfterUpdate").is_none());
+        assert!(serialized.get("nodeFilter").is_none());
     }
 
     #[test]

@@ -7,13 +7,11 @@ export type ProxyDnsPreference = 'auto' | 'use-client' | 'use-profile';
 export interface SubscriptionOptions {
   url: string;
   enabled: boolean;
-  reloadAfterUpdate?: boolean;
   pendingApply?: { candidateRevision: number; startedAtUnixMs: number } | null;
   updateIntervalSecs: number;
   format: SubscriptionFormat;
   userAgent?: string | null;
   useProxy?: boolean | null;
-  nodeFilter?: string | null;
   websiteUrl?: string | null;
   probeAfterUpdate?: boolean | null;
   sendDeviceId?: boolean | null;
@@ -139,12 +137,10 @@ export interface ImportProxyConfigInput {
 export interface SubscriptionOptionsPatch {
   url?: string;
   enabled?: boolean;
-  reloadAfterUpdate?: boolean;
   updateIntervalSecs?: number;
   format?: string;
   userAgent?: string | null;
   useProxy?: boolean | null;
-  nodeFilter?: string | null;
   websiteUrl?: string | null;
   probeAfterUpdate?: boolean | null;
   sendDeviceId?: boolean | null;
@@ -170,11 +166,9 @@ export interface AddSubscriptionInput {
   dnsPreference?: ProxyDnsPreference;
   enabled?: boolean;
   updateIntervalSecs?: number;
-  reloadAfterUpdate?: boolean;
   format?: string;
   userAgent?: string | null;
   useProxy?: boolean | null;
-  nodeFilter?: string | null;
   websiteUrl?: string | null;
   probeAfterUpdate?: boolean | null;
   sendDeviceId?: boolean | null;

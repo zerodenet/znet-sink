@@ -166,9 +166,10 @@ async fn runtime_state(state: &AppState) -> AppResult<CoreProcessState> {
     Ok(core_process::refresh_status(state)?.state)
 }
 
-/// A refresh publishes material separately from runtime. Resolve the target
-/// and reload preference again under the runtime lock; do not apply whatever
-/// happens to be selected after a fetch or use a superseded revision.
+/// A refresh publishes material separately from runtime. Resolve the active
+/// target again under the runtime lock; do not apply whatever happens to be
+/// selected after a fetch or use a superseded revision. An active subscription
+/// refresh always reloads.
 pub(crate) async fn apply_subscription_refresh(
     state: &AppState,
     previous: &ProxyConfig,
@@ -182,10 +183,7 @@ pub(crate) async fn apply_subscription_refresh(
     let Some(target) = active.filter(|target| {
         target.id == committed.id
             && target.revision == committed.revision
-            && target
-                .subscription
-                .as_ref()
-                .is_some_and(|sub| sub.reload_after_update)
+            && target.subscription.is_some()
     }) else {
         return Ok(None);
     };

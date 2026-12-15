@@ -57,11 +57,9 @@
 	let draftName = $state('');
 	let draftUrl = $state('');
 	let draftUserAgent = $state('');
-	let draftNodeFilter = $state('');
 	let draftWebsiteUrl = $state('');
 	let draftDecryptPassword = $state('');
 	let draftClearDecryptPassword = $state(false);
-	let draftReloadAfterUpdate = $state(true);
 	let draftProbeAfterUpdate = $state(false);
 	let draftSendDeviceId = $state(false);
 	let draftPreserveRules = $state(true);
@@ -83,10 +81,8 @@
 			profile.name,
 			profile.url ?? '',
 			profile.userAgent ?? '',
-			profile.nodeFilter ?? '',
 			profile.websiteUrl ?? '',
 			String(profile.hasDecryptPassword),
-			String(profile.reloadAfterUpdate),
 			String(profile.probeAfterUpdate),
 			String(profile.sendDeviceId),
 			String(profile.preserveRules),
@@ -98,11 +94,9 @@
 			draftName = profile.name;
 			draftUrl = profile.url ?? '';
 			draftUserAgent = profile.userAgent ?? '';
-			draftNodeFilter = profile.nodeFilter ?? '';
 			draftWebsiteUrl = profile.websiteUrl ?? '';
 			draftDecryptPassword = '';
 			draftClearDecryptPassword = false;
-			draftReloadAfterUpdate = profile.reloadAfterUpdate ?? true;
 			draftProbeAfterUpdate = profile.probeAfterUpdate ?? false;
 			draftSendDeviceId = profile.sendDeviceId ?? false;
 			draftPreserveRules = profile.preserveRules ?? true;
@@ -178,11 +172,9 @@
 		if (isSubscription) {
 			if (trimmedUrl !== (profile.url ?? '')) return true;
 			if (draftUserAgent.trim() !== (profile.userAgent ?? '')) return true;
-			if (draftNodeFilter.trim() !== (profile.nodeFilter ?? '')) return true;
 			if (draftWebsiteUrl.trim() !== (profile.websiteUrl ?? '')) return true;
 			if (draftDecryptPassword.trim().length > 0) return true;
 			if (draftClearDecryptPassword && Boolean(profile.hasDecryptPassword)) return true;
-			if (draftReloadAfterUpdate !== (profile.reloadAfterUpdate ?? true)) return true;
 			if (draftProbeAfterUpdate !== (profile.probeAfterUpdate ?? false)) return true;
 			if (draftSendDeviceId !== (profile.sendDeviceId ?? false)) return true;
 			if (draftFetchSiteIcon !== (profile.fetchSiteIcon ?? false)) return true;
@@ -211,14 +203,12 @@
 						name: trimmedName,
 						url: trimmedUrl,
 						userAgent: draftUserAgent.trim(),
-						nodeFilter: draftNodeFilter.trim(),
 						websiteUrl: draftWebsiteUrl.trim(),
 						decryptPassword:
 							!draftClearDecryptPassword && draftDecryptPassword.trim().length > 0
 								? draftDecryptPassword
 								: undefined,
 						clearDecryptPassword: draftClearDecryptPassword ? true : undefined,
-						reloadAfterUpdate: draftReloadAfterUpdate,
 						probeAfterUpdate: draftProbeAfterUpdate,
 						sendDeviceId: draftSendDeviceId,
 						preserveRules: draftPreserveRules,
@@ -476,24 +466,7 @@
 								{/if}
 							</div>
 
-							<!-- 1. Node Filter -->
-							<label class="block min-h-[52px] border-b-[0.5px] border-m-line px-4 py-2 transition-colors focus-within:bg-m-fill/60">
-								<span class="block text-[13px] leading-[18px] font-normal text-m-sub">节点过滤</span>
-								<Input
-									id="profile-detail-node-filter"
-									type="text"
-									bind:value={draftNodeFilter}
-									oninput={clearSaveFeedback}
-									disabled={saving}
-									placeholder="关键词或排除规则，如 香港|日本,!过期"
-									autocomplete="off"
-									autocapitalize="off"
-									spellcheck={false}
-									class={INLINE_INPUT_CLASS}
-								/>
-							</label>
-
-							<!-- 2. Website URL -->
+							<!-- 1. Website URL -->
 							<div class="min-h-[52px] border-b-[0.5px] border-m-line px-4 py-2 transition-colors focus-within:bg-m-fill/60">
 								<label for="profile-detail-website-url" class="block text-[13px] leading-[18px] font-normal text-m-sub">
 									官网
@@ -519,7 +492,7 @@
 								{/if}
 							</div>
 
-							<!-- 3. Decrypt Password -->
+							<!-- 2. Decrypt Password -->
 							<div class="min-h-[52px] border-b-[0.5px] border-m-line px-4 py-2 transition-colors focus-within:bg-m-fill/60">
 								<div class="flex items-center justify-between gap-2">
 									<label for="profile-detail-decrypt-password" class="text-[13px] leading-[18px] font-normal text-m-sub">
@@ -580,24 +553,7 @@
 								{/if}
 							</div>
 
-							<!-- 4. Reload After Update -->
-							<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
-								<div class="min-w-0 flex-1">
-									<div class="text-[15px] leading-[21px] font-normal text-m-text">更新后重新加载</div>
-									<div class="mt-0.5 text-[12px] leading-[17px] font-normal text-m-muted">
-										当前配置更新后自动生效
-									</div>
-								</div>
-								<Switch
-									size="ios"
-									aria-label="更新后重新加载"
-									bind:checked={draftReloadAfterUpdate}
-									onCheckedChange={clearSaveFeedback}
-									disabled={saving}
-								/>
-							</div>
-
-							<!-- 5. Probe After Update -->
+							<!-- 3. Probe After Update -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 								<div class="min-w-0 flex-1">
 									<div class="text-[15px] leading-[21px] font-normal text-m-text">更新后测延迟</div>
@@ -614,7 +570,7 @@
 								/>
 							</div>
 
-							<!-- 7. Send Device ID -->
+							<!-- 4. Send Device ID -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 								<div class="min-w-0 flex-1">
 									<div class="text-[15px] leading-[21px] font-normal text-m-text">发送设备标识</div>
@@ -631,7 +587,7 @@
 								/>
 							</div>
 
-							<!-- 8. Fetch Site Icon -->
+							<!-- 5. Fetch Site Icon -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 								<div class="min-w-0 flex-1">
 									<div class="text-[15px] leading-[21px] font-normal text-m-text">获取网站图标</div>
@@ -648,7 +604,7 @@
 								/>
 							</div>
 
-							<!-- 9. Preserve Subscription Rules -->
+							<!-- 6. Preserve Subscription Rules -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 								<div class="min-w-0 flex-1">
 									<div class="text-[15px] leading-[21px] font-normal text-m-text">保留订阅自带分流规则</div>
@@ -665,7 +621,7 @@
 								/>
 							</div>
 
-							<!-- 10. DNS source -->
+							<!-- 7. DNS source -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5">
 								<div class="min-w-0 flex-1">
 									<div class="text-[15px] leading-[21px] font-normal text-m-text">DNS 来源</div>

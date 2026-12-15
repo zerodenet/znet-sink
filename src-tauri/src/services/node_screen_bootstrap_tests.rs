@@ -10,7 +10,7 @@ fn bootstrap_profiles_allow_only_first_screen_fields_and_secret_presence() {
         "subscription": {
             "url": "https://subscription.example.invalid/private-path",
             "decryptPassword": "synthetic-decryption-input",
-            "etag": "synthetic-etag", "nodeFilter": "synthetic-filter"
+            "etag": "synthetic-etag", "websiteUrl": "https://subscription.example.invalid/private-site"
         }
     }))
     .unwrap();
@@ -44,7 +44,7 @@ fn bootstrap_profiles_allow_only_first_screen_fields_and_secret_presence() {
         "decryptPassword",
         "url",
         "etag",
-        "nodeFilter",
+        "websiteUrl",
         "managedSource",
     ] {
         assert!(

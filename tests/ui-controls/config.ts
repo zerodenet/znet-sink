@@ -318,7 +318,7 @@ const subscriptionClient = catalogParams.get('panel') === 'subscriptions' && cat
   ? subscriptionHost(profiles, subscription, catalogParams.get('receipt')!).client : null;
 const pendingSync = catalogParams.get('panel') === 'subscriptions' && catalogMode === 'pending-sync';
 if (pendingSync) {
-  profiles[0].subscription = { ...subscription, reloadAfterUpdate: true };
+  profiles[0].subscription = { ...subscription };
 }
 if (catalogParams.get('panel') === 'mode-overview') {
   if (catalogMode === 'managed-config') Object.assign(profiles[0], { name: '狗梯 - company', managedSource });

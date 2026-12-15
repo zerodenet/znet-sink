@@ -1240,9 +1240,7 @@ export interface ImportSubscriptionOptions {
   updateIntervalSecs?: number;
   userAgent?: string;
   useProxy?: boolean;
-  nodeFilter?: string;
   websiteUrl?: string;
-  reloadAfterUpdate?: boolean;
   probeAfterUpdate?: boolean;
   sendDeviceId?: boolean;
   preserveRules?: boolean;
@@ -1260,11 +1258,9 @@ export interface UpdateSubscriptionOptionsInput {
   url?: string;
   userAgent?: string;
   useProxy?: boolean;
-  nodeFilter?: string;
   websiteUrl?: string;
   decryptPassword?: string;
   clearDecryptPassword?: boolean;
-  reloadAfterUpdate?: boolean;
   probeAfterUpdate?: boolean;
   sendDeviceId?: boolean;
   preserveRules?: boolean;
@@ -1344,9 +1340,7 @@ export function buildSubscriptionImportPayload(
   updateIntervalSecs?: number;
   userAgent?: string;
   useProxy?: boolean;
-  nodeFilter?: string;
   websiteUrl?: string;
-  reloadAfterUpdate?: boolean;
   probeAfterUpdate?: boolean;
   sendDeviceId?: boolean;
   preserveRules?: boolean;
@@ -1375,10 +1369,7 @@ export function buildSubscriptionImportPayload(
       : undefined;
   const userAgent = options?.userAgent?.trim() || undefined;
   const useProxy = typeof options?.useProxy === 'boolean' ? options.useProxy : undefined;
-  const nodeFilter = options?.nodeFilter?.trim() || undefined;
   const websiteUrl = options?.websiteUrl?.trim() || undefined;
-  const reloadAfterUpdate =
-    typeof options?.reloadAfterUpdate === 'boolean' ? options.reloadAfterUpdate : undefined;
   const probeAfterUpdate =
     typeof options?.probeAfterUpdate === 'boolean' ? options.probeAfterUpdate : undefined;
   const sendDeviceId =
@@ -1397,9 +1388,7 @@ export function buildSubscriptionImportPayload(
     ...(interval !== undefined ? { updateIntervalSecs: interval } : {}),
     ...(userAgent !== undefined ? { userAgent } : {}),
     ...(useProxy !== undefined ? { useProxy } : {}),
-    ...(nodeFilter !== undefined ? { nodeFilter } : {}),
     ...(websiteUrl !== undefined ? { websiteUrl } : {}),
-    ...(reloadAfterUpdate !== undefined ? { reloadAfterUpdate } : {}),
     ...(probeAfterUpdate !== undefined ? { probeAfterUpdate } : {}),
     ...(sendDeviceId !== undefined ? { sendDeviceId } : {}),
     ...(preserveRules !== undefined ? { preserveRules } : {}),
@@ -2285,9 +2274,9 @@ export function projectMobileProfile(config: ProxyConfig, activeId: string | nul
     subscriptionPending: Boolean(source?.pendingApply || /未确认|结果未知/.test(source?.lastError ?? '')),
     usedBytes: source?.usedBytes ?? undefined,
     userAgent: source?.userAgent ?? undefined, lastResolvedUserAgent: source?.lastResolvedUserAgent ?? undefined,
-    useProxy: source?.useProxy ?? undefined, nodeFilter: source?.nodeFilter ?? undefined,
+    useProxy: source?.useProxy ?? undefined,
     websiteUrl: source?.websiteUrl ?? undefined, hasDecryptPassword: source?.hasDecryptPassword,
-    reloadAfterUpdate: source?.reloadAfterUpdate, probeAfterUpdate: source?.probeAfterUpdate ?? undefined,
+    probeAfterUpdate: source?.probeAfterUpdate ?? undefined,
     sendDeviceId: source?.sendDeviceId ?? undefined, preserveRules: config.preserveRules ?? undefined,
     dnsPreference: config.dnsPreference ?? undefined, fetchSiteIcon: source?.fetchSiteIcon ?? undefined,
     siteIconDataUrl: source?.siteIconDataUrl ?? null, uploadBytes: source?.uploadBytes ?? undefined,
@@ -5931,9 +5920,6 @@ class MobileV2AppStore {
 
     const normalizedUserAgent =
       options.userAgent !== undefined ? options.userAgent.trim() || undefined : undefined;
-    const explicitNodeFilter =
-      options.nodeFilter !== undefined ? options.nodeFilter.trim() : undefined;
-    const normalizedNodeFilter = explicitNodeFilter || undefined;
     const explicitWebsiteUrl =
       options.websiteUrl !== undefined ? (normalizedWebsiteUrl ?? '') : undefined;
     const clearDecryptPassword = options.clearDecryptPassword === true;
@@ -5965,16 +5951,12 @@ class MobileV2AppStore {
                 }
               : {}),
             ...(typeof options.useProxy === 'boolean' ? { useProxy: options.useProxy } : {}),
-            ...(options.nodeFilter !== undefined ? { nodeFilter: normalizedNodeFilter } : {}),
             ...(options.websiteUrl !== undefined ? { websiteUrl: normalizedWebsiteUrl } : {}),
             ...(clearDecryptPassword
               ? { hasDecryptPassword: false }
               : nextDecryptPassword !== undefined
                 ? { hasDecryptPassword: true }
                 : {}),
-            ...(typeof options.reloadAfterUpdate === 'boolean'
-              ? { reloadAfterUpdate: options.reloadAfterUpdate }
-              : {}),
             ...(nextProbe !== undefined ? { probeAfterUpdate: nextProbe } : {}),
             ...(typeof options.sendDeviceId === 'boolean'
               ? { sendDeviceId: options.sendDeviceId }
@@ -6013,9 +5995,9 @@ class MobileV2AppStore {
       const subscription: SubscriptionOptionsPatch | undefined = existing.subscription ? {
         url: trimmedUrl,
         userAgent: options.userAgent === undefined ? undefined : normalizedUserAgent ?? null,
-        useProxy: options.useProxy, nodeFilter: explicitNodeFilter, websiteUrl: explicitWebsiteUrl,
+        useProxy: options.useProxy, websiteUrl: explicitWebsiteUrl,
         decryptPassword: nextDecryptPassword, clearDecryptPassword,
-        reloadAfterUpdate: options.reloadAfterUpdate, probeAfterUpdate: options.probeAfterUpdate,
+        probeAfterUpdate: options.probeAfterUpdate,
         sendDeviceId: options.sendDeviceId, fetchSiteIcon: options.fetchSiteIcon,
       } : undefined;
       const [saved] = await updateProxyConfig({
@@ -6274,9 +6256,7 @@ class MobileV2AppStore {
         autoUpdateHours,
         userAgent: payload.userAgent,
         useProxy: payload.useProxy,
-        nodeFilter: payload.nodeFilter,
         websiteUrl: payload.websiteUrl,
-        reloadAfterUpdate: payload.reloadAfterUpdate,
         probeAfterUpdate: payload.probeAfterUpdate,
         sendDeviceId: payload.sendDeviceId,
         preserveRules: payload.preserveRules,
@@ -6342,7 +6322,6 @@ class MobileV2AppStore {
                 // A cleared form field must reset the saved option. Entry points
                 // without that field omit it and leave the host value untouched.
                 ...(options && 'userAgent' in options && !subscription.userAgent ? { userAgent: null } : {}),
-                ...(options && 'nodeFilter' in options && !subscription.nodeFilter ? { nodeFilter: '' } : {}),
                 ...(options && 'websiteUrl' in options && !subscription.websiteUrl ? { websiteUrl: '' } : {}),
               },
               preserveRules, dnsPreference,

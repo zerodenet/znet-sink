@@ -273,9 +273,6 @@ pub async fn update(
         if let Some(enabled) = patch.enabled {
             sub.enabled = enabled;
         }
-        if let Some(reload_after_update) = patch.reload_after_update {
-            sub.reload_after_update = reload_after_update;
-        }
         if let Some(interval) = patch.update_interval_secs {
             validate_interval(interval)?;
             sub.update_interval_secs = interval;
@@ -288,9 +285,6 @@ pub async fn update(
         }
         if let Some(value) = patch.use_proxy {
             sub.use_proxy = Some(value);
-        }
-        if let Some(value) = patch.node_filter {
-            sub.node_filter = subscription_options::validate_node_filter(&value)?;
         }
         if let Some(value) = patch.website_url {
             sub.website_url = subscription_options::validate_website_url(&value)?;
@@ -315,7 +309,6 @@ pub async fn update(
         sub.has_decrypt_secret = sub.decrypt_secret.is_some();
         if before.format != sub.format
             || before.user_agent != sub.user_agent
-            || before.node_filter != sub.node_filter
             || before.decrypt_secret != sub.decrypt_secret
             || before.send_device_id != sub.send_device_id
             || before.use_proxy != sub.use_proxy
@@ -397,12 +390,6 @@ pub(crate) async fn add_subscription(
     let url = validate_http_url(&input.url)?;
     validate_interval(input.update_interval_secs)?;
     let decrypt_secret = validate_secret(input.decrypt_secret)?;
-    let node_filter = input
-        .node_filter
-        .as_deref()
-        .map(subscription_options::validate_node_filter)
-        .transpose()?
-        .flatten();
     let website_url = input
         .website_url
         .as_deref()
@@ -422,12 +409,10 @@ pub(crate) async fn add_subscription(
             pending_apply: None,
             url,
             enabled: input.enabled,
-            reload_after_update: input.reload_after_update,
             update_interval_secs: input.update_interval_secs,
             format: SubscriptionFormat::parse(input.format.as_deref()),
             user_agent: normalize_optional_string(input.user_agent),
             use_proxy: input.use_proxy,
-            node_filter,
             website_url,
             probe_after_update: input.probe_after_update,
             send_device_id: input.send_device_id,
@@ -835,19 +820,6 @@ pub(crate) async fn sync_subscription_observed(
         };
         if snapshot.preserve_rules == Some(false) {
             parsed.remote_rule_sets.clear();
-        }
-        if let Some(filter) = sub.node_filter.as_deref() {
-            let pending: Vec<String> = parsed
-                .remote_rule_sets
-                .iter()
-                .map(|rule| rule.tag.clone())
-                .collect();
-            subscription_options::apply_node_filter_with_pending_rule_sets(
-                &mut parsed.content,
-                filter,
-                &pending,
-            )?;
-            parsed.node_count = subscription_parser::count_proxy_nodes(&parsed.content);
         }
         Ok::<_, AppError>((parsed, has_providers))
     }
@@ -1579,7 +1551,6 @@ where
             subscription: Some(SubscriptionOptions {
                 pending_apply: None,
                 use_proxy: None,
-                node_filter: None,
                 website_url: None,
                 probe_after_update: None,
                 send_device_id: None,
@@ -1590,7 +1561,6 @@ where
                 has_decrypt_secret: false,
                 url,
                 enabled: false,
-                reload_after_update: true,
                 update_interval_secs: 0,
                 format,
                 user_agent: None,
@@ -2377,7 +2347,6 @@ rules: ['MATCH,selected']
             subscription: Some(SubscriptionOptions {
                 pending_apply: None,
                 use_proxy: None,
-                node_filter: None,
                 website_url: None,
                 probe_after_update: None,
                 send_device_id: None,
@@ -2388,7 +2357,6 @@ rules: ['MATCH,selected']
                 has_decrypt_secret: false,
                 url: "https://example.invalid/sub".into(),
                 enabled: true,
-                reload_after_update: true,
                 update_interval_secs: 600,
                 format: SubscriptionFormat::Auto,
                 user_agent: None,
