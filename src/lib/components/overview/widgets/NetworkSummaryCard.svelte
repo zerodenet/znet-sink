@@ -76,7 +76,7 @@
 >
   <div class="summary-cell ip-cell" title={network.error ?? network.description}>
     <div class="cell-head">
-      <span>出口网络</span>
+      <span class="sr-only">出口网络</span>
       {#if copied}
         <span class="copied-hint"><Check size={10} />已复制</span>
       {:else if network.loading}
@@ -124,7 +124,7 @@
 
   <div class="summary-cell dns-cell">
     <div class="cell-head">
-      <span>DNS 接管</span>
+      <span>DNS</span>
     </div>
     <div class="cell-body">
       <button
@@ -197,7 +197,7 @@
 
   <div class="action-cell">
     <Button
-      variant="outline"
+      variant="ghost"
       size="sm"
       onclick={onRefresh}
       disabled={refreshing || busy || network.loading}
@@ -210,325 +210,71 @@
 
 <style>
   .network-summary-card {
-    display: grid;
-    grid-template-columns: minmax(220px, 1.55fr) minmax(136px, 0.9fr) minmax(170px, 1.05fr) auto;
-    align-items: stretch;
-    width: 100%;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 24px;
     min-width: 0;
+    padding: 12px 16px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
     background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    overflow: hidden;
   }
-
-  .network-summary-card.with-host {
-    grid-template-columns: minmax(200px, 1.4fr) minmax(124px, 0.85fr) minmax(160px, 1fr) minmax(144px, 0.95fr) auto;
-  }
-
-  .summary-cell {
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    gap: 5px;
-    min-width: 0;
-    padding: 10px 14px;
-  }
-
-  .summary-cell + .summary-cell,
-  .action-cell {
-    border-left: 1px solid var(--border);
-  }
-
-  .cell-head {
+  .summary-cell, .cell-body, .cell-head, .dns-value, .checks-pill-main {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    min-width: 0;
     gap: 8px;
-    font-size: 11px;
-    font-weight: 500;
-    line-height: 1.2;
-    color: var(--muted-foreground);
   }
-
-  .cell-meta {
-    font-size: 10.5px;
-    font-weight: 400;
-    color: var(--muted-foreground);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-
-  .cell-meta.error {
-    color: var(--destructive);
-  }
-
-  .copied-hint {
+  .ip-cell { flex: 1 1 260px; }
+  .ip-body { flex-wrap: wrap; gap: 6px 8px; }
+  .cell-head { color: var(--muted-foreground); font-size: 12px; }
+  .check-cell > .cell-head > span:first-child { display: none; }
+  .ip-cell > .cell-head:not(:has(.copied-hint, .cell-meta)) { display: none; }
+  .check-cell > .cell-head { order: 2; }
+  .cell-meta { font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .copied-hint { display: inline-flex; gap: 4px; align-items: center; color: var(--success); font-size: 12px; }
+  .network-flag, .flag-fallback { width: 20px; height: 15px; flex-shrink: 0; border-radius: 2px; }
+  .flag-fallback { display: inline-flex; align-items: center; justify-content: center; color: var(--muted-foreground); }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  .ip-value { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+  .ip-copy-btn, .cell-trigger, .checks-pill {
     display: inline-flex;
     align-items: center;
-    gap: 3px;
-    font-size: 10.5px;
-    font-weight: 500;
-    color: var(--success);
-  }
-
-  .cell-body {
-    display: flex;
-    align-items: center;
-    min-width: 0;
-    min-height: 24px;
-  }
-
-  .ip-body {
-    gap: 7px;
-  }
-
-  .network-flag {
-    width: 20px;
-    height: 15px;
-    border-radius: 3px;
-    box-shadow: 0 0 0 1px var(--border);
-    flex-shrink: 0;
-  }
-
-  .flag-fallback {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 15px;
-    border-radius: 3px;
-    background: var(--muted);
-    color: var(--muted-foreground);
-    flex-shrink: 0;
-  }
-
-  .ip-copy-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    min-width: 0;
-    padding: 2px 5px;
-    margin: -2px -5px;
-    border-radius: 5px;
-    cursor: pointer;
-    transition: background 0.12s ease;
-  }
-
-  .ip-copy-btn:hover {
-    background: var(--muted);
-  }
-
-  .ip-copy-btn .copy-icon {
-    display: inline-flex;
-    color: var(--muted-foreground);
-    opacity: 0.42;
-    transition: opacity 0.12s ease, color 0.12s ease;
-  }
-
-  .ip-copy-btn:hover .copy-icon,
-  .ip-copy-btn:focus-visible .copy-icon {
-    opacity: 1;
-    color: var(--foreground);
-  }
-
-  .mono {
-    font-family: var(--font-mono);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .ip-value {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--foreground);
-    white-space: nowrap;
-  }
-
-  .ip-value.error {
-    color: var(--destructive);
-    font-family: inherit;
-    font-size: 12.5px;
-  }
-
-  .location-sep {
-    color: var(--muted-foreground);
-    opacity: 0.55;
-    flex-shrink: 0;
-  }
-
-  .network-location {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 11.5px;
-    color: var(--muted-foreground);
-  }
-
-  .cell-trigger {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
     gap: 6px;
-    width: 100%;
     min-width: 0;
-    padding: 3px 6px;
-    margin: -3px -6px;
+    min-height: 32px;
+    padding: 4px 6px;
+    margin: -4px -6px;
     border-radius: 6px;
-    font-size: 12.5px;
-    font-weight: 600;
     color: var(--foreground);
     cursor: pointer;
-    transition: background 0.12s ease, color 0.12s ease;
+    text-align: left;
+    transition: background 120ms ease;
   }
-
-  .cell-trigger:hover {
-    background: var(--muted);
+  .ip-copy-btn:hover, .cell-trigger:hover, .checks-pill:hover { background: var(--muted); }
+  .ip-copy-btn:focus-visible, .cell-trigger:focus-visible, .checks-pill:focus-visible {
+    outline: 2px solid var(--ring); outline-offset: 2px;
   }
-
-  .dns-value {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    overflow: hidden;
-    white-space: nowrap;
-    font-variant-numeric: tabular-nums;
+  .copy-icon { display: inline-flex; color: var(--muted-foreground); }
+  .network-location, .location-sep { color: var(--muted-foreground); font-size: 12px; }
+  .network-location { overflow-wrap: anywhere; }
+  .cell-trigger, .checks-pill { font-size: 12px; font-weight: 500; }
+  .checks-pill { color: var(--muted-foreground); }
+  .checks-pill.passed { color: var(--success); }
+  .checks-pill.warning { color: var(--warning); }
+  .error { color: var(--destructive); }
+  .mode-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--muted-foreground); }
+  .mode-dot.fakeip { background: var(--ring); }
+  .mode-dot.realdns { background: var(--success); }
+  .network-summary-card :global(.chevron), .network-summary-card :global(.host-icon) { color: var(--muted-foreground); flex-shrink: 0; }
+  .truncate { overflow-wrap: anywhere; }
+  .action-cell { margin-left: auto; flex-shrink: 0; }
+  @media (max-width: 760px) {
+    .network-summary-card { gap: 8px 20px; padding: 12px; }
+    .ip-cell { flex-basis: 100%; }
   }
-
-  .truncate {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .host-icon {
-    color: var(--muted-foreground);
-    flex-shrink: 0;
-  }
-
-  .mode-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 999px;
-    flex-shrink: 0;
-  }
-
-  .mode-dot.fakeip {
-    background: var(--ring);
-  }
-
-  .mode-dot.realdns {
-    background: var(--success);
-  }
-
-  .mode-dot.muted {
-    background: var(--muted-foreground);
-    opacity: 0.6;
-  }
-
-  .checks-pill {
-    display: inline-flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    max-width: 100%;
-    padding: 3px 8px;
-    border-radius: 6px;
-    border: 1px solid var(--border);
-    background: var(--muted);
-    color: var(--muted-foreground);
-    font-size: 11.5px;
-    font-weight: 600;
-    line-height: 1.25;
-    cursor: pointer;
-    transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
-  }
-
-  .checks-pill:hover {
-    border-color: color-mix(in srgb, var(--foreground) 18%, var(--border));
-    color: var(--foreground);
-  }
-
-  .checks-pill.passed {
-    background: color-mix(in srgb, var(--success) 12%, transparent);
-    border-color: color-mix(in srgb, var(--success) 26%, transparent);
-    color: var(--success);
-  }
-
-  .checks-pill.passed:hover {
-    background: color-mix(in srgb, var(--success) 18%, transparent);
-    color: var(--success);
-  }
-
-  .checks-pill.warning {
-    background: color-mix(in srgb, var(--warning) 12%, transparent);
-    border-color: color-mix(in srgb, var(--warning) 30%, transparent);
-    color: var(--warning);
-  }
-
-  .checks-pill.warning:hover {
-    background: color-mix(in srgb, var(--warning) 18%, transparent);
-    color: var(--warning);
-  }
-
-  .checks-pill-main {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    white-space: nowrap;
-  }
-
-  .cell-trigger :global(.chevron),
-  .checks-pill :global(.chevron) {
-    color: currentColor;
-    opacity: 0.6;
-    flex-shrink: 0;
-  }
-
-  .action-cell {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 10px 14px;
-    flex-shrink: 0;
-  }
-
-  @media (max-width: 860px) {
-    .network-summary-card,
-    .network-summary-card.with-host {
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    }
-
-    .ip-cell {
-      grid-column: 1 / -1;
-    }
-
-    .summary-cell + .summary-cell {
-      border-left: 0;
-      border-top: 1px solid var(--border);
-    }
-
-    .check-cell {
-      border-left: 1px solid var(--border) !important;
-    }
-
-    .action-cell {
-      grid-column: 1 / -1;
-      justify-content: flex-end;
-      border-left: 0;
-      border-top: 1px solid var(--border);
-      padding: 8px 14px;
-    }
-  }
-
-  @media (max-width: 520px) {
-    .network-summary-card,
-    .network-summary-card.with-host {
-      grid-template-columns: minmax(0, 1fr);
-    }
-
-    .check-cell {
-      border-left: 0 !important;
-    }
+  @media (prefers-reduced-motion: reduce) {
+    .ip-copy-btn, .cell-trigger, .checks-pill { transition: none; }
   }
 </style>
