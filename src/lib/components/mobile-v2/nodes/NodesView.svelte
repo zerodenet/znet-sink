@@ -7,7 +7,6 @@
 		Ellipsis,
 		EllipsisVertical,
 		Layers,
-		LoaderCircle,
 		Plus,
 	} from '@lucide/svelte';
 	import NodeDisclosure from './NodeDisclosure.svelte';
@@ -290,7 +289,7 @@
 			{/if}
 			{#if probing}
 				<span data-node-probing="true" class="inline-flex flex-none items-center gap-1 text-m-blue-text">
-					<LoaderCircle size={12} strokeWidth={2.2} class="animate-spin" aria-hidden="true" />测速中
+					<span class="m-progress-spin inline-block size-3 flex-none rounded-full border-2 border-current border-t-transparent" aria-hidden="true"></span>测速中
 				</span>
 			{:else if node}
 				<span class="font-num tnum flex-none {latencyColorClass(node.delayMs, node.alive)}">
@@ -484,7 +483,7 @@
 									{#each mobileApp.groups as group, index (group.name)}
 										{@const expanded = isGroupExpanded(group.name, index)}
 										{@const selectedNode = resolveGroupSelectedNode(group)}
-										{@const groupProbing = mobileApp.isGroupProbing(group.name)}
+										{@const groupProbing = mobileApp.groupProbeProgress(group.name)}
 										{@const groupMemberCount = mobileApp.visibleGroupMemberTags(group).length}
 										{@const panelId = treeId + '-group-' + index}
 										<div
@@ -555,6 +554,13 @@
 													<ChevronRight size={18} strokeWidth={2} aria-hidden="true" />
 												</button>
 											</div>
+											{#if groupProbing}
+												<div role="progressbar" aria-label={group.name + ' 测速进度'}
+													aria-valuenow={groupProbing.done} aria-valuemin={0} aria-valuemax={groupProbing.total}
+													class="mx-4 -mt-1 mb-1 h-[3px] overflow-hidden rounded-full bg-m-fill">
+													<div class="h-full origin-left bg-m-blue" style:transform={'scaleX(' + groupProbing.done / groupProbing.total + ')'}></div>
+												</div>
+											{/if}
 
 											<NodeDisclosure id={panelId} {expanded} {instant} duration={220}>
 												{@const allMembers = getLevel3Members(group)}

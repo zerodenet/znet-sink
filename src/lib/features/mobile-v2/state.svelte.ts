@@ -4754,11 +4754,17 @@ class MobileV2AppStore {
 
   private async ensureProbeHistoryHydrated(profileId: string | null): Promise<void> {
     if (this.demoMode || !hasTauriBackend()) return;
+    if (this.isProbeBusy && this.probeHistoryScope && this.probeHistoryScope.profileId !== profileId) {
+      this.stopNodeProbe(false, true);
+    }
     const seq = ++this.probeHistoryRequest;
     try {
       const history = await getProbeHistory();
       if (seq !== this.probeHistoryRequest || (this.activeProfile?.id ?? null) !== profileId) return;
       if ((history.scope.profileId ?? null) !== profileId) throw new Error('Probe history scope changed');
+      if (this.isProbeBusy && !sameProbeConfiguration(history.scope, this.probeHistoryScope)) {
+        this.stopNodeProbe(false, true);
+      }
       this.probeHistoryScope = history.scope;
       this.manualProbeObservations = extractLatestProbeObservations(history.observations, history.scope);
     } catch {
@@ -6629,13 +6635,25 @@ class MobileV2AppStore {
   }
 
   isGroupProbing(groupName: string): boolean {
-    if (!this.probe.running || this.pendingProbeTagSet.size === 0) return false;
+    return this.groupProbeProgress(groupName) !== null;
+  }
+
+  groupProbeProgress(groupName: string) {
+    if (!this.isProbeBusy || (this.probe.scopeGroupName !== null && this.probe.scopeGroupName !== groupName)) return null;
     let targets = this.probeTargetsByGroup.get(groupName);
     if (!targets) {
       targets = resolveNodeProbeTargets({ groupName, groups: this.groups, nodes: this.nodes });
       this.probeTargetsByGroup.set(groupName, targets);
     }
-    return targets.some((tag) => this.pendingProbeTagSet.has(tag));
+    let total = 0;
+    let done = 0;
+    for (const tag of targets) {
+      const status = this.probe.statusByTag[tag];
+      if (status === 'done') done++;
+      else if (status !== 'waiting' && status !== 'running') continue;
+      total++;
+    }
+    return done < total ? { done, total } : null;
   }
 
   resolveGroupSelectedNode(
@@ -6764,6 +6782,7 @@ class MobileV2AppStore {
     }
 
     // Terminal probe job state
+    this.probeTargetsByGroup.clear();
     if (this.probeVisibilityCleanup != null) {
       this.probeVisibilityCleanup();
       this.probeVisibilityCleanup = null;
@@ -6878,7 +6897,11 @@ class MobileV2AppStore {
     };
 
     if (!this.demoMode) {
-      this.probe = { ...this.probe, scopeGroupName };
+      const profileId = this.activeProfile?.id ?? null;
+      const scope = this.probeHistoryScope;
+      const current = () => profileId === (this.activeProfile?.id ?? null)
+        && sameProbeConfiguration(scope, this.probeHistoryScope);
+      this.probe = { ...this.probe, scopeGroupName, statusByTag, done: 0, total: members.length };
       this.probeAdmissionPending = true;
       void startProbeJob({ kind: 'outbound', targetTags: members })
         .then((job) => {
@@ -6893,6 +6916,13 @@ class MobileV2AppStore {
           let hasNetworkFailure = false;
           const apply = (snapshot: ProbeJobSnapshot) => {
             if (this.probeRunSeq !== runSeq) return;
+            if (!current() || snapshot.id !== job.id || !snapshot.scope?.profileId
+              || !sameProbeConfiguration(snapshot.scope, job.scope) || snapshot.scope.coreInstanceId !== job.scope.coreInstanceId
+              || snapshot.scope.profileId !== profileId || (scope && !sameProbeConfiguration(scope, snapshot.scope))) {
+              this.stopNodeProbe(false, true);
+              if (snapshot === job) void cancelProbeJob(job.id).catch(() => {});
+              return;
+            }
             since += snapshot.results.length;
             for (const result of snapshot.results) {
               completedTags.add(result.targetTag);
@@ -6901,20 +6931,14 @@ class MobileV2AppStore {
             this.applyRealProbeSnapshot(snapshot, members, runSeq, scopeGroupName, completedTags, hasNetworkFailure);
           };
           apply(job);
-          if (job.state !== 'running') return;
+          if (job.state !== 'running' || this.probeRunSeq !== runSeq) return;
 
           let inFlight = false;
           let consecutiveErrors = 0;
           const pollOnce = () => {
-            if (this.probeRunSeq !== runSeq || !this.probe.running) {
-              if (this.probeVisibilityCleanup != null) {
-                this.probeVisibilityCleanup();
-                this.probeVisibilityCleanup = null;
-              }
-              if (this.probeTimer != null) {
-                this.probeTimer.stop();
-                this.probeTimer = null;
-              }
+            if (this.probeRunSeq !== runSeq || !this.probe.running) return;
+            if (!current()) {
+              this.stopNodeProbe(false, true);
               return;
             }
             if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
