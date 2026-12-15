@@ -5,6 +5,7 @@ import { expect, type Page } from '@playwright/test';
 export type MobileMenuTheme = 'light' | 'dark' | 'orange' | 'pink' | 'lavender' | 'mint' | 'peach';
 
 export interface MobileMenusFixtureOptions {
+  detailSubscriptionId?: string;
   theme?: MobileMenuTheme;
   /** Desktop `dark` class on `<html>`; deliberately allowed to disagree with the mobile theme. */
   desktopDark?: boolean;
@@ -43,7 +44,7 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
   const opts = { theme: 'light' as MobileMenuTheme, desktopDark: false, width: 390, height: 800, ...options };
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: opts.width, height: opts.height });
-  await page.addInitScript(({ longName, theme, ruleSets, app }) => {
+  await page.addInitScript(({ longName, theme, ruleSets, app, detailSubscriptionId }) => {
     const routes = ruleSets.flatMap(({ id, commonBinding }) => commonBinding ? [{
       enabled: true, id, placement: 'before_profile',
       rule: { condition: { type: 'rule_set', tag: id }, action: { type: commonBinding.action } },
@@ -62,6 +63,7 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
       { id: 'prof-2', name: longName, format: 'zero', active: false, updatedAtUnixMs: now, createdAtUnixMs: now, content: { outbounds: [] } },
       { id: 'prof-3', name: '备用本地配置', format: 'zero', active: false, updatedAtUnixMs: now, createdAtUnixMs: now, content: { outbounds: [] } },
       { id: 'pending', name: '未同步订阅', content: null, subscription },
+      ...(detailSubscriptionId ? [{ id: detailSubscriptionId, name: '测试', content: { outbounds: [] }, subscription }] : []),
       { id: 'managed', name: '无正文托管', content: null, managedSource },
       { id: 'paused', name: '停用订阅', content: null, subscription: { ...subscription, enabled: false } },
       { id: 'unknown', name: '待核对订阅', content: { outbounds: [] }, subscription: {
@@ -160,7 +162,7 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
         }
       },
     };
-  }, { app: mobileAppConfig, longName: LONG_PROFILE_NAME, theme: opts.theme, ruleSets: opts.ruleSets ?? [] });
+  }, { app: mobileAppConfig, longName: LONG_PROFILE_NAME, theme: opts.theme, ruleSets: opts.ruleSets ?? [], detailSubscriptionId: opts.detailSubscriptionId });
 
   await page.goto('/mobile-v2-ui-polish.html?view=shell-toast');
   await expect(page.locator('[data-fixture-ready="true"]')).toBeVisible();
