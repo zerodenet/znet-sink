@@ -99,6 +99,8 @@ export interface ProxyConfig {
   ruleSets: ProxyRuleSet[];
   endpointPreferences?: Record<string, EndpointPreference>;
   dnsPreference?: ProxyDnsPreference;
+  proxyMode?: { mode: 'rule' | 'direct' | 'global'; globalOutbound?: string | null } | null;
+  contentRedacted?: boolean | null;
   managedSource?: ManagedSource | null;
   revision: number;
   createdAtUnixMs: number;

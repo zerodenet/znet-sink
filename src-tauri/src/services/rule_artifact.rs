@@ -562,6 +562,8 @@ mod tests {
             }],
             endpoint_preferences: Default::default(),
             dns_preference: Default::default(),
+            proxy_mode: None,
+            content_redacted: None,
             managed_source: None,
             revision: 1,
             created_at_unix_ms: 1,

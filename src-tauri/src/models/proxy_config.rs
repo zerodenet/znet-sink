@@ -42,6 +42,16 @@ pub struct ProxyConfig {
     /// plugin-managed syncs preserve user intent.
     #[serde(default)]
     pub dns_preference: ProxyDnsPreference,
+    /// Persisted per-configuration proxy mode preference (`rule` | `direct` |
+    /// `global` + optional `globalOutbound`). Stored outside `content` so
+    /// subscription refreshes, plugin syncs, and sealed managed profiles
+    /// preserve user-selected routing mode without mutating source content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_mode: Option<ProxyModePreference>,
+    /// UI-only projection flag set by `redact_for_ui` when `content` is
+    /// withheld for a sealed managed profile. Never persisted to SQLite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_redacted: Option<bool>,
     /// Optional plugin source provenance & read-only/sealed protection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed_source: Option<ManagedSource>,
@@ -68,8 +78,16 @@ impl ProxyConfig {
     }
 
     pub fn has_content(&self) -> bool {
-        self.content.is_some()
+        self.content.is_some() || self.content_redacted == Some(true)
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyModePreference {
+    pub mode: crate::models::gui_core::GuiProxyMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_outbound: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]

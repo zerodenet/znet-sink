@@ -289,9 +289,15 @@
     pageError = '';
     pageNotice = '';
     try {
-      const [updated] = await updateConfigRuleSet(activeConfig.id, tag);
+      const [updated, outcome] = await updateConfigRuleSet(activeConfig.id, tag);
       activeConfig = updated;
-      pageNotice = `规则集 ${tag} 已检查并按 SHA-256 验证更新`;
+      if (outcome?.status === 'failed') {
+        pageError = outcome.message ?? `规则集 ${tag} 已更新，但应用到运行中内核失败`;
+      } else if (outcome?.status === 'unknown') {
+        pageError = outcome.message ?? `规则集 ${tag} 已更新，但内核应用状态待确认`;
+      } else {
+        pageNotice = `规则集 ${tag} 已检查并按 SHA-256 验证更新`;
+      }
     } catch (cause) {
       pageError = getAppErrorMessage(cause, `更新规则集 ${tag} 失败，已保留上一份已验证缓存`);
     } finally {
@@ -305,10 +311,14 @@
     pageError = '';
     pageNotice = '';
     try {
-      const [summary] = await updateAllConfigRuleSets(activeConfig.id);
+      const [summary, outcome] = await updateAllConfigRuleSets(activeConfig.id);
       await load(false);
       if (summary.failed > 0) {
         pageError = `${summary.failed} 个远端规则集更新失败，已保留上一份已验证资源`;
+      } else if (outcome?.status === 'failed') {
+        pageError = outcome.message ?? '规则集已更新，但应用到运行中内核失败';
+      } else if (outcome?.status === 'unknown') {
+        pageError = outcome.message ?? '规则集已更新，但内核应用状态待确认';
       } else {
         pageNotice = `已检查 ${summary.total} 个远端规则集（更新 ${summary.updated}，SHA-256 复用缓存 ${summary.unchanged}）`;
       }

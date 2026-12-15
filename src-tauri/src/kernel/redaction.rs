@@ -56,6 +56,36 @@ pub(crate) fn text(value: &str) -> String {
         remaining = &url[end..];
     }
     output.push_str(remaining);
+    redact_inline_keys(&output)
+}
+
+fn redact_inline_keys(value: &str) -> String {
+    const PREFIXES: &[&str] = &[
+        "tskey-auth-",
+        "tskey-client-",
+        "tskey-api-",
+        "tskey-ephemeral-",
+    ];
+    let mut output = String::with_capacity(value.len());
+    let mut remaining = value;
+    while let Some(index) = PREFIXES
+        .iter()
+        .filter_map(|prefix| remaining.find(prefix))
+        .min()
+    {
+        output.push_str(&remaining[..index]);
+        output.push_str("[redacted-key]");
+        let token = &remaining[index..];
+        let end = token
+            .char_indices()
+            .find_map(|(offset, character)| {
+                (!character.is_ascii_alphanumeric() && !matches!(character, '-' | '_'))
+                    .then_some(offset)
+            })
+            .unwrap_or(token.len());
+        remaining = &token[end..];
+    }
+    output.push_str(remaining);
     output
 }
 
@@ -68,6 +98,7 @@ pub(crate) fn sensitive_key(key: &str) -> bool {
     matches!(
         key.as_str(),
         "auth"
+            | "authkey"
             | "authorization"
             | "config"
             | "content"
@@ -75,6 +106,7 @@ pub(crate) fn sensitive_key(key: &str) -> bool {
             | "credentials"
             | "headers"
             | "password"
+            | "presharedkey"
             | "privatekey"
             | "psk"
             | "secret"
@@ -82,9 +114,18 @@ pub(crate) fn sensitive_key(key: &str) -> bool {
             | "uri"
             | "url"
             | "uuid"
-    ) || ["password", "secret", "token", "url", "privatekey", "apikey"]
-        .iter()
-        .any(|suffix| key.ends_with(suffix))
+    ) || [
+        "password",
+        "secret",
+        "token",
+        "url",
+        "privatekey",
+        "presharedkey",
+        "authkey",
+        "apikey",
+    ]
+    .iter()
+    .any(|suffix| key.ends_with(suffix))
 }
 
 #[cfg(test)]

@@ -77,9 +77,10 @@
   const canOpenPlugin = $derived(store.isNavOperable('plugins'));
   const canEdit = $derived(store.isActionOperable('proxyConfig.upsert'));
   const canRemove = $derived(store.isActionOperable('proxyConfig.remove'));
+  const hasConfigContent = (entry: ProxyConfig) => entry.content != null || entry.contentRedacted === true;
   const replacementOptions = $derived(
     entries
-      .filter((entry) => entry.id !== deleteTarget?.id && entry.content != null)
+      .filter((entry) => entry.id !== deleteTarget?.id && hasConfigContent(entry))
       .map((entry) => ({ value: entry.id, label: entry.name })),
   );
 
@@ -159,6 +160,15 @@
       if (outcome.applyOutcome) {
         await guiState.refreshNodeStateAfterConfigChange();
       }
+      if (outcome.applyOutcome?.status === 'failed') {
+        operationError = outcome.applyOutcome.message ?? '订阅已更新，但应用到运行中内核失败，请检查配置';
+        toast.warning(operationError);
+        return;
+      }
+      if (outcome.applyOutcome?.status === 'unknown') {
+        toast.warning(outcome.applyOutcome.message ?? '订阅已更新，但内核应用状态待确认');
+        return;
+      }
       toast.success(outcome.contentUpdated ? '订阅配置已更新' : '订阅内容无变化，已检查规则集');
     });
   }
@@ -173,7 +183,7 @@
   }
 
   function activate(entry: ProxyConfig) {
-    if (entry.content == null || !canEdit) return;
+    if (!hasConfigContent(entry) || !canEdit) return;
     void run(entry.id, async () => {
       const activation = await setActiveProxyConfig(entry.id);
       await saved();
@@ -324,7 +334,7 @@
                     <p class="metadata">
                       {entryKind === 'local' ? '本地配置' : entryKind === 'managed' ? '插件托管' : 'URL 订阅'}
                     </p>
-                    {#if entry.content == null}
+                    {#if !hasConfigContent(entry)}
                       <span class="status-chip pending">待更新</span>
                     {/if}
                     {#if isExpired}
@@ -427,7 +437,7 @@
                 </div>
 
                 {#if !isActive}
-                  {#if entry.content != null}
+                  {#if hasConfigContent(entry)}
                     <Button size="xs" variant="outline" disabled={busy || !canEdit} data-desktop-guide-target="activate" onclick={() => activate(entry)}>
                       启用配置
                     </Button>

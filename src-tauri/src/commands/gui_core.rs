@@ -792,6 +792,8 @@ pub async fn gui_validate_config(
             rule_sets: Vec::new(),
             endpoint_preferences: Default::default(),
             dns_preference: Default::default(),
+            proxy_mode: None,
+            content_redacted: None,
             managed_source: None,
             revision: 1,
             created_at_unix_ms: 0,
@@ -1454,6 +1456,8 @@ mod dns_scope_tests {
             rule_sets: Vec::new(),
             endpoint_preferences: BTreeMap::new(),
             dns_preference: Default::default(),
+            proxy_mode: None,
+            content_redacted: None,
             managed_source: managed.then(|| ManagedSource {
                 plugin_id: "org.example.plugin".to_string(),
                 provider_id: "provider-1".to_string(),

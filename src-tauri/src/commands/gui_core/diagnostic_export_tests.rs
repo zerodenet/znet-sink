@@ -155,6 +155,8 @@ fn temporary_profile() -> crate::models::proxy_config::ProxyConfig {
         rule_sets: Vec::new(),
         endpoint_preferences: Default::default(),
         dns_preference: Default::default(),
+        proxy_mode: None,
+        content_redacted: None,
         managed_source: None,
         revision: 1,
         created_at_unix_ms: 1,

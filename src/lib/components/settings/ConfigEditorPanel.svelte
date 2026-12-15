@@ -24,7 +24,9 @@
   const readOnlyReason = $derived(
     activeConfig?.managedSource?.sealed
       ? '当前活动配置为插件密封托管配置，不允许直接查看或编辑原始 JSON。'
-      : null,
+      : activeConfig?.managedSource
+        ? '当前活动配置由插件托管维护，不支持直接编辑原始 JSON，请通过来源插件管理。'
+        : null,
   );
   const dirty = $derived(!readOnlyReason && draftJson !== originalJson);
   const busy = $derived(loading || validating || saving);
@@ -114,13 +116,21 @@
         content: parsed,
       });
       activeConfig = updated;
+      if (outcome?.status === 'failed') {
+        errorMessage = outcome.message ?? '内核拒绝了修改后的配置，已回滚至先前的可用版本';
+        return;
+      }
       const formatted = updated.content != null ? JSON.stringify(updated.content, null, 2) : '';
       originalJson = formatted;
       draftJson = formatted;
-      statusMessage =
-        outcome?.status === 'succeeded'
-          ? '已保存并应用到内核'
-          : '配置已保存，尚未应用到内核';
+      if (outcome?.status === 'unknown') {
+        errorMessage = outcome.message ?? '配置已保存，但内核应用状态待确认，请检查运行状态';
+      } else {
+        statusMessage =
+          outcome?.status === 'succeeded'
+            ? '已保存并应用到内核'
+            : '配置已保存，启动内核后生效';
+      }
     } catch (error) {
       errorMessage = getAppErrorMessage(error, '保存或应用配置失败');
     } finally {

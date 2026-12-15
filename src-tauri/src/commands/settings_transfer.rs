@@ -47,7 +47,7 @@ pub async fn settings_transfer_commit(
 ) -> AppResult<TransferReceipt> {
     require_host(state.inner(), &window)?;
     let _operation = state.proxy_config_operation().lock().await;
-    settings_transfer::commit(state.inner(), window.label(), &plan_id)
+    settings_transfer::commit(state.inner(), window.label(), &plan_id).await
 }
 #[tauri::command]
 pub async fn settings_transfer_status(

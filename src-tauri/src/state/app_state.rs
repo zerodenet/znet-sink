@@ -897,6 +897,7 @@ fn config_revision(profile: Option<&ProxyConfig>) -> crate::client_core::ConfigR
         &profile.rule_sets,
         &profile.endpoint_preferences,
         profile.dns_preference,
+        &profile.proxy_mode,
     ))
     .unwrap_or_default();
     let digest = Sha256::digest(bytes);
@@ -1447,6 +1448,8 @@ mod tests {
             rule_sets: Vec::new(),
             endpoint_preferences: Default::default(),
             dns_preference: Default::default(),
+            proxy_mode: None,
+            content_redacted: None,
             managed_source: None,
             revision: 1,
             created_at_unix_ms: 1,

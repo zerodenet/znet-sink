@@ -53,7 +53,10 @@ pub fn managed_config_id(
 /// to UI callers. Internal runtime composition reads unredacted state directly.
 pub fn redact_for_ui(mut config: ProxyConfig) -> ProxyConfig {
     if config.is_sealed() {
+        config.content_redacted = config.content.is_some().then_some(true);
         config.content = None;
+    } else {
+        config.content_redacted = None;
     }
     config
 }
@@ -97,6 +100,8 @@ pub async fn create(
         rule_sets: Vec::new(),
         endpoint_preferences: BTreeMap::new(),
         dns_preference: Default::default(),
+        proxy_mode: None,
+        content_redacted: None,
         managed_source: None,
         revision: 1,
         created_at_unix_ms: now,
@@ -134,25 +139,90 @@ pub async fn import(
         }
     };
 
-    let content = parse_imported_config_text(&raw_text)?;
-    create(
-        state,
-        CreateProxyConfigInput {
-            name: input.name,
-            content,
-            activate: input.activate,
-        },
+    let trimmed = raw_text.trim();
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        if value.is_object() {
+            return create(
+                state,
+                CreateProxyConfigInput {
+                    name: input.name,
+                    content: value,
+                    activate: input.activate,
+                },
+            )
+            .await;
+        }
+    }
+
+    let parsed =
+        subscription_parser::parse_subscription_content(trimmed, SubscriptionFormat::Auto)?;
+    if parsed.remote_rule_sets.is_empty() {
+        return create(
+            state,
+            CreateProxyConfigInput {
+                name: input.name,
+                content: parsed.content,
+                activate: input.activate,
+            },
+        )
+        .await;
+    }
+
+    let name = validate_name(&input.name)?;
+    validate_json_content(&parsed.content)?;
+    let (synced_rule_sets, _) = rule_artifact::sync_remote_rule_sets_for_config(
+        state.capabilities().clone(),
+        state.db().clone(),
+        &parsed.remote_rule_sets,
+        &[],
     )
-    .await
+    .await?;
+
+    let now = now_unix_ms();
+    let position = next_position(state)?;
+    let capabilities = subscription_parser::inspect_capabilities(Some(&parsed.content));
+    let mut config = ProxyConfig {
+        id: new_config_id(),
+        name,
+        position,
+        content: Some(parsed.content),
+        subscription: None,
+        selections: BTreeMap::new(),
+        rule_sets: synced_rule_sets,
+        endpoint_preferences: BTreeMap::new(),
+        dns_preference: Default::default(),
+        proxy_mode: None,
+        content_redacted: None,
+        managed_source: None,
+        revision: 1,
+        created_at_unix_ms: now,
+        updated_at_unix_ms: now,
+        capabilities,
+    };
+
+    let app = state.get_app_config()?;
+    compose::build_runtime_config(&app, &config, state.db().data_dir(), None)?;
+
+    state.db().upsert_proxy_config(&mut config, None, false)?;
+    state.sync_memory_from_db()?;
+
+    let apply_outcome = if input.activate {
+        Some(set_active(state, Some(config.id.clone())).await?)
+    } else {
+        None
+    };
+    Ok((redact_for_ui(config), apply_outcome))
 }
 
 pub async fn update(
     state: &AppState,
     input: UpdateProxyConfigInput,
 ) -> AppResult<(ProxyConfig, Option<ApplyOutcome>)> {
-    let mut config = state
+    let _operation = state.runtime_apply_lock().lock().await;
+    let previous = state
         .get_proxy_config(&input.id)?
         .ok_or_else(|| AppError::not_found("proxy_config", input.id.clone()))?;
+    let mut config = previous.clone();
 
     if config.is_managed() {
         return Err(AppError::invalid_argument(
@@ -212,7 +282,15 @@ pub async fn update(
     let is_active =
         state.get_app_config()?.active_proxy_config_id.as_deref() == Some(config.id.as_str());
     let apply_outcome = if is_active && content_changed {
-        Some(runtime_apply::apply_active(state, ApplyTrigger::ConfigEdited).await?)
+        let outcome = runtime_apply::apply_active_locked(state, ApplyTrigger::ConfigEdited).await?;
+        if outcome.status == crate::configuration::runtime_apply::ApplyStatus::Failed {
+            let mut rollback = previous;
+            rollback.updated_at_unix_ms = now_unix_ms();
+            let _ = state.db().upsert_proxy_config(&mut rollback, None, false);
+            let _ = state.sync_memory_from_db();
+            return Ok((redact_for_ui(rollback), Some(outcome)));
+        }
+        Some(outcome)
     } else {
         None
     };
@@ -267,6 +345,8 @@ pub async fn add_subscription(
         rule_sets: Vec::new(),
         endpoint_preferences: BTreeMap::new(),
         dns_preference: Default::default(),
+        proxy_mode: None,
+        content_redacted: None,
         managed_source: None,
         revision: 1,
         created_at_unix_ms: now,
@@ -943,16 +1023,16 @@ where
     let capabilities = subscription_parser::inspect_capabilities(Some(&parsed.content));
     let existing = state.get_proxy_config(&id)?;
 
-    let mut cfg = match existing {
+    let preview_cfg = match existing {
         Some(mut prev) => {
-            prev.name = name;
-            prev.content = Some(parsed.content);
-            prev.rule_sets = synced_rule_sets;
-            prev.managed_source = Some(managed_source);
-            prev.capabilities = capabilities;
+            prev.name = name.clone();
+            prev.content = Some(parsed.content.clone());
+            prev.rule_sets = synced_rule_sets.clone();
+            prev.managed_source = Some(managed_source.clone());
+            prev.capabilities = capabilities.clone();
             prev.updated_at_unix_ms = now;
             if let Some(s) = prev.subscription.as_mut() {
-                s.url = url;
+                s.url = url.clone();
                 s.format = format;
                 s.last_checked_at_unix_ms = Some(now);
                 s.last_updated_at_unix_ms = Some(now);
@@ -966,11 +1046,11 @@ where
         }
         None => ProxyConfig {
             id: id.clone(),
-            name,
+            name: name.clone(),
             position: next_position(state)?,
-            content: Some(parsed.content),
+            content: Some(parsed.content.clone()),
             subscription: Some(SubscriptionOptions {
-                url,
+                url: url.clone(),
                 enabled: false,
                 update_interval_secs: 0,
                 format,
@@ -989,22 +1069,52 @@ where
                 expire_at_unix_ms: input.expire_at_unix_ms,
             }),
             selections: BTreeMap::new(),
-            rule_sets: synced_rule_sets,
+            rule_sets: synced_rule_sets.clone(),
             endpoint_preferences: BTreeMap::new(),
             dns_preference: Default::default(),
-            managed_source: Some(managed_source),
+            proxy_mode: None,
+            content_redacted: None,
+            managed_source: Some(managed_source.clone()),
             revision: 1,
             created_at_unix_ms: now,
             updated_at_unix_ms: now,
-            capabilities,
+            capabilities: capabilities.clone(),
         },
     };
 
     let app_cfg = state.get_app_config()?;
-    compose::build_runtime_config(&app_cfg, &cfg, state.db().data_dir(), None)?;
+    compose::build_runtime_config(&app_cfg, &preview_cfg, state.db().data_dir(), None)?;
     authorize()?;
 
-    state.db().upsert_proxy_config(&mut cfg, None, false)?;
+    // Use atomic transactional update for existing managed configs so
+    // concurrent `selections`, `dns_preference`, `endpoint_preferences`, and
+    // `proxy_mode` updates are never clobbered by a plugin sync.
+    let mut cfg = if let Some(updated) = state.db().update_proxy_config_tx(&id, |prev| {
+        prev.name = name.clone();
+        prev.content = Some(parsed.content.clone());
+        prev.rule_sets = synced_rule_sets.clone();
+        prev.managed_source = Some(managed_source.clone());
+        prev.capabilities = capabilities.clone();
+        prev.updated_at_unix_ms = now;
+        if let Some(s) = prev.subscription.as_mut() {
+            s.url = url.clone();
+            s.format = format;
+            s.last_checked_at_unix_ms = Some(now);
+            s.last_updated_at_unix_ms = Some(now);
+            s.last_error = None;
+            s.node_count = Some(parsed.node_count);
+            s.used_bytes = input.used_bytes.or(s.used_bytes);
+            s.total_bytes = input.total_bytes.or(s.total_bytes);
+            s.expire_at_unix_ms = input.expire_at_unix_ms.or(s.expire_at_unix_ms);
+        }
+        Ok(true)
+    })? {
+        updated
+    } else {
+        let mut fresh = preview_cfg;
+        state.db().upsert_proxy_config(&mut fresh, None, false)?;
+        fresh
+    };
     state.sync_memory_from_db()?;
 
     if app.is_some() && is_active_config(state, &id)? {
@@ -1016,6 +1126,8 @@ where
         let _ = handle.emit("proxy-configs:updated", &id);
     }
 
+    // Refresh returned copy if needed without exposing sealed content.
+    cfg.content_redacted = None;
     Ok(redact_for_ui(cfg))
 }
 
@@ -1565,6 +1677,8 @@ mod tests {
             rule_sets: Vec::new(),
             endpoint_preferences: BTreeMap::new(),
             dns_preference: Default::default(),
+            proxy_mode: None,
+            content_redacted: None,
             managed_source: None,
             revision: 1,
             created_at_unix_ms: now,

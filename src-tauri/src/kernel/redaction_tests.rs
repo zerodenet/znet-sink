@@ -27,3 +27,21 @@ fn persistent_log_redaction_removes_nested_secrets_and_urls() {
         "failed at [redacted-url]"
     );
 }
+
+#[test]
+fn redacts_tailscale_auth_keys_and_wireguard_preshared_keys() {
+    let input = serde_json::json!({
+        "auth_key": "tskey-auth-kCanary123-SecretTailnetKey",
+        "pre_shared_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "presharedKey": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=",
+        "note": "enrollment failed with tskey-auth-kInline999_ABC token"
+    });
+    let output = sensitive(&input).to_string();
+    assert!(!output.contains("kCanary123"));
+    assert!(!output.contains("SecretTailnetKey"));
+    assert!(!output.contains("AAAA"));
+    assert!(!output.contains("BBBB"));
+    assert!(!output.contains("kInline999"));
+    assert!(output.contains("[redacted]"));
+    assert!(output.contains("[redacted-key]"));
+}

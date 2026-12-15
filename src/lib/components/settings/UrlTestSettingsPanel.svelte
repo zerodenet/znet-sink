@@ -95,7 +95,15 @@
         core: { urlTest: { url: normalizedUrl.toString(), toleranceMs: normalized } },
       });
       if (!alive) return;
+      if (outcome?.status === 'failed') {
+        error = outcome.message ?? '测速设置应用到内核失败，已回滚至先前配置';
+        return;
+      }
       accept(next);
+      if (outcome?.status === 'unknown') {
+        error = outcome.message ?? '测速设置已保存，但内核应用状态待确认';
+        return;
+      }
       appliedLive = outcome?.status === 'succeeded';
       saved = true;
     } catch (cause) {

@@ -78,6 +78,7 @@ pub(crate) fn preview(state: &AppState, owner: &str, content: &str) -> AppResult
             "dns",
             current.dns != candidate.dns || current.dns_customized != candidate.dns_customized,
         ),
+        ("hosts", current.hosts != candidate.hosts),
     ] {
         if diff {
             changed.push(name.to_string());
@@ -125,46 +126,82 @@ pub(crate) fn preview(state: &AppState, owner: &str, content: &str) -> AppResult
     Ok(preview)
 }
 
-pub(crate) fn commit(state: &AppState, owner: &str, plan_id: &str) -> AppResult<TransferReceipt> {
-    let mut store = plans().lock().unwrap_or_else(|e| e.into_inner());
-    let plan = store
-        .get_mut(plan_id)
-        .filter(|p| p.owner == owner)
-        .ok_or_else(|| AppError::not_found("settings_transfer_plan", plan_id.to_string()))?;
+pub(crate) async fn commit(
+    state: &AppState,
+    owner: &str,
+    plan_id: &str,
+) -> AppResult<TransferReceipt> {
+    let (current, candidate) = {
+        let mut store = plans().lock().unwrap_or_else(|e| e.into_inner());
+        let plan = store
+            .get_mut(plan_id)
+            .filter(|p| p.owner == owner)
+            .ok_or_else(|| AppError::not_found("settings_transfer_plan", plan_id.to_string()))?;
 
-    if let Some(receipt) = &plan.receipt {
-        return Ok(receipt.clone());
-    }
-    if now_unix_ms() > plan.expires {
-        return Err(AppError::conflict(
-            "settings_transfer_plan",
-            plan_id.to_string(),
-            "设置导入预览已过期，请重新预览",
-        ));
-    }
-    let live = state.get_app_config()?;
-    if live != plan.current {
-        return Err(AppError::conflict(
-            "settings_transfer_plan",
-            plan_id.to_string(),
-            "应用设置已在预览后变更，请重新预览",
-        ));
-    }
+        if let Some(receipt) = &plan.receipt {
+            return Ok(receipt.clone());
+        }
+        if now_unix_ms() > plan.expires {
+            return Err(AppError::conflict(
+                "settings_transfer_plan",
+                plan_id.to_string(),
+                "设置导入预览已过期，请重新预览",
+            ));
+        }
+        let live = state.get_app_config()?;
+        if live != plan.current {
+            return Err(AppError::conflict(
+                "settings_transfer_plan",
+                plan_id.to_string(),
+                "应用设置已在预览后变更，请重新预览",
+            ));
+        }
+        (plan.current.clone(), plan.candidate.clone())
+    };
 
-    app_config::replace(state, plan.candidate.clone())?;
+    let requires_apply = app_config::requires_runtime_apply(&current, &candidate);
+    let (final_config, outcome) =
+        app_config::commit_and_apply_locked(state, current, candidate.clone()).await?;
+
+    let (runtime_state, notice) = match outcome.as_ref().map(|o| o.status) {
+        Some(crate::configuration::runtime_apply::ApplyStatus::Succeeded) => {
+            ("applied", "设置已保存并应用到运行中的内核".to_string())
+        }
+        Some(crate::configuration::runtime_apply::ApplyStatus::Failed) => {
+            return Err(AppError::internal(format!(
+                "导入设置应用失败，已回滚至先前配置：{}",
+                outcome
+                    .as_ref()
+                    .and_then(|o| o.message.as_deref())
+                    .unwrap_or("内核拒绝了新配置")
+            )));
+        }
+        Some(crate::configuration::runtime_apply::ApplyStatus::Unknown) => (
+            "unknown",
+            "设置已保存，但内核应用状态待确认，请检查运行状态".to_string(),
+        ),
+        _ => (
+            if requires_apply {
+                "pending-apply"
+            } else {
+                "not-required"
+            },
+            "设置已保存至应用配置".to_string(),
+        ),
+    };
+
     let receipt = TransferReceipt {
         plan_id: plan_id.to_string(),
         local_state: "committed",
-        runtime_state: if app_config::requires_runtime_apply(&plan.current, &plan.candidate) {
-            "pending-apply"
-        } else {
-            "not-required"
-        },
-        saved_revision: fingerprint(&plan.candidate)?,
-        theme: plan.candidate.ui.theme.clone(),
-        notice: "设置已保存至应用配置".into(),
+        runtime_state,
+        saved_revision: fingerprint(&final_config)?,
+        theme: final_config.ui.theme.clone(),
+        notice,
     };
-    plan.receipt = Some(receipt.clone());
+    let mut store = plans().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(plan) = store.get_mut(plan_id).filter(|p| p.owner == owner) {
+        plan.receipt = Some(receipt.clone());
+    }
     Ok(receipt)
 }
 

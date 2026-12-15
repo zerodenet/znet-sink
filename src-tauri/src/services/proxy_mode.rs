@@ -39,25 +39,47 @@ pub async fn set(
         core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
     let previous = active_proxy_config(state.inner())?
         .ok_or_else(|| AppError::invalid_argument("no active proxy config"))?;
-    let mut candidate = previous.clone();
-    let content = candidate.content.as_mut().ok_or_else(|| {
+    let content = previous.content.as_ref().ok_or_else(|| {
         AppError::invalid_argument("active proxy config does not contain JSON content")
     })?;
+    let normalized_outbound = common::normalize_optional(input.global_outbound);
+    let mut validated_preview = content.clone();
     apply_route_mode(
-        content,
+        &mut validated_preview,
         &input.mode,
-        common::normalize_optional(input.global_outbound).as_deref(),
+        normalized_outbound.as_deref(),
     )?;
-    candidate.updated_at_unix_ms = common::now_unix_ms();
-    state
-        .db()
-        .upsert_proxy_config(&mut candidate, Some(previous.revision), false)?;
+    let effective_global_outbound = match input.mode {
+        GuiProxyMode::Global => route_global_outbound(&validated_preview),
+        GuiProxyMode::Rule | GuiProxyMode::Direct => normalized_outbound,
+    };
+    let next_pref = crate::models::proxy_config::ProxyModePreference {
+        mode: input.mode.clone(),
+        global_outbound: effective_global_outbound,
+    };
+    let previous_pref = previous.proxy_mode.clone();
+
+    state.db().update_proxy_config_tx(&previous.id, |cfg| {
+        cfg.proxy_mode = Some(next_pref.clone());
+        cfg.updated_at_unix_ms = common::now_unix_ms();
+        Ok(true)
+    })?;
     state.sync_memory_from_db()?;
 
     let outcome =
         runtime_apply::apply_active_locked(state.inner(), ApplyTrigger::RouteEdited).await?;
     if core_was_running {
-        outcome.require_success()?;
+        if let Err(err) = outcome.require_success() {
+            if outcome.status == crate::configuration::runtime_apply::ApplyStatus::Failed {
+                let _ = state.db().update_proxy_config_tx(&previous.id, |cfg| {
+                    cfg.proxy_mode = previous_pref.clone();
+                    cfg.updated_at_unix_ms = common::now_unix_ms();
+                    Ok(true)
+                });
+                let _ = state.sync_memory_from_db();
+            }
+            return Err(err);
+        }
     }
     let restart = core_was_running && input.restart_core.unwrap_or(false);
     if restart {
@@ -114,18 +136,29 @@ async fn build_status_from_active(
         .as_ref()
         .and_then(|content| content.get("route"));
     let detected = active.content.as_ref().and_then(detect_route_mode);
-    let mode = detected
+    let mode = active
+        .proxy_mode
         .as_ref()
-        .map(|detected| detected.mode.clone())
+        .map(|pref| pref.mode.clone())
+        .or_else(|| detected.as_ref().map(|d| d.mode.clone()))
         .unwrap_or(GuiProxyMode::Rule);
-    let mode_reason = detected
-        .and_then(|detected| detected.reason)
-        .or_else(|| reason.clone());
+    let mode_reason = if active.proxy_mode.is_some() {
+        reason.clone()
+    } else {
+        detected
+            .and_then(|detected| detected.reason)
+            .or_else(|| reason.clone())
+    };
+    let global_outbound = active
+        .proxy_mode
+        .as_ref()
+        .and_then(|pref| pref.global_outbound.clone())
+        .or_else(|| active.content.as_ref().and_then(route_global_outbound));
 
     GuiProxyModeStatus {
         mode: Some(mode),
         active_proxy_config_id: Some(active.id.clone()),
-        global_outbound: active.content.as_ref().and_then(route_global_outbound),
+        global_outbound,
         rule_count: active.content.as_ref().map(rule_count).unwrap_or(0),
         has_route: route.is_some(),
         exported,
