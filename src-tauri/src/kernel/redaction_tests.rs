@@ -45,3 +45,25 @@ fn redacts_tailscale_auth_keys_and_wireguard_preshared_keys() {
     assert!(output.contains("[redacted]"));
     assert!(output.contains("[redacted-key]"));
 }
+
+#[test]
+fn redacts_tailscale_node_state_private_keys_without_redacting_boolean_private_route_flags() {
+    let input = serde_json::json!({
+        "machine_private": "privkey:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "node_private": "PRIVKEY:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+        "note": "leaked discoprivkey:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa and privkey:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "ip_is_private": true,
+        "source_ip_is_private": false
+    });
+    let redacted = sensitive(&input);
+    let output = redacted.to_string();
+    assert!(!output.contains("0123456789abcdef"));
+    assert!(!output.contains("fedcba9876543210"));
+    assert!(!output.contains("aaaaaaaaaaaaaaaa"));
+    assert!(!output.contains("bbbbbbbbbbbbbbbb"));
+    assert_eq!(redacted["machine_private"], "[redacted]");
+    assert_eq!(redacted["node_private"], "[redacted]");
+    assert_eq!(redacted["note"], "leaked [redacted-key] and [redacted-key]");
+    assert_eq!(redacted["ip_is_private"], true);
+    assert_eq!(redacted["source_ip_is_private"], false);
+}

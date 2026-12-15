@@ -76,6 +76,65 @@ pub async fn gui_user_endpoints(state: State<'_, AppState>) -> AppResult<UserEnd
     )
 }
 
+fn validate_tailscale_endpoints_identity(
+    rows: &[Value],
+    data_dir: &std::path::Path,
+) -> AppResult<()> {
+    use crate::configuration::endpoint_state::TailscaleIdentityState;
+    use crate::errors::AppError;
+    for row in rows {
+        if row["protocol"]["type"] != "tailscale" {
+            continue;
+        }
+        let tag = row["tag"].as_str().unwrap_or("tailscale");
+        let has_auth_key = row["protocol"]
+            .get("auth_key")
+            .and_then(Value::as_str)
+            .is_some_and(|key| !key.trim().is_empty());
+        let state_path = row["protocol"].get("state_path").and_then(Value::as_str);
+        let identity =
+            crate::configuration::endpoint_state::inspect_tailscale_identity(state_path, data_dir);
+        match identity.status {
+            TailscaleIdentityState::ValidLocal => {}
+            TailscaleIdentityState::Corrupt => {
+                return Err(AppError::invalid_argument(format!(
+                    "Tailscale 端点「{tag}」的本地身份文件已损坏或格式无效，内核无法加载；请先清除损坏文件或修复对应文件后再保存"
+                )));
+            }
+            TailscaleIdentityState::Unreadable
+                if identity.reason_code.as_deref() == Some("not_a_file") =>
+            {
+                return Err(AppError::invalid_argument(format!(
+                    "Tailscale 端点「{tag}」的状态路径指向目录或非常规文件，请指定具体 JSON 状态文件路径"
+                )));
+            }
+            TailscaleIdentityState::Absent if !has_auth_key => {
+                return Err(AppError::invalid_argument(format!(
+                    "Tailscale 端点「{tag}」尚未在本地保存有效设备身份，请填写 Auth Key 完成首次注册，或指向已有的有效身份文件"
+                )));
+            }
+            TailscaleIdentityState::IncompatibleVersion if !has_auth_key => {
+                let version_note = identity
+                    .format_version
+                    .map(|v| format!("（v{v}）"))
+                    .unwrap_or_default();
+                return Err(AppError::invalid_argument(format!(
+                    "Tailscale 端点「{tag}」的本地身份文件版本{version_note}不被当前客户端识别，无法确认可复用；请确认内核版本匹配，或重置身份后使用 Auth Key 重新注册"
+                )));
+            }
+            TailscaleIdentityState::Unreadable if !has_auth_key => {
+                return Err(AppError::invalid_argument(format!(
+                    "无法读取 Tailscale 端点「{tag}」的本地身份文件（权限不足或路径无效），请检查文件权限，或填写 Auth Key 并改用有效路径"
+                )));
+            }
+            TailscaleIdentityState::Absent
+            | TailscaleIdentityState::IncompatibleVersion
+            | TailscaleIdentityState::Unreadable => {}
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn gui_user_endpoints_save(
     state: State<'_, AppState>,
@@ -99,28 +158,7 @@ pub async fn gui_user_endpoints_save(
     let mut next = previous.clone();
     next.user_endpoints =
         crate::configuration::endpoint_state::materialize(&endpoints, state.db().data_dir())?;
-    for row in &next.user_endpoints {
-        if row["protocol"]["type"] != "tailscale" {
-            continue;
-        }
-        let has_auth_key = row["protocol"]
-            .get("auth_key")
-            .and_then(Value::as_str)
-            .is_some_and(|key| !key.trim().is_empty());
-        if !has_auth_key {
-            let state_path = row["protocol"].get("state_path").and_then(Value::as_str);
-            let identity = crate::configuration::endpoint_state::inspect_tailscale_identity(
-                state_path,
-                state.db().data_dir(),
-            );
-            if !identity.exists {
-                let tag = row["tag"].as_str().unwrap_or("tailscale");
-                return Err(AppError::invalid_argument(format!(
-                    "Tailscale 端点「{tag}」尚未在本地保存设备身份文件，请填写 Auth Key 完成首次注册，或指向已存在的身份文件"
-                )));
-            }
-        }
-    }
+    validate_tailscale_endpoints_identity(&next.user_endpoints, state.db().data_dir())?;
     crate::configuration::endpoint_state::ensure_parent_dirs(
         &next.user_endpoints,
         state.db().data_dir(),
@@ -175,13 +213,7 @@ pub async fn gui_tailscale_identity_status(
             );
         }
     }
-    Ok(
-        crate::configuration::endpoint_state::TailscaleIdentityStatus {
-            exists: false,
-            managed: true,
-            state_path: None,
-        },
-    )
+    Ok(crate::configuration::endpoint_state::TailscaleIdentityStatus::absent(true, None))
 }
 
 #[tauri::command]
@@ -203,7 +235,19 @@ pub async fn gui_reset_tailscale_identity(
         ));
     };
     let Some(state_path) = entry["protocol"].get("state_path").and_then(Value::as_str) else {
-        return Ok(serde_json::json!({ "deleted": false, "exists": false, "managed": true }));
+        let absent =
+            crate::configuration::endpoint_state::TailscaleIdentityStatus::absent(true, None);
+        return Ok(serde_json::json!({
+            "deleted": false,
+            "status": absent.status,
+            "fileExists": absent.file_exists,
+            "localIdentityValid": absent.local_identity_valid,
+            "exists": absent.exists,
+            "managed": absent.managed,
+            "statePath": absent.state_path,
+            "formatVersion": absent.format_version,
+            "reasonCode": absent.reason_code,
+        }));
     };
     let deleted =
         crate::configuration::endpoint_state::reset_managed_state_file(state_path, data_dir)?;
@@ -213,9 +257,14 @@ pub async fn gui_reset_tailscale_identity(
     );
     Ok(serde_json::json!({
         "deleted": deleted,
+        "status": status.status,
+        "fileExists": status.file_exists,
+        "localIdentityValid": status.local_identity_valid,
         "exists": status.exists,
         "managed": status.managed,
         "statePath": status.state_path,
+        "formatVersion": status.format_version,
+        "reasonCode": status.reason_code,
     }))
 }
 

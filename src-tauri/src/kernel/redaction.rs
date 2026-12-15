@@ -65,28 +65,35 @@ fn redact_inline_keys(value: &str) -> String {
         "tskey-client-",
         "tskey-api-",
         "tskey-ephemeral-",
+        "discoprivkey:",
+        "privkey:",
     ];
     let mut output = String::with_capacity(value.len());
     let mut remaining = value;
-    while let Some(index) = PREFIXES
-        .iter()
-        .filter_map(|prefix| remaining.find(prefix))
-        .min()
-    {
+    while let Some((index, prefix_len)) = find_next_key_prefix(remaining, PREFIXES) {
         output.push_str(&remaining[..index]);
         output.push_str("[redacted-key]");
         let token = &remaining[index..];
-        let end = token
+        let body = &token[prefix_len..];
+        let body_end = body
             .char_indices()
             .find_map(|(offset, character)| {
                 (!character.is_ascii_alphanumeric() && !matches!(character, '-' | '_'))
                     .then_some(offset)
             })
-            .unwrap_or(token.len());
-        remaining = &token[end..];
+            .unwrap_or(body.len());
+        remaining = &token[prefix_len + body_end..];
     }
     output.push_str(remaining);
     output
+}
+
+fn find_next_key_prefix(haystack: &str, prefixes: &[&str]) -> Option<(usize, usize)> {
+    let lower = haystack.to_ascii_lowercase();
+    prefixes
+        .iter()
+        .filter_map(|prefix| lower.find(prefix).map(|index| (index, prefix.len())))
+        .min_by_key(|(index, _)| *index)
 }
 
 pub(crate) fn sensitive_key(key: &str) -> bool {
@@ -104,7 +111,10 @@ pub(crate) fn sensitive_key(key: &str) -> bool {
             | "content"
             | "cookie"
             | "credentials"
+            | "discoprivate"
             | "headers"
+            | "machineprivate"
+            | "nodeprivate"
             | "password"
             | "presharedkey"
             | "privatekey"
