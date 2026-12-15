@@ -139,6 +139,15 @@ impl Backend for Live<'_> {
         .map(|_| ())
     }
 }
+pub(crate) fn invalidate_last_applied(state: &AppState) -> AppResult<()> {
+    *crate::services::common::lock(&state.last_applied, "last_applied")? = None;
+    Ok(())
+}
+
+pub(crate) fn is_uncertain_error(error: &AppError) -> bool {
+    uncertain(error)
+}
+
 /// Freeze the platform capture plan from `AppConfig`.
 pub(crate) fn candidate_capture_parameters(
     state: &AppState,

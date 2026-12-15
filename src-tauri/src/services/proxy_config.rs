@@ -7,7 +7,6 @@
 //! `profile_removal.rs`, and `policy_selection.rs`.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -15,8 +14,8 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 use znet_client_capabilities::network::Validators;
 
-use crate::configuration::compose;
 use crate::configuration::runtime_apply::{self, ApplyOutcome, ApplyTrigger};
+use crate::configuration::{compose, material, native_validation};
 use crate::errors::{AppError, AppResult};
 use crate::models::proxy_config::{
     AddSubscriptionInput, CreateProxyConfigInput, ImportProxyConfigInput, ManagedConfigApplyInput,
@@ -109,9 +108,9 @@ pub async fn create(
         capabilities,
     };
 
-    // Verify the new configuration can compose cleanly before saving.
+    // Verify the new configuration composes and passes native Zero schema validation before saving.
     let app = state.get_app_config()?;
-    compose::build_runtime_config(&app, &config, state.db().data_dir(), None)?;
+    validate_composed_candidate(&app, &config, state.db().data_dir())?;
 
     state.db().upsert_proxy_config(&mut config, None, false)?;
     state.sync_memory_from_db()?;
@@ -128,40 +127,17 @@ pub async fn import(
     state: &AppState,
     input: ImportProxyConfigInput,
 ) -> AppResult<(ProxyConfig, Option<ApplyOutcome>)> {
-    let raw_text = match (input.content, input.path) {
-        (Some(text), _) if !text.trim().is_empty() => text,
-        (_, Some(path)) if !path.trim().is_empty() => fs::read_to_string(path.trim())
-            .map_err(|e| AppError::invalid_argument(format!("failed to read config file: {e}")))?,
-        _ => {
-            return Err(AppError::invalid_argument(
-                "either content or path must be provided to import a proxy config",
-            ));
-        }
-    };
-
-    let trimmed = raw_text.trim();
-    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
-        if value.is_object() {
-            return create(
-                state,
-                CreateProxyConfigInput {
-                    name: input.name,
-                    content: value,
-                    activate: input.activate,
-                },
-            )
-            .await;
-        }
+    let prepared = material::prepare_import(state.capabilities(), input.content, input.path)?;
+    if let Some(raw_json_text) = prepared.raw_json_text.as_deref() {
+        native_validation::reject_duplicate_json_keys(raw_json_text)?;
     }
 
-    let parsed =
-        subscription_parser::parse_subscription_content(trimmed, SubscriptionFormat::Auto)?;
-    if parsed.remote_rule_sets.is_empty() {
+    if prepared.remote_rule_sets.is_empty() {
         return create(
             state,
             CreateProxyConfigInput {
                 name: input.name,
-                content: parsed.content,
+                content: prepared.content,
                 activate: input.activate,
             },
         )
@@ -169,23 +145,23 @@ pub async fn import(
     }
 
     let name = validate_name(&input.name)?;
-    validate_json_content(&parsed.content)?;
+    validate_json_content(&prepared.content)?;
     let (synced_rule_sets, _) = rule_artifact::sync_remote_rule_sets_for_config(
         state.capabilities().clone(),
         state.db().clone(),
-        &parsed.remote_rule_sets,
+        &prepared.remote_rule_sets,
         &[],
     )
     .await?;
 
     let now = now_unix_ms();
     let position = next_position(state)?;
-    let capabilities = subscription_parser::inspect_capabilities(Some(&parsed.content));
+    let capabilities = subscription_parser::inspect_capabilities(Some(&prepared.content));
     let mut config = ProxyConfig {
         id: new_config_id(),
         name,
         position,
-        content: Some(parsed.content),
+        content: Some(prepared.content),
         subscription: None,
         selections: BTreeMap::new(),
         rule_sets: synced_rule_sets,
@@ -201,7 +177,7 @@ pub async fn import(
     };
 
     let app = state.get_app_config()?;
-    compose::build_runtime_config(&app, &config, state.db().data_dir(), None)?;
+    validate_composed_candidate(&app, &config, state.db().data_dir())?;
 
     state.db().upsert_proxy_config(&mut config, None, false)?;
     state.sync_memory_from_db()?;
@@ -218,7 +194,12 @@ pub async fn update(
     state: &AppState,
     input: UpdateProxyConfigInput,
 ) -> AppResult<(ProxyConfig, Option<ApplyOutcome>)> {
-    let _operation = state.runtime_apply_lock().lock().await;
+    let needs_runtime_lock = input.content.is_some() && is_active_config(state, &input.id)?;
+    let _operation = if needs_runtime_lock {
+        Some(state.runtime_apply_lock().lock().await)
+    } else {
+        None
+    };
     let previous = state
         .get_proxy_config(&input.id)?
         .ok_or_else(|| AppError::not_found("proxy_config", input.id.clone()))?;
@@ -270,7 +251,7 @@ pub async fn update(
 
     if content_changed {
         let app = state.get_app_config()?;
-        compose::build_runtime_config(&app, &config, state.db().data_dir(), None)?;
+        validate_composed_candidate(&app, &config, state.db().data_dir())?;
     }
     config.updated_at_unix_ms = now_unix_ms();
 
@@ -282,13 +263,25 @@ pub async fn update(
     let is_active =
         state.get_app_config()?.active_proxy_config_id.as_deref() == Some(config.id.as_str());
     let apply_outcome = if is_active && content_changed {
-        let outcome = runtime_apply::apply_active_locked(state, ApplyTrigger::ConfigEdited).await?;
+        let outcome = if _operation.is_some() {
+            runtime_apply::apply_active_locked(state, ApplyTrigger::ConfigEdited).await?
+        } else {
+            runtime_apply::apply_active(state, ApplyTrigger::ConfigEdited).await?
+        };
         if outcome.status == crate::configuration::runtime_apply::ApplyStatus::Failed {
-            let mut rollback = previous;
-            rollback.updated_at_unix_ms = now_unix_ms();
-            let _ = state.db().upsert_proxy_config(&mut rollback, None, false);
+            let rolled_back = state
+                .db()
+                .update_proxy_config_tx(&config.id, |cfg| {
+                    cfg.name = previous.name.clone();
+                    cfg.content = previous.content.clone();
+                    cfg.subscription = previous.subscription.clone();
+                    cfg.capabilities = previous.capabilities.clone();
+                    cfg.updated_at_unix_ms = now_unix_ms();
+                    Ok(true)
+                })?
+                .unwrap_or(previous);
             let _ = state.sync_memory_from_db();
-            return Ok((redact_for_ui(rollback), Some(outcome)));
+            return Ok((redact_for_ui(rolled_back), Some(outcome)));
         }
         Some(outcome)
     } else {
@@ -499,10 +492,17 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
             }
         }
 
+        let _apply_guard = if rule_sets_updated > 0 && is_active_config(state, id)? {
+            Some(state.runtime_apply_lock().lock().await)
+        } else {
+            None
+        };
+        let mut previous_rule_sets = None;
         let committed = state.db().update_proxy_config_tx(id, |cfg| {
             if !token.is_valid() || cfg.subscription.is_none() {
                 return Ok(false);
             }
+            previous_rule_sets = Some(cfg.rule_sets.clone());
             if let Some(s) = cfg.subscription.as_mut() {
                 if etag.is_some() {
                     s.etag = etag.clone();
@@ -528,17 +528,48 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
         let _ = state.db().clear_scheduler_state(id);
         state.sync_memory_from_db()?;
 
-        let apply_outcome = if rule_sets_updated > 0 && is_active_config(state, id)? {
-            Some(runtime_apply::apply_active(state, ApplyTrigger::RuleSetUpdated).await?)
-        } else {
-            None
-        };
+        if rule_sets_updated > 0 && is_active_config(state, id)? {
+            let outcome = if _apply_guard.is_some() {
+                runtime_apply::apply_active_locked(state, ApplyTrigger::RuleSetUpdated).await?
+            } else {
+                runtime_apply::apply_active(state, ApplyTrigger::RuleSetUpdated).await?
+            };
+            if outcome.status == crate::configuration::runtime_apply::ApplyStatus::Failed {
+                let err_msg = outcome.message.clone();
+                let rolled_back = state
+                    .db()
+                    .update_proxy_config_tx(id, |cfg| {
+                        if let Some(prev_rs) = &previous_rule_sets {
+                            cfg.rule_sets = prev_rs.clone();
+                        }
+                        if let Some(s) = cfg.subscription.as_mut() {
+                            s.last_error = err_msg.clone();
+                        }
+                        cfg.updated_at_unix_ms = now_unix_ms();
+                        Ok(true)
+                    })?
+                    .unwrap_or(updated_cfg);
+                let _ = state.sync_memory_from_db();
+                return Ok(SyncProxyConfigOutcome {
+                    config: redact_for_ui(rolled_back),
+                    content_updated: false,
+                    rule_sets_updated: 0,
+                    apply_outcome: Some(outcome),
+                });
+            }
+            return Ok(SyncProxyConfigOutcome {
+                config: redact_for_ui(updated_cfg),
+                content_updated: false,
+                rule_sets_updated,
+                apply_outcome: Some(outcome),
+            });
+        }
 
         return Ok(SyncProxyConfigOutcome {
             config: redact_for_ui(updated_cfg),
             content_updated: false,
             rule_sets_updated,
-            apply_outcome,
+            apply_outcome: None,
         });
     }
 
@@ -580,27 +611,36 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
             }
         };
 
-    // Validate full composed config BEFORE committing replacement.
+    // Validate full composed config (including native schema checks) BEFORE committing replacement.
     let mut candidate = snapshot.clone();
     candidate.content = Some(parsed.content.clone());
     candidate.rule_sets = synced_rule_sets.clone();
     let app = state.get_app_config()?;
-    if let Err(error) = compose::build_runtime_config(&app, &candidate, state.db().data_dir(), None)
-    {
+    if let Err(error) = validate_composed_candidate(&app, &candidate, state.db().data_dir()) {
         record_sync_error_if_valid(state, &token, &error.message);
         return Err(error);
     }
 
     let capabilities = subscription_parser::inspect_capabilities(Some(&parsed.content));
 
+    // Acquire `runtime_apply_lock` ONLY for the short local commit + apply step
+    // when this configuration is active (never while downloading).
+    let _apply_guard = if is_active_config(state, id)? {
+        Some(state.runtime_apply_lock().lock().await)
+    } else {
+        None
+    };
+
     // Atomic commit inside SQLite IMMEDIATE transaction:
     // - Checks token.is_valid() AND row still exists AND still has subscription.
     // - Replaces `content` and `rule_sets` (remote overwrites local routes).
     // - Preserves `id`, user subscription settings, and latest `selections`!
+    let mut previous_snapshot: Option<ProxyConfig> = None;
     let committed = state.db().update_proxy_config_tx(id, |cfg| {
         if !token.is_valid() || cfg.subscription.is_none() {
             return Ok(false);
         }
+        previous_snapshot = Some(cfg.clone());
         cfg.content = Some(parsed.content.clone());
         cfg.rule_sets = synced_rule_sets.clone();
         cfg.capabilities = capabilities.clone();
@@ -634,7 +674,47 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
     state.sync_memory_from_db()?;
 
     let apply_outcome = if is_active_config(state, id)? {
-        Some(runtime_apply::apply_active(state, ApplyTrigger::SubscriptionUpdated).await?)
+        let outcome = if _apply_guard.is_some() {
+            runtime_apply::apply_active_locked(state, ApplyTrigger::SubscriptionUpdated).await?
+        } else {
+            runtime_apply::apply_active(state, ApplyTrigger::SubscriptionUpdated).await?
+        };
+        if outcome.status == crate::configuration::runtime_apply::ApplyStatus::Failed {
+            let err_msg = outcome.message.clone();
+            let rolled_back = if let Some(prev) = previous_snapshot {
+                state
+                    .db()
+                    .update_proxy_config_tx(id, |cfg| {
+                        cfg.content = prev.content.clone();
+                        cfg.rule_sets = prev.rule_sets.clone();
+                        cfg.capabilities = prev.capabilities.clone();
+                        if let (Some(curr_sub), Some(prev_sub)) =
+                            (cfg.subscription.as_mut(), prev.subscription.as_ref())
+                        {
+                            curr_sub.etag = prev_sub.etag.clone();
+                            curr_sub.last_modified = prev_sub.last_modified.clone();
+                            curr_sub.content_sha256 = prev_sub.content_sha256.clone();
+                            curr_sub.last_updated_at_unix_ms = prev_sub.last_updated_at_unix_ms;
+                            curr_sub.node_count = prev_sub.node_count;
+                            curr_sub.last_checked_at_unix_ms = Some(now);
+                            curr_sub.last_error = err_msg.clone();
+                        }
+                        cfg.updated_at_unix_ms = now_unix_ms();
+                        Ok(true)
+                    })?
+                    .unwrap_or(updated_cfg)
+            } else {
+                updated_cfg
+            };
+            let _ = state.sync_memory_from_db();
+            return Ok(SyncProxyConfigOutcome {
+                config: redact_for_ui(rolled_back),
+                content_updated: false,
+                rule_sets_updated: 0,
+                apply_outcome: Some(outcome),
+            });
+        }
+        Some(outcome)
     } else {
         None
     };
@@ -867,10 +947,18 @@ pub async fn update_rule_set(
     )
     .await?;
 
+    let _apply_guard = if changed && is_active_config(state, config_id)? {
+        Some(state.runtime_apply_lock().lock().await)
+    } else {
+        None
+    };
+
+    let mut previous_rule_set = None;
     let committed = state
         .db()
         .update_proxy_config_tx(config_id, |cfg| {
             if let Some(slot) = cfg.rule_sets.iter_mut().find(|rs| rs.tag == tag) {
+                previous_rule_set = Some(slot.clone());
                 *slot = target_rs.clone();
                 cfg.updated_at_unix_ms = now_unix_ms();
                 Ok(true)
@@ -882,7 +970,33 @@ pub async fn update_rule_set(
     state.sync_memory_from_db()?;
 
     let apply_outcome = if changed && is_active_config(state, config_id)? {
-        Some(runtime_apply::apply_active(state, ApplyTrigger::RuleSetUpdated).await?)
+        let outcome = if _apply_guard.is_some() {
+            runtime_apply::apply_active_locked(state, ApplyTrigger::RuleSetUpdated).await?
+        } else {
+            runtime_apply::apply_active(state, ApplyTrigger::RuleSetUpdated).await?
+        };
+        if outcome.status == crate::configuration::runtime_apply::ApplyStatus::Failed {
+            let err_msg = outcome.message.clone();
+            let rolled_back = state
+                .db()
+                .update_proxy_config_tx(config_id, |cfg| {
+                    if let (Some(slot), Some(prev)) = (
+                        cfg.rule_sets.iter_mut().find(|rs| rs.tag == tag),
+                        previous_rule_set.as_ref(),
+                    ) {
+                        *slot = prev.clone();
+                        slot.last_error = err_msg.clone();
+                        cfg.updated_at_unix_ms = now_unix_ms();
+                        Ok(true)
+                    } else {
+                        Ok(false)
+                    }
+                })?
+                .unwrap_or(committed);
+            let _ = state.sync_memory_from_db();
+            return Ok((redact_for_ui(rolled_back), Some(outcome)));
+        }
+        Some(outcome)
     } else {
         None
     };
@@ -930,7 +1044,15 @@ pub async fn update_all_rule_sets(
         }
     }
 
+    let _apply_guard = if updated > 0 && is_active_config(state, config_id)? {
+        Some(state.runtime_apply_lock().lock().await)
+    } else {
+        None
+    };
+
+    let mut previous_rule_sets = None;
     let _ = state.db().update_proxy_config_tx(config_id, |cfg| {
+        previous_rule_sets = Some(cfg.rule_sets.clone());
         cfg.rule_sets = next_rule_sets.clone();
         cfg.updated_at_unix_ms = now_unix_ms();
         Ok(true)
@@ -938,7 +1060,39 @@ pub async fn update_all_rule_sets(
     state.sync_memory_from_db()?;
 
     let apply_outcome = if updated > 0 && is_active_config(state, config_id)? {
-        Some(runtime_apply::apply_active(state, ApplyTrigger::RuleSetUpdated).await?)
+        let outcome = if _apply_guard.is_some() {
+            runtime_apply::apply_active_locked(state, ApplyTrigger::RuleSetUpdated).await?
+        } else {
+            runtime_apply::apply_active(state, ApplyTrigger::RuleSetUpdated).await?
+        };
+        if outcome.status == crate::configuration::runtime_apply::ApplyStatus::Failed {
+            let err_msg = outcome
+                .message
+                .clone()
+                .unwrap_or_else(|| "规则集应用失败，已恢复原版本".into());
+            let _ = state.db().update_proxy_config_tx(config_id, |cfg| {
+                if let Some(prev) = &previous_rule_sets {
+                    cfg.rule_sets = prev.clone();
+                    cfg.updated_at_unix_ms = now_unix_ms();
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            });
+            let _ = state.sync_memory_from_db();
+            errors.push(err_msg);
+            return Ok((
+                RuleSetUpdateSummary {
+                    total,
+                    updated: 0,
+                    unchanged,
+                    failed: failed + updated,
+                    errors,
+                },
+                Some(outcome),
+            ));
+        }
+        Some(outcome)
     } else {
         None
     };
@@ -1083,7 +1237,7 @@ where
     };
 
     let app_cfg = state.get_app_config()?;
-    compose::build_runtime_config(&app_cfg, &preview_cfg, state.db().data_dir(), None)?;
+    validate_composed_candidate(&app_cfg, &preview_cfg, state.db().data_dir())?;
     authorize()?;
 
     // Use atomic transactional update for existing managed configs so
@@ -1481,6 +1635,15 @@ fn normalize_optional_string(value: Option<String>) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+fn validate_composed_candidate(
+    app: &crate::models::app_config::AppConfig,
+    config: &ProxyConfig,
+    data_dir: &std::path::Path,
+) -> AppResult<()> {
+    let bundle = compose::build_runtime_config(app, config, data_dir, None)?;
+    native_validation::validate_composed_runtime_config(&bundle.kernel_config, data_dir)
+}
+
 fn validate_json_content(content: &Value) -> AppResult<()> {
     if !content.is_object() {
         return Err(AppError::invalid_argument(
@@ -1706,5 +1869,65 @@ mod tests {
         assert!(collect_due_config_ids(&state, now + 700_000)
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn import_uses_capability_lease_and_rejects_invalid_schema_and_duplicate_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+
+        // 1. Invalid schema JSON (even when structurally object-shaped) is rejected before touching SQLite.
+        let mut bad_schema = sample_json("bad-node");
+        bad_schema["unknown_top_field"] = json!(123);
+        let invalid_err = import(
+            &state,
+            ImportProxyConfigInput {
+                name: "Bad Schema".into(),
+                content: Some(bad_schema.to_string()),
+                path: None,
+                activate: false,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(invalid_err.code, "native_validation_failed");
+        assert!(list(&state).unwrap().is_empty());
+
+        // 2. Duplicate keys in raw JSON are rejected before saving.
+        let dup_json = r#"{"outbounds":[{"tag":"direct","protocol":{"type":"direct"}}],"route":{"rules":[],"final":{"type":"direct"}},"route":{"rules":[],"final":{"type":"direct"}}}"#;
+        let dup_err = import(
+            &state,
+            ImportProxyConfigInput {
+                name: "Dup Keys".into(),
+                content: Some(dup_json.into()),
+                path: None,
+                activate: false,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(dup_err.code, "native_validation_failed");
+        assert!(list(&state).unwrap().is_empty());
+
+        // 3. Valid file import runs through capability lease (`file.read` + `configuration.prepare`).
+        let file_path = dir.path().join("valid-import.json");
+        std::fs::write(&file_path, sample_json("file-node").to_string()).unwrap();
+        let (imported, _) = import(
+            &state,
+            ImportProxyConfigInput {
+                name: "From File".into(),
+                content: None,
+                path: Some(file_path.to_string_lossy().into_owned()),
+                activate: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(imported.name, "From File");
+        let ops = state.capabilities().operations();
+        assert!(ops.iter().any(|op| op.capability == "file.read"));
+        assert!(ops
+            .iter()
+            .any(|op| op.capability == "configuration.prepare"));
     }
 }

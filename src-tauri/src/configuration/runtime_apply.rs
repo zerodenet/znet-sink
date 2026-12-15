@@ -170,7 +170,7 @@ pub(crate) async fn apply_active_locked(
 /// deliberately does not publish Running until this application succeeds.
 pub(crate) async fn apply_ready_child(state: &AppState, options: CoreIpcOptions) -> AppResult<()> {
     let (app, active) = state.snapshot_app_and_active()?;
-    *crate::services::common::lock(&state.last_applied, "last_applied")? = None;
+    capture_apply::invalidate_last_applied(state)?;
     match active {
         Some(target) => submit(
             state,
@@ -352,18 +352,30 @@ pub async fn apply_protected(
         .validate_config(bundle.kernel_config.clone(), options.clone())
         .await?;
 
-    *crate::services::common::lock(&state.last_applied, "last_applied")? = None;
-    let identity = apply::apply_authorized_for(
+    let result = apply::apply_authorized_for(
         lease,
         znet_client_core::capability::Permission::new("runtime.protected.load", "active-runtime"),
         bundle.kernel_config,
         options,
     )
-    .await?;
-    Ok(ApplyOutcome::succeeded(
-        ApplyTrigger::PluginProtectedLoad,
-        None,
-        None,
-        &identity,
-    ))
+    .await;
+    match result {
+        Ok(identity) => {
+            // Protected material is ephemeral and never retained in `last_applied`;
+            // invalidate only after the kernel actually accepted the replacement.
+            let _ = capture_apply::invalidate_last_applied(state);
+            Ok(ApplyOutcome::succeeded(
+                ApplyTrigger::PluginProtectedLoad,
+                None,
+                None,
+                &identity,
+            ))
+        }
+        Err(error) => {
+            if capture_apply::is_uncertain_error(&error) {
+                let _ = capture_apply::invalidate_last_applied(state);
+            }
+            Err(error)
+        }
+    }
 }

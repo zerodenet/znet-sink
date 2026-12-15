@@ -210,6 +210,18 @@ pub async fn save(state: &AppState, input: SaveRoutesInput) -> AppResult<SaveRou
     strip_disabled_rules_for_runtime(&mut candidate_for_check);
     route_integrity::validate(&candidate_for_check)?;
 
+    let was_active =
+        state.get_app_config()?.active_proxy_config_id.as_deref() == Some(config.id.as_str());
+    let _apply_guard = if was_active {
+        Some(state.runtime_apply_lock().lock().await)
+    } else {
+        None
+    };
+
+    let previous_content = config.content.clone();
+    let previous_rule_sets = config.rule_sets.clone();
+    let previous_capabilities = config.capabilities.clone();
+
     config.content = Some(content);
     config.rule_sets = rule_sets;
     config.capabilities = subscription_parser::inspect_capabilities(config.content.as_ref());
@@ -224,7 +236,31 @@ pub async fn save(state: &AppState, input: SaveRoutesInput) -> AppResult<SaveRou
         state.get_app_config()?.active_proxy_config_id.as_deref() == Some(config.id.as_str());
 
     let apply_outcome = if is_active {
-        Some(runtime_apply::apply_active(state, ApplyTrigger::RouteEdited).await?)
+        let outcome = if _apply_guard.is_some() {
+            runtime_apply::apply_active_locked(state, ApplyTrigger::RouteEdited).await?
+        } else {
+            runtime_apply::apply_active(state, ApplyTrigger::RouteEdited).await?
+        };
+        if outcome.status == runtime_apply::ApplyStatus::Failed {
+            let rolled_back = state
+                .db()
+                .update_proxy_config_tx(&config.id, |cfg| {
+                    cfg.content = previous_content.clone();
+                    cfg.rule_sets = previous_rule_sets.clone();
+                    cfg.capabilities = previous_capabilities.clone();
+                    cfg.updated_at_unix_ms = now_unix_ms();
+                    Ok(true)
+                })?
+                .unwrap_or(config);
+            let _ = state.sync_memory_from_db();
+            return Ok(SaveRoutesOutcome {
+                config_id: rolled_back.id,
+                revision: rolled_back.revision,
+                applied: false,
+                apply_outcome: Some(outcome),
+            });
+        }
+        Some(outcome)
     } else {
         None
     };

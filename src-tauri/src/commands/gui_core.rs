@@ -805,6 +805,9 @@ pub async fn gui_validate_config(
     let effective =
         crate::configuration::compose::build_runtime_config(&app, &temp_proxy, &data_dir, None)?
             .kernel_config;
+    crate::configuration::native_validation::validate_composed_runtime_config(
+        &effective, &data_dir,
+    )?;
     ZeroAdapter::new().validate_config(effective, opts).await
 }
 

@@ -2,7 +2,8 @@
 //! Protected sources must not publish into the serializable ordinary profile model.
 use crate::{
     errors::{AppError, AppResult},
-    services::proxy_config::parse_imported_config_text as parse_config_content,
+    models::proxy_config::SubscriptionFormat,
+    services::subscription_parser::{self, RemoteRuleSetRef},
 };
 use serde_json::Value;
 use std::{
@@ -13,6 +14,13 @@ use std::{
 use znet_client_capabilities::files;
 use znet_client_core::capability::{Budget, Manager, Permission};
 const MAX_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
+pub(crate) struct PreparedImport {
+    pub content: Value,
+    pub remote_rule_sets: Vec<RemoteRuleSetRef>,
+    pub raw_json_text: Option<String>,
+}
 
 pub(crate) fn import(
     manager: &Manager,
@@ -27,12 +35,39 @@ pub(crate) fn import(
     )
 }
 
+pub(crate) fn prepare_import(
+    manager: &Manager,
+    content: Option<String>,
+    path: Option<String>,
+) -> AppResult<PreparedImport> {
+    prepare_import_for_platform(
+        manager,
+        content,
+        path,
+        cfg!(any(target_os = "android", target_os = "ios")),
+    )
+}
+
 fn import_for_platform(
     manager: &Manager,
     content: Option<String>,
     path: Option<String>,
     native_mobile: bool,
 ) -> AppResult<Value> {
+    prepare_import_for_platform(manager, content, path, native_mobile)
+        .map(|prepared| prepared.content)
+}
+
+fn prepare_import_for_platform(
+    manager: &Manager,
+    content: Option<String>,
+    path: Option<String>,
+    native_mobile: bool,
+) -> AppResult<PreparedImport> {
+    let content = content.filter(|text| !text.trim().is_empty());
+    let path = path
+        .map(|raw| raw.trim().to_string())
+        .filter(|raw| !raw.is_empty());
     if native_mobile && content.is_none() && path.is_some() {
         return Err(AppError {
             code: "mobile_file_import_not_adapted",
@@ -94,17 +129,44 @@ fn import_for_platform(
             if content.len() > MAX_BYTES {
                 return Err(znet_client_core::capability::Error::BudgetExceeded);
             }
-            let value = parse_config_content(&content).map_err(|error| {
+            let prepared = parse_prepared_import(&content).map_err(|error| {
                 parse_error = Some(error);
                 znet_client_core::capability::Error::InvalidRequest
             })?;
-            let bytes = serde_json::to_vec(&value)
+            let bytes = serde_json::to_vec(&prepared.content)
                 .map_err(|_| znet_client_core::capability::Error::InvalidRequest)?
                 .len();
-            Ok((value, bytes))
+            Ok((prepared, bytes))
         })
         .and_then(|resource| resource.take(&lease))
         .map_err(|error| parse_error.unwrap_or_else(|| failure(error)))
+}
+
+fn parse_prepared_import(raw: &str) -> AppResult<PreparedImport> {
+    let without_bom = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let trimmed = without_bom.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::invalid_argument(
+            "imported configuration content must not be empty",
+        ));
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        if value.is_object() {
+            let remote_rule_sets = subscription_parser::extract_zero_url_rule_sets(&value)?;
+            return Ok(PreparedImport {
+                content: value,
+                remote_rule_sets,
+                raw_json_text: Some(without_bom.to_string()),
+            });
+        }
+    }
+    let parsed =
+        subscription_parser::parse_subscription_content(trimmed, SubscriptionFormat::Auto)?;
+    Ok(PreparedImport {
+        content: parsed.content,
+        remote_rule_sets: parsed.remote_rule_sets,
+        raw_json_text: None,
+    })
 }
 
 #[cfg(test)]

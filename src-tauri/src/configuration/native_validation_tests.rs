@@ -337,3 +337,94 @@ fn accepts_new_route_conditions_and_asn_database_while_rejecting_invalid_values(
     ]);
     assert!(validate_existing_profile(&bad_dns.to_string(), &cfg, &BTreeSet::new()).is_err());
 }
+
+#[test]
+fn reject_duplicate_json_keys_catches_nested_duplicates_without_leaking_keys() {
+    let valid = r#"{"outbounds":[{"tag":"direct","protocol":{"type":"direct"}}]}"#;
+    assert!(reject_duplicate_json_keys(valid).is_ok());
+
+    let dup_nested = format!(
+        r#"{{"route":{{"{CANARY}":1,"{CANARY}":2,"rules":[],"final":{{"type":"direct"}}}}}}"#
+    );
+    let err = reject_duplicate_json_keys(&dup_nested).unwrap_err();
+    assert_eq!(err.code, "native_validation_failed");
+    assert!(!serde_json::to_string(&err).unwrap().contains(CANARY));
+}
+
+#[test]
+fn validate_composed_runtime_config_accepts_wireguard_and_tailscale_endpoints_and_rejects_invalid_schema(
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = json!({
+        "api": { "control": { "enabled": false } },
+        "inbounds": [
+            { "tag": "mixed-in", "listen": { "address": "127.0.0.1", "port": 7890 }, "protocol": { "type": "mixed" } }
+        ],
+        "outbounds": [
+            { "tag": "direct", "protocol": { "type": "direct" } },
+            { "tag": "block", "protocol": { "type": "block" } }
+        ],
+        "endpoints": [
+            {
+                "tag": "wg-office",
+                "enabled": true,
+                "directions": { "inbound": false, "outbound": true },
+                "protocol": {
+                    "type": "wireguard",
+                    "private_key": STANDARD.encode([7; 32]),
+                    "addresses": ["10.9.0.2/32"],
+                    "mtu": 1280,
+                    "peers": [{
+                        "public_key": STANDARD.encode([8; 32]),
+                        "pre_shared_key": STANDARD.encode([9; 32]),
+                        "endpoint": "198.51.100.10:51820",
+                        "allowed_ips": ["10.9.0.0/24"],
+                        "keepalive_secs": 25
+                    }]
+                }
+            },
+            {
+                "tag": "ts-office",
+                "enabled": true,
+                "directions": { "inbound": false, "outbound": true },
+                "protocol": {
+                    "type": "tailscale",
+                    "auth_key": "tskey-auth-test-1234",
+                    "state_path": dir.path().join("endpoint-state").join("tailscale").join("ts-office.json").to_string_lossy(),
+                    "hostname": "znet-workstation",
+                    "accept_routes": true,
+                    "accept_dns": false
+                }
+            }
+        ],
+        "route": {
+            "rule_sets": [],
+            "rules": [
+                {
+                    "condition": { "type": "ip", "values": ["100.64.0.0/10"] },
+                    "action": { "type": "route", "outbound": "ts-office" }
+                }
+            ],
+            "final": { "type": "direct" }
+        }
+    });
+    validate_composed_runtime_config(&cfg, dir.path()).unwrap();
+
+    // Unknown top-level key must be rejected.
+    let mut bad = cfg.clone();
+    bad["unknown_top_field"] = json!(true);
+    let err = validate_composed_runtime_config(&bad, dir.path()).unwrap_err();
+    assert_eq!(err.code, "native_validation_failed");
+
+    // Broken route outbound reference must be rejected.
+    let mut bad_ref = cfg.clone();
+    bad_ref["route"]["rules"][0]["action"]["outbound"] = json!("missing-tag");
+    let err = validate_composed_runtime_config(&bad_ref, dir.path()).unwrap_err();
+    assert_eq!(err.code, "native_validation_failed");
+
+    // Invalid Tailscale endpoint (bad control_url) must be rejected.
+    let mut bad_ts = cfg;
+    bad_ts["endpoints"][1]["protocol"]["control_url"] = json!("ftp://invalid.test");
+    let err = validate_composed_runtime_config(&bad_ts, dir.path()).unwrap_err();
+    assert_eq!(err.code, "native_validation_failed");
+}

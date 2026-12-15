@@ -65,6 +65,133 @@ pub(crate) fn parse_existing_profile(
     validate_existing_profile_inner(text, source, authorized_paths).map(|(_, runtime)| runtime)
 }
 
+/// Reject duplicate keys anywhere in a raw JSON document before `serde_json::Value`
+/// silently applies last-key-wins semantics. Never echoes key names in errors.
+pub(crate) fn reject_duplicate_json_keys(text: &str) -> AppResult<()> {
+    use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+    use std::fmt;
+
+    struct UniqueJson;
+    struct UniqueVisitor;
+
+    impl<'de> Deserialize<'de> for UniqueJson {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            deserializer.deserialize_any(UniqueVisitor)
+        }
+    }
+
+    impl<'de> DeserializeSeed<'de> for UniqueJson {
+        type Value = ();
+        fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            deserializer.deserialize_any(UniqueVisitor).map(|_| ())
+        }
+    }
+
+    impl<'de> Visitor<'de> for UniqueVisitor {
+        type Value = UniqueJson;
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a valid JSON value without duplicate object keys")
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(UniqueJson)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(UniqueJson)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(UniqueJson)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(UniqueJson)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+            Ok(UniqueJson)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(UniqueJson)
+        }
+        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+        where
+            A: SeqAccess<'de>,
+        {
+            while seq.next_element_seed(UniqueJson)?.is_some() {}
+            Ok(UniqueJson)
+        }
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: MapAccess<'de>,
+        {
+            let mut seen = BTreeSet::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if !seen.insert(key) {
+                    return Err(serde::de::Error::custom("duplicate key"));
+                }
+                map.next_value_seed(UniqueJson)?;
+            }
+            Ok(UniqueJson)
+        }
+    }
+
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    serde_json::from_str::<UniqueJson>(text)
+        .map(|_| ())
+        .map_err(json_error)
+}
+
+/// Validate a composed runtime configuration produced by `compose::build_runtime_config`
+/// against the pinned native `zero_config::RuntimeConfig` schema & reference checks
+/// without opening rule-set or GeoIP/ASN files on disk.
+pub(crate) fn validate_composed_runtime_config(
+    config: &Value,
+    data_dir: &std::path::Path,
+) -> AppResult<()> {
+    let artifact_root = data_dir.join("rule-artifacts");
+    let canonical_root =
+        std::fs::canonicalize(&artifact_root).unwrap_or_else(|_| artifact_root.clone());
+    let mut authorized_paths = BTreeSet::new();
+    if let Some(rule_sets) = config.pointer("/route/rule_sets").and_then(Value::as_array) {
+        for entry in rule_sets {
+            let is_file = entry.get("type").and_then(Value::as_str) == Some("file");
+            let is_zrs = entry.get("format").and_then(Value::as_str) == Some("zrs");
+            if let (true, true, Some(raw_path)) =
+                (is_file, is_zrs, entry.get("path").and_then(Value::as_str))
+            {
+                let trimmed = raw_path.trim();
+                let path = std::path::Path::new(trimmed);
+                let has_parent = path
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir));
+                if !trimmed.is_empty() && !has_parent {
+                    let resolved = if path.is_absolute() {
+                        path.to_path_buf()
+                    } else {
+                        artifact_root.join(path)
+                    };
+                    let canonical = std::fs::canonicalize(&resolved).unwrap_or(resolved);
+                    if canonical.starts_with(&canonical_root) {
+                        authorized_paths.insert(normalize_rule_set_path_key(trimmed));
+                    }
+                }
+            }
+        }
+    }
+    let geoip = config
+        .pointer("/route/geoip_database")
+        .and_then(Value::as_str);
+    let asn = config
+        .pointer("/route/asn_database")
+        .and_then(Value::as_str);
+    let text =
+        serde_json::to_string(config).map_err(|_| failure("", "invalid_json_or_schema", None))?;
+    validate_text_inner(&text, &authorized_paths, geoip, asn, true).map(|_| ())
+}
+
 fn validate_existing_profile_inner(
     text: &str,
     source: &Value,
@@ -312,12 +439,57 @@ fn validate_and_shadow_forward_condition(
     }
 }
 
-fn validate_and_shadow_forward_route_fields(
+fn validate_and_shadow_forward_fields(
     value: &Value,
     source_asn: Option<&str>,
 ) -> AppResult<Option<Value>> {
     let mut candidate = value.clone();
     let mut modified = false;
+
+    if let Some(endpoints) = candidate.get_mut("endpoints").and_then(Value::as_array_mut) {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        for (index, endpoint) in endpoints.iter_mut().enumerate() {
+            let is_tailscale =
+                endpoint.pointer("/protocol/type").and_then(Value::as_str) == Some("tailscale");
+            if !is_tailscale {
+                continue;
+            }
+            // Validate Tailscale endpoint using the exact client/Zero validation rules,
+            // then substitute a schema-compatible WireGuard placeholder in the parse
+            // shadow while keeping `tag`, `enabled`, and `directions` so pinned
+            // `zero_config` still verifies tag uniqueness, routes, and DNS detours.
+            crate::configuration::user_endpoints::validate(std::slice::from_ref(endpoint))
+                .map_err(|_| failure("endpoints", "invalid_outbound", None))?;
+            if let Some(obj) = endpoint.as_object_mut() {
+                let inbound = obj
+                    .get("directions")
+                    .and_then(|d| d.get("inbound"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if inbound && obj.get("listen").is_none() {
+                    obj.insert(
+                        "listen".to_string(),
+                        json!({ "address": "127.0.0.1", "port": 0 }),
+                    );
+                }
+                let seed = ((index % 250) + 1) as u8;
+                obj.insert(
+                    "protocol".to_string(),
+                    json!({
+                        "type": "wireguard",
+                        "private_key": STANDARD.encode([seed; 32]),
+                        "addresses": [format!("100.64.0.{seed}/32")],
+                        "peers": [{
+                            "public_key": STANDARD.encode([seed.wrapping_add(1); 32]),
+                            "endpoint": "192.0.2.1:51820",
+                            "allowed_ips": ["100.64.0.0/10"]
+                        }]
+                    }),
+                );
+                modified = true;
+            }
+        }
+    }
 
     if let Some(asn_value) = candidate.pointer("/route/asn_database").cloned() {
         if !asn_value.is_null() {
@@ -397,7 +569,7 @@ fn validate_text_inner(
                 .map_err(|_| failure("hosts", "invalid_hosts", None))?;
         }
     }
-    let forward_shadow = validate_and_shadow_forward_route_fields(&value, source_asn)?;
+    let forward_shadow = validate_and_shadow_forward_fields(&value, source_asn)?;
     let has_forward_route = forward_shadow.is_some();
     let parse_source = if has_top_level_hosts || has_forward_route {
         let mut stripped = forward_shadow.unwrap_or_else(|| value.clone());
