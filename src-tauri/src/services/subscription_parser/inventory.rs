@@ -45,8 +45,10 @@ fn declarations(
 pub(crate) fn remote_provider_requests(
     text: &str,
     format: SubscriptionFormat,
+    inline: &mut Option<(Value, bool)>,
 ) -> AppResult<Vec<(String, String)>> {
-    let Some((mut root, _)) = clash_source(text, format, true)? else {
+    *inline = None;
+    let Some((mut root, _)) = clash_source(text, format, ClashScan::Discover(inline))? else {
         return Ok(Vec::new());
     };
     Ok(declarations(&mut root, &mut None)
@@ -72,15 +74,31 @@ pub(crate) fn parse_remote_inventory(
 /// Still perform full conversion and leaf validation; never pin a new body.
 pub(crate) fn parse_negotiated_inventory(
     text: &str,
+    inline: Option<(Value, bool)>,
     preserve_rules: bool,
     unchanged: Option<ParsedSource>,
     source: &mut Option<ParsedSource>,
 ) -> AppResult<Inventory> {
     if unchanged.is_some_and(|s| s.parsed_format != ParsedFormat::ClashYaml) {
         *source = None;
-        return other_inventory(normalized_text(text), SubscriptionFormat::Auto, preserve_rules, source);
+        return other_inventory(
+            normalized_text(text),
+            SubscriptionFormat::Auto,
+            preserve_rules,
+            source,
+        );
     }
-    parse_remote_inventory_diagnosed(text, SubscriptionFormat::Auto, preserve_rules, Vec::new(), source)
+    if let Some((root, wrapped)) = inline {
+        *source = Some(branch(ParsedFormat::ClashYaml, wrapped));
+        return clash_inventory(root, preserve_rules, Vec::new());
+    }
+    parse_remote_inventory_diagnosed(
+        text,
+        SubscriptionFormat::Auto,
+        preserve_rules,
+        Vec::new(),
+        source,
+    )
 }
 
 pub(crate) fn parse_remote_inventory_diagnosed(
@@ -91,11 +109,41 @@ pub(crate) fn parse_remote_inventory_diagnosed(
     source: &mut Option<ParsedSource>,
 ) -> AppResult<Inventory> {
     *source = None;
-    if let Some((root, wrapped)) = clash_source(text, format, false)? {
+    if let Some((root, wrapped)) = clash_source(text, format, ClashScan::Inventory)? {
         *source = Some(branch(ParsedFormat::ClashYaml, wrapped));
         return clash_inventory(root, preserve_rules, bodies);
     }
     other_inventory(normalized_text(text), format, preserve_rules, source)
+}
+
+// Serialize the same one-node scope directly, without cloning the outbound
+// into a second Value tree. Serde still escapes both the node and its tag.
+fn leaf_scope(node: &Value, tag: &str) -> serde_json::Result<String> {
+    #[derive(serde::Serialize)]
+    struct Scope<'a> {
+        outbounds: [&'a Value; 1],
+        route: Route<'a>,
+    }
+    #[derive(serde::Serialize)]
+    struct Route<'a> {
+        #[serde(rename = "final")]
+        target: Target<'a>,
+    }
+    #[derive(serde::Serialize)]
+    struct Target<'a> {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        outbound: &'a str,
+    }
+    serde_json::to_string(&Scope {
+        outbounds: [node],
+        route: Route {
+            target: Target {
+                kind: "route",
+                outbound: tag,
+            },
+        },
+    })
 }
 
 // Check protocol semantics (including credentials, transport and port), not just
@@ -110,8 +158,10 @@ fn valid_leaf(node: &Value) -> bool {
     else {
         return false;
     };
-    let scope = json!({"outbounds":[node], "route":{"final":{"type":"route","outbound":tag}}});
-    zero_config::RuntimeConfig::parse(&scope.to_string()).is_ok_and(|config| {
+    let Ok(scope) = leaf_scope(node, tag) else {
+        return false;
+    };
+    zero_config::RuntimeConfig::parse(&scope).is_ok_and(|config| {
         !matches!(
             config.outbounds[0].protocol,
             zero_config::OutboundProtocolConfig::VlessReverse
@@ -649,9 +699,55 @@ mod tests {
     }
 
     #[test]
+    fn discovered_inline_tree_matches_fresh_inventory() {
+        let snapshot = |result: AppResult<Inventory>| {
+            result
+                .map(|(parsed, issue)| {
+                    (
+                        parsed.content,
+                        parsed.format,
+                        parsed.node_count,
+                        parsed.remote_rule_sets,
+                        json!(issue),
+                    )
+                })
+                .map_err(|error| json!(error))
+        };
+        for plain in [
+            format!("{NODE}\nrules: ['MATCH,A']"),
+            format!("{NODE}\nproxy-groups: [{{name: G, proxies: [A]}}]\nrules: ['MATCH,G']"),
+            format!("{NODE}\nrules: ['MATCH,missing']"),
+            NODE.replace("1080", "70000"),
+        ] {
+            for text in [plain.clone(), general_purpose::STANDARD.encode(&plain)] {
+                for preserve in [true, false] {
+                    let mut inline = None;
+                    assert!(remote_provider_requests(&text, Auto, &mut inline)
+                        .unwrap()
+                        .is_empty());
+                    assert!(inline.is_some());
+                    let mut source = None;
+                    let parsed =
+                        parse_negotiated_inventory(&text, inline, preserve, None, &mut source);
+                    assert_eq!(source, Some(branch(ParsedFormat::ClashYaml, text != plain)));
+                    let fresh = parse_remote_inventory(&text, Auto, preserve, vec![]);
+                    assert_eq!(snapshot(parsed), snapshot(fresh));
+                }
+            }
+        }
+        for text in [format!("{NODE}\n{PLAN}"), format!("{NODE}\nerror: true")] {
+            let mut inline = None;
+            remote_provider_requests(&text, Auto, &mut inline).unwrap();
+            assert!(inline.is_none());
+        }
+    }
+
+    #[test]
     fn inline_provider_never_generates_a_download_or_counts_a_placeholder() {
         let input = "proxy-providers: {local: {type: inline, payload: [{name: A, type: socks5, server: example.invalid, port: 1080}]}}\nproxy-groups: [{name: G, use: [local]}]\nrules: []";
-        assert!(remote_provider_requests(input, Auto).unwrap().is_empty());
+        assert!(remote_provider_requests(input, Auto, &mut None)
+            .unwrap()
+            .is_empty());
         let (parsed, issue) = inventory(input).unwrap();
         assert_eq!(parsed.node_count, 1);
         assert!(issue.is_none());
@@ -691,7 +787,7 @@ mod tests {
         let input = format!("{NODE}\n{PLAN}\nrules: ['MATCH,A']");
         let bad = input.replace("https://one.invalid/nodes", "file:///PRIVATE");
         assert_eq!(
-            remote_provider_requests(&bad, Auto).unwrap(),
+            remote_provider_requests(&bad, Auto, &mut None).unwrap(),
             vec![("two".into(), "https://two.invalid/nodes".into())]
         );
         for text in [&input, &bad] {
@@ -739,7 +835,12 @@ mod tests {
         assert_eq!(parsed.node_count, 1);
         assert!(issue.is_some());
         assert!(parsed.content.pointer("/route/final").is_none());
-        assert_eq!(remote_provider_requests(input, Auto).unwrap().len(), 1);
+        assert_eq!(
+            remote_provider_requests(input, Auto, &mut None)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -760,6 +861,17 @@ mod tests {
         let (opted_out, issue) = parse_remote_inventory(&text, Auto, false, vec![]).unwrap();
         assert!(issue.is_none());
         assert_eq!(opted_out.content["route"]["final"]["outbound"], "block");
+    }
+
+    #[test]
+    fn leaf_scope_preserves_nested_values_and_escaped_tags() {
+        for tag in ["A", "节点\"\\\nB", "x\u{0}y"] {
+            let node = json!({"tag":tag,"protocol":{"type":"socks5","port":1080,
+                "server":"example.invalid","extra":[true,null,{"tag":tag}]}});
+            let expected = json!({"outbounds":[node],
+                "route":{"final":{"type":"route","outbound":tag}}});
+            assert_eq!(leaf_scope(&node, tag).unwrap(), expected.to_string());
+        }
     }
 
     #[test]

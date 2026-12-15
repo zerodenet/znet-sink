@@ -230,17 +230,23 @@ pub(crate) fn parse_provider_source(
     content: &str,
     format: SubscriptionFormat,
 ) -> AppResult<Option<ProviderSource>> {
-    let Some((mut value, _)) = clash_source(content, format, true)? else {
+    let Some((mut value, _)) = clash_source(content, format, ClashScan::Providers)? else {
         return Ok(None);
     };
     let providers = providers::extract_clash_proxy_providers(value.as_object_mut().unwrap())?;
     Ok(Some(ProviderSource { clash: value, providers }))
 }
 
+enum ClashScan<'a> {
+    Inventory,
+    Providers,
+    Discover(&'a mut Option<(Value, bool)>),
+}
+
 fn clash_source(
     content: &str,
     format: SubscriptionFormat,
-    providers_only: bool,
+    mut scan: ClashScan<'_>,
 ) -> AppResult<Option<(Value, bool)>> {
     if !matches!(
         format,
@@ -249,20 +255,30 @@ fn clash_source(
         return Ok(None);
     }
     let content = normalized_text(content);
-    let yaml = |text: &str| {
+    let mut yaml = |text: &str, wrapped: bool| {
         let text = normalized_text(text);
         if text.starts_with('<') {
             return None;
         }
-        serde_yaml::from_str::<Value>(text)
-            .ok()
-            .filter(|value| {
-                (value.get("proxy-providers").is_some()
-                    || (!providers_only && value.get("proxies").is_some()))
-                    && !is_response_envelope(value)
-            })
+        let value = serde_yaml::from_str::<Value>(text).ok()?;
+        if value.get("proxy-providers").is_some() {
+            return (!is_response_envelope(&value)).then_some(value);
+        }
+        if value.get("proxies").is_none() || is_response_envelope(&value) {
+            return None;
+        }
+        match &mut scan {
+            ClashScan::Inventory => return Some(value),
+            ClashScan::Providers => {}
+            // Retain only an untouched inline inventory. Fall through so the
+            // original provider scan still checks Base64 and its byte budget.
+            ClashScan::Discover(slot) => {
+                slot.get_or_insert((value, wrapped));
+            }
+        }
+        None
     };
-    let value = if let Some(value) = yaml(content) {
+    let value = if let Some(value) = yaml(content, false) {
         (value, false)
     } else {
         let decoded = match decode_base64(content) {
@@ -270,7 +286,10 @@ fn clash_source(
             Err(error) if is_base64_budget_exceeded_error(&error) => return Err(error),
             Err(_) => return Ok(None),
         };
-        let Some(value) = std::str::from_utf8(&decoded).ok().and_then(yaml) else {
+        let Some(value) = std::str::from_utf8(&decoded)
+            .ok()
+            .and_then(|s| yaml(s, true))
+        else {
             return Ok(None);
         };
         (value, true)

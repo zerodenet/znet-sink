@@ -32,6 +32,7 @@ type Inventory = (
 );
 
 pub(super) struct Prepared {
+    inline: Option<(serde_json::Value, bool)>,
     pub digest: Option<String>,
     pub text: String,
     pub dependencies: Vec<(String, String)>,
@@ -45,9 +46,12 @@ pub(super) fn prepare_text(body: Vec<u8>, sub: &SubscriptionOptions) -> AppResul
             .map_err(|e| main_failure(e, MainFailure::Decrypt))?,
         None => text,
     };
-    let dependencies = subscription_parser::remote_provider_requests(&text, sub.format)
-        .map_err(|e| subscription_parser::parse_failure(e, MainFailure::ProviderSource))?;
+    let mut inline = None;
+    let dependencies =
+        subscription_parser::remote_provider_requests(&text, sub.format, &mut inline)
+            .map_err(|e| subscription_parser::parse_failure(e, MainFailure::ProviderSource))?;
     Ok(Prepared {
+        inline,
         text,
         dependencies,
         inventory: None,
@@ -227,6 +231,7 @@ impl Pass {
         prepared.digest = Some(digest);
         let parsed = subscription_parser::parse_negotiated_inventory(
             &prepared.text,
+            prepared.inline.take(),
             self.preserve_rules,
             hint,
             &mut detail.source,
