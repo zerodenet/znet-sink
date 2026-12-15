@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import {
+  deriveWireGuardPublicKey,
+  generateWireGuardKeypair,
+  generateWireGuardPresharedKey,
+  x25519,
+} from '../src/lib/features/endpoints/wireguard-keys.ts';
+import {
+  formatWireGuardConf,
+  parseWireGuardConf,
+} from '../src/lib/features/endpoints/wireguard-conf.ts';
+
+function hexToBytes(hex) {
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i += 1) {
+    bytes[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return bytes;
+}
+
+function bytesToHex(bytes) {
+  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// RFC 7748 §6.1 official test vectors (Alice and Bob)
+{
+  const alicePriv = hexToBytes('77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a');
+  const alicePubExpected = '8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a';
+  const base = new Uint8Array(32);
+  base[0] = 9;
+  assert.equal(bytesToHex(x25519(alicePriv, base)), alicePubExpected);
+
+  const bobPriv = hexToBytes('5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb');
+  const bobPubExpected = 'de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f';
+  assert.equal(bytesToHex(x25519(bobPriv, base)), bobPubExpected);
+
+  const sharedExpected = '4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742';
+  assert.equal(bytesToHex(x25519(alicePriv, hexToBytes(bobPubExpected))), sharedExpected);
+  assert.equal(bytesToHex(x25519(bobPriv, hexToBytes(alicePubExpected))), sharedExpected);
+
+  const alicePrivB64 = Buffer.from(alicePriv).toString('base64');
+  const alicePubB64 = Buffer.from(hexToBytes(alicePubExpected)).toString('base64');
+  assert.equal(deriveWireGuardPublicKey(alicePrivB64), alicePubB64);
+  assert.equal(deriveWireGuardPublicKey('not-a-key'), null);
+
+  const generated = generateWireGuardKeypair();
+  assert.equal(generated.privateKey.length, 44);
+  assert.equal(generated.publicKey.length, 44);
+  assert.equal(deriveWireGuardPublicKey(generated.privateKey), generated.publicKey);
+  assert.equal(generateWireGuardPresharedKey().length, 44);
+}
+
+// wg-quick .conf import + export round-trip
+{
+  const conf = `
+# Home WireGuard
+[Interface]
+PrivateKey = ${Buffer.alloc(32, 7).toString('base64')}
+Address = 10.66.0.2/32, fd66::2/128
+MTU = 1380
+ListenPort = 51820
+DNS = 10.66.0.1, corp.internal
+PostUp = iptables -A FORWARD -i %i -j ACCEPT
+
+[Peer]
+PublicKey = ${Buffer.alloc(32, 9).toString('base64')}
+PresharedKey = ${Buffer.alloc(32, 11).toString('base64')}
+Endpoint = vpn.example.com:51820
+AllowedIPs = 10.66.0.0/24, 192.168.50.0/24
+PersistentKeepalive = 25
+`;
+
+  const { endpoint, warnings } = parseWireGuardConf(conf, 'home-wg');
+  assert.equal(endpoint.tag, 'home-wg');
+  assert.equal(endpoint.directions.inbound, true);
+  assert.equal(endpoint.directions.outbound, true);
+  assert.deepEqual(endpoint.listen, { address: '0.0.0.0', port: 51820 });
+  assert.equal(endpoint.protocol.type, 'wireguard');
+  assert.deepEqual(endpoint.protocol.addresses, ['10.66.0.2/32', 'fd66::2/128']);
+  assert.equal(endpoint.protocol.mtu, 1380);
+  assert.equal(endpoint.protocol.peers.length, 1);
+  assert.equal(endpoint.protocol.peers[0].keepalive_secs, 25);
+  assert.equal(endpoint.protocol.peers[0].pre_shared_key, Buffer.alloc(32, 11).toString('base64'));
+  assert.deepEqual(endpoint.dns, { servers: ['10.66.0.1'], use_as_default: false });
+  assert.deepEqual(endpoint.policy, {
+    capture_cidrs: ['10.66.0.0/24', '192.168.50.0/24'],
+    dns_domains: ['corp.internal'],
+  });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /postup/i);
+
+  const exported = formatWireGuardConf(endpoint);
+  assert.match(exported, /\[Interface\]/);
+  assert.match(exported, /MTU = 1380/);
+  assert.match(exported, /ListenPort = 51820/);
+  assert.match(exported, /PresharedKey = /);
+  assert.match(exported, /PersistentKeepalive = 25/);
+
+  const reparsed = parseWireGuardConf(exported, 'home-wg');
+  assert.deepEqual(reparsed.endpoint.protocol, endpoint.protocol);
+  assert.deepEqual(reparsed.endpoint.dns, endpoint.dns);
+}
+
+// Reject invalid .conf inputs
+{
+  assert.throws(() => parseWireGuardConf('[Peer]\nPublicKey = abc'), /\[Interface\]/);
+  assert.throws(() => parseWireGuardConf('[Interface]\nAddress = 10.0.0.2/32'), /PrivateKey/);
+}
+
+console.log('wireguard-tools: ok');

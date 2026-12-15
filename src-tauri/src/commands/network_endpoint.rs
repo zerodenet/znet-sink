@@ -99,6 +99,10 @@ pub async fn gui_user_endpoints_save(
     let mut next = previous.clone();
     next.user_endpoints =
         crate::configuration::endpoint_state::materialize(&endpoints, state.db().data_dir())?;
+    crate::configuration::endpoint_state::ensure_parent_dirs(
+        &next.user_endpoints,
+        state.db().data_dir(),
+    )?;
     let (saved, outcome) =
         crate::services::app_config::commit_and_apply_locked(state.inner(), previous, next).await?;
     if let Some(outcome) = outcome {
@@ -111,6 +115,35 @@ pub async fn gui_user_endpoints_save(
         }
     }
     user_endpoint_library(saved.user_endpoints, state.db().data_dir())
+}
+
+#[tauri::command]
+pub async fn gui_reset_tailscale_identity(
+    state: State<'_, AppState>,
+    tag: String,
+) -> AppResult<serde_json::Value> {
+    let _operation = state.proxy_config_operation().lock().await;
+    let app = state.get_app_config()?;
+    let materialized = crate::configuration::endpoint_state::materialize(
+        &app.user_endpoints,
+        state.db().data_dir(),
+    )?;
+    let Some(entry) = materialized.iter().find(|row| {
+        row["tag"].as_str() == Some(tag.trim()) && row["protocol"]["type"] == "tailscale"
+    }) else {
+        return Err(crate::errors::AppError::not_found(
+            "tailscale_endpoint",
+            tag,
+        ));
+    };
+    let Some(state_path) = entry["protocol"].get("state_path").and_then(Value::as_str) else {
+        return Ok(serde_json::json!({ "deleted": false }));
+    };
+    let deleted = crate::configuration::endpoint_state::reset_managed_state_file(
+        state_path,
+        state.db().data_dir(),
+    )?;
+    Ok(serde_json::json!({ "deleted": deleted, "statePath": state_path }))
 }
 
 #[tauri::command]

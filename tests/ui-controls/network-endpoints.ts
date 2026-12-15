@@ -286,3 +286,5 @@ export const inspectEndpointPolicies = async (
     conflicts: [],
   };
 };
+
+export const resetTailscaleIdentity = async (_tag: string) => ({ deleted: true });

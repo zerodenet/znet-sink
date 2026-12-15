@@ -96,3 +96,25 @@ fn projection_only_updates_local_tailscale_and_never_deletes_retained_state() {
         b"existing identity owned by kernel"
     );
 }
+
+#[test]
+fn ensure_parent_dirs_and_reset_managed_state_file_are_confined_to_managed_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let materialized = materialize(&[endpoint("office")], dir.path()).unwrap();
+    ensure_parent_dirs(&materialized, dir.path()).unwrap();
+    let state_path = materialized[0]["protocol"]["state_path"].as_str().unwrap();
+    let file = Path::new(state_path);
+    assert!(file.parent().unwrap().is_dir());
+
+    std::fs::write(file, b"device-key").unwrap();
+    assert!(reset_managed_state_file(state_path, dir.path()).unwrap());
+    assert!(!file.exists());
+    // Second reset is an idempotent no-op.
+    assert!(!reset_managed_state_file(state_path, dir.path()).unwrap());
+
+    // Refuse arbitrary paths outside `<data_dir>/endpoint-state/tailscale/`.
+    let outside = dir.path().join("outside.json");
+    std::fs::write(&outside, b"keep").unwrap();
+    assert!(reset_managed_state_file(outside.to_str().unwrap(), dir.path()).is_err());
+    assert!(outside.exists());
+}

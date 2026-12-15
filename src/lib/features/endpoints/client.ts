@@ -28,3 +28,8 @@ export const inspectEndpointPolicies = (
   profileId?: string | null,
 ): Promise<EndpointPoliciesInspection> =>
   invoke('gui_inspect_endpoint_policies', profileId ? { profileId } : {});
+
+export const resetTailscaleIdentity = (
+  tag: string,
+): Promise<{ deleted: boolean; statePath?: string }> =>
+  invoke('gui_reset_tailscale_identity', { tag });

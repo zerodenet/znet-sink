@@ -490,6 +490,19 @@
         <small class="lite-recovery-feedback error" role="alert">
           <CircleAlert class="h-3.5 w-3.5" />
           <span>{guiState.liteConnectError}</span>
+          {#if guiState.canEnableSystemProxy}
+            <button
+              data-slot="surface-button"
+              type="button"
+              class="lite-inline-action"
+              onclick={() => {
+                guiState.liteConnectError = null;
+                void guiState.enableSystemProxy();
+              }}
+            >
+              仅用系统代理连接
+            </button>
+          {/if}
         </small>
       {:else if capture.warning}
         <small class="lite-capture-detail" class:failed={capture.failed}>

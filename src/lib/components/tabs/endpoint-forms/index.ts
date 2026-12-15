@@ -11,7 +11,12 @@ export const endpointForms: Record<
   string,
   {
     label: string;
-    component: Component<{ endpoint: UserEndpoint; disabled?: boolean }>;
+    component: Component<{
+      endpoint: UserEndpoint;
+      disabled?: boolean;
+      originalTag?: string | null;
+      onImported?: (endpoint: UserEndpoint) => void;
+    }>;
     create: () => UserEndpoint;
   }
 > = {

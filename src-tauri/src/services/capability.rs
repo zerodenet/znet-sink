@@ -51,14 +51,16 @@ pub async fn interaction_surface(
         || matches!(presentation, Some(InteractionPresentation::Mobile));
     let is_pro = full_management_presentation(&ui_mode, presentation);
     let zero_features = cached_or_query_zero_features(state.inner()).await;
-    let ui = state.get_app_config()?.ui;
+    let app_config = state.get_app_config()?;
+    let ui = app_config.ui;
     let active = state.get_active_proxy_config()?;
     let (has_active_config, has_endpoints) = (
         active.is_some(),
-        active
-            .as_ref()
-            .and_then(|profile| profile.content.as_ref())
-            .is_some_and(has_declared_endpoints),
+        !app_config.user_endpoints.is_empty()
+            || active
+                .as_ref()
+                .and_then(|profile| profile.content.as_ref())
+                .is_some_and(has_declared_endpoints),
     );
 
     crate::services::logs::znet_log(
@@ -245,7 +247,8 @@ fn has_declared_endpoints(source: &serde_json::Value) -> bool {
         source[*key].as_array().is_some_and(|rows| {
             rows.iter().any(|row| {
                 row.pointer("/protocol/type")
-                    .is_some_and(|protocol| protocol == "wireguard")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|protocol| matches!(protocol, "wireguard" | "tailscale"))
             })
         })
     })

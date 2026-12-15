@@ -142,7 +142,6 @@
           <Button variant="ghost" size="sm" disabled={disabled || !!restoreReason} aria-label="清除端点运行覆盖" title={restoreReason ?? '移除运行覆盖，恢复内核当前配置；可能中断连接'} onclick={() => { menuOpen=false; restoreTarget=endpoint; restoreOpen=true; }}><RotateCw size={14} />清除运行覆盖</Button>
           <Button variant="ghost" size="sm" disabled={pending || sourcePreviewBusy || !!sourceReason || !onPreviewRestoration} aria-label="恢复端点来源" title={sourceReason ?? '只移除此端点客户端覆盖，先预览影响'} onclick={previewSource}><RotateCw size={14}/>{sourcePreviewBusy ? '正在预检' : '恢复来源'}</Button>
           {#if restoration && restorationUnresolved(restoration) && onReconcileRestoration}<Button variant="ghost" size="sm" disabled={pending} onclick={()=>onReconcileRestoration?.()}>核对原恢复操作</Button>{/if}
-          {#if catalog.localOverrideIds.includes(endpoint.endpoint_id)}<Button variant="ghost" size="sm" aria-label="管理端点客户端配置覆盖" title="工作区中的客户端覆盖需重新预检并应用；清除运行覆盖不会恢复来源" onclick={() => { menuOpen=false; store.openSettings('config'); }}>管理客户端覆盖</Button>{/if}
           {#if onTraffic}<Button variant="ghost" size="sm" disabled={!!statisticsReason} title={statisticsReason ?? '查看真实登记的统计范围'} onclick={()=>{detailMode="observation";openStatistics();}}>流量统计</Button>{/if}
           <div class="menu-divider"></div>
           <Button variant="ghost" size="sm" disabled={disabled || inspecting || !endpoint.supported.operations.includes('details')} aria-label="协议详情" onclick={() => showDetail('protocol')}><Network size={14} />协议详情</Button>
@@ -217,11 +216,25 @@
           <Dialog.Title>{endpoint.tag} · {detailMode === 'protocol' ? '协议详情' : detailMode === 'observation' ? '观测详情' : '策略与 DNS'}</Dialog.Title>
           <Dialog.Description>{endpoint.protocol}</Dialog.Description>
         </div>
-        <SegmentedControl.Root value={detailMode} onValueChange={switchDetailMode} aria-label="端点详情视图">
-          <SegmentedControl.Item value="protocol" disabled={disabled || !endpoint.supported.operations.includes('details')}>协议</SegmentedControl.Item>
-          <SegmentedControl.Item value="observation">观测</SegmentedControl.Item>
-          <SegmentedControl.Item value="policy">策略与 DNS</SegmentedControl.Item>
-        </SegmentedControl.Root>
+        <div class="detail-header-controls">
+          {#if detailMode === 'protocol' && endpoint.supported.operations.includes('details')}
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              disabled={disabled || inspecting}
+              aria-label="刷新协议详情"
+              title="刷新实时握手与路径状态"
+              onclick={() => onInspect(endpoint)}
+            >
+              <RotateCw size={13} class={inspecting ? 'animate-spin' : ''} />
+            </Button>
+          {/if}
+          <SegmentedControl.Root value={detailMode} onValueChange={switchDetailMode} aria-label="端点详情视图">
+            <SegmentedControl.Item value="protocol" disabled={disabled || !endpoint.supported.operations.includes('details')}>协议</SegmentedControl.Item>
+            <SegmentedControl.Item value="observation">观测</SegmentedControl.Item>
+            <SegmentedControl.Item value="policy">策略与 DNS</SegmentedControl.Item>
+          </SegmentedControl.Root>
+        </div>
       </div>
     </Dialog.Header>
     <Dialog.Body class="endpoint-details-body">
@@ -264,6 +277,7 @@
   footer { border-top:1px solid var(--border); padding-top:12px; justify-content:space-between; gap:10px; } .directions { gap:6px; } .directions>button { position:relative; gap:5px; padding:5px 9px; border-radius:6px; border:1px solid transparent; font-size:11px; font-weight:500; color:var(--muted-foreground); cursor:pointer; background:var(--muted); transition:background .12s ease, border-color .12s ease, color .12s ease; }
   :global(.policy-entry) { gap:4px; color:var(--muted-foreground); font-size:11px; }
   .detail-header-row { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; padding-right:24px; }
+  .detail-header-controls { display:flex; align-items:center; gap:6px; }
   .directions>button.active { color:var(--accent-foreground); background:var(--accent); border-color:color-mix(in srgb,var(--ring) 28%,transparent); } .directions>button:focus-visible { outline:2px solid var(--ring); } .directions>button:disabled { opacity:.45; cursor:default; }
   .options { position:relative; } summary { display:flex; padding:4px; list-style:none; cursor:pointer; color:var(--muted-foreground); border-radius:6px; } summary::-webkit-details-marker { display:none; } summary:hover { background:var(--muted); }
   .option-menu { position:absolute; right:0; top:30px; z-index:20; min-width:165px; display:flex; flex-direction:column; padding:5px; gap:2px; background:var(--popover); border:1px solid var(--border); border-radius:9px; box-shadow:0 6px 20px #0002; }

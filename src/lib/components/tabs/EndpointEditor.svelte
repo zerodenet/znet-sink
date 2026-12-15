@@ -300,7 +300,12 @@
 
           {#if activeAdapter}
             {@const FormComponent = activeAdapter.component}
-            <FormComponent bind:endpoint={draft} disabled={busy} />
+            <FormComponent
+              bind:endpoint={draft}
+              disabled={busy}
+              {originalTag}
+              onImported={(imported) => syncPolicyInputsFromDraft(imported)}
+            />
           {:else}
             <p class="unsupported">当前客户端暂不支持编辑协议「{draft.protocol.type}」。</p>
           {/if}
@@ -311,9 +316,29 @@
               <span>随端点启停与出站状态自动联动；停用或仅入站时自动撤销派生规则，不修改原订阅。</span>
             </div>
 
-            <label class="field">
-              <span>接管网段（IP / CIDR，每行或逗号分隔）</span>
+            <div class="field">
+              <div class="flex items-center justify-between gap-2">
+                <label for="endpoint-capture-cidrs">接管网段（IP / CIDR，每行或逗号分隔）</label>
+                {#if draft.protocol.type === 'tailscale'}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={busy}
+                    onclick={() => {
+                      const existing = parseCommaList(captureCidrsText);
+                      for (const cidr of ['100.64.0.0/10', 'fd7a:115c:a1e0::/48']) {
+                        if (!existing.includes(cidr)) existing.push(cidr);
+                      }
+                      captureCidrsText = existing.join('\n');
+                    }}
+                  >
+                    填入 Tailnet 网段
+                  </Button>
+                {/if}
+              </div>
               <Textarea
+                id="endpoint-capture-cidrs"
                 bind:value={captureCidrsText}
                 disabled={busy}
                 rows={2}
@@ -324,7 +349,7 @@
               <small class="field-hint">
                 启用出站时自动生成指向此端点的优先路由，并从全局局域网绕过范围中精确扣除。
               </small>
-            </label>
+            </div>
 
             <div class="policy-dns-grid">
               <label class="field">

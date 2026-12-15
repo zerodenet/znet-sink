@@ -1,15 +1,53 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { Eye, EyeOff, RotateCcw, ShieldCheck } from '@lucide/svelte';
+  import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import { Switch } from '$lib/components/ui/switch';
+  import { resetTailscaleIdentity } from '$lib/features/endpoints/client';
   import { parseCommaList, type TailscaleProtocol, type UserEndpoint } from '$lib/features/endpoints/library';
+  import { getAppErrorMessage } from '$lib/services/core';
+  import { success, warning } from '$lib/services/toast.svelte';
 
-  let { endpoint = $bindable(), disabled = false }: { endpoint: UserEndpoint; disabled?: boolean } = $props();
+  let {
+    endpoint = $bindable(),
+    disabled = false,
+    originalTag = null,
+  }: {
+    endpoint: UserEndpoint;
+    disabled?: boolean;
+    originalTag?: string | null;
+    onImported?: (endpoint: UserEndpoint) => void;
+  } = $props();
+
   const protocol = $derived(endpoint.protocol as TailscaleProtocol);
 
   let routesText = $state(untrack(() => (protocol.advertise_routes ?? []).join(', ')));
   let mtuText = $state(untrack(() => String(protocol.mtu ?? 1280)));
   let udpPortText = $state(untrack(() => String(protocol.udp_port ?? 0)));
+  let showAuthKey = $state(false);
+  let confirmingReset = $state(false);
+  let resettingIdentity = $state(false);
+
+  const hasManagedState = $derived(Boolean(protocol.state_path?.trim()));
+
+  async function handleResetIdentity() {
+    if (!originalTag || resettingIdentity) return;
+    resettingIdentity = true;
+    try {
+      const result = await resetTailscaleIdentity(originalTag);
+      confirmingReset = false;
+      success(
+        result.deleted
+          ? '已清除已保存的 Tailscale 设备身份，请填写新的 Auth Key 后保存以重新注册'
+          : '当前无已保存的本地设备身份文件',
+      );
+    } catch (cause) {
+      warning(getAppErrorMessage(cause, '重置 Tailscale 设备身份失败'));
+    } finally {
+      resettingIdentity = false;
+    }
+  }
 </script>
 
 <div class="ts-form">
@@ -25,29 +63,85 @@
     <span class="hint">默认使用 Tailscale 官方控制面，也可填写自建 Headscale 地址。</span>
   </label>
 
-  <label class="field">
-    <span>Auth Key</span>
-    <Input
-      type="password"
-      bind:value={protocol.auth_key}
-      {disabled}
-      autocomplete="new-password"
-      spellcheck={false}
-      placeholder="tskey-auth-..."
-      class="font-mono"
-    />
-    <span class="hint">首次加入需填写 Auth Key；客户端自动保存设备身份。暂不支持包含 --TL 的 Tailnet Lock 密钥。</span>
-  </label>
+  <div class="field">
+    <div class="field-head">
+      <label for="ts-auth-key">Auth Key</label>
+      {#if hasManagedState && protocol.auth_key?.trim()}
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          {disabled}
+          onclick={() => {
+            protocol.auth_key = '';
+          }}
+        >
+          清除已保存密钥
+        </Button>
+      {/if}
+    </div>
+    <div class="input-action-row">
+      <Input
+        id="ts-auth-key"
+        type={showAuthKey ? 'text' : 'password'}
+        bind:value={protocol.auth_key}
+        {disabled}
+        autocomplete="new-password"
+        spellcheck={false}
+        placeholder={hasManagedState ? '已持久化设备身份，重登时才需重新填写' : 'tskey-auth-...'}
+        class="font-mono"
+      />
+      <Button
+        type="button"
+        variant="outline"
+        size="icon-sm"
+        {disabled}
+        aria-label={showAuthKey ? '隐藏密钥' : '显示密钥'}
+        onclick={() => (showAuthKey = !showAuthKey)}
+      >
+        {#if showAuthKey}<EyeOff class="size-3.5" />{:else}<Eye class="size-3.5" />{/if}
+      </Button>
+    </div>
+    <span class="hint">首次注册需填写预授权 Auth Key，设备身份自动持久化；暂不支持含 --TL 的 Tailnet Lock 密钥。</span>
+  </div>
 
   <div class="field-grid">
     <label class="field">
       <span>节点主机名（Hostname）</span>
       <Input bind:value={protocol.hostname} {disabled} spellcheck={false} placeholder="zero-desktop" class="font-mono" />
     </label>
-    <label class="field">
-      <span>状态文件路径（State Path）</span>
-      <Input bind:value={protocol.state_path} {disabled} spellcheck={false} placeholder="自动管理；也可指定已有状态文件" class="font-mono" />
-    </label>
+    <div class="field">
+      <span>设备身份状态</span>
+      <div class="identity-pill">
+        <ShieldCheck class="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+        <span class="identity-text">{hasManagedState ? '持久化（自动管理）' : '首次保存后自动分配'}</span>
+        {#if originalTag && hasManagedState}
+          {#if confirmingReset}
+            <Button
+              type="button"
+              variant="destructive"
+              size="xs"
+              disabled={disabled || resettingIdentity}
+              onclick={handleResetIdentity}
+            >
+              {resettingIdentity ? '重置中…' : '确认重置'}
+            </Button>
+          {:else}
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              {disabled}
+              title="删除本地持久化的 Tailscale 设备密钥文件，以便重新注册"
+              onclick={() => (confirmingReset = true)}
+            >
+              <RotateCcw class="size-3" />
+              <span>重置身份</span>
+            </Button>
+          {/if}
+        {/if}
+      </div>
+    </div>
   </div>
 
   <div class="toggle-grid">
@@ -171,6 +265,11 @@
           />
         </label>
       </div>
+
+      <label class="field">
+        <span>状态文件路径（State Path，一般保持默认）</span>
+        <Input bind:value={protocol.state_path} {disabled} spellcheck={false} placeholder="自动管理；也可指定已有状态文件" class="font-mono" />
+      </label>
     </div>
   </details>
 </div>
@@ -178,6 +277,10 @@
 <style>
   .ts-form { display: flex; flex-direction: column; gap: 12px; }
   .field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--foreground); }
+  .field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .input-action-row { display: flex; align-items: center; gap: 6px; }
+  .identity-pill { display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 9px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 12px; }
+  .identity-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--foreground); }
   .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .hint { font-size: 11px; color: var(--muted-foreground); line-height: 1.4; }
   .toggle-grid { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }

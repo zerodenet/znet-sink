@@ -32,10 +32,11 @@
   import ModuleDiagnosticsPanel from './ModuleDiagnosticsPanel.svelte';
   import { diagnosticCatalog } from 'virtual:znet-product-metadata';
   import DiagnosticsPanel from './DiagnosticsPanel.svelte';
+  import CapabilitiesTab from './CapabilitiesTab.svelte';
   import VersionManagementPanel from './VersionManagementPanel.svelte';
   import type { DebugFrame, DebugFramePage, DebugFrameQuery } from '$lib/types/debug';
 
-  type SubTab = 'diagnostics' | 'cache' | 'frames' | 'modules' | 'versions';
+  type SubTab = 'diagnostics' | 'cache' | 'frames' | 'modules' | 'capabilities' | 'versions';
 
   const PAGE_SIZE = 400;
   const FRAME_TYPES = [
@@ -546,6 +547,10 @@
         <Cpu class="nav-icon" />
         <span class="nav-text">模块状态</span>
       </Tabs.Trigger>
+      <Tabs.Trigger class="console-nav-item" value="capabilities">
+        <Radio class="nav-icon" />
+        <span class="nav-text">内核能力</span>
+      </Tabs.Trigger>
 
       <span class="nav-group-label" aria-hidden="true">调试版本</span>
       <Tabs.Trigger class="console-nav-item" value="versions">
@@ -591,6 +596,8 @@
       />
     {:else if subTab === 'modules'}
       <ModuleDiagnosticsPanel embedded />
+    {:else if subTab === 'capabilities'}
+      <div class="h-full overflow-y-auto p-3"><CapabilitiesTab /></div>
     {:else if subTab === 'versions'}
       <VersionManagementPanel embedded />
     {:else}

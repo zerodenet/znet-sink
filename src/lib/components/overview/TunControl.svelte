@@ -12,7 +12,7 @@
 
 <section class="feature-card" aria-label="TUN 与网络栈">
   <header>
-    <span class="feature-label">高级功能</span>
+    <span class="feature-label">流量接管 (TUN)</span>
     <div class="feature-header-actions">
       <button data-slot="surface-button" onclick={onRecover} disabled={!tun?.enabled || switching} aria-label="立即重试 TUN 网络恢复">{switching ? '处理中…' : '立即重试'}</button>
       <button data-slot="surface-button" onclick={onInspect} aria-label="查看 TUN 接管详情">详情<ChevronRight size={11}/></button>

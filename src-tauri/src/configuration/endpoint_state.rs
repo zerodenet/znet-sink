@@ -55,6 +55,58 @@ pub(crate) fn apply(config: &mut Value, rows: &[Value], data_dir: &Path) -> AppR
     Ok(())
 }
 
+/// Ensure parent directories exist on disk for client-managed Tailscale
+/// `state_path` entries so first enrollment never fails if Zero expects the
+/// directory to exist already.
+pub(crate) fn ensure_parent_dirs(rows: &[Value], data_dir: &Path) -> AppResult<()> {
+    let managed_root = data_dir.join("endpoint-state").join("tailscale");
+    for row in rows {
+        if row["protocol"]["type"] != "tailscale" {
+            continue;
+        }
+        let Some(state_path) = row["protocol"].get("state_path").and_then(Value::as_str) else {
+            continue;
+        };
+        let path = Path::new(state_path);
+        if path.starts_with(&managed_root) {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| {
+                    AppError::internal(format!("创建 Tailscale 状态目录失败：{error}"))
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Safely delete a client-managed Tailscale device identity file so the user
+/// can re-enroll with a fresh Auth Key without leaving stale node keys behind.
+/// Refuses to delete any path outside `<data_dir>/endpoint-state/tailscale/`.
+pub(crate) fn reset_managed_state_file(state_path: &str, data_dir: &Path) -> AppResult<bool> {
+    let path = Path::new(state_path.trim());
+    if path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(AppError::invalid_argument("非法的状态文件路径"));
+    }
+    let managed_root = data_dir.join("endpoint-state").join("tailscale");
+    let canonical_root =
+        std::fs::canonicalize(&managed_root).unwrap_or_else(|_| managed_root.clone());
+    if !path.starts_with(&managed_root) && !path.starts_with(&canonical_root) {
+        return Err(AppError::invalid_argument(
+            "仅允许重置客户端自动管理的 Tailscale 状态文件",
+        ));
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(AppError::internal(format!(
+            "删除 Tailscale 状态文件失败：{error}"
+        ))),
+    }
+}
+
 #[cfg(test)]
 #[path = "endpoint_state_tests.rs"]
 mod tests;
