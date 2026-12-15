@@ -216,8 +216,122 @@ impl BundleTransaction {
             )));
         }
         self.receipt.state = "rolled_back".into();
-        write_receipt(&self.backup, &self.receipt)
+        write_receipt(&self.backup, &self.receipt)?;
+        if let Some(backup_root) = self.backup.parent() {
+            prune_old_backups(backup_root, &self.backup);
+        }
+        Ok(())
     }
+}
+
+pub struct InterruptedUpgradeReport {
+    pub backup_path: PathBuf,
+    pub state: String,
+    pub can_restore_backup: bool,
+    pub message: String,
+}
+
+pub struct RecoveredInterruptedUpgrade {
+    pub backup_path: PathBuf,
+    pub restored_files: bool,
+    pub previous_app_config: Option<crate::models::app_config::AppConfig>,
+}
+
+/// Inspect `backup_root` for any non-active interrupted upgrade entry that
+/// currently blocks kernel startup or new upgrades.
+pub fn inspect_interrupted_upgrade(
+    backup_root: &Path,
+) -> AppResult<Option<InterruptedUpgradeReport>> {
+    match ensure_no_interrupted_upgrade(backup_root) {
+        Ok(()) => Ok(None),
+        Err(error) if error.code == "kernel_upgrade_recovery_required" => {
+            let backup_path = error
+                .details
+                .as_ref()
+                .and_then(|d| d.get("backupPath"))
+                .and_then(|v| v.as_str())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| backup_root.to_path_buf());
+            let receipt_state = error
+                .details
+                .as_ref()
+                .and_then(|d| d.get("state"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let can_restore_backup = receipt_state.is_some()
+                && backup_path.is_dir()
+                && backup_path.join("receipt.json").is_file();
+            Ok(Some(InterruptedUpgradeReport {
+                backup_path,
+                state: receipt_state.unwrap_or_else(|| "damaged".to_string()),
+                can_restore_backup,
+                message: error.message,
+            }))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Recover all interrupted upgrade entries under `backup_root`.
+/// - Valid non-terminal `receipt.json` entries are rolled back to their
+///   preserved backup files and marked `rolled_back`.
+/// - Corrupted/damaged `upgrade-*` entries without a parseable receipt are
+///   quarantined to `recovered-<name>` (outside the `upgrade-*` prefix) so
+///   the user is never permanently deadlocked while keeping forensic evidence.
+pub fn recover_interrupted_upgrade(
+    backup_root: &Path,
+) -> AppResult<Option<RecoveredInterruptedUpgrade>> {
+    let Some(report) = inspect_interrupted_upgrade(backup_root)? else {
+        return Ok(None);
+    };
+    let backup = report.backup_path;
+    let receipt_path = backup.join("receipt.json");
+    let previous_app_config = fs::read(backup.join("previous-app-config.json"))
+        .ok()
+        .and_then(|bytes| {
+            serde_json::from_slice::<crate::models::app_config::AppConfig>(&bytes).ok()
+        });
+
+    if report.can_restore_backup {
+        let bytes = fs::read(&receipt_path).map_err(storage_error)?;
+        let receipt: Receipt = serde_json::from_slice(&bytes)
+            .map_err(|e| AppError::internal(format!("failed to parse upgrade receipt: {e}")))?;
+        let mut tx = BundleTransaction {
+            backup: backup.clone(),
+            receipt,
+        };
+        tx.rollback()?;
+        return Ok(Some(RecoveredInterruptedUpgrade {
+            backup_path: backup,
+            restored_files: true,
+            previous_app_config,
+        }));
+    }
+
+    // Quarantine damaged non-restorable entry out of the blocking `upgrade-*` namespace
+    // and move any unreadable `receipt.json` aside so forensic data is preserved without
+    // continuing to block `ensure_no_interrupted_upgrade`.
+    let file_name = backup
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "upgrade-unknown".to_string());
+    let quarantine = backup_root.join(format!("recovered-{file_name}"));
+    if quarantine.exists() {
+        let _ = fs::remove_dir_all(&quarantine).or_else(|_| fs::remove_file(&quarantine));
+    }
+    fs::rename(&backup, &quarantine).map_err(storage_error)?;
+    let quarantined_receipt = quarantine.join("receipt.json");
+    if quarantined_receipt.exists() {
+        let _ = fs::rename(
+            &quarantined_receipt,
+            quarantine.join("receipt-damaged.json"),
+        );
+    }
+    Ok(Some(RecoveredInterruptedUpgrade {
+        backup_path: quarantine,
+        restored_files: false,
+        previous_app_config,
+    }))
 }
 
 pub(super) fn replace_file(source: &Path, target: &Path) -> AppResult<()> {

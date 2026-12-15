@@ -191,15 +191,15 @@ fn discover_executable_path() -> Option<PathBuf> {
     }
 
     // Developer layout: rust/gui/src-tauri and rust/zero are sibling projects.
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if let Some(rust_dir) = manifest_dir.parent().and_then(Path::parent) {
-        let zero_target = rust_dir.join("zero").join("target");
-        if cfg!(debug_assertions) {
+    // Restrict build-host path discovery strictly to debug builds so release
+    // artifacts never probe the CI builder's filesystem.
+    #[cfg(debug_assertions)]
+    {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        if let Some(rust_dir) = manifest_dir.parent().and_then(Path::parent) {
+            let zero_target = rust_dir.join("zero").join("target");
             candidates.push(zero_target.join("debug").join(executable_name));
             candidates.push(zero_target.join("release").join(executable_name));
-        } else {
-            candidates.push(zero_target.join("release").join(executable_name));
-            candidates.push(zero_target.join("debug").join(executable_name));
         }
     }
 

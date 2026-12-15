@@ -13,6 +13,8 @@ export const getGuiCoreHealth = async () => ({ engineVersion: '0.0.16-rc.2026090
 export const getGuiStackStatus = async () => ({ key: 'systemStack', supported: true, enabled: true, state: 'running' });
 export const getRuntimePerformanceSnapshot = async () => ({ core: { cpuPercent: 0.24, memoryBytes: 51000000 } });
 export const detectKernelVersion = async () => ({ version: '0.0.16-rc.202609060636', executableExists: true });
+export const getKernelUpgradeRecoveryStatus = async () => ({ blocked: false, canRestoreBackup: false });
+export const recoverInterruptedKernelUpgrade = async () => ({ recovered: false, restoredFiles: false, restoredConfig: false, message: '' });
 export const listKernelVersions = async () => ({ versions: [] });
 export const listSubscriptions = async () => [];
 export const listProxyConfigs = async () => [{ id: 'demo', name: '日常网络' }, { id: 'work', name: '工作配置' }].map(item => ({ ...item, active: item.id === guiState.selfTest.activeProxyConfigId, format: 'zero', content: {} }));

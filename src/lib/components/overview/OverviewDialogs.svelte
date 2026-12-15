@@ -153,7 +153,7 @@
           <div><dt>本地网络检测</dt><dd>{network.loading ? '检测中…' : network.error ?? (network.ip || '待检测')}{network.description ? ` · ${network.description}` : ''}</dd></div>
           <div><dt>检测范围</dt><dd>公网地址检测跟随本机当前网络与代理设置，不代表每个策略组的出口地址。</dd></div>
           <div><dt>策略组探测</dt><dd>{probeSummary}</dd></div>
-          {#if model.controlLink}
+          {#if model.controlLink && model.controlLink.phase !== 'disabled'}
             {@const link = model.controlLink}
             <div>
               <dt>远控连接</dt>

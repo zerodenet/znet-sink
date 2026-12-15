@@ -53,3 +53,19 @@ export interface KernelVersionDetect {
   executablePath?: string;
   executableExists: boolean;
 }
+
+export interface KernelUpgradeRecoveryStatus {
+  blocked: boolean;
+  backupPath?: string;
+  state?: string;
+  canRestoreBackup: boolean;
+  message?: string;
+}
+
+export interface KernelUpgradeRecoveryResult {
+  recovered: boolean;
+  restoredFiles: boolean;
+  restoredConfig: boolean;
+  backupPath?: string;
+  message: string;
+}

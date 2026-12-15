@@ -22,6 +22,8 @@
     installKernelVersion,
     switchLocalKernel,
     detectKernelVersion,
+    getKernelUpgradeRecoveryStatus,
+    recoverInterruptedKernelUpgrade,
     onDownloadProgress,
     onInstallProgress,
   } from '$lib/services/kernel-version';
@@ -34,6 +36,7 @@
     KernelDownloadProgress,
     KernelInstallResult,
     KernelInstallStage,
+    KernelUpgradeRecoveryStatus,
   } from '$lib/types/kernel-version';
   import DraggableModal from '$lib/components/DraggableModal.svelte';
   import { success, warning } from '$lib/services/toast.svelte';
@@ -72,6 +75,8 @@
   let versionListError = $state<string | null>(null);
   let installingVersion = $state<string | null>(null);
   let installResult = $state<KernelInstallResult | null>(null);
+  let recoveryStatus = $state<KernelUpgradeRecoveryStatus | null>(null);
+  let recoveringUpgrade = $state(false);
 
   const kernelName = $derived(kernelInfo?.kernel ?? appConfig?.core.kernel ?? 'zero');
   const hasExecutable = $derived(Boolean(kernelInfo?.executableExists));
@@ -79,7 +84,7 @@
   const trimmedPathDraft = $derived(executablePathDraft.trim());
   const pathDirty = $derived(trimmedPathDraft !== (kernelInfo?.executablePath ?? ''));
   const canSwitchLocal = $derived(trimmedPathDraft.length > 0 && (pathDirty || isCoreRunning));
-  const busy = $derived(loading || saving || switching || installBusy);
+  const busy = $derived(loading || saving || switching || installBusy || recoveringUpgrade);
   const normalizedNetworkProbeUrlsDraft = $derived.by(() => parseNetworkProbeUrls(networkProbeUrlsDraft));
   const networkProbeUrlsDirty = $derived(
     normalizedNetworkProbeUrlsDraft.join('\n') !== (appConfig?.core.networkProbeUrls ?? []).join('\n'),
@@ -107,13 +112,15 @@
       messageTone = 'info';
     }
     try {
-      const [config, info, process] = await Promise.all([
+      const [config, info, process, recovery] = await Promise.all([
         getAppConfig(),
         getCoreConfigSnapshot(),
         getCoreProcessStatus().catch(() => null),
+        getKernelUpgradeRecoveryStatus().catch(() => null),
       ]);
       appConfig = config;
       kernelInfo = info;
+      recoveryStatus = recovery;
       executablePathDraft = info.executablePath ?? '';
       networkProbeUrlsDraft = (config.core.networkProbeUrls ?? []).join('\n');
       isCoreRunning = process?.state === 'running';
@@ -143,6 +150,28 @@
       messageTone = 'error';
     } finally {
       loading = false;
+    }
+  }
+
+  async function handleRecoverInterruptedUpgrade() {
+    if (recoveringUpgrade) return;
+    recoveringUpgrade = true;
+    message = null;
+    messageTone = 'info';
+    try {
+      const result = await recoverInterruptedKernelUpgrade();
+      message = result.message;
+      messageTone = 'info';
+      if (result.recovered) success(result.message);
+      await refresh({ preserveMessage: true });
+      void guiState.refreshAll?.();
+    } catch (error) {
+      const notice = getAppErrorMessage(error, '恢复中断升级失败');
+      message = notice;
+      messageTone = 'error';
+      warning(notice);
+    } finally {
+      recoveringUpgrade = false;
     }
   }
 
@@ -385,6 +414,21 @@
     </div>
   </div>
 
+  {#if recoveryStatus?.blocked}
+    <div role="alert" class="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+      <div class="flex items-start gap-2 min-w-0 flex-1">
+        <AlertTriangle class="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />
+        <div class="space-y-0.5 min-w-0">
+          <div class="font-medium text-foreground">检测到上次内核升级中断</div>
+          <div class="text-muted-foreground break-all">{recoveryStatus.message}</div>
+        </div>
+      </div>
+      <Button size="sm" variant="outline" onclick={handleRecoverInterruptedUpgrade} disabled={busy}>
+        {recoveringUpgrade ? '恢复中…' : recoveryStatus.canRestoreBackup ? '从备份恢复' : '清理中断记录'}
+      </Button>
+    </div>
+  {/if}
+
   {#if !kernelInfo}
     <div class="loading">加载内核信息中...</div>
   {:else if !hasExecutable}
@@ -570,6 +614,8 @@
           <span class="text-xs text-muted-foreground">{installResult.executablePath}</span>
           {#if installResult.checksumVerified}
             <Badge variant="secondary" class="text-xs">SHA256 已校验</Badge>
+          {:else}
+            <Badge variant="outline" class="text-xs border-amber-500/50 text-amber-700 dark:text-amber-400">未提供 SHA256 校验</Badge>
           {/if}
         </div>
       </div>

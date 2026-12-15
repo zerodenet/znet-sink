@@ -291,6 +291,8 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         kernel_version_commands::kernel_install_version,
         kernel_version_commands::kernel_switch_executable,
         kernel_version_commands::kernel_detect_version,
+        kernel_version_commands::kernel_upgrade_recovery_status,
+        kernel_version_commands::kernel_recover_interrupted_upgrade,
         gui_core_commands::gui_network_probe,
         gui_core_commands::gui_log_paths,
         gui_core_commands::gui_debug_storage_summary,

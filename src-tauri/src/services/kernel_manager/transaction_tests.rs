@@ -212,3 +212,43 @@ fn rollback_preserves_executable_permissions() {
         0o755
     );
 }
+
+#[test]
+fn interrupted_pending_upgrade_can_be_inspected_and_recovered() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("core");
+    let backups = dir.path().join("backups");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("zero"), b"old binary").unwrap();
+
+    let tx = BundleTransaction::prepare(&target, &backups, &["zero".into()]).unwrap();
+    fs::write(target.join("zero"), b"broken candidate").unwrap();
+    // Simulate a process crash while receipt is still `pending`.
+    drop(tx);
+
+    let report = inspect_interrupted_upgrade(&backups).unwrap().unwrap();
+    assert_eq!(report.state, "pending");
+    assert!(report.can_restore_backup);
+
+    let recovered = recover_interrupted_upgrade(&backups).unwrap().unwrap();
+    assert!(recovered.restored_files);
+    assert_eq!(fs::read(target.join("zero")).unwrap(), b"old binary");
+    assert!(ensure_no_interrupted_upgrade(&backups).is_ok());
+}
+
+#[test]
+fn damaged_upgrade_entry_is_quarantined_by_explicit_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let backups = dir.path().join("backups");
+    let broken = backups.join("upgrade-broken");
+    fs::create_dir_all(&broken).unwrap();
+    fs::write(broken.join("receipt.json"), b"{not json").unwrap();
+
+    let report = inspect_interrupted_upgrade(&backups).unwrap().unwrap();
+    assert!(!report.can_restore_backup);
+
+    let recovered = recover_interrupted_upgrade(&backups).unwrap().unwrap();
+    assert!(!recovered.restored_files);
+    assert!(recovered.backup_path.exists());
+    assert!(ensure_no_interrupted_upgrade(&backups).is_ok());
+}

@@ -249,13 +249,12 @@ pub fn prepare_version(
     // Target path in the install directory.
     let executable_path = dir.join(executable_name);
     let state = app.state::<crate::state::app_state::AppState>();
-    let (current_executable_path, current_config_path) = {
+    let current_executable_path = {
         let app_config = state.get_app_config()?;
-        (
-            core_config::resolve_executable_path(&app_config.core),
-            core_config::default_export_path().ok(),
-        )
+        core_config::resolve_executable_path(&app_config.core)
     };
+    let preflight_config_path =
+        prepare_preflight_config_file(&state, &workspace.root).unwrap_or(None);
     let default_install_dir = data_dir()?.join("core");
     let managed_default_dir = same_path(&dir, &default_install_dir);
     let target_is_current_core = current_executable_path
@@ -278,7 +277,7 @@ pub fn prepare_version(
         target_is_current_core,
     )?;
 
-    preflight::validate(&staged_binary, &version, current_config_path.as_deref())?;
+    preflight::validate(&staged_binary, &version, preflight_config_path.as_deref())?;
 
     Ok(PreparedKernelInstall {
         result: KernelInstallResult {
@@ -517,13 +516,70 @@ pub(crate) fn classify_channel(tag: &str, prerelease: bool) -> ReleaseChannel {
     }
 }
 
+fn prepare_preflight_config_file(
+    state: &crate::state::app_state::AppState,
+    workspace_root: &Path,
+) -> AppResult<Option<PathBuf>> {
+    let app_config = state.get_app_config()?;
+    let Some(active_profile) = state.get_active_proxy_config()? else {
+        return Ok(None);
+    };
+    if !active_profile.has_content() {
+        return Ok(None);
+    }
+    let dir = data_dir()?;
+    let log_path = core_config::managed_core_log_path().ok();
+    let bundle = crate::configuration::compose::build_runtime_config(
+        &app_config,
+        &active_profile,
+        &dir,
+        log_path.as_deref(),
+    )?;
+    let path = workspace_root.join("preflight-active-config.json");
+    core_config::write_core_config(&path, &bundle.kernel_config)?;
+    Ok(Some(path))
+}
+
+pub fn inspect_interrupted_upgrade(
+) -> AppResult<crate::models::kernel_version::KernelUpgradeRecoveryStatus> {
+    crate::mobile_host::require_desktop_runtime("kernel_upgrade_recovery_status")?;
+    let root = data_dir()?.join("kernel-rollback");
+    match transaction::inspect_interrupted_upgrade(&root)? {
+        Some(report) => Ok(crate::models::kernel_version::KernelUpgradeRecoveryStatus {
+            blocked: true,
+            backup_path: Some(path_to_string(&report.backup_path)),
+            state: Some(report.state),
+            can_restore_backup: report.can_restore_backup,
+            message: Some(report.message),
+        }),
+        None => Ok(crate::models::kernel_version::KernelUpgradeRecoveryStatus {
+            blocked: false,
+            backup_path: None,
+            state: None,
+            can_restore_backup: false,
+            message: None,
+        }),
+    }
+}
+
+pub fn recover_interrupted_upgrade() -> AppResult<Option<transaction::RecoveredInterruptedUpgrade>>
+{
+    crate::mobile_host::require_desktop_runtime("kernel_recover_interrupted_upgrade")?;
+    let root = data_dir()?.join("kernel-rollback");
+    transaction::recover_interrupted_upgrade(&root)
+}
+
 fn platform_asset_name() -> &'static str {
     if cfg!(target_os = "macos") && cfg!(target_arch = "aarch64") {
         "zero-darwin-aarch64.tar.gz"
     } else if cfg!(target_os = "macos") {
         "zero-darwin-x86_64.tar.gz"
+    } else if cfg!(target_os = "linux") && cfg!(target_arch = "aarch64") {
+        "zero-linux-aarch64.tar.gz"
     } else if cfg!(target_os = "linux") {
         "zero-linux-x86_64.tar.gz"
+    } else if cfg!(target_os = "windows") && cfg!(target_arch = "aarch64") {
+        "zero-windows-aarch64.zip"
     } else if cfg!(target_os = "windows") {
         "zero-windows-x86_64.zip"
     } else {
@@ -531,11 +587,31 @@ fn platform_asset_name() -> &'static str {
     }
 }
 
+fn is_allowed_github_https_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default()
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    host == "github.com" || host.ends_with(".githubusercontent.com")
+}
+
 fn fetch_checksum_for_download(
     manager: &znet_client_core::capability::Manager,
     download_url: &str,
     platform_asset: &str,
 ) -> AppResult<Option<String>> {
+    if !is_allowed_github_https_url(download_url) {
+        return Err(AppError::invalid_argument(
+            "内核下载地址不在允许的 GitHub 域名范围内",
+        ));
+    }
     let Some((release_root, _)) = download_url.rsplit_once('/') else {
         return Ok(None);
     };

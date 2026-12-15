@@ -7,6 +7,8 @@ import type {
   KernelDownloadProgress,
   KernelVersionDetect,
   KernelInstallProgress,
+  KernelUpgradeRecoveryStatus,
+  KernelUpgradeRecoveryResult,
 } from '$lib/types/kernel-version';
 import {
   RELEASE_CHECK_FAILURE_RETRY_MS,
@@ -85,6 +87,14 @@ export async function switchLocalKernel(
 
 export async function detectKernelVersion(): Promise<KernelVersionDetect> {
   return invoke('kernel_detect_version');
+}
+
+export async function getKernelUpgradeRecoveryStatus(): Promise<KernelUpgradeRecoveryStatus> {
+  return invoke('kernel_upgrade_recovery_status');
+}
+
+export async function recoverInterruptedKernelUpgrade(): Promise<KernelUpgradeRecoveryResult> {
+  return invoke('kernel_recover_interrupted_upgrade');
 }
 
 export function onDownloadProgress(

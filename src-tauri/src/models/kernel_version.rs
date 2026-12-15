@@ -84,3 +84,23 @@ pub struct KernelVersionDetect {
     pub executable_path: Option<String>,
     pub executable_exists: bool,
 }
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KernelUpgradeRecoveryStatus {
+    pub blocked: bool,
+    pub backup_path: Option<String>,
+    pub state: Option<String>,
+    pub can_restore_backup: bool,
+    pub message: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KernelUpgradeRecoveryResult {
+    pub recovered: bool,
+    pub restored_files: bool,
+    pub restored_config: bool,
+    pub backup_path: Option<String>,
+    pub message: String,
+}

@@ -3,9 +3,10 @@ use tauri::State;
 use crate::errors::AppResult;
 use crate::models::app_config::AppCoreConfig;
 use crate::models::kernel_version::{
-    KernelInstallResult, KernelLocalSwitchResult, KernelVersionDetect, KernelVersionList,
+    KernelInstallResult, KernelLocalSwitchResult, KernelUpgradeRecoveryResult,
+    KernelUpgradeRecoveryStatus, KernelVersionDetect, KernelVersionList,
 };
-use crate::services::kernel_manager;
+use crate::services::{app_config, core_process, kernel_manager, runtime_state};
 use crate::state::app_state::AppState;
 
 mod upgrade;
@@ -86,4 +87,55 @@ pub async fn kernel_detect_version(state: State<'_, AppState>) -> AppResult<Kern
         .map_err(|e| {
             crate::errors::AppError::internal(format!("version detect thread panicked: {e}"))
         })?
+}
+
+#[tauri::command]
+pub async fn kernel_upgrade_recovery_status() -> AppResult<KernelUpgradeRecoveryStatus> {
+    tauri::async_runtime::spawn_blocking(kernel_manager::inspect_interrupted_upgrade)
+        .await
+        .map_err(|e| {
+            crate::errors::AppError::internal(format!("recovery inspect thread panicked: {e}"))
+        })?
+}
+
+#[tauri::command]
+pub async fn kernel_recover_interrupted_upgrade(
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> AppResult<KernelUpgradeRecoveryResult> {
+    let _operation = state.proxy_config_operation().lock().await;
+    let _ = core_process::stop(app.clone(), state.clone());
+    let recovered =
+        tauri::async_runtime::spawn_blocking(kernel_manager::recover_interrupted_upgrade)
+            .await
+            .map_err(|e| {
+                crate::errors::AppError::internal(format!("recovery thread panicked: {e}"))
+            })??;
+    let Some(outcome) = recovered else {
+        return Ok(KernelUpgradeRecoveryResult {
+            recovered: false,
+            restored_files: false,
+            restored_config: false,
+            backup_path: None,
+            message: "当前没有需要恢复的中断升级记录".to_string(),
+        });
+    };
+    let mut restored_config = false;
+    if let Some(previous) = outcome.previous_app_config {
+        if app_config::replace(state.inner(), previous).is_ok() {
+            restored_config = true;
+        }
+    }
+    runtime_state::schedule_refresh(&app, runtime_state::RefreshScope::Full);
+    Ok(KernelUpgradeRecoveryResult {
+        recovered: true,
+        restored_files: outcome.restored_files,
+        restored_config,
+        backup_path: Some(outcome.backup_path.display().to_string()),
+        message: if outcome.restored_files {
+            "已从中断升级备份恢复先前的内核文件与配置，现在可以正常启动或重新升级".to_string()
+        } else {
+            "已隔离损坏的升级记录，现在可以正常启动内核或重新安装".to_string()
+        },
+    })
 }

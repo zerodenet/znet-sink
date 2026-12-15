@@ -155,7 +155,7 @@
         </div>
       {/if}
 
-      {#if health?.controlLink}
+      {#if health?.controlLink && health.controlLink.phase !== 'disabled'}
         {@const link = health.controlLink}
         <div>
           <h4 class="text-xs font-medium text-foreground mb-2">远控连接状态</h4>

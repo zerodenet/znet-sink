@@ -20,6 +20,16 @@ export const detectKernelVersion = async () => ({
   executablePath: localExecutablePath,
   executableExists: true,
 });
+export const getKernelUpgradeRecoveryStatus = async () => ({
+  blocked: false,
+  canRestoreBackup: false,
+});
+export const recoverInterruptedKernelUpgrade = async () => ({
+  recovered: false,
+  restoredFiles: false,
+  restoredConfig: false,
+  message: '当前没有需要恢复的中断升级记录',
+});
 export const listKernelVersions = async () => {
   if (scenario() === 'list-error') throw { message:'发布服务器暂不可用' };
   return { versions:[{ version:'0.0.16', channel:'stable', assetDownloadUrl:'https://example.test/zero.tar.gz', prerelease:false }] };
