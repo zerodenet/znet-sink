@@ -17,6 +17,13 @@
     <span class="state" class:running={endpoint.state === 'running'} class:failed={endpoint.state === 'failed'}><i></i>{endpointStateLabel(endpoint)}</span>
     <span class="health" class:healthy={endpoint.health === 'healthy'} class:degraded={endpoint.health === 'degraded'}>{endpoint.health === 'unknown' ? '健康未知' : endpoint.health === 'healthy' ? '健康' : '健康降级'}</span>
   </div>
+  {#if endpoint.last_error}
+    {@const isRestoredNotice = endpoint.state === 'running' && /previous resources restored/i.test(endpoint.last_error.message ?? '')}
+    <div class="last-error-note" class:restored={isRestoredNotice} role={isRestoredNotice ? 'status' : 'alert'}>
+      <strong>{isRestoredNotice ? '上次操作已回滚（原运行态已恢复）' : '内核最近错误'}</strong>
+      <span class="mono">{endpoint.last_error.message}</span>
+    </div>
+  {/if}
   <div class="traffic-grid">
     {#each [{ label: '内层累计流量', rx: 'inner_rx_bytes', tx: 'inner_tx_bytes' }, { label: '外层累计流量', rx: 'outer_rx_bytes', tx: 'outer_tx_bytes' }] as layer}
       <section class="traffic" aria-label={layer.label}>
@@ -40,6 +47,10 @@
   .status-line,.state,dt,.transfer { display:flex; align-items:center; } .status-line { gap:10px; margin-bottom:18px; }
   .state { gap:7px; font-size:13px; font-weight:600; } .state i { width:7px; height:7px; border-radius:50%; background:var(--muted-foreground); } .running i { background:var(--success,#16a34a); } .failed i { background:var(--destructive); }
   .health { font-size:11px; border-radius:5px; padding:3px 7px; background:var(--muted); color:var(--muted-foreground); } .healthy { color:var(--success,#16a34a); } .degraded { color:var(--warning,#d97706); }
+  .last-error-note { display:flex; flex-direction:column; gap:3px; padding:9px 11px; margin-bottom:14px; border-radius:8px; border:1px solid color-mix(in srgb,var(--destructive) 28%,transparent); background:color-mix(in srgb,var(--destructive) 6%,transparent); font-size:11.5px; color:var(--destructive); }
+  .last-error-note.restored { border-color:var(--border); background:var(--muted); color:var(--muted-foreground); }
+  .last-error-note strong { font-size:11.5px; font-weight:600; color:var(--foreground); }
+  .last-error-note:not(.restored) strong { color:var(--destructive); }
   .traffic-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; } .traffic { padding:16px; border:1px solid var(--border); border-radius:9px; min-width:0; }
   h4,dt { font-size:11px; color:var(--muted-foreground); font-weight:400; } h4 { margin-bottom:14px; } .transfer { gap:8px; margin-top:8px; } .transfer strong { font-size:19px; font-weight:600; font-variant-numeric:tabular-nums; }
   .down { color:var(--chart-download,#3b82f6); } .up { color:var(--chart-upload,#16a34a); }

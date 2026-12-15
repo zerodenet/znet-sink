@@ -45,6 +45,9 @@ export function endpointStateLabel(endpoint: NetworkEndpoint): string {
     if (recovery.phase === 'retrying') return '网络恢复重试中';
     if (recovery.phase === 'recovering') return '网络恢复中';
   }
+  if (endpoint.state === 'running' && endpoint.health === 'degraded') {
+    return '运行中 · 降级';
+  }
   return { stopped: '已停止', starting: '启动中', running: '运行中', stopping: '停止中', failed: '失败' }[endpoint.state] ?? endpoint.state;
 }
 

@@ -42,8 +42,10 @@ for (const theme of ['light', 'dark']) {
 
 test('degraded and recovering endpoints expose their distinct warning messages', async ({page}) => {
   await page.goto('/?panel=endpoints-shell&tab=endpoints');
+  const card = page.getByRole('article', { name: '端点 wg-a', exact: true });
   await setFacts(page, {health:'degraded'});
-  const trigger = page.getByRole('button', {name:'wg-a 端点告警',exact:true});
+  await expect(card).toContainText('运行中 · 降级');
+  const trigger = card.getByRole('button', {name:'wg-a 端点告警',exact:true});
   await trigger.hover();
   await expect(page.getByRole('tooltip')).toContainText('健康降级');
   await expect(page.getByRole('tooltip')).toContainText('未提供具体原因');
@@ -52,4 +54,14 @@ test('degraded and recovering endpoints expose their distinct warning messages',
   await trigger.hover();
   await expect(page.getByRole('tooltip')).toContainText('网络恢复重试');
   await expect(page.getByRole('tooltip')).toContainText('连接中断');
+  await page.keyboard.press('Escape');
+  // Healthy running endpoint must not keep flashing a stale historical last_error
+  await setFacts(page, {error:true,health:'healthy',recovery:null});
+  await expect(card).toContainText('运行中');
+  await expect(trigger).toHaveCount(0);
+  // Historical rolled-back control operation must not flash red error on a running card,
+  // while remaining inspectable in Observation details.
+  await setFacts(page, {error:'endpoint operation failed; previous resources restored',health:'unknown',recovery:null});
+  await expect(card).toContainText('运行中');
+  await expect(trigger).toHaveCount(0);
 });

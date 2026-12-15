@@ -123,8 +123,34 @@
   );
   const recoverySummary = $derived(endpointRecoverySummary(endpoint));
   const isRecovering = $derived(!stale && recoverySummary !== null);
-  const healthMessage = $derived(endpoint.last_error?.message || (isRecovering ? recoverySummary : null) ||
-    (endpoint.health === 'degraded' ? '端点健康降级，内核未提供具体原因。' : endpoint.last_error ? '端点发生错误，内核未提供具体原因。' : null));
+  const isDegraded = $derived(!stale && endpoint.state === 'running' && endpoint.health === 'degraded' && !isRecovering);
+  const isRolledBackOperationError = $derived(
+    endpoint.state === 'running' &&
+      endpoint.health !== 'degraded' &&
+      !isRecovering &&
+      Boolean(endpoint.last_error?.message && /previous resources restored/i.test(endpoint.last_error.message)),
+  );
+  // When the kernel explicitly reports `running + healthy` (and not recovering),
+  // or only carries a historical rolled-back control-operation notice while the
+  // endpoint continues running, do not flash a red error icon on the card.
+  // The raw `last_error` remains inspectable in「观测详情」.
+  const hasActiveError = $derived(
+    Boolean(endpoint.last_error) &&
+      !isRolledBackOperationError &&
+      (endpoint.state !== 'running' || endpoint.health !== 'healthy' || isRecovering),
+  );
+  const healthMessage = $derived(
+    (hasActiveError ? endpoint.last_error?.message : null) ||
+      (isRecovering ? recoverySummary : null) ||
+      (endpoint.health === 'degraded'
+        ? '端点健康降级，内核未提供具体原因。'
+        : hasActiveError
+          ? '端点发生错误，内核未提供具体原因。'
+          : null),
+  );
+  const healthSeverity = $derived<'error' | 'warning'>(
+    endpoint.state === 'failed' || (hasActiveError && !isDegraded && !isRecovering) ? 'error' : 'warning',
+  );
   function count(key: string) { return observationAvailable && observation ? observation.snapshot.activity[key] ?? '—' : endpoint.counters[key] == null ? '—' : String(endpoint.counters[key]); }
   function act(action: EndpointAction) { menuOpen = false; onAction(endpoint, action); }
   function showDetail(mode: 'protocol' | 'observation' | 'policy') {
@@ -175,16 +201,16 @@
   </header>
   <div class="local-addresses">{#if addresses.length}<MapPin size={12}/><span aria-label="本机隧道 IP" title={`本机隧道 IP（${stale ? '上次观测' : endpoint.protocol === 'tailscale' ? 'Tailnet 分配地址' : '当前配置值'}）：${addresses.join(' · ')}`}>{addresses.join(' · ')}</span>{/if}</div>
   <div class="status-row">
-    <span class="status" class:running={endpoint.state === 'running' && !stale && !isRecovering} class:recovering={isRecovering} class:failed={endpoint.state === 'failed'}><i></i>{endpoint.state === 'running' && stale ? '运行中 · 状态待同步' : endpointStateLabel(endpoint)}</span>
+    <span class="status" class:running={endpoint.state === 'running' && !stale && !isRecovering && !isDegraded} class:recovering={isRecovering || isDegraded} class:failed={endpoint.state === 'failed'}><i></i>{endpoint.state === 'running' && stale ? '运行中 · 状态待同步' : endpointStateLabel(endpoint)}</span>
     <span class="health-indicator">
       {#if healthMessage}
-        {#if endpoint.last_error}<span role="alert" class="sr-only">{healthMessage}</span>{/if}
+        {#if hasActiveError}<span role="alert" class="sr-only">{healthMessage}</span>{/if}
         <Tooltip.Provider delayDuration={200}>
           <Tooltip.Root>
             <Tooltip.Trigger>
               {#snippet child({ props })}
                 <Button {...props} variant="ghost" size="icon-xs" aria-label={`${endpoint.tag} 端点告警`}>
-                  <AlertTriangle class="text-destructive" aria-hidden="true" />
+                  <AlertTriangle class={healthSeverity === 'error' ? 'text-destructive' : 'text-amber-500'} aria-hidden="true" />
                 </Button>
               {/snippet}
             </Tooltip.Trigger>
