@@ -333,7 +333,6 @@ pub async fn plugins_page_protected_load(
     call: SdkCall,
 ) -> Reply {
     let result = async {
-        use crate::kernel::adapter::KernelAdapter;
         page_host(&window)?;
         if call.method != Method::ProtectedLoad {
             return Err(crate::errors::AppError::invalid_argument(

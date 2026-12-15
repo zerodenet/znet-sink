@@ -332,13 +332,23 @@ impl MultiplexedConnection {
                     details: None,
                 });
             }
-            let nonce = self
-                .inner
-                .next_pending_nonce
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                    value.checked_add(1)
-                })
-                .map_err(|_| AppError::internal("IPC request identity budget exhausted"))?;
+            let nonce = {
+                let mut current = self.inner.next_pending_nonce.load(Ordering::Relaxed);
+                loop {
+                    let Some(next) = current.checked_add(1) else {
+                        return Err(AppError::internal("IPC request identity budget exhausted"));
+                    };
+                    match self.inner.next_pending_nonce.compare_exchange_weak(
+                        current,
+                        next,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    ) {
+                        Ok(prev) => break prev,
+                        Err(actual) => current = actual,
+                    }
+                }
+            };
             pending.insert(request_id.clone(), PendingRequest { nonce, sender: tx });
         }
         let nonce = recover_lock(&self.inner.pending)

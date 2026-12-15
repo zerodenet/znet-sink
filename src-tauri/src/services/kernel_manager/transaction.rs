@@ -289,6 +289,7 @@ pub fn inspect_interrupted_upgrade(
 /// - Corrupted/damaged `upgrade-*` entries without a parseable receipt are
 ///   quarantined to `recovered-<name>` (outside the `upgrade-*` prefix) so
 ///   the user is never permanently deadlocked while keeping forensic evidence.
+#[cfg(test)]
 pub fn recover_interrupted_upgrade(
     backup_root: &Path,
 ) -> AppResult<Option<RecoveredInterruptedUpgrade>> {

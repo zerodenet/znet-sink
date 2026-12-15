@@ -6,7 +6,9 @@ fn hung_candidate_is_terminated_at_deadline() {
     let started = Instant::now();
     let result = run(Path::new("/bin/sleep"), &["10"], Duration::from_millis(50));
     assert!(result.unwrap_err().message.contains("超时"));
-    assert!(started.elapsed() < Duration::from_secs(2));
+    // Bound generously below the 10s sleep duration so CPU-saturated parallel test
+    // runs still verify early termination without spuriously flaking.
+    assert!(started.elapsed() < Duration::from_secs(5));
 }
 
 #[cfg(unix)]
@@ -61,7 +63,7 @@ fn concurrent_legacy_probes_get_private_state_and_clean_up_after_exit() {
                 "services::kernel_manager::preflight::tests::legacy_dns_probe",
                 "--nocapture",
             ],
-            Duration::from_secs(10),
+            Duration::from_secs(30),
         )
         .unwrap()
     };

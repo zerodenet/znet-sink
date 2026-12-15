@@ -593,7 +593,6 @@ mod host {
         component_id: String,
         call: SdkCall,
     ) -> Reply {
-        use crate::kernel::adapter::KernelAdapter;
         let budget = call.budget;
         let started = std::time::Instant::now();
         let extracted = blocking(app.clone(), {

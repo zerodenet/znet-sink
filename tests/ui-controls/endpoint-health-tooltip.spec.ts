@@ -1,16 +1,32 @@
 import { test, expect, type Page } from '@playwright/test';
 
+async function waitEndpointPanelReady(page: Page) {
+  const card = page.getByRole('article', { name: '端点 wg-a', exact: true });
+  await expect(card).toBeVisible();
+  await expect(page.getByLabel('端点目录状态')).toContainText('已同步');
+  await expect(page.getByRole('button', { name: '刷新端点', exact: true })).toBeEnabled();
+  return card;
+}
+
 async function setFacts(page: Page, facts: Record<string, unknown>) {
-  await page.evaluate(detail => window.dispatchEvent(new CustomEvent('fixture-endpoint-facts', {detail})), facts);
-  await page.getByRole('button', {name:'刷新端点',exact:true}).click();
+  const refresh = page.getByRole('button', { name: '刷新端点', exact: true });
+  await expect(refresh).toBeEnabled();
+  await page.evaluate((detail) => {
+    (window as unknown as { __catalogDone?: Promise<void> }).__catalogDone = new Promise<void>((resolve) => {
+      window.addEventListener('fixture-endpoint-catalog-complete', () => resolve(), { once: true });
+    });
+    window.dispatchEvent(new CustomEvent('fixture-endpoint-facts', { detail }));
+  }, facts);
+  await refresh.click();
+  await page.evaluate(() => (window as unknown as { __catalogDone?: Promise<void> }).__catalogDone);
+  await expect(page.getByLabel('端点目录状态')).not.toContainText('正在同步');
 }
 
 for (const theme of ['light', 'dark']) {
   test(`endpoint errors are readable on hover and keyboard focus in ${theme}`, async ({page}) => {
     await page.setViewportSize(theme === 'light' ? {width:1200,height:800} : {width:600,height:650});
     await page.goto(`/?panel=endpoints-shell&tab=endpoints&theme=${theme}`);
-    const row = page.getByRole('article', {name:'端点 wg-a',exact:true});
-    await expect(row).toBeVisible();
+    const row = await waitEndpointPanelReady(page);
     await setFacts(page, {error:true});
     const trigger = row.getByRole('button', {name:'wg-a 端点告警',exact:true});
     await trigger.hover();
@@ -42,7 +58,7 @@ for (const theme of ['light', 'dark']) {
 
 test('degraded and recovering endpoints expose their distinct warning messages', async ({page}) => {
   await page.goto('/?panel=endpoints-shell&tab=endpoints');
-  const card = page.getByRole('article', { name: '端点 wg-a', exact: true });
+  const card = await waitEndpointPanelReady(page);
   await setFacts(page, {health:'degraded'});
   await expect(card).toContainText('运行中 · 降级');
   const trigger = card.getByRole('button', {name:'wg-a 端点告警',exact:true});

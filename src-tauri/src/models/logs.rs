@@ -2,9 +2,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[path = "logs/diagnostic.rs"]
 mod diagnostic;
+#[cfg(test)]
+pub(crate) use diagnostic::ScheduleEvent;
 pub(crate) use diagnostic::{
     HostDiagnosticEvent, HostOutcome, NodeSnapshotEvent, PluginAction, ProbeEvent, ProcessEvent,
-    ScheduleEvent,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
