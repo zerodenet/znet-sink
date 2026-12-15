@@ -509,3 +509,105 @@ test('endpoint policy authoring persists capture CIDRs, DNS server, and domain s
     },
   });
 });
+
+test('wireguard .conf import without AllowedIPs warns, refuses implicit 0.0.0.0/0 widening, and keeps DNS search domains separate from split DNS', async ({page}) => {
+  await page.addInitScript(() => {
+    (window as any).savedWrites = [];
+    window.addEventListener('fixture-save', event => (window as any).savedWrites.push((event as CustomEvent).detail));
+  });
+  await open(page);
+
+  await page.getByRole('button', { name: '创建端点', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: '创建本地端点' });
+  await expect(editor).toBeVisible();
+  await editor.getByLabel('端点名称（Tag）').fill('wg-narrow');
+
+  await editor.getByRole('button', { name: '导入 .conf', exact: true }).click();
+  const priv = 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=';
+  const pub = 'CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk=';
+  await editor.locator('.import-box textarea').fill(
+    `[Interface]\nPrivateKey = ${priv}\nAddress = 10.66.0.2/32\nDNS = 10.66.0.1, search.test\n\n[Peer]\nPublicKey = ${pub}\nEndpoint = vpn.example.com:51820\n`,
+  );
+  await editor.getByRole('button', { name: '解析并填入表单', exact: true }).click();
+
+  // Warning shown and AllowedIPs stays empty rather than silently widening to 0.0.0.0/0, ::/0
+  await expect(editor).toContainText('未声明 AllowedIPs');
+  await expect(editor.getByLabel('允许网段（AllowedIPs）')).toHaveValue('');
+  await expect(editor.getByLabel('DNS 搜索域（可选，仅搜索后缀，不等同于分流）')).toHaveValue('search.test');
+  await expect(editor.getByLabel('DNS 分流域名（后缀，每行或逗号分隔）')).toHaveValue('');
+
+  // Trying to save with empty AllowedIPs is blocked before writing to host
+  await editor.getByRole('button', { name: '保存端点', exact: true }).click();
+  await expect(editor).toBeVisible();
+  expect(await page.evaluate(() => (window as any).savedWrites.length)).toBe(0);
+
+  // User explicitly fills narrow CIDR and saves cleanly
+  await editor.getByLabel('允许网段（AllowedIPs）').fill('10.66.0.0/24');
+  await editor.getByRole('button', { name: '保存端点', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+
+  const writes = await page.evaluate(() => (window as any).savedWrites);
+  expect(writes.at(-1)?.userEndpoints?.[0]).toMatchObject({
+    tag: 'wg-narrow',
+    protocol: {
+      type: 'wireguard',
+      peers: [{ public_key: pub, allowed_ips: ['10.66.0.0/24'] }],
+    },
+    dns: {
+      servers: ['10.66.0.1'],
+      search_domains: ['search.test'],
+      use_as_default: false,
+    },
+  });
+  expect(writes.at(-1)?.userEndpoints?.[0]?.policy?.dns_domains).toBeUndefined();
+});
+
+test('tailscale identity form checks real on-disk state for nonexistent path, persisted identity, and post-reset re-enrollment', async ({page}) => {
+  await open(page, '&tailscale=1');
+
+  // 1. New endpoint with nonexistent custom state_path must NOT claim persisted managed identity or offer clearing Auth Key
+  await page.getByRole('button', { name: '创建端点', exact: true }).click();
+  let editor = page.getByRole('dialog', { name: '创建本地端点' });
+  await editor.getByRole('radio', { name: 'Tailscale', exact: true }).click();
+  await editor.getByLabel('端点名称（Tag）').fill('ts-fresh');
+  await editor.getByLabel('Auth Key').fill('tskey-auth-fresh-1234');
+  await editor.locator('details.advanced summary').click();
+  await editor.getByLabel('状态文件路径（State Path，一般保持默认）').fill('/nonexistent/custom.json');
+  await expect(editor).toContainText('自定义路径尚无身份文件');
+  await expect(editor).not.toContainText('已持久化（自动管理）');
+  await expect(editor.getByRole('button', { name: '清除已保存密钥' })).toHaveCount(0);
+
+  // Save with default managed path and then simulate an actually enrolled on-disk identity
+  await editor.getByLabel('状态文件路径（State Path，一般保持默认）').fill('');
+  await editor.getByRole('button', { name: '保存端点', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new CustomEvent('fixture-tailscale-identity', {
+        detail: {
+          key: 'ts-fresh',
+          exists: true,
+          managed: true,
+          statePath: '/data/endpoint-state/tailscale/ts-fresh.json',
+        },
+      }),
+    );
+  });
+
+  // 2. Re-open existing enrolled endpoint -> shows persisted managed identity, allows clearing Auth Key, allows reset
+  const localCard = page.getByRole('article', { name: '本地端点 ts-fresh', exact: true });
+  await localCard.locator('summary').click();
+  await localCard.getByRole('button', { name: '编辑端点' }).click();
+  editor = page.getByRole('dialog', { name: '编辑本地端点 · ts-fresh' });
+  await expect(editor).toContainText('已持久化（自动管理）');
+  await expect(editor.getByRole('button', { name: '清除已保存密钥' })).toBeVisible();
+  await expect(editor.getByRole('button', { name: '重置身份' })).toBeVisible();
+
+  // 3. Reset identity -> immediately flips to unregistered state and removes clear-key / reset actions
+  await editor.getByRole('button', { name: '重置身份' }).click();
+  await editor.getByRole('button', { name: '确认重置' }).click();
+  await expect(editor).toContainText('尚未注册（首次连接需 Auth Key）');
+  await expect(editor.getByRole('button', { name: '清除已保存密钥' })).toHaveCount(0);
+  await expect(editor.getByRole('button', { name: '重置身份' })).toHaveCount(0);
+});

@@ -29,7 +29,22 @@ export const inspectEndpointPolicies = (
 ): Promise<EndpointPoliciesInspection> =>
   invoke('gui_inspect_endpoint_policies', profileId ? { profileId } : {});
 
+export interface TailscaleIdentityStatus {
+  exists: boolean;
+  managed: boolean;
+  statePath?: string | null;
+}
+
+export const inspectTailscaleIdentity = (
+  tag?: string | null,
+  statePath?: string | null,
+): Promise<TailscaleIdentityStatus> =>
+  invoke('gui_tailscale_identity_status', {
+    tag: tag || null,
+    statePath: statePath || null,
+  });
+
 export const resetTailscaleIdentity = (
   tag: string,
-): Promise<{ deleted: boolean; statePath?: string }> =>
+): Promise<{ deleted: boolean; exists: boolean; managed: boolean; statePath?: string | null }> =>
   invoke('gui_reset_tailscale_identity', { tag });

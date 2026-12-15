@@ -118,3 +118,43 @@ fn ensure_parent_dirs_and_reset_managed_state_file_are_confined_to_managed_root(
     assert!(reset_managed_state_file(outside.to_str().unwrap(), dir.path()).is_err());
     assert!(outside.exists());
 }
+
+#[test]
+fn inspect_tailscale_identity_checks_real_file_existence_and_managed_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let materialized = materialize(&[endpoint("office")], dir.path()).unwrap();
+    let managed_path = materialized[0]["protocol"]["state_path"].as_str().unwrap();
+
+    // Nonexistent managed path is NOT reported as saved identity.
+    let before = inspect_tailscale_identity(Some(managed_path), dir.path());
+    assert!(!before.exists);
+    assert!(before.managed);
+
+    // Empty 0-byte file does not count as enrolled identity.
+    ensure_parent_dirs(&materialized, dir.path()).unwrap();
+    std::fs::write(managed_path, b"").unwrap();
+    assert!(!inspect_tailscale_identity(Some(managed_path), dir.path()).exists);
+
+    // Real persisted identity file reports exists=true, managed=true.
+    std::fs::write(managed_path, b"{\"node_key\":\"saved\"}").unwrap();
+    let enrolled = inspect_tailscale_identity(Some(managed_path), dir.path());
+    assert!(enrolled.exists);
+    assert!(enrolled.managed);
+
+    // After reset, exists flips back to false even though state_path string remains.
+    assert!(reset_managed_state_file(managed_path, dir.path()).unwrap());
+    let after_reset = inspect_tailscale_identity(Some(managed_path), dir.path());
+    assert!(!after_reset.exists);
+    assert!(after_reset.managed);
+
+    // Custom path outside managed dir: nonexistent vs existing.
+    let custom = dir.path().join("custom-ts.json");
+    let custom_missing = inspect_tailscale_identity(custom.to_str(), dir.path());
+    assert!(!custom_missing.exists);
+    assert!(!custom_missing.managed);
+
+    std::fs::write(&custom, b"{\"node_key\":\"custom\"}").unwrap();
+    let custom_present = inspect_tailscale_identity(custom.to_str(), dir.path());
+    assert!(custom_present.exists);
+    assert!(!custom_present.managed);
+}

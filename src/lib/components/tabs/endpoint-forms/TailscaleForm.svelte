@@ -1,10 +1,14 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { Eye, EyeOff, RotateCcw, ShieldCheck } from '@lucide/svelte';
+  import { Eye, EyeOff, RotateCcw, ShieldAlert, ShieldCheck } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import { Switch } from '$lib/components/ui/switch';
-  import { resetTailscaleIdentity } from '$lib/features/endpoints/client';
+  import {
+    inspectTailscaleIdentity,
+    resetTailscaleIdentity,
+    type TailscaleIdentityStatus,
+  } from '$lib/features/endpoints/client';
   import { parseCommaList, type TailscaleProtocol, type UserEndpoint } from '$lib/features/endpoints/library';
   import { getAppErrorMessage } from '$lib/services/core';
   import { success, warning } from '$lib/services/toast.svelte';
@@ -18,6 +22,7 @@
     disabled?: boolean;
     originalTag?: string | null;
     onImported?: (endpoint: UserEndpoint) => void;
+    prepareForExport?: () => UserEndpoint;
   } = $props();
 
   const protocol = $derived(endpoint.protocol as TailscaleProtocol);
@@ -28,8 +33,52 @@
   let showAuthKey = $state(false);
   let confirmingReset = $state(false);
   let resettingIdentity = $state(false);
+  let identityStatus = $state<TailscaleIdentityStatus>({
+    exists: false,
+    managed: true,
+    statePath: null,
+  });
+  let identityChecked = $state(false);
+  let identitySeq = 0;
 
-  const hasManagedState = $derived(Boolean(protocol.state_path?.trim()));
+  const trimmedStatePath = $derived(protocol.state_path?.trim() || '');
+  const hasSavedIdentity = $derived(identityChecked && identityStatus.exists);
+  const canResetIdentity = $derived(Boolean(originalTag) && hasSavedIdentity && identityStatus.managed);
+  const identityLabel = $derived.by(() => {
+    if (!identityChecked) return '检查本地身份状态…';
+    if (identityStatus.exists) {
+      return identityStatus.managed ? '已持久化（自动管理）' : '已检测到自定义身份文件';
+    }
+    if (trimmedStatePath && !identityStatus.managed) {
+      return '自定义路径尚无身份文件（需 Auth Key）';
+    }
+    return '尚未注册（首次连接需 Auth Key）';
+  });
+
+  async function refreshIdentityStatus(tag: string | null, statePath: string) {
+    const seq = ++identitySeq;
+    try {
+      const next = await inspectTailscaleIdentity(tag, statePath || null);
+      if (seq !== identitySeq) return;
+      identityStatus = next;
+      identityChecked = true;
+    } catch {
+      if (seq !== identitySeq) return;
+      identityStatus = { exists: false, managed: !statePath, statePath: statePath || null };
+      identityChecked = true;
+    }
+  }
+
+  $effect(() => {
+    const tag = originalTag;
+    const statePath = trimmedStatePath;
+    confirmingReset = false;
+    identityChecked = false;
+    const timer = setTimeout(() => {
+      void refreshIdentityStatus(tag, statePath);
+    }, 60);
+    return () => clearTimeout(timer);
+  });
 
   async function handleResetIdentity() {
     if (!originalTag || resettingIdentity) return;
@@ -37,9 +86,15 @@
     try {
       const result = await resetTailscaleIdentity(originalTag);
       confirmingReset = false;
+      identityStatus = {
+        exists: Boolean(result.exists),
+        managed: result.managed ?? true,
+        statePath: result.statePath ?? identityStatus.statePath,
+      };
+      identityChecked = true;
       success(
         result.deleted
-          ? '已清除已保存的 Tailscale 设备身份，请填写新的 Auth Key 后保存以重新注册'
+          ? '已清除本地 Tailscale 设备身份，请填写新的 Auth Key 后保存以重新注册'
           : '当前无已保存的本地设备身份文件',
       );
     } catch (cause) {
@@ -66,7 +121,7 @@
   <div class="field">
     <div class="field-head">
       <label for="ts-auth-key">Auth Key</label>
-      {#if hasManagedState && protocol.auth_key?.trim()}
+      {#if hasSavedIdentity && protocol.auth_key?.trim()}
         <Button
           type="button"
           variant="ghost"
@@ -88,7 +143,7 @@
         {disabled}
         autocomplete="new-password"
         spellcheck={false}
-        placeholder={hasManagedState ? '已持久化设备身份，重登时才需重新填写' : 'tskey-auth-...'}
+        placeholder={hasSavedIdentity ? '本地已有设备身份，仅重登时需重新填写' : 'tskey-auth-...'}
         class="font-mono"
       />
       <Button
@@ -113,9 +168,13 @@
     <div class="field">
       <span>设备身份状态</span>
       <div class="identity-pill">
-        <ShieldCheck class="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-        <span class="identity-text">{hasManagedState ? '持久化（自动管理）' : '首次保存后自动分配'}</span>
-        {#if originalTag && hasManagedState}
+        {#if hasSavedIdentity}
+          <ShieldCheck class="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+        {:else}
+          <ShieldAlert class="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+        {/if}
+        <span class="identity-text" title={identityLabel}>{identityLabel}</span>
+        {#if canResetIdentity}
           {#if confirmingReset}
             <Button
               type="button"

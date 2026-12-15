@@ -16,6 +16,7 @@ export const endpointForms: Record<
       disabled?: boolean;
       originalTag?: string | null;
       onImported?: (endpoint: UserEndpoint) => void;
+      prepareForExport?: () => UserEndpoint;
     }>;
     create: () => UserEndpoint;
   }

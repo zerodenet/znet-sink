@@ -99,6 +99,28 @@ pub async fn gui_user_endpoints_save(
     let mut next = previous.clone();
     next.user_endpoints =
         crate::configuration::endpoint_state::materialize(&endpoints, state.db().data_dir())?;
+    for row in &next.user_endpoints {
+        if row["protocol"]["type"] != "tailscale" {
+            continue;
+        }
+        let has_auth_key = row["protocol"]
+            .get("auth_key")
+            .and_then(Value::as_str)
+            .is_some_and(|key| !key.trim().is_empty());
+        if !has_auth_key {
+            let state_path = row["protocol"].get("state_path").and_then(Value::as_str);
+            let identity = crate::configuration::endpoint_state::inspect_tailscale_identity(
+                state_path,
+                state.db().data_dir(),
+            );
+            if !identity.exists {
+                let tag = row["tag"].as_str().unwrap_or("tailscale");
+                return Err(AppError::invalid_argument(format!(
+                    "Tailscale 端点「{tag}」尚未在本地保存设备身份文件，请填写 Auth Key 完成首次注册，或指向已存在的身份文件"
+                )));
+            }
+        }
+    }
     crate::configuration::endpoint_state::ensure_parent_dirs(
         &next.user_endpoints,
         state.db().data_dir(),
@@ -118,16 +140,60 @@ pub async fn gui_user_endpoints_save(
 }
 
 #[tauri::command]
+pub async fn gui_tailscale_identity_status(
+    state: State<'_, AppState>,
+    tag: Option<String>,
+    state_path: Option<String>,
+) -> AppResult<crate::configuration::endpoint_state::TailscaleIdentityStatus> {
+    let data_dir = state.db().data_dir();
+    if let Some(explicit) = state_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(
+            crate::configuration::endpoint_state::inspect_tailscale_identity(
+                Some(explicit),
+                data_dir,
+            ),
+        );
+    }
+    if let Some(tag) = tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let app = state.get_app_config()?;
+        let materialized =
+            crate::configuration::endpoint_state::materialize(&app.user_endpoints, data_dir)?;
+        if let Some(entry) = materialized
+            .iter()
+            .find(|row| row["tag"].as_str() == Some(tag) && row["protocol"]["type"] == "tailscale")
+        {
+            let resolved_path = entry["protocol"].get("state_path").and_then(Value::as_str);
+            return Ok(
+                crate::configuration::endpoint_state::inspect_tailscale_identity(
+                    resolved_path,
+                    data_dir,
+                ),
+            );
+        }
+    }
+    Ok(
+        crate::configuration::endpoint_state::TailscaleIdentityStatus {
+            exists: false,
+            managed: true,
+            state_path: None,
+        },
+    )
+}
+
+#[tauri::command]
 pub async fn gui_reset_tailscale_identity(
     state: State<'_, AppState>,
     tag: String,
 ) -> AppResult<serde_json::Value> {
     let _operation = state.proxy_config_operation().lock().await;
+    let data_dir = state.db().data_dir();
     let app = state.get_app_config()?;
-    let materialized = crate::configuration::endpoint_state::materialize(
-        &app.user_endpoints,
-        state.db().data_dir(),
-    )?;
+    let materialized =
+        crate::configuration::endpoint_state::materialize(&app.user_endpoints, data_dir)?;
     let Some(entry) = materialized.iter().find(|row| {
         row["tag"].as_str() == Some(tag.trim()) && row["protocol"]["type"] == "tailscale"
     }) else {
@@ -137,13 +203,20 @@ pub async fn gui_reset_tailscale_identity(
         ));
     };
     let Some(state_path) = entry["protocol"].get("state_path").and_then(Value::as_str) else {
-        return Ok(serde_json::json!({ "deleted": false }));
+        return Ok(serde_json::json!({ "deleted": false, "exists": false, "managed": true }));
     };
-    let deleted = crate::configuration::endpoint_state::reset_managed_state_file(
-        state_path,
-        state.db().data_dir(),
-    )?;
-    Ok(serde_json::json!({ "deleted": deleted, "statePath": state_path }))
+    let deleted =
+        crate::configuration::endpoint_state::reset_managed_state_file(state_path, data_dir)?;
+    let status = crate::configuration::endpoint_state::inspect_tailscale_identity(
+        Some(state_path),
+        data_dir,
+    );
+    Ok(serde_json::json!({
+        "deleted": deleted,
+        "exists": status.exists,
+        "managed": status.managed,
+        "statePath": status.state_path,
+    }))
 }
 
 #[tauri::command]

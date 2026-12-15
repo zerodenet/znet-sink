@@ -12,6 +12,7 @@
     parseCommaList,
     type UserEndpoint,
     type UserEndpointLibrary,
+    type WireGuardProtocol,
   } from '$lib/features/endpoints/library';
   import { Textarea } from '$lib/components/ui/textarea';
   import { endpointForms } from './endpoint-forms';
@@ -177,6 +178,14 @@
       error = '请至少启用一个方向（入站或出站）';
       return;
     }
+    if (cleaned.protocol.type === 'wireguard') {
+      const wgProtocol = cleaned.protocol as WireGuardProtocol;
+      const missingIndex = wgProtocol.peers.findIndex((peer) => peer.allowed_ips.length === 0);
+      if (missingIndex >= 0) {
+        error = `Peer #${missingIndex + 1} 缺少允许网段（AllowedIPs），请明确填写后再保存`;
+        return;
+      }
+    }
     busy = true;
     error = '';
     try {
@@ -305,6 +314,11 @@
               disabled={busy}
               {originalTag}
               onImported={(imported) => syncPolicyInputsFromDraft(imported)}
+              prepareForExport={() => {
+                const clone = JSON.parse(JSON.stringify(draft)) as UserEndpoint;
+                applyPolicyInputsToDraft(clone);
+                return clone;
+              }}
             />
           {:else}
             <p class="unsupported">当前客户端暂不支持编辑协议「{draft.protocol.type}」。</p>

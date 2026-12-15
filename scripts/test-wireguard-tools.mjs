@@ -50,7 +50,7 @@ function bytesToHex(bytes) {
   assert.equal(generateWireGuardPresharedKey().length, 44);
 }
 
-// wg-quick .conf import + export round-trip
+// wg-quick .conf import + export round-trip (DNS search domains stay distinct from split-DNS domains)
 {
   const conf = `
 # Home WireGuard
@@ -59,7 +59,7 @@ PrivateKey = ${Buffer.alloc(32, 7).toString('base64')}
 Address = 10.66.0.2/32, fd66::2/128
 MTU = 1380
 ListenPort = 51820
-DNS = 10.66.0.1, corp.internal
+DNS = 10.66.0.1, search.test
 PostUp = iptables -A FORWARD -i %i -j ACCEPT
 
 [Peer]
@@ -81,24 +81,73 @@ PersistentKeepalive = 25
   assert.equal(endpoint.protocol.peers.length, 1);
   assert.equal(endpoint.protocol.peers[0].keepalive_secs, 25);
   assert.equal(endpoint.protocol.peers[0].pre_shared_key, Buffer.alloc(32, 11).toString('base64'));
-  assert.deepEqual(endpoint.dns, { servers: ['10.66.0.1'], use_as_default: false });
+  assert.deepEqual(endpoint.dns, {
+    servers: ['10.66.0.1'],
+    search_domains: ['search.test'],
+    use_as_default: false,
+  });
   assert.deepEqual(endpoint.policy, {
     capture_cidrs: ['10.66.0.0/24', '192.168.50.0/24'],
-    dns_domains: ['corp.internal'],
   });
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /postup/i);
 
-  const exported = formatWireGuardConf(endpoint);
+  // Add split-DNS dispatch domain separately from search domain and verify export does not conflate them
+  const withSplitDns = {
+    ...endpoint,
+    policy: {
+      ...endpoint.policy,
+      dns_domains: ['corp.test'],
+    },
+  };
+  const exported = formatWireGuardConf(withSplitDns);
   assert.match(exported, /\[Interface\]/);
   assert.match(exported, /MTU = 1380/);
   assert.match(exported, /ListenPort = 51820/);
+  assert.match(exported, /DNS = 10\.66\.0\.1, search\.test/);
+  assert.doesNotMatch(exported, /corp\.test/);
   assert.match(exported, /PresharedKey = /);
   assert.match(exported, /PersistentKeepalive = 25/);
 
   const reparsed = parseWireGuardConf(exported, 'home-wg');
   assert.deepEqual(reparsed.endpoint.protocol, endpoint.protocol);
   assert.deepEqual(reparsed.endpoint.dns, endpoint.dns);
+  assert.equal(reparsed.endpoint.policy?.dns_domains, undefined);
+}
+
+// Omitted AllowedIPs must NEVER silently widen peer authorization to 0.0.0.0/0, ::/0
+{
+  const confWithoutAllowedIps = `
+[Interface]
+PrivateKey = ${Buffer.alloc(32, 3).toString('base64')}
+Address = 10.77.0.2/32
+
+[Peer]
+PublicKey = ${Buffer.alloc(32, 4).toString('base64')}
+Endpoint = vpn.example.com:51820
+`;
+  const { endpoint, warnings } = parseWireGuardConf(confWithoutAllowedIps, 'narrow-wg');
+  assert.deepEqual(endpoint.protocol.peers[0].allowed_ips, []);
+  assert.equal(endpoint.policy, undefined);
+  assert.ok(warnings.some((w) => w.includes('AllowedIPs')));
+}
+
+// Explicit 0.0.0.0/0, ::/0 in AllowedIPs is preserved on peer without auto-injecting global capture routes
+{
+  const confWithExplicitDefault = `
+[Interface]
+PrivateKey = ${Buffer.alloc(32, 5).toString('base64')}
+Address = 10.88.0.2/32
+
+[Peer]
+PublicKey = ${Buffer.alloc(32, 6).toString('base64')}
+Endpoint = vpn.example.com:51820
+AllowedIPs = 0.0.0.0/0, ::/0
+`;
+  const { endpoint, warnings } = parseWireGuardConf(confWithExplicitDefault, 'full-wg');
+  assert.deepEqual(endpoint.protocol.peers[0].allowed_ips, ['0.0.0.0/0', '::/0']);
+  assert.equal(endpoint.policy, undefined);
+  assert.equal(warnings.length, 0);
 }
 
 // Reject invalid .conf inputs

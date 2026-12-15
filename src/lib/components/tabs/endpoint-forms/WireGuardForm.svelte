@@ -18,11 +18,13 @@
     endpoint = $bindable(),
     disabled = false,
     onImported,
+    prepareForExport,
   }: {
     endpoint: UserEndpoint;
     disabled?: boolean;
     originalTag?: string | null;
     onImported?: (endpoint: UserEndpoint) => void;
+    prepareForExport?: () => UserEndpoint;
   } = $props();
 
   const protocol = $derived(endpoint.protocol as WireGuardProtocol);
@@ -81,7 +83,7 @@
 
   async function handleExportConf() {
     try {
-      const text = formatWireGuardConf(endpoint);
+      const text = formatWireGuardConf(prepareForExport ? prepareForExport() : endpoint);
       await copyTextToClipboard(text);
       success('已复制 WireGuard .conf 配置');
     } catch (cause) {
@@ -119,8 +121,8 @@
   }
 
   function addPeer() {
-    protocol.peers.push({ public_key: '', allowed_ips: ['0.0.0.0/0', '::/0'] });
-    peerAllowedText = [...peerAllowedText, '0.0.0.0/0, ::/0'];
+    protocol.peers.push({ public_key: '', allowed_ips: [] });
+    peerAllowedText = [...peerAllowedText, ''];
     peerKeepaliveText = [...peerKeepaliveText, ''];
   }
 

@@ -58,13 +58,15 @@ export function parseWireGuardConf(
   let currentPeer: WireGuardPeer | null = null;
   let sawInterface = false;
   const dnsServers: string[] = [];
-  const dnsDomains: string[] = [];
+  const searchDomains: string[] = [];
 
   const flushPeer = () => {
     if (!currentPeer) return;
     if (currentPeer.public_key.trim() || currentPeer.endpoint?.trim() || currentPeer.allowed_ips.length > 0) {
       if (currentPeer.allowed_ips.length === 0) {
-        currentPeer.allowed_ips = ['0.0.0.0/0', '::/0'];
+        warnings.push(
+          `Peer #${protocol.peers.length + 1} 未声明 AllowedIPs，已留空；请明确填写允许网段（例如 10.66.0.0/24 或 0.0.0.0/0）后再保存`,
+        );
       }
       protocol.peers.push(currentPeer);
     }
@@ -130,8 +132,8 @@ export function parseWireGuardConf(
           for (const item of parseCommaList(value)) {
             if (isIpLiteral(item)) {
               if (!dnsServers.includes(item)) dnsServers.push(item);
-            } else if (!dnsDomains.includes(item)) {
-              dnsDomains.push(item);
+            } else if (!searchDomains.includes(item)) {
+              searchDomains.push(item);
             }
           }
           break;
@@ -194,7 +196,15 @@ export function parseWireGuardConf(
   }
 
   if (dnsServers.length > 0) {
-    endpoint.dns = { servers: dnsServers, use_as_default: false };
+    endpoint.dns = {
+      servers: dnsServers,
+      ...(searchDomains.length > 0 ? { search_domains: searchDomains } : {}),
+      use_as_default: false,
+    };
+  } else if (searchDomains.length > 0) {
+    warnings.push(
+      `DNS 仅包含搜索域（${searchDomains.join(', ')}）而缺少 DNS 服务器 IP，已跳过；如需启用搜索域请同时填写 DNS 服务器`,
+    );
   }
 
   const captureCidrs: string[] = [];
@@ -205,10 +215,9 @@ export function parseWireGuardConf(
       }
     }
   }
-  if (captureCidrs.length > 0 || dnsDomains.length > 0) {
+  if (captureCidrs.length > 0) {
     endpoint.policy = {
       capture_cidrs: captureCidrs,
-      dns_domains: dnsDomains,
     };
   }
 
@@ -230,7 +239,7 @@ export function formatWireGuardConf(endpoint: UserEndpoint): string {
   if (wg.mtu && wg.mtu > 0) lines.push(`MTU = ${wg.mtu}`);
   const dnsEntries = [
     ...(endpoint.dns?.servers ?? []),
-    ...(endpoint.policy?.dns_domains ?? []),
+    ...(endpoint.dns?.search_domains ?? []),
   ];
   if (dnsEntries.length > 0) lines.push(`DNS = ${dnsEntries.join(', ')}`);
 

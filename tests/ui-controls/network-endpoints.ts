@@ -291,4 +291,50 @@ export const inspectEndpointPolicies = async (
   };
 };
 
-export const resetTailscaleIdentity = async (_tag: string) => ({ deleted: true });
+const tailscaleIdentities = new Map<string, { exists: boolean; managed: boolean; statePath: string }>();
+window.addEventListener('fixture-tailscale-identity', (event) => {
+  const detail = (event as CustomEvent<{ key: string; exists: boolean; managed: boolean; statePath: string }>).detail;
+  tailscaleIdentities.set(detail.key, {
+    exists: detail.exists,
+    managed: detail.managed,
+    statePath: detail.statePath,
+  });
+});
+
+export const inspectTailscaleIdentity = async (tag?: string | null, statePath?: string | null) => {
+  const explicit = statePath?.trim() || '';
+  if (explicit) {
+    const known = tailscaleIdentities.get(explicit) ?? (tag ? tailscaleIdentities.get(tag) : undefined);
+    if (known && known.statePath === explicit) {
+      return { exists: known.exists, managed: known.managed, statePath: explicit };
+    }
+    return {
+      exists: false,
+      managed: explicit.includes('endpoint-state/tailscale/'),
+      statePath: explicit,
+    };
+  }
+  if (tag && tailscaleIdentities.has(tag)) {
+    const known = tailscaleIdentities.get(tag)!;
+    return { exists: known.exists, managed: known.managed, statePath: known.statePath };
+  }
+  return { exists: false, managed: true, statePath: null };
+};
+
+export const resetTailscaleIdentity = async (tag: string) => {
+  const existing = tailscaleIdentities.get(tag);
+  const deleted = Boolean(existing?.exists && existing?.managed);
+  if (existing && existing.managed) {
+    existing.exists = false;
+    if (existing.statePath) {
+      const byPath = tailscaleIdentities.get(existing.statePath);
+      if (byPath) byPath.exists = false;
+    }
+  }
+  return {
+    deleted,
+    exists: false,
+    managed: existing?.managed ?? true,
+    statePath: existing?.statePath ?? null,
+  };
+};

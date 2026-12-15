@@ -79,6 +79,55 @@ pub(crate) fn ensure_parent_dirs(rows: &[Value], data_dir: &Path) -> AppResult<(
     Ok(())
 }
 
+#[derive(Clone, Debug, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TailscaleIdentityStatus {
+    pub exists: bool,
+    pub managed: bool,
+    pub state_path: Option<String>,
+}
+
+fn is_within_managed_tailscale_root(path: &Path, data_dir: &Path) -> bool {
+    if path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    let managed_root = data_dir.join("endpoint-state").join("tailscale");
+    let canonical_root =
+        std::fs::canonicalize(&managed_root).unwrap_or_else(|_| managed_root.clone());
+    path.starts_with(&managed_root) || path.starts_with(&canonical_root)
+}
+
+/// Inspect whether a Tailscale device identity file actually exists on disk
+/// (non-empty regular file) and whether it lies in the client-managed directory.
+/// Never treats a non-empty `state_path` string alone as proof of enrollment.
+pub(crate) fn inspect_tailscale_identity(
+    state_path: Option<&str>,
+    data_dir: &Path,
+) -> TailscaleIdentityStatus {
+    let Some(trimmed) = state_path.map(str::trim).filter(|s| !s.is_empty()) else {
+        return TailscaleIdentityStatus {
+            exists: false,
+            managed: true,
+            state_path: None,
+        };
+    };
+    let path = Path::new(trimmed);
+    let has_parent_dir = path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir));
+    let managed = is_within_managed_tailscale_root(path, data_dir);
+    let exists = !has_parent_dir
+        && std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+    TailscaleIdentityStatus {
+        exists,
+        managed,
+        state_path: Some(trimmed.to_string()),
+    }
+}
+
 /// Safely delete a client-managed Tailscale device identity file so the user
 /// can re-enroll with a fresh Auth Key without leaving stale node keys behind.
 /// Refuses to delete any path outside `<data_dir>/endpoint-state/tailscale/`.
@@ -90,10 +139,7 @@ pub(crate) fn reset_managed_state_file(state_path: &str, data_dir: &Path) -> App
     {
         return Err(AppError::invalid_argument("非法的状态文件路径"));
     }
-    let managed_root = data_dir.join("endpoint-state").join("tailscale");
-    let canonical_root =
-        std::fs::canonicalize(&managed_root).unwrap_or_else(|_| managed_root.clone());
-    if !path.starts_with(&managed_root) && !path.starts_with(&canonical_root) {
+    if !is_within_managed_tailscale_root(path, data_dir) {
         return Err(AppError::invalid_argument(
             "仅允许重置客户端自动管理的 Tailscale 状态文件",
         ));
