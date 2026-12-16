@@ -205,13 +205,12 @@ pub(crate) fn verify_profile_artifact(data_dir: &Path, entry: &ProxyRuleSet) -> 
         ))
     })?;
     let (path, meta) = verified_cache(data_dir, sha)?;
-    if matches!(&entry.source, ProxyRuleSetSource::Remote { format, .. }
-        if format.trim().eq_ignore_ascii_case(mrs::FORMAT))
-        && (meta.counts.is_empty()
-            || meta.entry_count() != meta.counts.domain_exact + meta.counts.domain_suffix
-            || entry.entry_count != Some(meta.entry_count()))
-    {
-        return Err(AppError::invalid_argument("规则集需要重新同步"));
+    if let ProxyRuleSetSource::Remote { format, .. } = &entry.source {
+        if let Some(kind) = mrs::Kind::from_format(format) {
+            if !kind.accepts(meta.counts) || entry.entry_count != Some(meta.entry_count()) {
+                return Err(AppError::invalid_argument("规则集需要重新同步"));
+            }
+        }
     }
     Ok(path)
 }
@@ -373,7 +372,7 @@ pub fn compile_rule_payload(
         return Err(AppError::invalid_argument("rule source exceeds 64 MiB"));
     }
     let fmt = format.trim().to_ascii_lowercase();
-    if fmt == mrs::FORMAT {
+    if mrs::Kind::from_format(&fmt).is_some() {
         return compile_remote(raw_bytes, &fmt, display_name).map_err(RuleFailure::error);
     }
     if fmt == "zrs" {
@@ -981,8 +980,8 @@ fn classical_rule_values<'a>(
 
 fn compile_remote(body: &[u8], format: &str, name: &str) -> Result<Vec<u8>, RuleFailure> {
     let fmt = format.trim().to_ascii_lowercase();
-    if fmt == mrs::FORMAT {
-        return compile_source(mrs::decode(body)?.with_display_name(name));
+    if let Some(kind) = mrs::Kind::from_format(&fmt) {
+        return compile_source(mrs::decode(body, kind)?.with_display_name(name));
     }
     if fmt == "zrs" {
         verify(body, VerifyMode::FullChecksum).map_err(|_| RuleFailure::Checksum)?;
@@ -1058,7 +1057,7 @@ async fn refresh_remote_rule_set_routed(
         .unwrap_or(DEFAULT_USER_AGENT)
         .to_string();
     let publisher = capabilities.clone();
-    let limit = if format.trim().eq_ignore_ascii_case(mrs::FORMAT) {
+    let limit = if mrs::Kind::from_format(&format).is_some() {
         mrs::MAX_DOWNLOAD
     } else {
         MAX_RULE_INPUT_BYTES

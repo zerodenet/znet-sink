@@ -1,3 +1,5 @@
+mod ipcidr;
+
 use super::*;
 use zero_router::{RouteAction, RouteMode, Rule, RuleCondition, RuleSet, RuleSetMatcher};
 use zero_rule::zrs::{MappedRuleSet, VerifyMode};

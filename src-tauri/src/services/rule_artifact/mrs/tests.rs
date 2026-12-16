@@ -1,6 +1,14 @@
 use super::*;
 use crate::services::rule_artifact::{compile_remote, compile_rule_payload};
 
+const FORMAT: &str = "clash-domain-mrs";
+fn decode(body: &[u8]) -> Result<RuleSet, RuleFailure> {
+    super::decode(body, Kind::Domain)
+}
+fn parse(raw: &[u8]) -> Result<RuleSet, RuleFailure> {
+    super::parse(raw, Kind::Domain)
+}
+
 // Independently written with Mihomo v1.19.12 DomainSet.WriteBin + zstd 1.5.7 --check.
 // one.test; one.test with .zone.test or *.zone.test, respectively.
 const EXACT: &[u8] = &[

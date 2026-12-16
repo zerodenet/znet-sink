@@ -1,11 +1,33 @@
-//! Mihomo MRS v1 domain import. The header counts successful insertions,
-//! not terminals: duplicates merge and +.host creates two terminals.
+//! Mihomo MRS v1. Header count is insertions, not domain terminals or merged ranges.
+mod ipcidr;
 use super::RuleFailure::{self, Budget, Shape};
 use super::{provider_entry_failure, ClassicalKind, EntryFailure};
 use std::io::Read;
 use zero_rule::{Rule, RuleSet};
 
-pub(super) const FORMAT: &str = "clash-domain-mrs";
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    Domain = 0,
+    IpCidr = 1,
+}
+
+impl Kind {
+    pub(super) fn from_format(format: &str) -> Option<Self> {
+        match format.trim() {
+            s if s.eq_ignore_ascii_case("clash-domain-mrs") => Some(Self::Domain),
+            s if s.eq_ignore_ascii_case("clash-ipcidr-mrs") => Some(Self::IpCidr),
+            _ => None,
+        }
+    }
+
+    pub(super) fn accepts(self, counts: zero_rule::zrs::RuleTypeCounts) -> bool {
+        let expected = match self {
+            Self::Domain => counts.domain_exact + counts.domain_suffix,
+            Self::IpCidr => u64::from(counts.ipv4_ranges) + u64::from(counts.ipv6_ranges),
+        };
+        expected > 0 && expected == counts.entry_count()
+    }
+}
 pub(super) const MAX_DOWNLOAD: usize = 8 << 20;
 const MAX_OUTPUT: usize = 12 << 20;
 const WINDOW_LOG: u32 = 24;
@@ -13,20 +35,27 @@ const MAX_EDGES: usize = 8 << 20;
 const MAX_NAMES: usize = 256_000;
 const MAX_NAME_BYTES: usize = 16 << 20;
 
-pub(super) fn decode(body: &[u8]) -> Result<RuleSet, RuleFailure> {
+pub(super) fn decode(body: &[u8], kind: Kind) -> Result<RuleSet, RuleFailure> {
     if body.len() > MAX_DOWNLOAD {
         return Err(Budget);
     }
-    decompress(body)
-        .and_then(|raw| parse(&raw))
-        .inspect_err(|failure| {
-            crate::services::file_logger::emit(
-                "warn",
-                "subscription",
-                "subscription.mrs.rejected",
-                Some(serde_json::json!({"kind": diagnostic(*failure)})),
-            );
+    let raw = decompress(body).inspect_err(|e| rejected(diagnostic(*e)))?;
+    parse(&raw, kind).inspect_err(|e| {
+        rejected(if *e == Budget {
+            "conversion_limit"
+        } else {
+            diagnostic(*e)
         })
+    })
+}
+
+fn rejected(reason: &'static str) {
+    crate::services::file_logger::emit(
+        "warn",
+        "subscription",
+        "subscription.mrs.rejected",
+        Some(serde_json::json!({"kind": reason})),
+    );
 }
 
 // Closed local detail only: no URL, content, domain, or decoder error text.
@@ -91,13 +120,19 @@ fn canonical(bitmap: &[u8], bits: usize) -> bool {
     bitmap.len() == bits.div_ceil(64) * 8 && (bits..bitmap.len() * 8).all(|i| !bit(bitmap, i))
 }
 
-fn parse(raw: &[u8]) -> Result<RuleSet, RuleFailure> {
-    let mut bytes = raw.strip_prefix(b"MRS\x01\x00").ok_or(Shape)?;
+fn parse(raw: &[u8], kind: Kind) -> Result<RuleSet, RuleFailure> {
+    let mut bytes = raw
+        .strip_prefix(b"MRS\x01")
+        .and_then(|b| b.strip_prefix(&[kind as u8]))
+        .ok_or(Shape)?;
     let count = number(&mut bytes)?;
     if !(1..=zero_rule::MAX_RULES).contains(&count) || number(&mut bytes)? != 0 {
         return Err(Shape);
     }
     bytes = bytes.strip_prefix(&[1]).ok_or(Shape)?;
+    if matches!(kind, Kind::IpCidr) {
+        return ipcidr::ranges(bytes, count);
+    }
     let leaves = words(&mut bytes)?;
     let tree = words(&mut bytes)?;
     let edges = number(&mut bytes)?;
