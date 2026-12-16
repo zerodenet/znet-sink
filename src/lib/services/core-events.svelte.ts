@@ -416,14 +416,12 @@ class CoreEventsService {
     }
 
     if (eventType === 'policy.probeCompleted') {
-      const probe = data as PolicyProbeCompletedEvent;
-      if (probe?.policyTag && Array.isArray(probe.members)) {
-        guiState.applyPolicyProbeCompleted(probe);
-      }
       // When the Rust host projection is active, it already coalesces a
       // `runtime:state` refresh on `policy.probeCompleted`.
       if (!guiState.hostRuntimeStateActive) {
-        awaitIgnore(guiState.refreshPolicyGroups());
+        const probe = data as PolicyProbeCompletedEvent;
+        if (probe?.policyTag && Array.isArray(probe.members)) guiState.applyPolicyProbeCompleted(probe);
+        else awaitIgnore(guiState.refreshPolicyGroups());
       }
       return;
     }

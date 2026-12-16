@@ -20,6 +20,19 @@ use tauri::Manager;
 mod runtime_persistence_tests;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub(crate) fn admitted_auto_start(
+    state: &AppState,
+) -> crate::errors::AppResult<Option<crate::models::app_config::AppStartupConfig>> {
+    if !state.get_app_config()?.startup.auto_start {
+        return Ok(None);
+    }
+    // Check the durable reservation too, before setting desired_running or
+    // preparing bootstrap. Spawn still checks admission for races/restarts.
+    let (app, _) = crate::configuration::runtime_apply::admitted_runtime(state)?;
+    Ok(app.startup.auto_start.then_some(app.startup))
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn run() {
     // File logger + panic hook — first thing, so every later phase (and any
     // crash) lands in <data_dir>/logs/gui.log.jsonl.
@@ -178,20 +191,27 @@ pub fn run() {
                 tauri::async_runtime::spawn(async move {
                     let state = app_handle.state::<AppState>();
                     let _operation = state.proxy_config_operation().lock().await;
-                    let _ = tauri::async_runtime::spawn_blocking(|| {
+                    let startup_app = app_handle.clone();
+                    let admission = tauri::async_runtime::spawn_blocking(move || {
                         crate::capture::dns::cleanup_orphans_on_startup();
+                        admitted_auto_start(&startup_app.state::<AppState>())
                     })
                     .await;
-                    let startup_config = state
-                        .get_app_config()
-                        .map(|c| c.startup)
-                        .unwrap_or_default();
-                    if !startup_config.auto_start {
-                        crate::services::file_logger::line(
-                            "auto_start disabled, not starting kernel",
-                        );
-                        return;
-                    }
+                    let startup_config = match admission {
+                        Ok(Ok(Some(config))) => config,
+                        Ok(Ok(None)) => {
+                            crate::services::file_logger::line(
+                                "auto_start disabled, not starting kernel",
+                            );
+                            return;
+                        }
+                        Ok(Err(_)) | Err(_) => {
+                            crate::services::file_logger::line(
+                                "auto-start skipped: runtime admission not confirmed",
+                            );
+                            return;
+                        }
+                    };
 
                     let app_handle_start = app_handle.clone();
                     let start_result = tauri::async_runtime::spawn_blocking(move || {

@@ -6,6 +6,8 @@ import { test } from 'node:test';
 
 register('./lib-alias-loader.mjs', import.meta.url);
 
+await import('./test-mobile-main-policy.mjs');
+
 const stateSrc = readFileSync('src/lib/features/mobile-v2/state.svelte.ts', 'utf8');
 const coreSrc = readFileSync('src/lib/services/core.ts', 'utf8');
 const dnsConfigSrc = readFileSync('src/lib/services/dns-config.ts', 'utf8');
@@ -2800,10 +2802,8 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
       updateIntervalSecs: 43200,
       userAgent: 'Zero/0.0.3',
       useProxy: true,
-      nodeFilter: '  香港|日本,!过期  ',
       websiteUrl: '  https://portal.example.com  ',
       decryptPassword: 'ignored',
-      reloadAfterUpdate: true,
       probeAfterUpdate: true,
       sendDeviceId: true,
       preserveRules: false,
@@ -2817,9 +2817,7 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
     updateIntervalSecs: 43200,
     userAgent: 'Zero/0.0.3',
     useProxy: true,
-    nodeFilter: '香港|日本,!过期',
     websiteUrl: 'https://portal.example.com',
-    reloadAfterUpdate: true,
     probeAfterUpdate: true,
     sendDeviceId: true,
     preserveRules: false,
@@ -2836,10 +2834,8 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
 
   // Blank optional strings are omitted cleanly
   const blankStrings = helpers.buildSubscriptionImportPayload('https://sub.example.com/c', 'C', {
-    nodeFilter: '   ',
     websiteUrl: '   ',
   });
-  assert.equal('nodeFilter' in blankStrings, false);
   assert.equal('websiteUrl' in blankStrings, false);
   assert.equal('decryptPassword' in blankStrings, false);
 
@@ -2863,10 +2859,8 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
   const domainSrc = readFileSync('src/lib/types/domain.ts', 'utf8');
   const demoDataSrc = readFileSync('src/lib/features/mobile-v2/demo-data.ts', 'utf8');
   for (const field of [
-    'nodeFilter?: string;',
     'websiteUrl?: string;',
     'hasDecryptPassword?: boolean;',
-    'reloadAfterUpdate?: boolean;',
     'probeAfterUpdate?: boolean;',
     'sendDeviceId?: boolean;',
     'preserveRules?: boolean;',
@@ -2880,10 +2874,8 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
 
   // 4. state.svelte.ts maps and forwards all 8 remote + 2 local fields
   for (const token of [
-    'nodeFilter: linkedSub?.nodeFilter',
     'websiteUrl: linkedSub?.websiteUrl',
     'hasDecryptPassword: linkedSub?.hasDecryptPassword',
-    'reloadAfterUpdate: linkedSub?.reloadAfterUpdate',
     'probeAfterUpdate: linkedSub?.probeAfterUpdate',
     'sendDeviceId: linkedSub?.sendDeviceId',
     'preserveRules: linkedSub ? linkedSub.preserveRules : p.preserveRules',
@@ -2911,17 +2903,16 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
 
     // Shared remote and local controls
     for (const label of [
-      '节点过滤',
       '官网',
-      '更新后重新加载',
       '更新后测延迟',
       '发送设备标识',
       '保留订阅自带分流规则',
-      'DNS 来源',
       '保留配置自带分流规则',
     ]) {
       assert.ok(src.includes(label), `${name} must render real control for "${label}"`);
     }
+    assert.doesNotMatch(src, /节点过滤|profile-(?:add|detail)-node-filter/, `${name} must not render the 节点过滤 control`);
+    assert.doesNotMatch(src, /更新后重新加载|当前配置更新后自动生效/, `${name} must not render the 更新后重新加载 switch`);
     assert.match(src, /handleProbeAfterUpdateChange/, `${name} must wire probeAfterUpdate handler`);
     // The 自动移除延迟失败的节点 switch was removed from the Android profile pages
     assert.ok(
@@ -2935,8 +2926,12 @@ test('Profile Advanced Options: payload forwarding, validation, zero pending pla
     );
   }
 
+  assert.ok(detailViewSrc.includes('DNS 来源'), 'ProfileDetailView must keep DNS source editing');
+  assert.ok(!addSheetSrc.includes('DNS 来源'), 'ProfileAddSheet must not show DNS source in any import mode');
+  assert.doesNotMatch(addSheetSrc, /dnsPreference/);
+
   // ProfileAddSheet specific checks: local options forwarded to importLocalConfig, URL auto-fill & formatMobileErrorMessage preserved
-  assert.match(addSheetSrc, /importLocalConfig\(pickedFile\.content,\s*name,\s*\{[\s\S]*?preserveRules:\s*localPreserveRules[\s\S]*?dnsPreference:\s*localDnsPreference/);
+  assert.match(addSheetSrc, /importLocalConfig\(pickedFile\.content,\s*name,\s*\{[\s\S]*?preserveRules:\s*localPreserveRules/);
   assert.match(addSheetSrc, /formatMobileErrorMessage\(/);
 
   // ProfileDetailView specific checks: clickable 官网 row using openExternalUrl, password keep/clear UX, collapsible 高级选项
@@ -3026,7 +3021,6 @@ test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Fr
   assert.equal(Array.from(withIcon.name).length, 32);
 
   // 5. state.svelte.ts: explicit "" clearing, no stale existingCfg.dnsPreference, retry dedup, honest lastProbeAtMs
-  assert.match(stateSrc, /const explicitNodeFilter =\s*options\.nodeFilter !== undefined \? options\.nodeFilter\.trim\(\) : undefined;/);
   assert.match(stateSrc, /const explicitWebsiteUrl =\s*options\.websiteUrl !== undefined \? \(normalizedWebsiteUrl \?\? ''\) : undefined;/);
   assert.doesNotMatch(stateSrc, /dnsPreference:\s*existingCfg\.dnsPreference,\s*\}\);\s*\}\s*\} else \{/);
   assert.match(stateSrc, /pendingImportSubscriptionByUrl/);
@@ -3057,13 +3051,13 @@ test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Fr
   const importFileSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportFileView.svelte', 'utf8');
   const importClipSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportClipboardView.svelte', 'utf8');
   assert.match(addSheetSrc, /const isRemoteUrlMode = \$derived\(!detected \|\| detected\.kind === 'url'\);/);
-  assert.match(addSheetSrc, /\{#if isRemoteUrlMode\}[\s\S]*?节点过滤/);
+  assert.doesNotMatch(addSheetSrc, /节点过滤|profile-add-node-filter/);
   assert.match(addSheetSrc, /mobileNav\.open\('import-clipboard',\s*\{\s*preserveRules:/);
   assert.match(importFileSrc, /保留配置自带分流规则/);
-  assert.match(importFileSrc, /DNS 来源/);
-  assert.match(importFileSrc, /importLocalConfig\(content,\s*selectedFile\.name,\s*\{\s*preserveRules,\s*dnsPreference/);
+  assert.doesNotMatch(importFileSrc, /DNS 来源|dnsPreference/);
+  assert.match(importFileSrc, /importLocalConfig\(content,\s*selectedFile\.name,\s*\{\s*preserveRules\s*\}\)/);
   assert.match(importClipSrc, /保留配置自带分流规则/);
-  assert.match(importClipSrc, /DNS 来源/);
+  assert.doesNotMatch(importClipSrc, /DNS 来源|dnsPreference/);
   assert.match(importClipSrc, /detectMobileImportSourceFormat/);
 
   // 9. Desktop 'uri' format & anti-overwrite preservation
@@ -3072,12 +3066,9 @@ test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Fr
   const subSourcesSrc = readFileSync('src/lib/components/configuration/SubscriptionSources.svelte', 'utf8');
   assert.match(catalogSrc, /'uri'/);
   assert.match(subEditorSrc, /value:\s*'uri'/);
-  assert.match(subEditorSrc, /nodeFilter:\s*source\?\.nodeFilter/);
   assert.match(subEditorSrc, /websiteUrl:\s*source\?\.websiteUrl/);
   assert.match(subEditorSrc, /fetchSiteIcon:\s*source\?\.fetchSiteIcon/);
   assert.match(subSourcesSrc, /value:\s*'uri'/);
-  assert.match(subSourcesSrc, /nodeFilter:\s*sub\.nodeFilter/);
-  assert.match(subSourcesSrc, /nodeFilter:\s*existing\?\.nodeFilter/);
   assert.match(subSourcesSrc, /useProxy:\s*existing\?\.useProxy/);
 
   // 10. Global ui/progress and ui/sheet primitives default to desktop tokens and support variant="mobile"
@@ -3282,34 +3273,10 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   assert.equal(se.formatStaticExitSummary({ ...configured, mode: 'direct-cn' }), '直连 · 原型');
   assert.equal(se.formatStaticExitSummary({ ...configured, mode: 'proxy' }), '代理 · 原型');
 
-  // Legacy single-entry v1 draft migrates cleanly and maps legacy mode 'direct' -> 'proxy'
-  const v1 = loadStaticExitDraft(JSON.stringify({
-    enabled: true,
-    mode: 'direct',
-    protocol: 'shadowsocks',
-    name: '旧出口',
-    host: 'exit.example.net',
-    port: '08388',
-  }));
-  const migrated = v1.staticExitDraftStore.draft;
-  assert.equal(migrated.mode, 'proxy');
-  assert.equal(migrated.proxies.length, 1);
-  assert.equal(migrated.proxies[0].protocol, 'shadowsocks');
-  assert.equal(migrated.proxies[0].port, '08388');
-  assert.equal(migrated.proxies[0].name, '旧出口');
-  assert.equal(migrated.selectedProxyId, migrated.proxies[0].id);
-  assert.equal(v1.staticExitDraftStore.save(migrated), true);
-  assert.deepEqual(loadStaticExitDraft(v1.readRaw()).staticExitDraftStore.draft.proxies, migrated.proxies);
-
-  // Exercise real load/save/reload for all supported values and legacy-only values.
-  const legacyProtocols = [
-    ['shadowsocks', '8388'], ['trojan', '443'], ['vmess', '443'], ['vless', '443'],
-    ['hysteria2', '443'], ['mieru', '8080'], ['wireguard', '51820'],
-  ];
+  // Exercise real load/save/reload for all supported values.
   for (const [protocol, port] of [
     ...se.STATIC_EXIT_PROTOCOLS.map(({ value, defaultPort }) => [value, defaultPort]),
-    ...legacyProtocols,
-    ['wireguard', ''], ['wireguard', ' 51337 '],
+    ['https', ''], ['https', ' 9443 '],
   ]) {
     const entry = { ...first, protocol, port, host: 'exit.example.net' };
     const draft = { ...defDraft, proxies: [entry], selectedProxyId: entry.id };
@@ -3320,12 +3287,6 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
     const roundTrip = loadStaticExitDraft(loaded.readRaw()).staticExitDraftStore.draft;
     assert.deepEqual(roundTrip.proxies, [entry]);
     assert.equal(roundTrip.selectedProxyId, entry.id);
-  }
-  for (const [protocol, defaultPort] of legacyProtocols) {
-    const legacy = loadStaticExitDraft(JSON.stringify({ protocol })).staticExitDraftStore.draft.proxies[0];
-    assert.equal(legacy.port, defaultPort, 'a missing legacy port retains its historical fallback');
-    assert.equal(se.getStaticExitProtocolPatch(first, protocol), undefined, 'cannot select a legacy protocol');
-    assert.deepEqual(se.getStaticExitProtocolPatch(legacy, 'http'), { protocol: 'http', port: defaultPort });
   }
   assert.deepEqual(se.getStaticExitProtocolPatch(first, 'ssh'), { protocol: 'ssh', port: '22' });
   assert.deepEqual(se.getStaticExitProtocolPatch({ protocol: 'https', port: '' }, 'http'), { protocol: 'http', port: '8080' });
@@ -3369,107 +3330,6 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   assert.equal(topoJson.includes(':1080') || topoJson.includes(':8080'), false, 'topology must never expose port');
   assert.equal(/clash|karing/i.test(topoJson), false, 'topology must never include Clash or Karing brand');
 
-  // 3. Shared mainstream User-Agent presets & custom UA preservation
-  const helpersSrc = readFileSync('src/lib/features/mobile-v2/helpers.ts', 'utf8');
-  const uaStart = helpersSrc.indexOf('export interface SubscriptionUserAgentPreset {');
-  const uaEnd = helpersSrc.indexOf('export function clampProfileName(');
-  assert.ok(uaStart >= 0 && uaEnd > uaStart, 'SUBSCRIPTION_USER_AGENT_PRESETS must exist in helpers.ts');
-  const uaJs = stripTypeScriptTypes(
-    helpersSrc.slice(uaStart, uaEnd).replace(/\bexport\s+(?=(?:type|interface|function|const)\b)/g, ''),
-    { mode: 'strip' },
-  );
-  const ua = new Function(
-    `${uaJs}\nreturn { AUTO_SUBSCRIPTION_USER_AGENT_CLIENTS, AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY, SUBSCRIPTION_USER_AGENT_PRESETS, predictAutoSubscriptionUserAgent, isSubscriptionUserAgentPreset, formatSubscriptionUserAgentLabel };`,
-  )();
-
-  assert.deepEqual(ua.AUTO_SUBSCRIPTION_USER_AGENT_CLIENTS, [
-    'Clash.Meta',
-    'Mihomo',
-    'Clash Verge',
-    'sing-box',
-    'v2rayN',
-    'Shadowrocket',
-    'Surge',
-    'Zero',
-  ]);
-  assert.equal(
-    ua.AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY,
-    'Clash.Meta · Mihomo · Clash Verge · sing-box · v2rayN · Shadowrocket · Surge · Zero',
-  );
-  assert.deepEqual(
-    ua.SUBSCRIPTION_USER_AGENT_PRESETS.map((p) => [p.value, p.label, p.description]),
-    [
-      ['', '自动（智能识别主流客户端）', `可识别：${ua.AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY}`],
-      ['Clash.Meta', 'Clash Meta / Mihomo', 'Clash.Meta'],
-      ['mihomo/1.19.28', 'Mihomo (1.19)', 'mihomo/1.19.28'],
-      ['clash-verge/v2.2.3', 'Clash Verge', 'clash-verge/v2.2.3'],
-      ['sing-box/1.11.0', 'sing-box', 'sing-box/1.11.0'],
-      ['v2rayN/7.0', 'v2rayN', 'v2rayN/7.0'],
-      ['Shadowrocket/2099', 'Shadowrocket', 'Shadowrocket/2099'],
-      ['Surge/5', 'Surge', 'Surge/5'],
-      ['Zero/0.0.3', 'Zero', 'Zero/0.0.3'],
-    ],
-  );
-  assert.equal(ua.predictAutoSubscriptionUserAgent(''), 'Clash.Meta');
-  assert.equal(
-    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/api?target=singbox&token=demo'),
-    'sing-box/1.11.0',
-  );
-  assert.equal(
-    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/sing-box/profile'),
-    'sing-box/1.11.0',
-  );
-  assert.equal(
-    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/api?id=1&sb'),
-    'sing-box/1.11.0',
-  );
-  assert.equal(
-    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/api?sub=v2ray'),
-    'v2rayN/7.0',
-  );
-  assert.equal(
-    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/api?token=demo&b64'),
-    'v2rayN/7.0',
-  );
-  assert.equal(
-    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/shadowrocket/sub'),
-    'Shadowrocket/2099',
-  );
-  assert.equal(
-    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/surge/profile.conf'),
-    'Surge/5',
-  );
-  assert.equal(
-    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/api?token=sbox-plain'),
-    'Clash.Meta',
-  );
-  assert.equal(ua.formatSubscriptionUserAgentLabel(''), '自动（智能识别主流客户端）');
-  assert.equal(
-    ua.formatSubscriptionUserAgentLabel('', { url: '' }),
-    '自动 · 默认优先 Clash.Meta',
-  );
-  assert.equal(
-    ua.formatSubscriptionUserAgentLabel('', { url: 'https://sub.example.com/sub' }),
-    '自动 · 优先 Clash.Meta',
-  );
-  assert.equal(
-    ua.formatSubscriptionUserAgentLabel('', { url: 'https://sub.example.com/api?target=singbox' }),
-    '自动 · 优先 sing-box/1.11.0',
-  );
-  assert.equal(
-    ua.formatSubscriptionUserAgentLabel('', {
-      url: 'https://sub.example.com/sub',
-      lastResolvedUserAgent: 'Clash.Meta',
-    }),
-    '自动 · 已识别 Clash.Meta',
-  );
-  assert.equal(ua.formatSubscriptionUserAgentLabel('Clash.Meta'), 'Clash Meta / Mihomo（Clash.Meta）');
-  assert.equal(ua.formatSubscriptionUserAgentLabel('mihomo/1.19.28'), 'Mihomo (1.19)（mihomo/1.19.28）');
-  assert.equal(ua.formatSubscriptionUserAgentLabel('Surge/5'), 'Surge（Surge/5）');
-  assert.equal(ua.isSubscriptionUserAgentPreset('mihomo/1.19.28'), true);
-  assert.equal(ua.isSubscriptionUserAgentPreset('Surge/5'), true);
-  assert.equal(ua.formatSubscriptionUserAgentLabel('CustomClient/9.9'), 'CustomClient/9.9');
-  assert.equal(ua.isSubscriptionUserAgentPreset('CustomClient/9.9'), false);
 
   // 4. Component & Routing Contracts + 5-Theme / Zero dark: / Plan A Guards
   const navSrc = readFileSync('src/lib/features/mobile-v2/navigation.svelte.ts', 'utf8');
@@ -3598,11 +3458,10 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   ]) {
     assert.match(src, /SUBSCRIPTION_USER_AGENT_PRESETS/, `${name} must reuse SUBSCRIPTION_USER_AGENT_PRESETS`);
     assert.match(src, /formatSubscriptionUserAgentLabel/, `${name} must reuse formatSubscriptionUserAgentLabel`);
-    assert.match(src, /AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY/, `${name} must display AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY`);
-    assert.match(src, /可识别：\{AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY\}/, `${name} must show recognizable clients directly`);
+    assert.match(src, /\{DEFAULT_SUBSCRIPTION_USER_AGENT_HINT\}/, name);
+    assert.doesNotMatch(src, /lastResolvedUserAgent|predictAutoSubscriptionUserAgent|可识别：/, name);
     assert.match(src, /\{preset\.description\}/, `${name} must show each preset actual UA string or auto chain`);
   }
-  assert.match(detailViewSrc, /lastResolvedUserAgent/);
   assert.match(detailViewSrc, /isSubscriptionUserAgentPreset/);
   assert.match(detailViewSrc, /当前自定义：/);
 
@@ -5983,7 +5842,7 @@ test('GPT B8 + Carbon NB-1: VPN revocation sync, stale-cache isolation, liveSess
       guiIsConnecting: false,
       guiIsConnected: false,
       guiConnectionState: 'disconnected',
-      platform: { mobile: true, vpnSupported: true, vpnState: 'taken-over' },
+      platform: { mobile: true, vpnSupported: true, kernelState: 'ready', vpnState: 'taken-over' },
     }),
     'disconnected',
   );
@@ -5997,7 +5856,7 @@ test('GPT B8 + Carbon NB-1: VPN revocation sync, stale-cache isolation, liveSess
       guiIsConnecting: false,
       guiIsConnected: true,
       guiConnectionState: 'connected',
-      platform: { mobile: true, vpnSupported: true, vpnState: 'not-authorized' },
+      platform: { mobile: true, vpnSupported: true, kernelState: 'unavailable', vpnState: 'not-authorized' },
     }),
     'disconnected',
   );
@@ -6011,7 +5870,7 @@ test('GPT B8 + Carbon NB-1: VPN revocation sync, stale-cache isolation, liveSess
       guiIsConnecting: false,
       guiIsConnected: true,
       guiConnectionState: 'connected',
-      platform: { mobile: true, vpnSupported: true, vpnState: 'taken-over' },
+      platform: { mobile: true, vpnSupported: true, kernelState: 'ready', vpnState: 'taken-over' },
     }),
     'connected',
   );
@@ -9780,8 +9639,8 @@ test('Remote subscription auto-activation, inactive profile self-healing, Kubai 
       profiles: [{ active: true }],
       isConnected: false,
     }),
-    true,
-    'must activate newly imported subscription when disconnected',
+    false,
+    'must preserve an existing active profile even when disconnected',
   );
   assert.equal(
     helpers.shouldAutoActivateImportedSubscription({
@@ -10692,7 +10551,7 @@ test('P1-1: ProfileAddSheet clears stale submitError immediately when remote or 
   // setRemoteSource, remote textarea onchange/oninput, and advanced text inputs clear stale errors too.
   assert.match(addSheet, /function setRemoteSource\(text: string\) \{\s*clearFeedback\(\);/);
   assert.match(addSheet, /id="profile-add-remote-source"[\s\S]{0,320}oninput=\{\(\) => \{\s*clearFeedback\(\);[\s\S]{0,160}onchange=\{\(\) => \{\s*clearFeedback\(\);/);
-  assert.match(addSheet, /id="profile-add-node-filter"[\s\S]{0,180}oninput=\{\(\) => \{\s*submitError = null;/);
+  assert.match(addSheet, /id="profile-add-website-url"[\s\S]{0,180}oninput=\{\(\) => \{\s*submitError = null;/);
 });
 
 test('R3-T2-1: visibility-paused timers stop when hidden and recompute uptime accurately on resume', () => {
@@ -10893,6 +10752,22 @@ test('Mobile v2 in-flight async action disable & gray-out guards (probe, refresh
   assert.doesNotMatch(detailSrc, /使用代理拉取订阅/);
   assert.doesNotMatch(readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8'), /使用代理拉取订阅/);
   assert.doesNotMatch(readFileSync('src/lib/components/mobile-v2/profiles/ImportLinkView.svelte', 'utf8'), /使用代理拉取订阅/);
+});
+
+test('Mobile process rule projection preserves Clash and native condition kinds', async () => {
+  const { projectActiveProfileRules } = await import('../src/lib/features/mobile-v2/rules-projection.ts');
+  const rules = ['clash_process_name', 'process_name'].map((type, i) => ({
+    condition: { type, values: ['Org.Example.App'] },
+    action: { type: 'route', outbound: i ? 'B' : 'A' },
+  }));
+  const result = projectActiveProfileRules({
+    activeConfigId: 'active',
+    configs: [{ id: 'active', name: 'active', content: { route: { rules } } }],
+  });
+  assert.deepEqual(result.explicitRules.map(r => [r.type, r.conditionKind, r.values, r.rawOutbound]), [
+    ['PROCESS-NAME', 'clash_process_name', ['Org.Example.App'], 'A'],
+    ['PROCESS-NAME', 'process_name', ['Org.Example.App'], 'B'],
+  ]);
 });
 
 test('Mobile v2 RulesView dual-view refactor: pure rules-projection.ts, 2-col policy group cards, real active-profile route rules, and honest RuleDetailView', async () => {

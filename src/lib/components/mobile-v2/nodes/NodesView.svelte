@@ -7,7 +7,6 @@
 		Ellipsis,
 		EllipsisVertical,
 		Layers,
-		LoaderCircle,
 		Plus,
 	} from '@lucide/svelte';
 	import NodeDisclosure from './NodeDisclosure.svelte';
@@ -66,8 +65,9 @@
 	const nodesByTag = $derived(new Map(mobileApp.visibleNodes.map((node) => [node.tag, node])));
 	const groupsByName = $derived(new Map(mobileApp.groups.map((group) => [group.name, group])));
 
+	const preview = $derived(mobileApp.nodePreview);
 	const activeProfile = $derived(
-		mobileApp.profiles.find((profile) => profile.active) ?? null,
+		mobileApp.profiles.find((profile) => preview ? profile.id === preview.id : profile.active) ?? null,
 	);
 	const inactiveProfiles = $derived(
 		mobileApp.profiles.filter((profile) => profile.id !== activeProfile?.id),
@@ -87,6 +87,7 @@
 			document.getElementById(treeId)?.querySelector('[data-node-target]')
 				?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 		}
+		return () => mobileApp.closeNodePreview();
 	});
 
 	function isGroupExpanded(name: string, index: number): boolean {
@@ -224,10 +225,22 @@
 		return profile.nodeCount;
 	}
 
-	async function handleSelectProfile(profileId: string) {
+	async function handleSelectProfile(profile: MobileProfileItem) {
 		if (mobileApp.isSwitchingProfile) return;
+		if (profile.active) mobileApp.closeNodePreview();
+		else if (canPreview(profile)) await mobileApp.previewProfile(profile.id);
+		else if (!(await mobileApp.selectProfile(profile.id))) return;
 		activeTreeCollapsed = false;
-		await mobileApp.selectProfile(profileId);
+	}
+
+	function canPreview(profile: MobileProfileItem) {
+		return !mobileApp.demoMode && profile.kind === 'subscription' && !profile.importFailed && profile.nodeCount > 0;
+	}
+
+	function handleHeader(profile: MobileProfileItem) {
+		if (!preview) activeTreeCollapsed = !activeTreeCollapsed;
+		else if (profile.routingState != null) mobileApp.closeNodePreview();
+		else void mobileApp.selectProfile(profile.id);
 	}
 
 	async function handleUpdateProfile(profile: MobileProfileItem) {
@@ -235,7 +248,7 @@
 		await mobileApp.updateProfileSubscription(profile.id);
 	}
 
-	const fallbackNodes = $derived(sortNodes(mobileApp.visibleNodes, mobileApp.nodeSort));
+	const fallbackNodes = $derived(sortNodes(preview?.nodes ?? mobileApp.visibleNodes, mobileApp.nodeSort));
 	const sortSubtitleLabel = $derived(
 		mobileApp.nodeSort === 'name'
 			? '按名称排序'
@@ -245,10 +258,10 @@
 	);
 </script>
 
-{#snippet nodeTile(member: Level3Member, groupName: string, selected: boolean)}
+{#snippet nodeTile(member: Level3Member, groupName: string, selected: boolean, scope?: { id: string; revision: number })}
 	{@const subgroup = member.kind === 'subgroup' ? member.subGroup : null}
 	{@const node = member.kind === 'node' ? member.node : member.kind === 'subgroup' ? member.selectedNode : undefined}
-	{@const probing = subgroup ? mobileApp.isGroupProbing(subgroup.name) : !!node && mobileApp.isNodeProbing(node.tag)}
+	{@const probing = !scope && (subgroup ? mobileApp.isGroupProbing(subgroup.name) : !!node && mobileApp.isNodeProbing(node.tag))}
 	{@const name = subgroup?.name ?? cleanNodeDisplayName(member.tag)}
 	{@const suffix = name.match(/(?:[ #_-]|(?<=\D))\d{1,4}$/)?.[0] ?? ''}
 	{@const detail = subgroup
@@ -257,12 +270,12 @@
 	<button
 		data-slot="surface-button"
 		data-node-tile=""
-		data-node-target={target?.tag === member.tag && (!targetGroup || groupName === targetGroup.name) ? '' : undefined}
+		data-node-target={!scope && target?.tag === member.tag && (!targetGroup || groupName === targetGroup.name) ? '' : undefined}
 		type="button"
 		disabled={mobileApp.isSelectingNode}
 		aria-pressed={selected}
 		title={name}
-		onclick={() => void mobileApp.selectNodeInGroup(groupName, member.tag)}
+		onclick={() => scope ? mobileApp.preselectNode(scope.id, scope.revision, member.tag) : void mobileApp.selectNodeInGroup(groupName, member.tag)}
 		class="flex {tileSize.box} min-w-0 flex-col justify-center rounded-[var(--m-r-row)] text-left transition-colors active:opacity-75 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue {selected
 			? 'bg-m-blue-soft ring-1 ring-inset ring-m-blue/40'
 			: 'bg-m-fill/55'}"
@@ -282,7 +295,7 @@
 			{/if}
 		</span>
 		<span class="flex w-full items-center justify-between gap-1.5 text-[12px] leading-4 text-m-sub">
-			<span class="truncate">{detail}</span>
+			<span class="truncate">{!scope && mobileApp.flatPreference === member.tag ? '预选 · ' : ''}{detail}</span>
 			{#if subgroup?.selected}
 				<span class="sr-only">当前 {cleanNodeDisplayName(subgroup.selected)}</span>
 			{:else if node}
@@ -290,7 +303,7 @@
 			{/if}
 			{#if probing}
 				<span data-node-probing="true" class="inline-flex flex-none items-center gap-1 text-m-blue-text">
-					<LoaderCircle size={12} strokeWidth={2.2} class="animate-spin" aria-hidden="true" />测速中
+					<span class="m-progress-spin inline-block size-3 flex-none rounded-full border-2 border-current border-t-transparent" aria-hidden="true"></span>测速中
 				</span>
 			{:else if node}
 				<span class="font-num tnum flex-none {latencyColorClass(node.delayMs, node.alive)}">
@@ -386,7 +399,7 @@
 					{@const totalNodes = resolveNodeTotal(activeProfile)}
 					{@const traffic = formatSubscriptionTraffic(activeProfile)}
 					<section
-						aria-label={`当前配置 ${activeProfile.name}`}
+						aria-label={`${preview ? '预选配置' : '当前配置'} ${activeProfile.name}`}
 						class="overflow-hidden rounded-[var(--m-r-card)] bg-m-card shadow-(--m-card-current-shadow)"
 					>
 						<!-- Level 1 Header (faint blue wash + slim rounded accent capsule beside the avatar) -->
@@ -397,11 +410,11 @@
 									type="button"
 									aria-expanded={!activeTreeCollapsed}
 									aria-controls={treeId}
-									aria-label={activeTreeCollapsed
+									aria-label={preview ? (activeProfile.routingState == null ? '切换到此配置' : '退出节点预选') : activeTreeCollapsed
 										? `展开 ${activeProfile.name}`
 										: `收起 ${activeProfile.name}`}
 									class="flex min-h-[44px] min-w-0 flex-1 items-center gap-2.5 rounded-xl text-left transition-opacity duration-150 active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-									onclick={() => (activeTreeCollapsed = !activeTreeCollapsed)}
+									onclick={() => handleHeader(activeProfile)}
 								>
 									<ProfileAvatar profile={activeProfile} />
 									<span class="min-w-0 flex-1">
@@ -412,13 +425,15 @@
 											<span
 												class="inline-flex h-[18px] flex-none items-center rounded-full bg-m-blue-soft px-2 text-[11px] leading-[14px] font-medium text-m-blue-text"
 											>
-												当前
+												{preview ? '预选' : '当前'}
 											</span>
 											<ChevronDown size={16} strokeWidth={2} aria-hidden="true"
 												class="flex-none text-m-muted motion-safe:transition-transform {activeTreeCollapsed ? 'duration-[182ms] ease-in' : 'rotate-180 duration-[280ms] ease-out'}" />
 										</span>
 										<span class="font-num tnum mt-0.5 block truncate text-[12px] leading-[17px] font-normal text-m-muted">
-											{isSubscription ? '远程' : '本地'} · {totalNodes} 个节点 · {formatProfileTimestamp(activeProfile)}
+											{isSubscription ? '远程' : '本地'} · {totalNodes} 个节点 · {preview
+												? activeProfile.routingState === 'pending' ? '规则同步中' : activeProfile.routingState != null ? '路由未就绪' : '点按切换配置'
+												: formatProfileTimestamp(activeProfile)}
 										</span>
 									</span>
 								</button>
@@ -478,13 +493,13 @@
 						<!-- Seamless Body Inside Same Card -->
 						<NodeDisclosure id={treeId} expanded={!activeTreeCollapsed} {instant} duration={280}>
 							<div class="border-t-[0.5px] border-m-line"></div>
-							{#if mobileApp.groups.length > 0}
+							{#if !preview && mobileApp.groups.length > 0}
 								<!-- Level 2: Policy Groups (Max 3 Levels Hard Cap) -->
 								<div class="m-divider-list m-divider-inset-text">
 									{#each mobileApp.groups as group, index (group.name)}
 										{@const expanded = isGroupExpanded(group.name, index)}
 										{@const selectedNode = resolveGroupSelectedNode(group)}
-										{@const groupProbing = mobileApp.isGroupProbing(group.name)}
+										{@const groupProbing = mobileApp.groupProbeProgress(group.name)}
 										{@const groupMemberCount = mobileApp.visibleGroupMemberTags(group).length}
 										{@const panelId = treeId + '-group-' + index}
 										<div
@@ -555,6 +570,13 @@
 													<ChevronRight size={18} strokeWidth={2} aria-hidden="true" />
 												</button>
 											</div>
+											{#if groupProbing}
+												<div role="progressbar" aria-label={group.name + ' 测速进度'}
+													aria-valuenow={groupProbing.done} aria-valuemin={0} aria-valuemax={groupProbing.total}
+													class="mx-4 -mt-1 mb-1 h-[3px] overflow-hidden rounded-full bg-m-fill">
+													<div class="h-full origin-left bg-m-blue" style:transform={'scaleX(' + groupProbing.done / groupProbing.total + ')'}></div>
+												</div>
+											{/if}
 
 											<NodeDisclosure id={panelId} {expanded} {instant} duration={220}>
 												{@const allMembers = getLevel3Members(group)}
@@ -582,7 +604,8 @@
 											{@render nodeTile(
 												{ kind: 'node', tag: node.tag, node },
 												node.groups[0] ?? mobileApp.activeGroupName,
-												mobileApp.currentNode?.tag === node.tag,
+												preview ? preview.selected === node.tag : mobileApp.demoMode && mobileApp.currentNode?.tag === node.tag,
+												preview ?? undefined,
 											)}
 										{/each}
 									</div>
@@ -609,9 +632,9 @@
 								type="button"
 								disabled={mobileApp.isSwitchingProfile}
 								aria-busy={mobileApp.isSwitchingProfile}
-								aria-label={`切换并展开配置：${profile.name}`}
+								aria-label={`${profile.active ? '返回当前配置' : canPreview(profile) ? '预选节点' : '切换并展开配置'}：${profile.name}`}
 								class="flex min-h-[48px] min-w-0 flex-1 items-center gap-2.5 rounded-xl text-left transition-opacity duration-150 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-								onclick={() => void handleSelectProfile(profile.id)}
+								onclick={() => void handleSelectProfile(profile)}
 							>
 								<ProfileAvatar {profile} />
 								<span class="min-w-0 flex-1">
@@ -619,7 +642,7 @@
 										{profile.name}
 									</span>
 									<span class="font-num tnum mt-0.5 block truncate text-[12px] leading-[17px] font-normal text-m-muted">
-										{isSubscription ? '远程' : '本地'} · {totalNodes} 个节点 · {formatProfileTimestamp(profile)}
+										{profile.active ? '当前' : isSubscription ? '远程' : '本地'} · {totalNodes} 个节点 · {formatProfileTimestamp(profile)}
 									</span>
 								</span>
 							</button>

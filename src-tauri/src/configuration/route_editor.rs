@@ -110,6 +110,7 @@ pub async fn save(state: &AppState, input: SaveRoutesInput) -> AppResult<SaveRou
                 etag: None,
                 last_modified: None,
                 raw_sha256: None,
+                clash_conversion_verified: false,
                 artifact_sha256: Some(builtin.artifact_sha256.clone()),
                 entry_count: Some(builtin.entry_count),
                 last_checked_at_unix_ms: Some(builtin.updated_at_unix_ms),
@@ -157,8 +158,8 @@ pub async fn save(state: &AppState, input: SaveRoutesInput) -> AppResult<SaveRou
         let mut rs_entries = Vec::new();
         let mut seen_tags: BTreeSet<String> = BTreeSet::new();
         for rs in &rule_sets {
-            if let Some(sha) = &rs.artifact_sha256 {
-                let path = rule_artifact::verify_cached_artifact(state.db().data_dir(), sha)?;
+            if rs.artifact_sha256.is_some() {
+                let path = rule_artifact::verify_profile_artifact(state.db().data_dir(), rs)?;
                 rs_entries.push(json!({
                     "tag": rs.tag,
                     "type": "file",
@@ -174,17 +175,14 @@ pub async fn save(state: &AppState, input: SaveRoutesInput) -> AppResult<SaveRou
             if seen_tags.contains(&rs.tag) {
                 continue;
             }
-            if let Some(sha) = &rs.artifact_sha256 {
-                if let Ok(path) = rule_artifact::verify_cached_artifact(state.db().data_dir(), sha)
-                {
-                    rs_entries.push(json!({
-                        "tag": rs.tag,
-                        "type": "file",
-                        "format": "zrs",
-                        "path": path.to_string_lossy(),
-                    }));
-                    seen_tags.insert(rs.tag.clone());
-                }
+            if let Ok(path) = rule_artifact::verify_user_artifact(state.db().data_dir(), rs) {
+                rs_entries.push(json!({
+                    "tag": rs.tag,
+                    "type": "file",
+                    "format": "zrs",
+                    "path": path.to_string_lossy(),
+                }));
+                seen_tags.insert(rs.tag.clone());
             }
         }
         // Keep any inline/file rule_sets already present in content that aren't in `rule_sets`.

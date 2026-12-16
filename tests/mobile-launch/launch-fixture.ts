@@ -1,4 +1,6 @@
 import type { Page } from '@playwright/test';
+import { mobileAppConfig } from '../ui-controls/mobile-app-config';
+import { installBootstrapFixture } from './bootstrap-fixture';
 
 type FixtureOptions = {
   theme?: string;
@@ -21,6 +23,7 @@ declare global {
 }
 
 export async function installLaunchFixture(page: Page, options: FixtureOptions = {}) {
+  await installBootstrapFixture(page);
   if (options.native !== false) {
     await page.addInitScript(() => {
       // Match the absolute native-UA detection without coupling assertions to
@@ -80,15 +83,12 @@ export async function installLaunchFixture(page: Page, options: FixtureOptions =
       health: { healthy: false, outbound_devices: [] },
     };
 
-    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
-      metadata: { currentWindow: { label: 'main' } },
-      transformCallback: () => ++nextId,
-      invoke: async (command: string) => {
-        fixture.calls.push(command);
+    const scene = {
+      async read(command: string) {
         switch (command) {
           case 'app_config_get':
             if (holdConfig) await new Promise<void>((resolve, reject) => configRequests.push({ resolve, reject }));
-            return { ui: {} };
+            return structuredClone(opts.app);
           case 'gui_interaction_surface_snapshot':
             return { navigation: [], actions: [], features: [] };
           case 'gui_mobile_platform_snapshot':
@@ -98,6 +98,11 @@ export async function installLaunchFixture(page: Page, options: FixtureOptions =
             return disconnected;
           case 'mobile_get_effective_dns_snapshot':
             return { dns: { enabled: false, dnsHijack: true }, digest: null };
+          case 'gui_user_rule_sets_list':
+            return { revision: '1', ruleSets: [] };
+          case 'builtin_rule_set_list':
+          case 'gui_policy_groups':
+          case 'gui_config_policy_groups':
           case 'proxy_config_list':
           case 'subscription_list':
           case 'rule_set_list':
@@ -121,7 +126,15 @@ export async function installLaunchFixture(page: Page, options: FixtureOptions =
             return null;
         }
       },
+    };
+    Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
+      metadata: { currentWindow: { label: 'main' } },
+      transformCallback: () => ++nextId,
+      invoke: async (command: string) => {
+        fixture.calls.push(command);
+        return command === 'mobile_bootstrap_snapshot' ? window.fixtureBootstrap(scene.read) : scene.read(command);
+      },
     } });
     Object.defineProperty(window, '__TAURI_EVENT_PLUGIN_INTERNALS__', { value: { unregisterListener() {} } });
-  }, options);
+  }, { ...options, app: { ...mobileAppConfig, activeProxyConfigId: null } });
 }

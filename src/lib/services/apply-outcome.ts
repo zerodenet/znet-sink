@@ -17,6 +17,6 @@ export function checkApply(outcome: ApplyOutcome | null | undefined): boolean {
   });
 }
 
-export function selectionMessage(outcome: ApplyOutcome, name: string): string {
-  return checkApply(outcome) ? `已启用 ${name}` : `已选择 ${name}，将在内核启动时应用`;
+export function selectionMessage(outcome: ApplyOutcome): string {
+  return checkApply(outcome) ? '已启用配置' : '已选择配置，将在内核启动时应用';
 }

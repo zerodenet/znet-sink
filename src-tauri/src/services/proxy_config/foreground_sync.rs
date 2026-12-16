@@ -55,6 +55,10 @@ mod native {
         running: None,
     });
 
+    pub(crate) fn is_foreground() -> bool {
+        LIFECYCLE.lock().is_ok_and(|gate| gate.foreground)
+    }
+
     pub(crate) fn resume(app: &AppHandle) {
         let Some(state) = app
             .try_state::<AppState>()
@@ -97,7 +101,7 @@ mod native {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-pub(crate) use native::{resume, suspend};
+pub(crate) use native::{is_foreground, resume, suspend};
 
 #[cfg(test)]
 #[test]

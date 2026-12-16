@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Check, Layers, LoaderCircle, Search, X } from '@lucide/svelte';
+	import { Check, Layers, Search, X } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { Input } from '$lib/components/ui/input';
 	import NodeProbeButton from './NodeProbeButton.svelte';
@@ -368,7 +368,7 @@
 												data-node-probing="true"
 												class="inline-flex flex-none items-center gap-1 text-[12px] leading-[17px] font-medium text-m-blue-text"
 											>
-												<LoaderCircle size={12} strokeWidth={2.2} class="animate-spin" aria-hidden="true" />
+												<span class="m-progress-spin inline-block size-3 flex-none rounded-full border-2 border-current border-t-transparent" aria-hidden="true"></span>
 												<span>测速中</span>
 											</span>
 										{:else}
@@ -400,7 +400,7 @@
 												data-node-probing="true"
 												class="inline-flex flex-none items-center gap-1 text-[12px] leading-[17px] font-medium text-m-blue-text"
 											>
-												<LoaderCircle size={12} strokeWidth={2.2} class="animate-spin" aria-hidden="true" />
+												<span class="m-progress-spin inline-block size-3 flex-none rounded-full border-2 border-current border-t-transparent" aria-hidden="true"></span>
 												<span>测速中</span>
 											</span>
 										{:else if member.selectedNode}

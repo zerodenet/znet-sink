@@ -148,10 +148,13 @@ async function openMobileV2Home(page: Page, options: FixtureOptions) {
               dualStack: true,
               dnsHijack: true,
             };
+          case 'proxy_config_get':
+            return { id: 'prof-1', revision: 1, name: '测试配置', content: { outbounds: [] } };
           case 'proxy_config_list':
             return [
               {
                 id: 'prof-1',
+                revision: 1,
                 name: '测试配置',
                 active: true,
                 kernel: 'zero',

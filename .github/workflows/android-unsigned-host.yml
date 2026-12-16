@@ -89,7 +89,7 @@ jobs:
         run: |
           set -euo pipefail
           pnpm test:licenses
-          pnpm build
+          ZNET_MOBILE_ONLY=1 pnpm build
           mkdir -p "$GRADLE_USER_HOME/init.d"
           cp scripts/license-gradle.init.gradle "$GRADLE_USER_HOME/init.d/license-gradle.init.gradle"
           node scripts/license-rust.mjs \

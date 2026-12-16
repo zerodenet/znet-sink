@@ -406,6 +406,7 @@ fn parse_policy_group(value: Value) -> Option<GuiPolicyGroup> {
     let members = parse_policy_members(&value, selected.as_deref());
 
     Some(GuiPolicyGroup {
+        scope: None,
         name: tag,
         kind: string_at(&value, &["policy_kind", "policyKind", "kind", "type"])
             .unwrap_or_else(|| "unknown".to_string()),
@@ -520,19 +521,69 @@ fn parse_policy_member(value: Value, selected: Option<&str>) -> Option<GuiPolicy
     })
 }
 
+#[test]
+fn policy_receipt_cannot_infer_acceptance_or_selection_from_request() {
+    for value in [
+        serde_json::json!({}),
+        serde_json::json!({"selected":"t"}),
+        serde_json::json!({"accepted":true,"target_tag":"t"}),
+        serde_json::json!({"accepted":"true","selected":"t"}),
+        serde_json::json!({"accepted":true,"result":{"selected":"other"}}),
+        serde_json::json!({"accepted":true,"result":{"selected":"t","policy_tag":"other"}}),
+    ] {
+        assert!(parse_policy_selection(&value, "g".into(), "t".into()).is_err());
+    }
+    for accepted in [false, true] {
+        let value = serde_json::json!({"accepted":accepted,"result":{"selected":"t","message":"synthetic"}});
+        let result = parse_policy_selection(&value, "g".into(), "t".into()).unwrap();
+        assert_eq!(result.accepted, accepted);
+        assert!(result.message.is_none());
+    }
+}
+
 pub fn parse_policy_selection(
     value: &Value,
     policy_tag: String,
     target_tag: String,
-) -> GuiPolicySelectionResult {
-    let result = nested_value(value, &["result"]).unwrap_or(value);
-    GuiPolicySelectionResult {
-        policy_tag: string_at(result, &["policy_tag", "policyTag"]).unwrap_or(policy_tag),
-        target_tag,
-        selected: string_at(result, &["selected", "target_tag", "targetTag"]),
-        accepted: bool_at(value, &["accepted"]).unwrap_or(true),
-        message: string_at(result, &["message"]),
+) -> AppResult<GuiPolicySelectionResult> {
+    let invalid = || AppError::internal("策略选择回执未确认");
+    let accepted = value["accepted"].as_bool().ok_or_else(invalid)?;
+    let result = value.get("result").unwrap_or(value);
+    for object in [value, result] {
+        for (key, expected) in [
+            ("policy_tag", &policy_tag),
+            ("policyTag", &policy_tag),
+            ("target_tag", &target_tag),
+            ("targetTag", &target_tag),
+        ] {
+            if object
+                .get(key)
+                .is_some_and(|v| v.as_str() != Some(expected))
+            {
+                return Err(invalid());
+            }
+        }
+        if object
+            .get("accepted")
+            .is_some_and(|v| v.as_bool() != Some(accepted))
+            || (accepted
+                && object
+                    .get("selected")
+                    .is_some_and(|v| v.as_str() != Some(&target_tag)))
+        {
+            return Err(invalid());
+        }
     }
+    if accepted && result["selected"].as_str() != Some(&target_tag) {
+        return Err(invalid());
+    }
+    Ok(GuiPolicySelectionResult {
+        policy_tag,
+        selected: accepted.then(|| target_tag.clone()),
+        target_tag,
+        accepted,
+        message: None,
+    })
 }
 
 #[cfg(feature = "tool-node-probe")]

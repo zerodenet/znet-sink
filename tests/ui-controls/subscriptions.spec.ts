@@ -6,7 +6,9 @@ const dialog = (page: Page) => page.getByRole('dialog');
 const inspect = (page: Page) => main(page).getByRole('button', { name: '更多配置操作' }).click();
 const refresh = (page: Page) => page.getByRole('button', { name: '刷新配置列表' });
 const sync = (page: Page) => main(page).getByRole('button', { name: '更新订阅' });
-const once = [{ command: 'proxy_config_sync_subscription', args: { id: 'main', requestId: undefined } }];
+const once = [{ command: 'proxy_config_sync_subscription', args: { id: 'main', requestId: undefined, operationId: expect.stringMatching(/^[0-9a-f]{32}$/),
+  guard: { expectedActiveId: 'main', expectedSelectionGeneration: 0, expectedRevision: 1,
+    expectedUrl: 'https://example.test/sub', recoverEmpty: false } } }];
 const snapshot = (page: Page) => page.evaluate(() => {
   const { rows, calls, reads, replies } = window.subscriptionProbe;
   return { rows, calls, reads, replies };

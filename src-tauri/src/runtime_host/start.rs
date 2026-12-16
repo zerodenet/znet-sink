@@ -153,6 +153,8 @@ fn restart_inner(app_handle: AppHandle) -> AppResult<CoreProcessStatus> {
 }
 
 pub fn start(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<CoreProcessStatus> {
+    // A denied start must not consume the previous generation's stop evidence.
+    crate::configuration::runtime_apply::admitted_runtime(state.inner())?;
     state.runtime_host().run("start", true, || {
         if state.is_shutting_down() {
             return Err(AppError::internal("application is shutting down"));
@@ -162,6 +164,8 @@ pub fn start(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<Cor
 }
 pub fn restart(app_handle: AppHandle) -> AppResult<CoreProcessStatus> {
     let state = app_handle.state::<AppState>();
+    // In particular, do not stop a working child for a forbidden restart.
+    crate::configuration::runtime_apply::admitted_runtime(state.inner())?;
     state.runtime_host().run("restart", true, || {
         if state.is_shutting_down() {
             return Err(AppError::internal("application is shutting down"));

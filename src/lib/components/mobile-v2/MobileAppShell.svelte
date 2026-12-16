@@ -87,6 +87,15 @@
 	const loadAboutView = () => import('./settings/AboutView.svelte');
 	const loadLogsView = () => import('./settings/LogsView.svelte');
 
+	let { hasLaunchPanel = false }: { hasLaunchPanel?: boolean } = $props();
+	// Standalone shells have no entry panel to present bootstrap failures.
+	$effect(() => {
+		const message = mobileApp.bootstrapError;
+		if (!hasLaunchPanel && message) {
+			untrack(() => mobileApp.showToast(message, { tone: 'error' }));
+		}
+	});
+
 	let shellEl = $state<HTMLDivElement | null>(null);
 	let pageVisible = $state(typeof document === 'undefined' ? true : document.visibilityState !== 'hidden');
 
@@ -135,6 +144,11 @@
 			Boolean(document.querySelector('[data-slot="select-content"][data-state="open"]'));
 
 		const onAndroidBack = (event: Event) => {
+			// Both listeners target window; the shell can run before the nested import error.
+			if (mobileNav.sheet?.kind === 'profile-add' && document.querySelector('[data-profile-add-error]')) {
+				event.preventDefault();
+				return;
+			}
 			if (hasOpenSelectMenu()) {
 				document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
 				event.preventDefault();
@@ -146,7 +160,7 @@
 				return;
 			}
 			if (mobileNav.sheet !== null) {
-				mobileNav.closeSheet();
+				if (mobileNav.sheet.kind !== 'profile-add' || !mobileApp.importBusy) mobileNav.closeSheet();
 				event.preventDefault();
 				return;
 			}
@@ -183,7 +197,7 @@
 			// Let bits-ui Sheet own Escape when closing a sheet so we never double-pop the subpage underneath.
 			if (mobileNav.wasSheetClosedRecently()) return;
 			if (mobileNav.sheet !== null) {
-				mobileNav.closeSheet();
+				if (mobileNav.sheet.kind !== 'profile-add' || !mobileApp.importBusy) mobileNav.closeSheet();
 				event.preventDefault();
 				return;
 			}
@@ -453,6 +467,7 @@
 
 <div
 	bind:this={shellEl}
+	hidden={hasLaunchPanel && mobileApp.bootstrapError !== null}
 	data-platform={mobilePlatform.runtimePlatform}
 	data-responsive-preview={mobilePlatform.responsivePreview}
 	class="relative flex h-full w-full min-w-0 flex-col overflow-hidden bg-m-bg text-m-text select-none"
@@ -820,7 +835,7 @@
 					message: mobileNav.sheet.message,
 					detail: mobileNav.sheet.detail,
 					retryLabel: mobileNav.sheet.retryLabel,
-					onRetry: mobileNav.sheet.onRetry ?? (() => mobileApp.retryLastErrorAction()),
+					onRetry: mobileNav.sheet.onRetry,
 				}}
 			/>
 		{:else if mobileNav.sheet.kind === 'node-display'}

@@ -82,7 +82,7 @@ pub async fn select_policy(
     )
     .await?;
 
-    Ok(parse_policy_selection(&value, policy_tag, target_tag))
+    parse_policy_selection(&value, policy_tag, target_tag)
 }
 
 /// Probe a url_test policy group (triggers latency measurement).

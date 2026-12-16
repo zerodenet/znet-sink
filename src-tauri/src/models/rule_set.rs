@@ -88,6 +88,9 @@ pub struct UserRuleSet {
     pub last_modified: Option<String>,
     #[serde(default)]
     pub raw_sha256: Option<String>,
+    /// Required for remote formats that can pass through Clash conversion.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clash_conversion_verified: bool,
     #[serde(default)]
     pub artifact_sha256: Option<String>,
     #[serde(default)]

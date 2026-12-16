@@ -92,6 +92,10 @@ impl Drop for ManagedProxyDialGuard {
 
 pub(super) struct ManagedCoreProcess {
     pub child: Option<Child>,
+    // Private lifecycle evidence, never reconstructed from the UI projection.
+    pub reaped_generation: Option<u64>,
+    pub clean_stop_generation: Option<u64>,
+    pub stop_incomplete: bool,
     pub stderr_handle: Option<JoinHandle<()>>,
     pub status: CoreProcessStatus,
     pub endpoint: Option<crate::models::core::CoreEndpoint>,
@@ -264,6 +268,9 @@ impl Default for ManagedCoreProcess {
     fn default() -> Self {
         Self {
             child: None,
+            reaped_generation: None,
+            clean_stop_generation: None,
+            stop_incomplete: false,
             endpoint: None,
             core_instance_id: None,
             managed_http_proxy: None,
@@ -689,6 +696,46 @@ impl Host {
         }
     }
 
+    #[cfg(all(test, unix, not(any(target_os = "android", target_os = "ios"))))]
+    pub(crate) fn fail_test_stop_wait(state: &crate::state::app_state::AppState) {
+        assert!(state
+            .runtime_host()
+            .run("stop", false, || {
+                super::stop::stop_with_wait(None, state, true, None, |_, _| {
+                    Err(std::io::ErrorKind::TimedOut.into())
+                })
+            })
+            .is_err());
+    }
+
+    /// Configuration admission is stricter than the read-only UI projection.
+    /// In particular, wait failure retains the child and cleanup failure can
+    /// leave an Exited projection. Neither authorizes an offline commit.
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn configuration_state(&self) -> AppResult<CoreProcessState> {
+        let process = self
+            .process
+            .lock()
+            .map_err(|_| AppError::internal("managed process state lock poisoned"))?;
+        let state = &process.status.state;
+        match state {
+            CoreProcessState::Running | CoreProcessState::Starting => Ok(state.clone()),
+            CoreProcessState::NotStarted | CoreProcessState::Exited
+                if !process.stop_incomplete
+                    && process.child.is_none()
+                    && process.status.pid.is_none()
+                    && process.endpoint.is_none() =>
+            {
+                Ok(state.clone())
+            }
+            _ => Err(AppError::conflict(
+                "proxy_config",
+                "selection",
+                "请先确认内核已停止并完成清理",
+            )),
+        }
+    }
+
     pub(crate) fn process_status(&self) -> AppResult<CoreProcessStatus> {
         self.process
             .lock()
@@ -730,6 +777,35 @@ impl Host {
     pub(crate) fn advance_generation(&self) -> u64 {
         self.generation.fetch_add(1, Ordering::SeqCst) + 1
     }
+    /// A fresh host, an empty PID or a disconnected proxy alone is not a
+    /// stop receipt. Exclude the watchdog and transitions through the CAS.
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn with_confirmed_stop(
+        &self,
+        action: impl FnOnce() -> AppResult<()>,
+    ) -> AppResult<()> {
+        let uncertain = || AppError {
+            code: "config_apply_uncertain",
+            message: "请先确认内核已停止".into(),
+            details: None,
+        };
+        let _transition = self.transition.try_lock().map_err(|_| uncertain())?;
+        let snapshot = self.snapshot();
+        let process = self.process.lock().map_err(|_| uncertain())?;
+        if snapshot.desired_running
+            || process.clean_stop_generation != Some(snapshot.generation)
+            || process.reaped_generation != Some(snapshot.generation)
+            || process.child.is_some()
+            || process.status.pid.is_some()
+            || process.endpoint.is_some()
+            || process.status.state != CoreProcessState::Exited
+        {
+            return Err(uncertain());
+        }
+        drop(process);
+        action()
+    }
+
     pub(crate) fn snapshot(&self) -> HostSnapshot {
         let mut snapshot = self
             .diagnostics

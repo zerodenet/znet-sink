@@ -312,6 +312,7 @@ fn parse_config_policy_group(
     let members = parse_config_policy_members(&value, selected.as_deref(), outbound_kinds);
 
     Some(GuiPolicyGroup {
+        scope: None,
         name: tag,
         kind: string_at(&value, &["type", "kind", "policy_kind", "policyKind"])
             .unwrap_or_else(|| "selector".to_string()),

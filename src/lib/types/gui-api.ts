@@ -240,6 +240,7 @@ export interface MobileBootstrapProfile {
   updatedAtMs: number;
   active: boolean;
   hasContent: boolean;
+  routingState?: 'pending' | 'blocked' | null;
   hasDecryptPassword: boolean;
 }
 
@@ -386,6 +387,7 @@ export interface PolicyProbeAccepted {
 }
 
 export interface PolicyGroup {
+  scope?: ClientScope;
   available?: boolean;
   reason?: string;
   name: string;

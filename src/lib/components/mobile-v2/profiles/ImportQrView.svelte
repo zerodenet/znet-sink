@@ -1,16 +1,17 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { ClipboardPaste, FileText, Link2, Plus, QrCode, ScanLine } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { setPendingImportDraft } from '$lib/features/mobile-v2/import-draft';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import { detectMobileImportSourceFormat } from '$lib/features/mobile-v2/qr-scanner';
-	import { formatMobileErrorMessage, mobileApp } from '$lib/features/mobile-v2/state.svelte';
+	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
 	import QrScanSheet from './QrScanSheet.svelte';
 
 	let qrScanOpen = $state(false);
-	let importing = $state(false);
+	let importing = $derived(mobileApp.importBusy);
+	onDestroy(() => mobileApp.detachImportView());
 	let scanError = $state<string | null>(null);
 
 	async function handleQrDetected(text: string) {
@@ -26,22 +27,16 @@
 			return;
 		}
 
-		importing = true;
 		try {
 			const ok =
 				detected.kind === 'url'
 					? await mobileApp.importSubscriptionLink(trimmed)
 					: await mobileApp.importLocalConfig(trimmed, '扫码配置');
-			if (!ok) {
-				scanError = mobileApp.lastActionError || '扫码导入失败，请检查二维码内容或网络后重试。';
+			if (!ok && !mobileApp.importErrorDetail) {
+				scanError = mobileApp.importError || '扫码导入失败，请检查二维码内容或网络后重试。';
 			}
-		} catch (err) {
-			if (import.meta.env.DEV) {
-				console.debug('[import-qr] import failed', err instanceof Error ? err.name : 'unknown');
-			}
-			scanError = formatMobileErrorMessage(err, '扫码导入失败，请检查二维码内容或网络后重试。');
-		} finally {
-			importing = false;
+		} catch {
+			scanError = '扫码导入失败，请检查二维码内容或网络后重试。';
 		}
 	}
 

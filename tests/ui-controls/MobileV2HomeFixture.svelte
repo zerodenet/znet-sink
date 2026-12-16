@@ -29,7 +29,7 @@
       message={mobileNav.sheet.message}
       detail={mobileNav.sheet.detail}
       retryLabel={mobileNav.sheet.retryLabel}
-      onRetry={mobileNav.sheet.onRetry ?? (() => mobileApp.retryLastErrorAction())}
+      onRetry={mobileNav.sheet.onRetry}
     />
   {/if}
 </div>

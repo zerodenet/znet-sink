@@ -36,6 +36,16 @@ impl ExitCleanup {
     /// so slow stderr pipe closure or OS proxy calls can never block status
     /// reads, endpoint lookups, or shutdown.
     pub(super) fn run(self, state: &AppState) {
+        self.retire();
+        if let Err(error) = system_proxy_guard::disable_with_guard() {
+            state
+                .runtime_host()
+                .record_error(format!("proxy cleanup after core exit: {}", error.message));
+        }
+    }
+
+    /// Explicit stop already attempted capture cleanup and owns its result.
+    pub(super) fn retire(self) {
         if let Some(handle) = self.stderr_handle {
             let _ = std::thread::Builder::new()
                 .name("zero-stderr-reaper".into())
@@ -45,11 +55,6 @@ impl ExitCleanup {
         }
         if let Some(endpoint) = self.endpoint {
             crate::kernel::connection::reset_endpoint(&endpoint);
-        }
-        if let Err(error) = system_proxy_guard::disable_with_guard() {
-            state
-                .runtime_host()
-                .record_error(format!("proxy cleanup after core exit: {}", error.message));
         }
     }
 }

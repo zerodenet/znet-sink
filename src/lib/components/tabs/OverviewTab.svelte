@@ -1,5 +1,6 @@
 <script lang="ts">
   import { selectionMessage } from '$lib/services/apply-outcome';
+  import { selectionFailure } from '$lib/services/subscription-outcome.svelte';
   import { onMount } from 'svelte';
   import { store } from '$lib/services/store.svelte';
   import { overviewData } from '$lib/services/overview-data.svelte';
@@ -298,9 +299,9 @@
         guiState.refreshNodeStateAfterConfigChange(),
         guiState.refreshAll(),
       ]);
-      toast.success(selectionMessage(activation, entry.name));
+      toast.success(selectionMessage(activation));
     } catch (error) {
-      toast.error(getAppErrorMessage(error, '切换配置失败'));
+      toast.error(selectionFailure(error));
     } finally {
       activatingSourceId = null;
     }

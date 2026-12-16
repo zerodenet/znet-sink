@@ -366,6 +366,8 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         proxy_config_commands::proxy_config_sync_all_subscriptions,
         proxy_config_commands::proxy_config_detach_subscription,
         proxy_config_commands::proxy_config_set_active,
+        proxy_config_commands::proxy_config_operation_status,
+        proxy_config_commands::proxy_config_abandon_stopped,
         proxy_config_commands::proxy_config_remove,
         proxy_config_commands::proxy_config_update_rule_set,
         proxy_config_commands::proxy_config_update_all_rule_sets,

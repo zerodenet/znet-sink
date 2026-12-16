@@ -1,0 +1,928 @@
+//! Remote-only admission. A partial inventory is data for selection, never a
+//! replacement for a validated routing snapshot. No downloads or cache writes.
+use super::*;
+use crate::services::proxy_config::subscription_options as options;
+use providers::{provider_error, ClashProxyProvider};
+use std::collections::BTreeMap;
+
+type Inventory = (ParsedSubscriptionConfig, Option<AppError>);
+
+fn diagnostic(kind: MainFailure) -> AppError {
+    super::super::proxy_config::main_failure(AppError::invalid_argument(CLASH), kind)
+}
+
+fn declarations(
+    root: &mut Value,
+    warning: &mut Option<AppError>,
+) -> Vec<(usize, ClashProxyProvider)> {
+    let Some(table) = root.get_mut("proxy-providers") else {
+        return Vec::new();
+    };
+    let Some(table) = table.as_object_mut() else {
+        warning.get_or_insert(provider_error(MainFailure::ProviderTable, None));
+        return Vec::new();
+    };
+    if table.len() > providers::MAX_CLASH_PROXY_PROVIDERS {
+        warning.get_or_insert(provider_error(MainFailure::ProviderLimit, None));
+        return Vec::new();
+    }
+    table
+        .iter_mut()
+        .enumerate()
+        .filter_map(|(i, (name, raw))| {
+            let index = i + 1;
+            match providers::inventory_declaration(name, raw, index) {
+                Ok(p) => Some((index, p)),
+                Err(error) => {
+                    warning.get_or_insert(error);
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn remote_provider_requests(
+    text: &str,
+    format: SubscriptionFormat,
+    inline: &mut Option<(Value, bool)>,
+) -> AppResult<Vec<(String, String)>> {
+    *inline = None;
+    let Some((mut root, _)) = clash_source(text, format, ClashScan::Discover(inline))? else {
+        return Ok(Vec::new());
+    };
+    Ok(declarations(&mut root, &mut None)
+        .into_iter()
+        .filter(|(_, p)| p.inline_payload.is_none())
+        .map(|(_, p)| (p.name, p.url))
+        .collect())
+}
+
+/// Some(issue) plus the _blocked_source key means inventory only. An issue
+/// without that key is an advisory about unrelated rejected leaf entries.
+/// Neither case is a claim that the host has saved or applied the profile.
+pub(crate) fn parse_remote_inventory(
+    text: &str,
+    format: SubscriptionFormat,
+    preserve_rules: bool,
+    bodies: Vec<(String, String)>,
+) -> AppResult<Inventory> {
+    parse_remote_inventory_diagnosed(text, format, preserve_rules, bodies, &mut None)
+}
+
+/// Only an identical, already admitted body may reuse the non-Clash dispatcher.
+/// Still perform full conversion and leaf validation; never pin a new body.
+pub(crate) fn parse_negotiated_inventory(
+    text: &str,
+    inline: Option<(Value, bool)>,
+    preserve_rules: bool,
+    unchanged: Option<ParsedSource>,
+    source: &mut Option<ParsedSource>,
+) -> AppResult<Inventory> {
+    if unchanged.is_some_and(|s| s.parsed_format != ParsedFormat::ClashYaml) {
+        *source = None;
+        return other_inventory(
+            normalized_text(text),
+            SubscriptionFormat::Auto,
+            preserve_rules,
+            source,
+        );
+    }
+    if let Some((root, wrapped)) = inline {
+        *source = Some(branch(ParsedFormat::ClashYaml, wrapped));
+        return clash_inventory(root, preserve_rules, Vec::new());
+    }
+    parse_remote_inventory_diagnosed(
+        text,
+        SubscriptionFormat::Auto,
+        preserve_rules,
+        Vec::new(),
+        source,
+    )
+}
+
+pub(crate) fn parse_remote_inventory_diagnosed(
+    text: &str,
+    format: SubscriptionFormat,
+    preserve_rules: bool,
+    bodies: Vec<(String, String)>,
+    source: &mut Option<ParsedSource>,
+) -> AppResult<Inventory> {
+    *source = None;
+    if let Some((root, wrapped)) = clash_source(text, format, ClashScan::Inventory)? {
+        *source = Some(branch(ParsedFormat::ClashYaml, wrapped));
+        return clash_inventory(root, preserve_rules, bodies);
+    }
+    other_inventory(normalized_text(text), format, preserve_rules, source)
+}
+
+// Serialize the same one-node scope directly, without cloning the outbound
+// into a second Value tree. Serde still escapes both the node and its tag.
+fn leaf_scope(node: &Value, tag: &str) -> serde_json::Result<String> {
+    #[derive(serde::Serialize)]
+    struct Scope<'a> {
+        outbounds: [&'a Value; 1],
+        route: Route<'a>,
+    }
+    #[derive(serde::Serialize)]
+    struct Route<'a> {
+        #[serde(rename = "final")]
+        target: Target<'a>,
+    }
+    #[derive(serde::Serialize)]
+    struct Target<'a> {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        outbound: &'a str,
+    }
+    serde_json::to_string(&Scope {
+        outbounds: [node],
+        route: Route {
+            target: Target {
+                kind: "route",
+                outbound: tag,
+            },
+        },
+    })
+}
+
+// Check protocol semantics (including credentials, transport and port), not just
+// schema shape. This temporary validation scope never becomes the profile route.
+fn valid_leaf(node: &Value) -> bool {
+    if options::is_builtin_or_special_outbound(node) {
+        return false;
+    }
+    let Some(tag) = node["tag"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.trim() == *s)
+    else {
+        return false;
+    };
+    let Ok(scope) = leaf_scope(node, tag) else {
+        return false;
+    };
+    zero_config::RuntimeConfig::parse(&scope).is_ok_and(|config| {
+        !matches!(
+            config.outbounds[0].protocol,
+            zero_config::OutboundProtocolConfig::VlessReverse
+        )
+    })
+}
+
+#[derive(Default)]
+struct Nodes {
+    tags: BTreeSet<String>,
+    leaves: Vec<Value>,
+    invalid: usize,
+    unsupported: usize,
+    duplicate: usize,
+}
+
+impl Nodes {
+    fn admit(&mut self, node: &Value, independent: bool) -> bool {
+        if !valid_leaf(node) {
+            self.invalid += 1;
+            return false;
+        }
+        if !self.tags.insert(node["tag"].as_str().unwrap().to_owned()) {
+            self.duplicate += 1;
+            return false;
+        }
+        // A relay landing must never become an unchained node on degradation.
+        if independent {
+            self.leaves.push(node.clone());
+        }
+        true
+    }
+
+    fn warning(&self) -> Option<AppError> {
+        (self.invalid + self.duplicate + self.unsupported > 0).then(|| {
+            diagnostic(MainFailure::Nodes {
+                invalid: self.invalid,
+                duplicate: self.duplicate,
+                unsupported: self.unsupported,
+            })
+        })
+    }
+}
+
+fn finish(
+    mut parsed: ParsedSubscriptionConfig,
+    warning: Option<AppError>,
+    source: Value,
+) -> AppResult<Inventory> {
+    parsed.node_count = count_proxy_nodes(&parsed.content);
+    if parsed.node_count == 0 {
+        return Err(warning.unwrap_or_else(|| diagnostic(MainFailure::NoUsableNodes)));
+    }
+    if warning.is_some() {
+        parsed.content["_blocked_source"] = if source.is_null() { json!({}) } else { source };
+    }
+    Ok((parsed, warning))
+}
+
+fn clash_inventory(
+    mut root: Value,
+    preserve_rules: bool,
+    bodies: Vec<(String, String)>,
+) -> AppResult<Inventory> {
+    let mut warning = None;
+    let mut nodes = Nodes::default();
+    let mut ambiguous = false;
+    if let Some(proxies) = root.get_mut("proxies") {
+        if let Some(list) = proxies.as_array_mut() {
+            list.retain(|raw| {
+                let tag = raw["name"].as_str().unwrap_or_default().trim();
+                let reserved = matches!(
+                    tag.to_ascii_lowercase().as_str(),
+                    "direct" | "pass" | "reject" | "block"
+                );
+                let before = nodes.unsupported;
+                let Some(node) = providers::convert_entry_counted(raw, &mut nodes.unsupported)
+                else {
+                    ambiguous |= reserved;
+                    nodes.invalid += usize::from(before == nodes.unsupported);
+                    return false;
+                };
+                let valid = nodes.admit(&node.outbound, node.dialer_proxy.is_none());
+                ambiguous |= !valid && reserved;
+                valid
+            });
+        } else {
+            warning = Some(diagnostic(MainFailure::ProxyList));
+        }
+    }
+    let inline_invalid = nodes.invalid;
+    let mut received = BTreeMap::new();
+    for (name, body) in bodies {
+        if received.insert(name.clone(), Some(body)).is_some() {
+            received.insert(name, None);
+        }
+    }
+    let mut resolved = Vec::new();
+    let mut budget = options::MAX_CLASH_REGEX_STEPS_TOTAL;
+    for (index, p) in declarations(&mut root, &mut warning) {
+        let result = (|| {
+            let items = if let Some(inline) = &p.inline_payload {
+                providers::convert_items(inline, Some(&mut nodes.invalid))
+            } else {
+                let remote = received
+                    .remove(&p.name)
+                    .flatten()
+                    .ok_or_else(|| provider_error(MainFailure::ProviderMissing, Some(index)))
+                    .and_then(|body| {
+                        providers::payload(&body, index, Some(&mut nodes.invalid))
+                            .map_err(|e| parse_failure(e, MainFailure::ProviderFormat))
+                    });
+                match remote {
+                    Ok(items) => items,
+                    Err(error) => {
+                        // An explicit HTTP payload is inline inventory, not proof
+                        // of a download. Keep the dependency blocked until ready.
+                        let Some(items) = root["proxy-providers"][&p.name]["payload"].as_array()
+                        else {
+                            return Err(error);
+                        };
+                        warning.get_or_insert(error);
+                        providers::convert_items(items, Some(&mut nodes.invalid))
+                    }
+                }
+            };
+            let mut items = providers::filter_inventory(&p, items, &mut budget, &mut nodes.invalid)
+                .map_err(|e| {
+                    if e.details.is_some() {
+                        e
+                    } else {
+                        provider_error(MainFailure::ProviderFilter, Some(index))
+                    }
+                })?;
+            items.retain(|item| nodes.admit(&item.outbound, item.dialer_proxy.is_none()));
+            if items.is_empty() {
+                return Err(provider_error(MainFailure::ProviderEmpty, Some(index)));
+            }
+            Ok(items)
+        })();
+        match result {
+            Ok(items) => resolved.push((p.name, items)),
+            Err(error) => {
+                warning.get_or_insert(error);
+            }
+        }
+    }
+    if !received.is_empty() {
+        warning.get_or_insert_with(|| diagnostic(MainFailure::ProviderResolve));
+    }
+    let import = ClashImport::Remote { preserve_rules };
+    let explicit = root["rules"]
+        .as_array()
+        .and_then(|r| r.last())
+        .and_then(Value::as_str)
+        .and_then(|s| s.split_once(','))
+        .is_some_and(|(kind, _)| kind.trim().eq_ignore_ascii_case("MATCH"));
+    let (mut content, remote_rule_sets) = match compose_clash(&root, &resolved, import) {
+        Ok((content, sets)) => {
+            if let Some(error) = group_issue(&root, &content, &resolved) {
+                warning.get_or_insert(error);
+            }
+            if count_proxy_nodes(&content) as usize != nodes.tags.len() {
+                warning.get_or_insert_with(|| diagnostic(MainFailure::Relay));
+            }
+            (content, sets)
+        }
+        Err(error) => {
+            warning.get_or_insert(error);
+            (json!({"outbounds":nodes.leaves}), Vec::new())
+        }
+    };
+    // Only an isolated leaf failure may be advisory. Composition has checked
+    // explicit rule targets; group_issue has checked each declared member.
+    // Dynamic expansion, duplicate aliases and relay dependencies are not proof
+    // of independence. Never use an advisory to bypass host/kernel validation.
+    let mut advisory = None;
+    if let Some(error) = nodes.warning() {
+        let dynamic = root["proxy-groups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|g| {
+                g.as_object()
+                    .is_some_and(|o| o.keys().any(|k| k.starts_with("include") || k == "use"))
+            });
+        if warning.is_none()
+            && !ambiguous
+            && !dynamic
+            && nodes.duplicate == 0
+            && nodes.invalid == inline_invalid
+            && nodes.leaves.len() == nodes.tags.len()
+        {
+            advisory = Some(error);
+        } else {
+            warning.get_or_insert(error);
+        }
+    }
+    let mut source = Value::Null;
+    if warning.is_some() {
+        // Keep Zero's existing implicit final only for a complete candidate
+        // or the unchanged first source group. A pruned group cannot authorize
+        // the next group or direct. MATCH is never rewritten here.
+        if !explicit
+            && root["proxy-groups"][0]["name"].as_str().map(str::trim)
+                != content["route"]["final"]["outbound"].as_str()
+        {
+            if let Some(route) = content.get_mut("route").and_then(Value::as_object_mut) {
+                route.remove("final");
+            }
+        }
+        source =
+            json!({"rules":strings(&root["rules"]),"proxy-groups":groups(&root["proxy-groups"])});
+        if count_proxy_nodes(&content) == 0 {
+            content = json!({"outbounds":nodes.leaves});
+        }
+    }
+    let (parsed, blocked) = finish(
+        ParsedSubscriptionConfig {
+            content,
+            format: SubscriptionFormat::ClashYaml,
+            remote_rule_sets,
+            node_count: 0,
+        },
+        warning,
+        source,
+    )?;
+    Ok((parsed, blocked.or(advisory)))
+}
+
+fn group_issue(
+    root: &Value,
+    content: &Value,
+    resolved: &[(String, Vec<ConvertedClashProxy>)],
+) -> Option<AppError> {
+    let groups = root.get("proxy-groups")?;
+    let Some(groups) = groups.as_array() else {
+        return Some(diagnostic(MainFailure::GroupPruned));
+    };
+    let mut tags: BTreeSet<String> = content["outbounds"]
+        .as_array()?
+        .iter()
+        .filter_map(|n| n["tag"].as_str().map(str::to_owned))
+        .collect();
+    for (i, g) in groups.iter().enumerate() {
+        let Some(name) = g["name"].as_str().map(str::trim) else {
+            return Some(diagnostic(MainFailure::GroupPruned));
+        };
+        if !tags.insert(name.to_owned())
+            || content["outbound_groups"][i]["tag"] != name
+            || g.get("type").is_some_and(|t| {
+                !matches!(
+                    t.as_str(),
+                    Some("select" | "url-test" | "fallback" | "load-balance" | "relay")
+                )
+            })
+        {
+            return Some(diagnostic(MainFailure::GroupPruned));
+        }
+    }
+    for g in groups {
+        if g.get("use").is_some_and(|v| {
+            v.as_array().is_none_or(|a| {
+                a.iter().any(|p| {
+                    !resolved
+                        .iter()
+                        .any(|(name, _)| Some(name.as_str()) == p.as_str().map(str::trim))
+                })
+            })
+        }) {
+            return Some(diagnostic(MainFailure::ProviderMissing));
+        }
+        if g.get("proxies").is_some_and(|v| {
+            v.as_array().is_none_or(|a| {
+                a.iter().any(|m| {
+                    m.as_str()
+                        .and_then(|s| normalize_outbound_ref(s, &tags))
+                        .is_none()
+                })
+            })
+        }) {
+            return Some(diagnostic(MainFailure::GroupPruned));
+        }
+    }
+    // Validate references/cycles before a skipped-node diagnostic can be
+    // treated as advisory. Do not load rule sets in a parser validation scope.
+    let scope = json!({"outbounds":content["outbounds"],"outbound_groups":content["outbound_groups"],
+        "route":{"final":content["route"]["final"]}});
+    if zero_config::RuntimeConfig::parse(&scope.to_string()).is_err() {
+        return Some(diagnostic(MainFailure::GroupPruned));
+    }
+    None
+}
+
+// Only source routing fields. Never copy the subscription, provider URLs,
+// headers, arbitrary mapping members or protocol credentials into metadata.
+fn strings(value: &Value) -> Vec<&str> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
+}
+fn groups(value: &Value) -> Vec<Value> {
+    value.as_array().into_iter().flatten().map(|g|json!({
+        "name":g["name"].as_str(),"type":g["type"].as_str(),"proxies":strings(&g["proxies"]),
+        "use":strings(&g["use"]),"filter":g["filter"].as_str(),"exclude-filter":g["exclude-filter"].as_str().or_else(||g["exclude_filter"].as_str()),
+        "include-all":g["include-all"].as_bool().or_else(||g["include_all"].as_bool()),
+        "include-all-proxies":g["include-all-proxies"].as_bool().or_else(||g["include_all_proxies"].as_bool()),
+        "include-all-providers":g["include-all-providers"].as_bool().or_else(||g["include_all_providers"].as_bool()),
+        "strategy":g["strategy"].as_str(),"tolerance":g["tolerance"].as_u64(),
+    })).collect()
+}
+
+fn other_inventory(
+    text: &str,
+    format: SubscriptionFormat,
+    preserve_rules: bool,
+    observed: &mut Option<ParsedSource>,
+) -> AppResult<Inventory> {
+    let decoded = match decode_base64(text) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if is_base64_budget_exceeded_error(&error) => {
+            return Err(parse_failure(error, MainFailure::TooLarge))
+        }
+        Err(_) => None,
+    };
+    let raw = decoded
+        .as_deref()
+        .and_then(|b| std::str::from_utf8(b).ok())
+        .map(normalized_text);
+    let wrapped = raw.is_some();
+    let raw = raw.unwrap_or(text);
+    let auto = format == SubscriptionFormat::Auto;
+    let mut warning = None;
+    let mut source = Value::Null;
+    let mut parsed = if (auto || format == SubscriptionFormat::ZeroBase64Json)
+        && raw.starts_with('{')
+    {
+        let value = serde_json::from_str::<Value>(raw)
+            .map_err(|_| diagnostic(MainFailure::JsonResponse))?;
+        if is_response_envelope(&value) {
+            return Err(diagnostic(MainFailure::JsonResponse));
+        }
+        if auto && singbox::looks_like_singbox_config(&value) {
+            *observed = Some(branch(ParsedFormat::SingBox, wrapped));
+            let entries = value["outbounds"]
+                .as_array()
+                .ok_or_else(|| diagnostic(MainFailure::SingBox))?;
+            let groups:Vec<_> = entries.iter().filter(|e|matches!(e["type"].as_str(),Some("selector"|"urltest")))
+                .map(|e|json!({"type":e["type"].as_str(),"tag":e["tag"].as_str(),"outbounds":strings(&e["outbounds"]),"default":e["default"].as_str()})).collect();
+            let rules = &value["route"]["rules"];
+            if !rules.is_null() && rules.as_array().is_none_or(|a| !a.is_empty()) {
+                warning = Some(diagnostic(MainFailure::RuleKind));
+            }
+            let content = singbox::convert_subscription(&value).unwrap_or_else(|_| {
+                warning = Some(diagnostic(MainFailure::SingBox));
+                let leaves: Vec<_> = entries
+                    .iter()
+                    .filter_map(|entry| {
+                        let obj = entry.as_object()?;
+                        if obj.contains_key("detour") {
+                            return None;
+                        }
+                        let kind = string_field(obj, "type")?.to_ascii_lowercase();
+                        let protocol = singbox::build_singbox_protocol(&kind, obj).ok()?;
+                        Some(json!({"tag":string_field(obj,"tag")?,"protocol":protocol}))
+                    })
+                    .collect();
+                json!({"outbounds":leaves})
+            });
+            if content["outbound_groups"].as_array().map_or(0, Vec::len) < groups.len() {
+                warning.get_or_insert_with(|| diagnostic(MainFailure::GroupPruned));
+            }
+            source = json!({"groups":groups,"rules":routing_fields(rules),"final":value["route"]["final"].as_str()});
+            converted_auto(Ok(content), SING_BOX)?
+        } else {
+            if decoded.is_none() {
+                return Err(diagnostic(MainFailure::PlainZero));
+            }
+            let mut parsed = zero_subscription(value)
+                .map_err(|e| parse_failure(e, MainFailure::JsonResponse))?;
+            *observed = Some(branch(ParsedFormat::ZeroBase64Json, true));
+            if parsed.content.get("_blocked_source").is_some() {
+                warning = Some(diagnostic(MainFailure::JsonResponse))
+            }
+            if parsed
+                .content
+                .pointer("/route/final")
+                .is_none_or(Value::is_null)
+            {
+                warning = Some(diagnostic(MainFailure::Route))
+            }
+            match extract_zero_url_rule_sets(&parsed.content) {
+                Ok(sets) => parsed.remote_rule_sets = sets,
+                Err(_) => warning = Some(diagnostic(MainFailure::RuleProviderMissing)),
+            }
+            parsed
+        }
+    } else if auto && surge::has_section_first(raw) && surge::looks_like_surge_config(raw) {
+        *observed = Some(branch(ParsedFormat::Surge, wrapped));
+        let (leaves, rules, groups) = surge::inventory_parts(raw);
+        if rules.len() > 1
+            || rules.first().is_some_and(|r| {
+                !r.split_once(',').is_some_and(|(k, v)| {
+                    k.trim().eq_ignore_ascii_case("FINAL") && !v.contains(',')
+                })
+            })
+        {
+            warning = Some(diagnostic(MainFailure::RuleKind));
+        }
+        let content = surge::convert_subscription(raw).unwrap_or_else(|_| {
+            warning = Some(diagnostic(MainFailure::Surge));
+            json!({"outbounds":leaves})
+        });
+        if content["outbound_groups"].as_array().map_or(0, Vec::len) < groups.len() {
+            warning.get_or_insert_with(|| diagnostic(MainFailure::GroupPruned));
+        }
+        let members: Vec<_> = groups
+            .into_iter()
+            .filter_map(|line| {
+                let (tag, items) = line.split_once('=')?;
+                let members: Vec<_> = items
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.contains('=') && !item.contains("://"))
+                    .collect();
+                Some(json!({"name":tag.trim(),"members":members}))
+            })
+            .collect();
+        source = json!({"rules":rules,"groups":members});
+        converted_auto(Ok(content), SURGE)?
+    } else if (auto || format == SubscriptionFormat::Uri)
+        && uri_list::looks_like_uri_line(raw.lines().next().unwrap_or_default())
+    {
+        *observed = Some(branch(ParsedFormat::Uri, wrapped));
+        let mut nodes = Nodes::default();
+        let lines = uri_list::parse_lines(raw, Some(&mut nodes.invalid))
+            .map_err(|_| diagnostic(MainFailure::Uri))?;
+        for node in lines {
+            nodes.admit(&node, true);
+        }
+        warning = nodes.warning();
+        if nodes.leaves.is_empty() {
+            return Err(diagnostic(MainFailure::NoUsableNodes));
+        }
+        let content = uri_list::config(nodes.leaves).map_err(|_| diagnostic(MainFailure::Uri))?;
+        let (parsed, _) = finish(uri_subscription(content), None, Value::Null)?;
+        return Ok((parsed, warning));
+    } else {
+        parse_remote_diagnosed(text, format, preserve_rules, observed)
+            .map_err(|e| parse_failure(e, MainFailure::Parse))?
+    };
+    let mut nodes = Nodes::default();
+    let entries = parsed.content["outbounds"]
+        .as_array_mut()
+        .ok_or_else(|| diagnostic(MainFailure::NoUsableNodes))?;
+    entries.retain(|n| {
+        matches!(resolve_outbound_protocol(n), "direct" | "block") || nodes.admit(n, false)
+    });
+    if let Some(error) = nodes.warning() {
+        warning.get_or_insert(error);
+    }
+    finish(parsed, warning, source)
+}
+
+fn routing_fields(value: &Value) -> Value {
+    match value {
+        Value::Object(obj) => Value::Object(
+            obj.iter()
+                .filter(|(key, _)| {
+                    matches!(
+                        key.as_str(),
+                        "type"
+                            | "mode"
+                            | "rules"
+                            | "invert"
+                            | "action"
+                            | "outbound"
+                            | "inbound"
+                            | "network"
+                            | "protocol"
+                            | "ip_version"
+                            | "domain"
+                            | "domain_suffix"
+                            | "domain_keyword"
+                            | "domain_regex"
+                            | "geosite"
+                            | "geoip"
+                            | "source_geoip"
+                            | "ip_cidr"
+                            | "ip_is_private"
+                            | "source_ip_cidr"
+                            | "source_ip_is_private"
+                            | "port"
+                            | "source_port"
+                            | "port_range"
+                            | "source_port_range"
+                            | "process_name"
+                            | "process_path"
+                            | "process_path_regex"
+                            | "package_name"
+                            | "rule_set"
+                            | "rule_set_ip_cidr_match_source"
+                            | "network_type"
+                            | "network_is_expensive"
+                            | "network_is_constrained"
+                            | "user_id"
+                            | "method"
+                            | "no_drop"
+                            | "strategy"
+                            | "sniffer"
+                            | "timeout"
+                    )
+                })
+                .map(|(k, v)| (k.clone(), routing_fields(v)))
+                .collect(),
+        ),
+        Value::Array(a) => Value::Array(a.iter().map(routing_fields).collect()),
+        other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use SubscriptionFormat::Auto;
+
+    const NODE: &str = "proxies: [{name: A, type: socks5, server: example.invalid, port: 1080}]";
+    const PLAN:&str="proxy-providers: {one: {type: http, url: 'https://one.invalid/nodes'}, two: {type: http, url: 'https://two.invalid/nodes'}}";
+
+    fn inventory(text: &str) -> AppResult<Inventory> {
+        parse_remote_inventory(text, Auto, true, vec![])
+    }
+
+    #[test]
+    fn discovered_inline_tree_matches_fresh_inventory() {
+        let snapshot = |result: AppResult<Inventory>| {
+            result
+                .map(|(parsed, issue)| {
+                    (
+                        parsed.content,
+                        parsed.format,
+                        parsed.node_count,
+                        parsed.remote_rule_sets,
+                        json!(issue),
+                    )
+                })
+                .map_err(|error| json!(error))
+        };
+        for plain in [
+            format!("{NODE}\nrules: ['MATCH,A']"),
+            format!("{NODE}\nproxy-groups: [{{name: G, proxies: [A]}}]\nrules: ['MATCH,G']"),
+            format!("{NODE}\nrules: ['MATCH,missing']"),
+            NODE.replace("1080", "70000"),
+        ] {
+            for text in [plain.clone(), general_purpose::STANDARD.encode(&plain)] {
+                for preserve in [true, false] {
+                    let mut inline = None;
+                    assert!(remote_provider_requests(&text, Auto, &mut inline)
+                        .unwrap()
+                        .is_empty());
+                    assert!(inline.is_some());
+                    let mut source = None;
+                    let parsed =
+                        parse_negotiated_inventory(&text, inline, preserve, None, &mut source);
+                    assert_eq!(source, Some(branch(ParsedFormat::ClashYaml, text != plain)));
+                    let fresh = parse_remote_inventory(&text, Auto, preserve, vec![]);
+                    assert_eq!(snapshot(parsed), snapshot(fresh));
+                }
+            }
+        }
+        for text in [format!("{NODE}\n{PLAN}"), format!("{NODE}\nerror: true")] {
+            let mut inline = None;
+            remote_provider_requests(&text, Auto, &mut inline).unwrap();
+            assert!(inline.is_none());
+        }
+    }
+
+    #[test]
+    fn inline_provider_never_generates_a_download_or_counts_a_placeholder() {
+        let input = "proxy-providers: {local: {type: inline, payload: [{name: A, type: socks5, server: example.invalid, port: 1080}]}}\nproxy-groups: [{name: G, use: [local]}]\nrules: []";
+        assert!(remote_provider_requests(input, Auto, &mut None)
+            .unwrap()
+            .is_empty());
+        let (parsed, issue) = inventory(input).unwrap();
+        assert_eq!(parsed.node_count, 1);
+        assert!(issue.is_none());
+        assert!(inventory(&input.replace("socks5", "direct")).is_err());
+    }
+
+    #[test]
+    fn inline_and_first_provider_batch_do_not_wait_for_remaining_bodies() {
+        let input = format!("{NODE}\n{PLAN}\nrules: ['MATCH,A']");
+        let (parsed, issue) = inventory(&input).unwrap();
+        assert_eq!(parsed.node_count, 1);
+        assert_eq!(
+            issue.unwrap().details,
+            Some(json!(SubscriptionDiagnostic::Main {
+                kind: MainFailure::ProviderMissing,
+                index: Some(1)
+            }))
+        );
+        assert!(parsed.content.get("_blocked_source").is_some());
+        let only =
+            format!("{PLAN}\nproxy-groups: [{{name: G, use: [one,two]}}]\nrules: ['MATCH,G']");
+        assert!(inventory(&only).is_err());
+        let mut bodies = vec![("one".to_owned(), NODE.to_owned())];
+        let (parsed, issue) = parse_remote_inventory(&only, Auto, true, bodies.clone()).unwrap();
+        assert_eq!(parsed.node_count, 1);
+        assert!(issue.is_some());
+        bodies.push(("two".into(), NODE.replace("name: A", "name: B")));
+        let (full, issue) = parse_remote_inventory(&only, Auto, true, bodies).unwrap();
+        assert_eq!(full.node_count, 2);
+        assert!(issue.is_none());
+        assert_eq!(full.content["route"]["final"]["outbound"], "G");
+        assert!(full.content.get("_blocked_source").is_none());
+    }
+
+    #[test]
+    fn declaration_and_payload_failures_are_isolated_and_redacted() {
+        let input = format!("{NODE}\n{PLAN}\nrules: ['MATCH,A']");
+        let bad = input.replace("https://one.invalid/nodes", "file:///PRIVATE");
+        assert_eq!(
+            remote_provider_requests(&bad, Auto, &mut None).unwrap(),
+            vec![("two".into(), "https://two.invalid/nodes".into())]
+        );
+        for text in [&input, &bad] {
+            let mut bodies = vec![("two".into(), NODE.replace("name: A", "name: B"))];
+            if text == &input {
+                bodies.push(("one".into(), "error: PRIVATE".into()));
+            }
+            let (parsed, issue) = parse_remote_inventory(text, Auto, true, bodies).unwrap();
+            assert_eq!(parsed.node_count, 2);
+            let error = issue.unwrap();
+            assert!(!error.message.contains("PRIVATE"));
+            assert!(!error.details.unwrap().to_string().contains("PRIVATE"));
+            assert!(!parsed.content["_blocked_source"]
+                .to_string()
+                .contains("PRIVATE"));
+        }
+    }
+
+    #[test]
+    fn implicit_final_requires_complete_inventory_and_original_group_order() {
+        for suffix in ["", "rules: []", "proxy-groups: []\nrules: []"] {
+            let (parsed, issue) = inventory(&format!("{NODE}\n{suffix}")).unwrap();
+            assert!(issue.is_none());
+            assert_eq!(parsed.content["route"]["final"]["outbound"], "direct");
+        }
+        for suffix in [
+            PLAN,
+            "proxy-groups: [{name: G, proxies: [missing]}, {name: H, proxies: [A]}]",
+            "rules: ['INVALID,x,A']",
+        ] {
+            let (parsed, issue) = inventory(&format!("{NODE}\n{suffix}")).unwrap();
+            assert!(issue.is_some());
+            assert!(parsed.content.pointer("/route/final").is_none());
+        }
+        let (explicit, issue) =
+            inventory(&format!("{NODE}\n{PLAN}\nrules: ['MATCH,DIRECT']")).unwrap();
+        assert!(issue.is_some());
+        assert_eq!(explicit.content["route"]["final"]["outbound"], "direct");
+    }
+
+    #[test]
+    fn http_backup_is_inventory_not_a_successful_download() {
+        let input = "proxy-providers: {p: {type: http, url: 'https://example.invalid/p', payload: [{name: A, type: socks5, server: example.invalid, port: 1080}]}}";
+        let (parsed, issue) = inventory(input).unwrap();
+        assert_eq!(parsed.node_count, 1);
+        assert!(issue.is_some());
+        assert!(parsed.content.pointer("/route/final").is_none());
+        assert_eq!(
+            remote_provider_requests(input, Auto, &mut None)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn empty_rules_and_explicit_final_are_distinct_from_failed_conversion() {
+        let grouped = format!("{NODE}\nproxy-groups: [{{name: G, type: select, proxies: [A]}}]");
+        let (empty, issue) = inventory(&format!("{grouped}\nrules: []")).unwrap();
+        assert!(issue.is_none());
+        assert_eq!(empty.content["route"]["rules"], json!([]));
+        assert_eq!(empty.content["route"]["final"]["outbound"], "G");
+        let text = format!("{grouped}\nrules: ['UNKNOWN,PRIVATE,A','MATCH,REJECT']");
+        let (blocked, issue) = inventory(&text).unwrap();
+        assert_eq!(blocked.node_count, 1);
+        assert!(issue.is_some());
+        assert_eq!(
+            blocked.content["_blocked_source"]["rules"],
+            json!(["UNKNOWN,PRIVATE,A", "MATCH,REJECT"])
+        );
+        let (opted_out, issue) = parse_remote_inventory(&text, Auto, false, vec![]).unwrap();
+        assert!(issue.is_none());
+        assert_eq!(opted_out.content["route"]["final"]["outbound"], "block");
+    }
+
+    #[test]
+    fn leaf_scope_preserves_nested_values_and_escaped_tags() {
+        for tag in ["A", "节点\"\\\nB", "x\u{0}y"] {
+            let node = json!({"tag":tag,"protocol":{"type":"socks5","port":1080,
+                "server":"example.invalid","extra":[true,null,{"tag":tag}]}});
+            let expected = json!({"outbounds":[node],
+                "route":{"final":{"type":"route","outbound":tag}}});
+            assert_eq!(leaf_scope(&node, tag).unwrap(), expected.to_string());
+        }
+    }
+
+    #[test]
+    fn invalid_leaf_is_advisory_only_without_dependencies() {
+        let mixed = NODE.replace(
+            "]",
+            ", {name: B, type: socks5, server: example.invalid, port: 70000}]",
+        );
+        let (valid, issue) = inventory(&format!("{mixed}\nrules: ['MATCH,A']")).unwrap();
+        assert_eq!(valid.node_count, 1);
+        assert!(issue.is_some());
+        assert!(valid.content.get("_blocked_source").is_none());
+        for suffix in [
+            "rules: ['MATCH,B']",
+            "proxy-groups: [{name: G, proxies: [B,A]}]",
+            "proxy-groups: [{name: G, proxies: [A], filter: '['}]",
+            "proxy-groups: [{name: G, proxies: [G]}]",
+        ] {
+            let (blocked, issue) = inventory(&format!("{mixed}\n{suffix}")).unwrap();
+            assert_eq!(blocked.node_count, 1);
+            assert!(blocked.content.get("_blocked_source").is_some());
+            assert!(issue.is_some());
+        }
+        assert!(inventory(&NODE.replace("1080", "0")).is_err());
+        let mixed_zero = NODE.replace(
+            "]",
+            ", {name: B, type: socks5, server: example.invalid, port: 0}]",
+        );
+        let (valid_zero, issue) = inventory(&format!("{mixed_zero}\nrules: ['MATCH,A']")).unwrap();
+        assert_eq!(valid_zero.node_count, 1);
+        assert!(issue.is_some());
+        assert!(valid_zero.content.get("_blocked_source").is_none());
+        let (blocked_zero, issue) =
+            inventory(&format!("{mixed_zero}\nrules: ['MATCH,B']")).unwrap();
+        assert_eq!(blocked_zero.node_count, 1);
+        assert!(issue.is_some());
+        assert!(blocked_zero.content.get("_blocked_source").is_some());
+        assert!(inventory(&NODE.replace("name: A", "name: direct")).is_err());
+        assert!(inventory(&NODE.replace("name: A", "name: A, dialer-proxy: missing")).is_err());
+    }
+
+    #[test]
+    fn native_placeholders_and_invalid_protocols_do_not_count() {
+        let mut native = json!({"outbounds":[{"tag":"direct","protocol":{"type":"direct"}},{"tag":"fake","protocol":{"type":"unknown"}}],"route":{"rules":[],"final":{"type":"route","outbound":"n"}}});
+        let encode = |v: &Value| general_purpose::STANDARD.encode(v.to_string());
+        assert!(inventory(&encode(&native)).is_err());
+        native["outbounds"].as_array_mut().unwrap().push(
+            json!({"tag":"n","protocol":{"type":"socks5","server":"example.invalid","port":1080}}),
+        );
+        let (parsed, issue) = inventory(&encode(&native)).unwrap();
+        assert_eq!(parsed.node_count, 1);
+        assert!(issue.is_some());
+    }
+}

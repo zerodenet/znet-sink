@@ -1,6 +1,7 @@
+import appPackage from '../../../../package.json' with { type: 'json' };
 import { subscriptionUsage } from '../mobile/subscription-usage';
 import { parseNodeName } from '$lib/services/node-utils';
-import type { ClientScope, ProbeObservation } from '$lib/types/gui-api';
+import type { ClientScope, PolicyGroup, ProbeObservation } from '$lib/types/gui-api';
 
 export type RegionCode = 'HK' | 'JP' | 'US' | 'SG' | 'KR' | 'DE' | 'GB' | 'TW' | 'FR' | 'NL' | 'CA' | 'AU' | 'IN';
 
@@ -329,25 +330,13 @@ export interface SubscriptionUserAgentPreset {
   description: string;
 }
 
-export const AUTO_SUBSCRIPTION_USER_AGENT_CLIENTS: readonly string[] = [
-  'Clash.Meta',
-  'Mihomo',
-  'Clash Verge',
-  'sing-box',
-  'v2rayN',
-  'Shadowrocket',
-  'Surge',
-  'Zero',
-];
-
-export const AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY =
-  AUTO_SUBSCRIPTION_USER_AGENT_CLIENTS.join(' · ');
+export const DEFAULT_SUBSCRIPTION_USER_AGENT_HINT = '首次使用 Zero，必要时依次尝试组合标识和独立客户端；刷新优先沿用成功身份';
 
 export const SUBSCRIPTION_USER_AGENT_PRESETS: readonly SubscriptionUserAgentPreset[] = [
   {
     value: '',
-    label: '自动（智能识别主流客户端）',
-    description: `可识别：${AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY}`,
+    label: '自动（首次优先 ZNet-Sink）',
+    description: DEFAULT_SUBSCRIPTION_USER_AGENT_HINT,
   },
   { value: 'Clash.Meta', label: 'Clash Meta / Mihomo', description: 'Clash.Meta' },
   { value: 'mihomo/1.19.28', label: 'Mihomo (1.19)', description: 'mihomo/1.19.28' },
@@ -359,82 +348,27 @@ export const SUBSCRIPTION_USER_AGENT_PRESETS: readonly SubscriptionUserAgentPres
   { value: 'Zero/0.0.3', label: 'Zero', description: 'Zero/0.0.3' },
 ];
 
-function urlHasQueryToken(urlLower: string, token: string): boolean {
-  const hashIndex = urlLower.indexOf('#');
-  const withoutFragment = hashIndex >= 0 ? urlLower.slice(0, hashIndex) : urlLower;
-  const queryIndex = withoutFragment.indexOf('?');
-  if (queryIndex >= 0) {
-    const query = withoutFragment.slice(queryIndex + 1);
-    return query
-      .split('&')
-      .some((segment) => segment === token || segment.startsWith(`${token}=`));
-  }
-  const needle = `&${token}`;
-  let search = withoutFragment;
-  while (true) {
-    const idx = search.indexOf(needle);
-    if (idx < 0) return false;
-    const after = search.slice(idx + needle.length);
-    if (after === '' || after.startsWith('&') || after.startsWith('=')) {
-      return true;
-    }
-    search = after;
-  }
-}
-
-export function predictAutoSubscriptionUserAgent(url: string | null | undefined): string {
-  const lower = (url ?? '').trim().toLowerCase();
-  if (!lower) return 'Clash.Meta';
-  if (
-    lower.includes('sing-box') ||
-    lower.includes('singbox') ||
-    lower.includes('target=singbox') ||
-    urlHasQueryToken(lower, 'sb')
-  ) {
-    return 'sing-box/1.11.0';
-  }
-  if (
-    lower.includes('v2ray') ||
-    lower.includes('sub=v2ray') ||
-    urlHasQueryToken(lower, 'b64')
-  ) {
-    return 'v2rayN/7.0';
-  }
-  if (lower.includes('shadowrocket')) {
-    return 'Shadowrocket/2099';
-  }
-  if (lower.includes('surge')) {
-    return 'Surge/5';
-  }
-  return 'Clash.Meta';
-}
-
-export interface SubscriptionUserAgentDisplayContext {
-  url?: string | null;
-  lastResolvedUserAgent?: string | null;
-}
-
 export function isSubscriptionUserAgentPreset(value: string | null | undefined): boolean {
   const trimmed = (value ?? '').trim();
   return SUBSCRIPTION_USER_AGENT_PRESETS.some((item) => item.value === trimmed);
 }
 
+
 export function formatSubscriptionUserAgentLabel(
   value: string | null | undefined,
-  context?: SubscriptionUserAgentDisplayContext,
+  format: import('$lib/types/domain').SubscriptionFormat = 'auto',
+  cachedAgent?: string,
 ): string {
   const trimmed = (value ?? '').trim();
   if (!trimmed) {
-    const resolved = context?.lastResolvedUserAgent?.trim();
-    if (resolved) {
-      return `自动 · 已识别 ${resolved}`;
-    }
-    if (context !== undefined) {
-      const rawUrl = context.url?.trim() ?? '';
-      const predicted = predictAutoSubscriptionUserAgent(rawUrl);
-      return rawUrl ? `自动 · 优先 ${predicted}` : `自动 · 默认优先 ${predicted}`;
-    }
-    return SUBSCRIPTION_USER_AGENT_PRESETS[0].label;
+    const client = 'ZNet-Sink/' + appPackage.version;
+    if (format !== 'auto') return '固定 · ' + (format === 'clash-yaml' ? 'Clash.Meta' : client);
+    if (cachedAgent === client + ' (Android; Clash.Meta; mihomo; sing-box)') return '刷新优先 · Zero 组合兼容';
+    // Only negotiated presets can be reused; the explicit Zero preset isn't
+    // the host's versioned default. Never display arbitrary cached strings.
+    const known = cachedAgent === client || (cachedAgent && cachedAgent !== 'Zero/0.0.3' &&
+      SUBSCRIPTION_USER_AGENT_PRESETS.some(p => p.value === cachedAgent));
+    return known ? '刷新优先 · ' + cachedAgent : '首次 · ' + client;
   }
   const preset = SUBSCRIPTION_USER_AGENT_PRESETS.find((item) => item.value === trimmed);
   return preset ? `${preset.label}（${preset.value}）` : trimmed;
@@ -796,4 +730,98 @@ export function computeGroupLastProbeAtMs(
 
   walk(groupName);
   return latestMs;
+}
+
+export interface MobilePolicyGroupProjection {
+  groups: PolicyGroup[];
+  scope: ClientScope | null;
+  runtimeConfirmed: boolean;
+}
+
+function sameClientScope(a?: ClientScope | null, b?: ClientScope | null): boolean {
+  return !!a?.profileId && a.profileId === b?.profileId && a.coreInstanceId === b?.coreInstanceId
+    && String(a.configRevision) === String(b.configRevision);
+}
+
+function normalizedPolicyGroupKind(kind?: string | null): string {
+  const value = (kind ?? '').trim().toLowerCase();
+  if (value === 'select' || value === 'selector') return 'selector';
+  if (value === 'urltest' || value === 'url_test' || value === 'url-test') return 'url_test';
+  if (value === 'loadbalance' || value === 'load_balance' || value === 'load-balance') return 'loadbalance';
+  return value;
+}
+
+function samePolicyGroupSkeleton(a: PolicyGroup, b: PolicyGroup): boolean {
+  return normalizedPolicyGroupKind(a.kind) === normalizedPolicyGroupKind(b.kind)
+    && a.outbounds.length === b.outbounds.length
+    && a.outbounds.every((member, index) => member.tag === b.outbounds[index]?.tag);
+}
+
+/**
+ * Select the policy groups that may be projected for the active mobile profile.
+ * Runtime groups are usable only when their scope and exact skeleton match the
+ * active config. Otherwise the config skeleton is displayed without merging old
+ * runtime members, and selection scope stays unconfirmed.
+ */
+export function resolveMobilePolicyGroupProjection(input: {
+  activeProfileId: string | null;
+  activeScope: ClientScope | null;
+  runtimeGroupsError: boolean;
+  livePolicyGroups: readonly PolicyGroup[];
+  configPolicyGroups: readonly PolicyGroup[];
+}): MobilePolicyGroupProjection {
+  const live = [...input.livePolicyGroups];
+  const config = [...input.configPolicyGroups];
+  const activeScope = input.activeProfileId && input.activeScope?.profileId === input.activeProfileId
+    ? input.activeScope
+    : null;
+  const configByName = new Map(config.map((group) => [group.name, group]));
+  const runtimeConfirmed = live.length > 0
+    && live.length === config.length
+    && !input.runtimeGroupsError
+    && activeScope != null
+    && live.every((group) => {
+      if (!sameClientScope(group.scope, activeScope)) return false;
+      const skeleton = configByName.get(group.name);
+      return Boolean(skeleton && samePolicyGroupSkeleton(group, skeleton));
+    });
+
+  if (runtimeConfirmed) {
+    return { groups: live, scope: { ...activeScope! }, runtimeConfirmed: true };
+  }
+
+  if (live.length > 0) {
+    // A runtime snapshot exists but cannot be bound to this active config.
+    // Keep the config skeleton for display, but do not authorize selection.
+    return { groups: config, scope: null, runtimeConfirmed: false };
+  }
+
+  if (!input.runtimeGroupsError && activeScope && config.length > 0) {
+    const configScope = config[0]?.scope;
+    if (configScope && configScope.profileId === input.activeProfileId
+        && sameClientScope(configScope, activeScope)
+        && config.every((group) => sameClientScope(group.scope, configScope))) {
+      return { groups: config, scope: { ...activeScope }, runtimeConfirmed: false };
+    }
+  }
+  return { groups: config, scope: null, runtimeConfirmed: false };
+}
+
+export interface MobileRulesHydrationState {
+  loadState: 'idle' | 'loading' | 'ready' | 'error';
+  loadError: string | null;
+  owner: { profileId: string | null; revision: number | null } | null;
+  activeProfileId: string | null;
+  activeProfileRevision: number | null;
+  projectionProfileId: string | null;
+}
+
+/** Rule counts are displayable only when they describe the active profile revision. */
+export function isMobileRulesProjectionReady(input: MobileRulesHydrationState): boolean {
+  return input.loadState === 'ready'
+    && !input.loadError
+    && input.owner != null
+    && input.owner.profileId === input.activeProfileId
+    && input.owner.revision === input.activeProfileRevision
+    && input.projectionProfileId === input.activeProfileId;
 }

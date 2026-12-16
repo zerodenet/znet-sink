@@ -108,6 +108,49 @@ test('surfaces the real boot error and retries without replaying', async ({ page
   expect(await page.evaluate(() => window.launchFixture.mounts)).toBe(1);
 });
 
+test('keeps bootstrap failure visible and serializes retries without restarting the shell', async ({ page }) => {
+  const errors: Error[] = [];
+  page.on('pageerror', error => errors.push(error));
+  await installLaunchFixture(page, { holdConfig: true, onboarding: false });
+  await page.goto('/', { waitUntil: 'commit' });
+  await expect(cover(page)).toBeAttached();
+  const shell = await page.locator('[data-responsive-preview][data-platform]').elementHandle();
+  await page.evaluate(() => window.launchFixture.rejectConfig());
+  const alert = page.getByRole('alert');
+  const retry = page.getByRole('button', { name: '重试' });
+  await expect(alert).toContainText('configuration unavailable');
+  await page.waitForTimeout(4000); // Outlive the transient error toast.
+  await expect(alert).toBeVisible();
+  await expect(home(page)).toBeHidden();
+  expect(await calls(page, 'mobile_bootstrap_snapshot')).toBe(1);
+  const before = await page.evaluate(() => window.launchFixture.calls);
+  await page.evaluate(() => {
+    const original = window.fixtureBootstrap;
+    window.fixtureBootstrap = async () => {
+      await new Promise<void>(resolve => window.addEventListener('release-malformed', () => resolve(), { once: true }));
+      window.fixtureBootstrap = original;
+      return { appConfig: null, message: 'fixture-private-marker' };
+    };
+  });
+  await retry.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+  await expect(retry).toBeDisabled();
+  await expect(alert).toContainText('configuration unavailable');
+  expect(await calls(page, 'mobile_bootstrap_snapshot')).toBe(2);
+  await page.evaluate(() => window.dispatchEvent(new Event('release-malformed')));
+  await expect(alert).toContainText('读取启动状态失败');
+  await expect(page.locator('body')).not.toContainText('fixture-private-marker');
+  await expect(retry).toBeEnabled();
+  expect(await page.evaluate(() => window.launchFixture.calls)).toEqual([...before, 'mobile_bootstrap_snapshot']);
+  await retry.click();
+  await expect(home(page)).toBeVisible();
+  await expect(alert).toHaveCount(0);
+  expect(await shell.evaluate(node => node.isConnected)).toBe(true);
+  expect(await calls(page, 'mobile_bootstrap_snapshot')).toBe(3);
+  expect(await calls(page, 'gui_connect')).toBe(0);
+  expect(await page.evaluate(() => window.launchFixture.mounts)).toBe(1);
+  expect(errors).toHaveLength(0);
+});
+
 test('keeps the first-use guide and focused control on warm resume and theme change', async ({ page }) => {
   await installLaunchFixture(page, { theme: 'system', holdConfig: true });
   await page.goto('/', { waitUntil: 'commit' });

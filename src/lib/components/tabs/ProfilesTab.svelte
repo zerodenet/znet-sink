@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { recordSubscriptionError, subscriptionUnconfirmed } from '$lib/services/subscription-outcome.svelte';
+  import { inspectSelectionFailure, recordSubscriptionError, selectionFailure, selectionUnconfirmed, subscriptionHistory, subscriptionUnconfirmed } from '$lib/services/subscription-outcome.svelte';
   import { selectionMessage } from '$lib/services/apply-outcome';
   import { onMount, untrack } from 'svelte';
   import ProfileMaterials from '$lib/components/configuration/ProfileMaterials.svelte';
@@ -31,12 +31,12 @@
     syncAllSubscriptionConfigs,
     syncSubscriptionConfig,
   } from '$lib/services/config';
-  import { getAppConfig, getAppErrorMessage } from '$lib/services/core';
+  import { getAppConfig } from '$lib/services/core';
   import * as toast from '$lib/services/toast.svelte';
   import type { ProxyConfig } from '$lib/types/domain';
   import ConfigurationEditor from '$lib/components/configuration/ConfigurationEditor.svelte';
   import SubscriptionEditor from '$lib/components/configuration/SubscriptionEditor.svelte';
-  import { subscriptionFailureSummary, subscriptionUsage } from '$lib/features/mobile/subscription-usage';
+  import { subscriptionUsage } from '$lib/features/mobile/subscription-usage';
   import ConfigurationSource from '$lib/components/configuration/ConfigurationSource.svelte';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
@@ -54,6 +54,8 @@
 
   let entries = $state<ProxyConfig[]>([]);
   let activeConfigId = $state<string | null>(null);
+  let selectionGeneration = $state<number>();
+  let deleteGeneration = $state<number>();
   let loading = $state(true);
   let loadError = $state('');
   let operationError = $state('');
@@ -80,9 +82,11 @@
   const canEdit = $derived(store.isActionOperable('proxyConfig.upsert'));
   // The host's bulk command includes every unmanaged subscription, even manual ones.
   const subscriptions = $derived(entries.filter((entry) => entry.subscription && !entry.managedSource));
+  let hostPending = $state(false);
   function unconfirmed(entry: ProxyConfig) {
     const sub = entry.subscription;
-    return Boolean(sub && (sub.pendingApply || subscriptionUnconfirmed(entry.id) || subscriptionFailureSummary(sub.lastError)?.unknown));
+    return Boolean(hostPending || selectionUnconfirmed() || subscriptionUnconfirmed(entry.id) ||
+      sub?.pendingApply || subscriptionHistory(sub)?.unknown);
   }
   const detailLocked = $derived(detail != null && unconfirmed(detail));
   const canUpdateAll = $derived(
@@ -90,25 +94,26 @@
       && !subscriptions.some(unconfirmed),
   );
   const canRemove = $derived(store.isActionOperable('proxyConfig.remove'));
-  const replacementOptions = $derived(
-    entries
-      .filter((entry) => entry.id !== deleteTarget?.id && entry.content != null)
-      .map((entry) => ({ value: 'config:' + entry.id, label: entry.name, id: entry.id })),
-  );
+  let replacementOptions = $state<{ value: string; label: string; id: string; revision: number }[]>([]);
   const replacement = $derived(replacementOptions.find(option => option.value === removalChoice));
   const needsChoice = $derived(deletingActive && removalChoice !== 'stop' && !replacement);
 
-  async function refresh() {
+  async function refresh(inspect = false) {
     const request = gate.begin();
     try {
-      const [result, appConfig] = await Promise.all([listProxyConfigs(), getAppConfig()]);
+      const [result, appConfig, inspection] = await Promise.all([
+        listProxyConfigs(), getAppConfig(), inspect ? inspectSelectionFailure() : null,
+      ]);
       if (gate.canApply(request)) {
+        if (inspection) operationError = inspection;
         entries = result;
         activeConfigId = appConfig.activeProxyConfigId;
+        selectionGeneration = appConfig.selectionGeneration;
+        hostPending = Boolean(appConfig.pendingProxyConfigActivation);
         loadError = '';
       }
-    } catch (cause) {
-      if (gate.canApply(request)) loadError = getAppErrorMessage(cause, '加载配置失败');
+    } catch {
+      if (gate.canApply(request)) loadError = '加载配置失败，请刷新列表核对。';
     } finally {
       if (gate.isLatest(request)) loading = false;
     }
@@ -130,7 +135,7 @@
     try {
       await action();
     } catch (cause) {
-      operationError = getAppErrorMessage(cause, '配置操作失败');
+      operationError = recordSubscriptionError(id, cause) ?? '配置操作未完成，请刷新列表核对。';
     } finally {
       await refresh();
       busyId = null;
@@ -170,9 +175,11 @@
   function updateSubscription(entry: ProxyConfig) {
     if (!canEdit || !entry.subscription || unconfirmed(entry) || entry.managedSource) return;
     void run(entry.id, async () => {
-      const outcome = await syncSubscriptionConfig(entry.id).catch((cause) => {
-        const warning = recordSubscriptionError(entry.id, cause);
-        throw warning ? new Error(warning) : cause;
+      if (selectionGeneration == null) throw { code: 'conflict' };
+      const outcome = await syncSubscriptionConfig(entry.id, undefined, {
+        expectedRevision: entry.revision, expectedActiveId: activeConfigId,
+        expectedSelectionGeneration: selectionGeneration, expectedUrl: entry.subscription?.url,
+        recoverEmpty: entry.content == null,
       });
       if (outcome.applyOutcome) {
         await guiState.refreshNodeStateAfterConfigChange();
@@ -186,23 +193,32 @@
     void run(entry.id, async () => {
       await detachSubscriptionConfig(entry.id);
       detailId = null;
-      toast.success(`已取消「${entry.name}」的订阅属性，转为普通本地配置`);
+      toast.success('已取消订阅，转为普通本地配置');
     });
   }
 
   function activate(entry: ProxyConfig) {
     if (entry.content == null || !canEdit || unconfirmed(entry)) return;
     void run(entry.id, async () => {
-      const activation = await setActiveProxyConfig(entry.id);
+      const activation = await setActiveProxyConfig(entry.id).catch(cause => {
+        operationError = selectionFailure(cause);
+        return null;
+      });
+      if (!activation) return;
       await saved();
-      toast.success(selectionMessage(activation, entry.name));
+      toast.success(selectionMessage(activation));
     });
   }
 
   function requestDelete(entry: ProxyConfig) {
     detailId = null;
     deleteTarget = entry;
+    deleteGeneration = selectionGeneration;
     deletingActive = entry.id === activeConfigId;
+    // A background list refresh must not upgrade an open confirmation.
+    replacementOptions = entries.filter(item => item.id !== entry.id && item.content != null &&
+      Number.isSafeInteger(item.revision) && !unconfirmed(item))
+      .map(item => ({ value: 'config:' + item.id, label: item.name, id: item.id, revision: item.revision }));
     removalChoice = '';
     deleteError = '';
   }
@@ -210,29 +226,33 @@
   async function confirmDelete() {
     if (!deleteTarget || busy || needsChoice) return;
     const target = deleteTarget;
+    if (deleteGeneration == null || deleteGeneration !== selectionGeneration || unconfirmed(target) ||
+        (replacement && !entries.some(item => item.id === replacement?.id &&
+        item.revision === replacement.revision && !unconfirmed(item)))) {
+      deleteError = '配置已变化，请重新确认删除范围。';
+      return;
+    }
     busyId = target.id;
     deleteError = '';
     try {
       const outcome = await removeProxyConfig({
         id: target.id,
         expectedRevision: target.revision,
+        expectedSelectionGeneration: deleteGeneration,
         expectedActive: deletingActive,
         replacementId: deletingActive ? replacement?.id ?? null : null,
+        ...(deletingActive && replacement && { expectedReplacementRevision: replacement.revision }),
       });
       deleteTarget = null;
       await refresh();
       if (outcome.wasActive) {
         await guiState.refreshNodeStateAfterConfigChange();
       }
-      toast.success(
-        outcome.nextActiveId
-          ? `已删除「${target.name}」并切换配置`
-          : outcome.stoppedRuntime
-            ? `已删除「${target.name}」并停止代理`
-            : `已删除「${target.name}」`,
-      );
+      toast.success(outcome.wasActive && outcome.nextActiveId ? '已删除并切换配置'
+        : outcome.stoppedRuntime ? '已删除配置并停止代理' : '已删除配置');
     } catch (cause) {
-      deleteError = getAppErrorMessage(cause, '删除配置失败');
+      deleteError = deletingActive ? selectionFailure(cause)
+        : recordSubscriptionError(target.id, cause) ?? '配置已变化，请重新确认删除范围。';
     } finally {
       busyId = null;
     }
@@ -283,8 +303,12 @@
             run('all', async () => {
               const result = await syncAllSubscriptionConfigs();
               await guiState.refreshNodeStateAfterConfigChange();
-              if (result.failed) {
-                toast.warning(`更新完成：成功 ${result.succeeded}/${result.total}，失败 ${result.failed}`);
+              const failed = result.errors.filter(item => item.status === 'failed').length;
+              const unknown = result.errors.filter(item => item.status === 'unknown').length;
+              if (unknown) {
+                toast.warning(`订阅更新：成功 ${result.succeeded}/${result.total}，失败 ${failed}，结果未知 ${unknown}。请刷新配置列表核对。`);
+              } else if (failed) {
+                toast.warning(`更新完成：成功 ${result.succeeded}/${result.total}，失败 ${failed}`);
               } else {
                 toast.success(`已更新 ${result.succeeded} 份订阅配置`);
               }
@@ -292,7 +316,7 @@
         >
           <CloudSync class="size-4" />
         </Button>
-        <Button size="icon" variant="ghost" disabled={busy} onclick={() => refresh()} aria-label="刷新配置列表" title="刷新配置列表">
+        <Button size="icon" variant="ghost" disabled={busy} onclick={() => refresh(true)} aria-label="刷新配置列表" title="刷新配置列表">
           <RefreshCw class="size-4" />
         </Button>
         {#if canEdit}
@@ -334,7 +358,7 @@
             {@const locked = unconfirmed(entry)}
             {@const updateDisabled = busy || !canEdit || locked}
             {@const usage = sub ? subscriptionUsage(sub) : null}
-            {@const failure = subscriptionFailureSummary(sub?.lastError)}
+            {@const failure = subscriptionHistory(sub)}
             {@const isExpired = sub?.expireAtUnixMs != null && sub.expireAtUnixMs < Date.now()}
             {@const Icon = entryKind === 'local' ? FileJson : entryKind === 'managed' ? Puzzle : CloudDownload}
             <article class="config-card" class:active={isActive} class:has-error={Boolean(failure)} aria-label={`配置 ${entry.name}`}>
@@ -565,7 +589,7 @@
         </Dialog.Body>
         <Dialog.Footer>
           <Button variant="outline" disabled={busy} onclick={() => (deleteTarget = null)}>取消</Button>
-          <Button variant="destructive" disabled={busy || needsChoice} onclick={confirmDelete}>
+          <Button variant="destructive" disabled={busy || needsChoice || unconfirmed(deleteTarget)} onclick={confirmDelete}>
             {busy ? '删除中…' : '确认删除'}
           </Button>
         </Dialog.Footer>

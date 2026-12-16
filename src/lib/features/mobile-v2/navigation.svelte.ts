@@ -1,5 +1,5 @@
 import {
-	cloneRouteSnapshot,
+	HistoryGroups,
 	cloneSheetSnapshot,
 	isValidMobileTab,
 	type MobileHistoryEntryKind,
@@ -91,6 +91,7 @@ function paramsEqual(
 }
 
 class MobileV2NavigationStore {
+	readonly historyGroups = new HistoryGroups();
 	activeTab = $state<MobileV2Tab>('home');
 	stacks = $state<Record<MobileV2Tab, MobileV2Route[]>>({
 		home: [],
@@ -152,7 +153,7 @@ class MobileV2NavigationStore {
 		const includeSheet = this.sheet !== null && clampedDepth > activeStack.length;
 		const slicedStack = activeStack
 			.slice(0, includeSheet ? activeStack.length : clampedDepth)
-			.map((route) => cloneRouteSnapshot(route));
+			.map((route) => this.historyGroups.encode(route));
 		const sheetSnap = includeSheet ? cloneSheetSnapshot(this.sheet) : null;
 		const kind: MobileHistoryEntryKind =
 			sheetSnap !== null ? 'sheet' : slicedStack.length > 0 ? 'page' : 'root';
@@ -173,14 +174,16 @@ class MobileV2NavigationStore {
 		const prevStack = this.stacks[nextTab];
 		const nextStack: MobileV2Route[] = Array.isArray(snapshot.stack)
 			? snapshot.stack.map((item, idx) => {
+					const group = this.historyGroups.resolve(item);
+					const params = item.page === 'group-detail' ? (group ? { group } : undefined) : item.params;
 					const existing = prevStack[idx];
-					if (existing && existing.page === item.page && paramsEqual(existing.params, item.params)) {
+					if (existing && existing.page === item.page && paramsEqual(existing.params, params)) {
 						return existing;
 					}
 					return {
 						key: ++this.seq,
 						page: item.page,
-						...(item.params ? { params: { ...item.params } } : {}),
+						...(params ? { params: { ...params } } : {}),
 					};
 				})
 			: [];
@@ -347,6 +350,17 @@ class MobileV2NavigationStore {
 		if (this.currentDepth !== prevDepth) {
 			this.syncHistory(prevDepth);
 		}
+	}
+
+	finishImport() {
+		if (this.sheet) return;
+		const stack = this.stacks[this.activeTab];
+		const page = stack.at(-1)?.page;
+		if (!page || !['import', 'import-link', 'import-file', 'import-clipboard', 'import-qr'].includes(page)) return;
+		const depth = this.currentDepth;
+		const count = page !== 'import' && stack.at(-2)?.page === 'import' ? 2 : 1;
+		this.stacks[this.activeTab] = stack.slice(0, -count);
+		this.syncHistory(depth);
 	}
 
 	back(options?: { fromPopState?: boolean }): boolean {

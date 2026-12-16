@@ -9,12 +9,16 @@
 		detail,
 		retryLabel = '重试',
 		onRetry,
+		nested = false,
+		onDismiss = () => mobileNav.closeSheet(),
 	}: {
 		title: string;
 		message: string;
 		detail?: string;
 		retryLabel?: string;
 		onRetry?: () => void | Promise<unknown>;
+		nested?: boolean;
+		onDismiss?: () => void;
 	} = $props();
 
 	let detailOpen = $state(false);
@@ -59,7 +63,7 @@
 <Sheet.Root
 	open={true}
 	onOpenChange={(open) => {
-		if (!open) mobileNav.closeSheet();
+		if (!open) onDismiss();
 	}}
 >
 	<Sheet.Content variant="mobile">
@@ -108,7 +112,7 @@
 			<button
 				data-slot="surface-button"
 				type="button"
-				onclick={() => mobileNav.closeSheet()}
+				onclick={onDismiss}
 				class="flex h-[50px] flex-1 items-center justify-center gap-1 rounded-[14px] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-transform active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 			>
 				稍后
@@ -119,8 +123,15 @@
 					data-slot="surface-button"
 					type="button"
 					onclick={() => {
+						// The nested import dialog owns its dismissal; keep the draft mounted.
+						if (nested) {
+							if (mobileNav.sheet?.kind === 'profile-add') void onRetry?.();
+							return;
+						}
+						if (mobileNav.sheet?.kind !== 'error') return;
 						// Closing invalidates the lazy sheet's reactive props.
 						const retry = onRetry;
+						if (mobileNav.sheet.onRetry !== retry) return;
 						mobileNav.closeSheet();
 						void retry();
 					}}

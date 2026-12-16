@@ -12,7 +12,7 @@ async function harness(environment = {}, { ready = true } = {}) {
     connection: { state:'connected',processState:'running',coreAvailable:true,systemProxyEnabled:true },
     mode: { currentMode:'rule',availableModes:['rule','global','direct'] },
     tun: { key:'tun',supported:true,enabled:true,desiredEnabled:true,healthy:true,addresses:[],ipv4Egress:{availability:'available'},ipv6Egress:{availability:'available'} },
-    groups: [{name:'manual',kind:'selector',selected:'a',outbounds:[{tag:'a'},{tag:'b'},{tag:'auto',type:'urltest'}]}, {name:'auto',kind:'urltest',selected:'a',outbounds:[{tag:'a'}]}],
+    groups: [{name:'manual',scope:{profileId:'main',configRevision:'11',coreInstanceId:1},kind:'selector',selected:'a',outbounds:[{tag:'a'},{tag:'b'},{tag:'auto',type:'urltest'}]}, {name:'auto',kind:'urltest',selected:'a',outbounds:[{tag:'a'}]}],
     reject: false, readFailure: false, connectionReadFailure: false, connectionReads: 0, connectionWait: null, modeWait: null, groupsWait: null, calls: [], notifications: [], wait: null,
   };
   const copy = value => structuredClone(value);
@@ -22,7 +22,13 @@ async function harness(environment = {}, { ready = true } = {}) {
     getGuiConnectionStatus: async()=>{state.connectionReads++;const fail=state.connectionReadFailure;const snapshot=copy(state.connection);if(state.connectionWait)await state.connectionWait;if(fail)throw new Error('status timeout');return snapshot;},
     getGuiProxyModeStatus: async()=>{const snapshot=copy(state.mode);if(state.modeWait)await state.modeWait;return snapshot;},
     guiSetProxyMode: async (mode,_restart,globalOutbound)=>{await command('mode',()=>{state.mode.currentMode=mode;if(globalOutbound&&!state.ignoreTarget)state.mode.globalOutbound=globalOutbound;});return copy(state.mode);},
-    guiSelectPolicy: async (group,target)=>{state.calls.push('policy');if(state.wait)await state.wait;if(state.reject)return {accepted:false,message:'not accepted'};state.groups.find(item=>item.name===group).selected=target;return {accepted:true};},
+    guiSelectPolicy: async (group,target,scope)=>{
+      state.calls.push('policy');state.sentScope=copy(scope);
+      if(state.wait)await state.wait;
+      if(state.reject)return {accepted:false,message:'not accepted'};
+      state.groups.find(item=>item.name===group).selected=target;
+      return {accepted:true,policyTag:group,targetTag:target,selected:target};
+    },
     getGuiCoreOverview: async()=>({coreState:'running'}),
     getGuiRuntimeState: undefined,
     getGuiPolicyGroups: async()=>{if(state.readFailure)throw new Error('query failed');const snapshot=copy(state.groups);if(state.groupsWait)await state.groupsWait;return snapshot;},
@@ -186,9 +192,21 @@ test('only selector direct members may be chosen, including nested group tags',a
   assert.equal((await gui.selectPolicy('manual','auto')).ok,true);
   assert.equal(gui.policyGroups[0].selected,'auto');
 });
+test('selection binds the displayed scope and rejects missing or replaced scope even for identical names',async()=>{
+  const {gui,state}=await harness();
+  const original=structuredClone(gui.policyGroups[0].scope);
+  state.groups[0].scope.profileId='other';
+  assert.equal((await gui.selectPolicy('manual','b')).ok,false);
+  assert.deepEqual(state.sentScope,original);
+  delete gui.policyGroups[0].scope;
+  assert.equal((await gui.selectPolicy('manual','a')).ok,false);
+  assert.deepEqual(state.calls,['policy']);
+});
 test('rejected selection leaves state unchanged while accepted but unreadable selection is unconfirmed',async()=>{
   const {gui,state}=await harness();state.reject=true;
-  assert.equal((await gui.selectPolicy('manual','b')).ok,false);assert.equal(gui.policyGroups[0].selected,'a');
+  const rejected=await gui.selectPolicy('manual','b');
+  assert.equal(rejected.ok,false);assert.equal(rejected.message.includes('not accepted'),false);
+  assert.equal(gui.policyGroups[0].selected,'a');
   state.reject=false;state.readFailure=true;
   const result=await gui.selectPolicy('manual','b');
   assert.equal(result.ok,false);assert.match(result.message,/尚未确认/);

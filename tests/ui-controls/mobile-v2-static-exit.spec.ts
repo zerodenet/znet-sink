@@ -184,31 +184,31 @@ test('save opens and focuses the invalid row without selecting it; valid drafts 
   await expect(page.getByLabel('密码', { exact: true })).toHaveValue('');
 });
 
-test('legacy proxy round-trips and only changes protocol on explicit selection, keeping its port', async ({ page }) => {
-  const first = { ...STATIC_EXIT_SEED.proxies[0], protocol: 'wireguard', port: '51820' };
+test('proxy round-trips and only changes protocol on explicit selection, keeping a custom port', async ({ page }) => {
+  const first = { ...STATIC_EXIT_SEED.proxies[0], protocol: 'ssh', port: '2222' };
   await seedStaticExitDraft(page, { ...STATIC_EXIT_SEED, proxies: [first, STATIC_EXIT_SEED.proxies[1]] });
   await openMobileMenusFixture(page, { route: 'static-exit-proxy' });
-  const legacy = row(page, '示例落地 A WireGuard');
-  await legacy.click();
+  const proxy = row(page, '示例落地 A SSH');
+  await proxy.click();
   const trigger = page.getByRole('button', { name: '静态代理协议', exact: true });
   const port = page.getByRole('textbox', { name: '端口' });
   const save = page.getByRole('button', { name: '保存', exact: true });
-  await expect(trigger).toHaveText('WireGuard');
-  await expect(port).toHaveValue('51820');
+  await expect(trigger).toHaveText('SSH');
+  await expect(port).toHaveValue('2222');
   await trigger.press('Enter');
   await expect(page.getByRole('listbox').getByRole('option')).toHaveText(['HTTP', 'HTTPS', 'SOCKS5', 'SSH']);
   await page.keyboard.press('Escape');
-  await expect(trigger).toHaveText('WireGuard');
+  await expect(trigger).toHaveText('SSH');
   await save.click();
   expect((await storedDraft(page)).proxies[0]).toMatchObject(first);
   await openMobileMenusFixture(page, { route: 'static-exit-proxy' });
-  await expect(legacy).toBeVisible();
-  await legacy.click();
-  await expect(port).toHaveValue('51820');
+  await expect(proxy).toBeVisible();
+  await proxy.click();
+  await expect(port).toHaveValue('2222');
   await trigger.press('Enter');
   await page.getByRole('option', { name: 'HTTPS', exact: true }).click();
   await expect(trigger).toHaveText('HTTPS');
-  await expect(port).toHaveValue('51820');
+  await expect(port).toHaveValue('2222');
   await save.click();
   expect((await storedDraft(page)).proxies[0]).toMatchObject({ ...first, protocol: 'https' });
 });

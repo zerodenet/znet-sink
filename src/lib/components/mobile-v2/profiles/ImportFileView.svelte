@@ -1,12 +1,14 @@
 <script lang="ts">
-	import type { ProxyDnsPreference } from '$lib/types/domain';
-	import DnsPreferenceSelect from './DnsPreferenceSelect.svelte';
 	import { Check, FileText, FolderOpen } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { Input } from '$lib/components/ui/input';
 	import { Switch } from '$lib/components/ui/switch';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
+	import {
+		isBinaryLocalConfigText,
+		validateMobileLocalConfigFile,
+	} from '$lib/features/mobile-v2/local-config-file';
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
 
 	interface FileCandidate {
@@ -18,8 +20,7 @@
 	let pickedFile = $state<FileCandidate | null>(null);
 	let selectedName = $state('');
 	let preserveRules = $state(true);
-	let dnsPreference = $state<ProxyDnsPreference>('auto');
-	let importing = $state(false);
+	let importing = $derived(mobileApp.importBusy);
 	let fileInputRef = $state<HTMLElement | null>(null);
 
 	const candidates = $derived<FileCandidate[]>([
@@ -38,7 +39,16 @@
 		const file = input?.files?.[0];
 		if (!file) return;
 		try {
+			const check = validateMobileLocalConfigFile(file);
+			if (!check.ok) {
+				mobileApp.showToast(check.message);
+				return;
+			}
 			const content = await file.text();
+			if (isBinaryLocalConfigText(content)) {
+				mobileApp.showToast('仅支持 UTF-8 文本配置文件');
+				return;
+			}
 			const sizeKb = Math.max(1, Math.round(file.size / 1024));
 			pickedFile = {
 				name: file.name,
@@ -55,16 +65,8 @@
 
 	async function handleImport() {
 		if (!selectedFile || importing) return;
-		importing = true;
-		try {
-			const content = selectedFile.content ?? `name: ${selectedFile.name}\n`;
-			await mobileApp.importLocalConfig(content, selectedFile.name, {
-				preserveRules,
-				dnsPreference,
-			});
-		} finally {
-			importing = false;
-		}
+		const content = selectedFile.content ?? `name: ${selectedFile.name}\n`;
+		await mobileApp.importLocalConfig(content, selectedFile.name, { preserveRules });
 	}
 </script>
 
@@ -137,15 +139,6 @@
 					disabled={importing}
 				/>
 			</div>
-			<div class="m-divider-row flex min-h-[60px] items-center justify-between gap-3 px-4 py-2.5">
-				<div class="min-w-0 flex-1">
-					<div class="text-[16px] leading-[22px] font-normal text-m-text">DNS 来源</div>
-					<div class="text-[13px] leading-[18px] font-normal text-m-sub">
-						自动模式下，已自定义的客户端 DNS 优先
-					</div>
-				</div>
-				<DnsPreferenceSelect bind:value={dnsPreference} disabled={importing} />
-			</div>
 		</Card>
 
 		<div class="mx-4 flex flex-col gap-3">
@@ -172,7 +165,7 @@
 			<Input
 				bind:ref={fileInputRef}
 				type="file"
-				accept=".yaml,.yml,.json,.txt"
+				accept=".yaml,.yml,.json,.txt,text/yaml,application/yaml,application/x-yaml,text/x-yaml,application/json,text/plain,application/octet-stream"
 				aria-label="选择本机配置文件"
 				onchange={handleLocalFile}
 				class="sr-only"

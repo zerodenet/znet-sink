@@ -1,5 +1,6 @@
 <script lang="ts">
   import { selectionMessage } from '$lib/services/apply-outcome';
+  import { selectionFailure } from '$lib/services/subscription-outcome.svelte';
   import { onMount } from 'svelte';
   import { guiState } from '$lib/services/gui-state.svelte';
   import { store } from '$lib/services/store.svelte';
@@ -192,16 +193,18 @@
           if (!disposed) activeConfigId = id;
           const [listed] = await Promise.all([loadProfiles(), guiState.refreshNodeStateAfterConfigChange(), guiState.refreshAll()]);
           if (!listed) throw new Error('配置已切换，但列表刷新失败，请重新检查');
-          return selectionMessage(activation, target.name);
+          return selectionMessage(activation);
         } catch (error) {
-          if (!committed) await Promise.all([loadProfiles(), guiState.refreshAll()]);
-          throw new Error(getAppErrorMessage(error, '切换配置失败'));
+          if (committed) throw new Error('配置已切换，但状态刷新失败，请重新核对。');
+          const message = selectionFailure(error);
+          await Promise.allSettled([loadProfiles(), guiState.refreshAll()]);
+          throw new Error(message);
         }
       });
     },
     choosePolicy: (group, target) => {
       if (!model.groupsReady || guiState.policyGroups.find((item) => item.name === group)?.selected === target) return;
-      run(`policy:${group}`, async () => { requireCommandSuccess(await guiState.selectPolicy(group, target)); return `已切换到 ${target}`; });
+      run(`policy:${group}`, async () => { requireCommandSuccess(await guiState.selectPolicy(group, target)); return '已切换节点'; });
     },
     setMode: (mode) => {
       if (!model.ready || model.mode === mode) return;

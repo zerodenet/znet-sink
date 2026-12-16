@@ -43,6 +43,43 @@ import java.util.concurrent.atomic.AtomicReference
  */
 @Keep
 class ZNetVpnService : VpnService() {
+    /** Optional JNI metadata for original TUN flows only. Never a process name. */
+    @Keep
+    @Suppress("DEPRECATION") // Read the shared UID declaration, including on API 29.
+    fun tunPackageName(
+        protocol: Int,
+        local: ByteArray, localPort: Int, localScope: Int,
+        remote: ByteArray, remotePort: Int, remoteScope: Int,
+    ): String? {
+        if (Build.VERSION.SDK_INT < 29) return null
+        val epoch = lifecycleGate.currentEpoch()
+        return TunPackageOwner.lookup(
+            protocol, local, localPort, localScope, remote, remotePort, remoteScope,
+            active = {
+                activeService.get() === this && lifecycleGate.isEstablished() &&
+                    !lifecycleGate.isRevoked() && lifecycleGate.isEpochCurrent(epoch)
+            },
+            owner = { src, dst ->
+                getSystemService(ConnectivityManager::class.java)
+                    ?.getConnectionOwnerUid(protocol, src, dst)
+                    ?.takeIf { uid ->
+                        android.os.Process.isApplicationUid(uid) &&
+                            android.os.UserHandle.getUserHandleForUid(uid) == android.os.Process.myUserHandle()
+                    }
+            },
+            packages = { uid -> packageManager.getPackagesForUid(uid) },
+            identity = { uid, name ->
+                // Visibility can hide siblings. Require the reverse UID identity
+                // and an installed standalone package, not just a singleton list.
+                val info = packageManager.getPackageInfo(name, 0)
+                TunPackageOwner.Identity(
+                    info.packageName, info.applicationInfo?.uid,
+                    info.sharedUserId, packageManager.getNameForUid(uid),
+                )
+            },
+        )
+    }
+
     private val networkCallback = AtomicReference<ConnectivityManager.NetworkCallback?>(null)
     private val networkCoalescer = AtomicReference<NativeVpnPolicy.NetworkChangeCoalescer?>(null)
 

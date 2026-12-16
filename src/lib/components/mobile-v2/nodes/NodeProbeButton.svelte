@@ -7,11 +7,12 @@
 	const text = $derived(variant === 'text');
 	const retest = $derived(text && group && group.lastProbeAtMs > 0);
 	const size = $derived(group ? 19 : 21);
-	const probing = $derived(mobileApp.isProbeBusy && mobileApp.probe.scopeGroupName === (group?.name ?? null));
-	// Admission can still expose the previous job's final counters.
+	const progress = $derived(group ? mobileApp.groupProbeProgress(group.name)
+		: mobileApp.isProbeBusy && mobileApp.probe.scopeGroupName === null ? mobileApp.probe : null);
+	const probing = $derived(progress !== null);
 	const probePercent = $derived(
-		probing && mobileApp.probe.running && mobileApp.probe.total > 0
-			? Math.min(100, (mobileApp.probe.done / mobileApp.probe.total) * 100)
+		progress && progress.total > 0
+			? Math.min(100, (progress.done / progress.total) * 100)
 			: 0,
 	);
 	const label = $derived(probing
@@ -36,15 +37,18 @@
 	onclick={() => mobileApp.startNodeProbe(group?.name)}
 >
 	{#if probing}
-		<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" aria-hidden="true">
-			<circle cx="12" cy="12" r="9.5" opacity="0.22" />
-			<circle
-				cx="12" cy="12" r="9.5" pathLength="100" transform="rotate(-90 12 12)"
-				stroke-dasharray="100" stroke-dashoffset={100 - probePercent}
-				stroke-linecap="round" opacity={probePercent > 0 ? 1 : 0}
-				class="motion-safe:transition-[stroke-dashoffset] motion-safe:duration-200"
-			/>
-		</svg>
+		<span class="m-progress-spin inline-flex flex-none text-m-blue-text" aria-hidden="true">
+			<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75">
+				<circle cx="12" cy="12" r="9.5" opacity="0.22" />
+				<path d="M12 2.5a9.5 9.5 0 0 1 9.5 9.5" stroke-linecap="round" />
+				<circle
+					cx="12" cy="12" r="9.5" pathLength="100" transform="rotate(-90 12 12)"
+					stroke-dasharray="100" stroke-dashoffset={100 - probePercent}
+					stroke-linecap="round" opacity={probePercent > 0 ? 0.55 : 0}
+					class="motion-safe:transition-[stroke-dashoffset] motion-safe:duration-200"
+				/>
+			</svg>
+		</span>
 	{:else if text}
 		<span>{retest ? '重测' : '测速'}</span>
 	{:else}

@@ -1,12 +1,14 @@
 <script lang="ts">
-  import { addSubscriptionConfig, syncSubscriptionConfig, updateProxyConfig } from '$lib/services/config';
+  import { onDestroy } from 'svelte';
+  import { addSubscriptionConfig, listProxyConfigs, syncSubscriptionConfig, updateProxyConfig } from '$lib/services/config';
+  import { recordSubscriptionError, subscriptionHistory, subscriptionUnconfirmed } from '$lib/services/subscription-outcome.svelte';
   import { canonicalSubscriptionFormat } from '$lib/features/configuration/catalog';
   import {
     DEFAULT_SUBSCRIPTION_INTERVAL_SECS,
     subscriptionIntervalFields,
     subscriptionIntervalUnits,
   } from '$lib/features/configuration/subscription-interval';
-  import { getAppErrorMessage } from '$lib/services/core';
+  import { getAppConfig } from '$lib/services/core';
   import type { ProxyConfig } from '$lib/types/domain';
   import * as Dialog from '$lib/components/ui/dialog';
   import { Input } from '$lib/components/ui/input';
@@ -43,7 +45,16 @@
   const interval = $derived(intervalUnit === '0' ? 0 : (intervalAmount ?? NaN) * Number(intervalUnit));
   let saving = $state(false);
   let error = $state('');
-  let savedConfigId = $state<string | null>(null);
+  let retry = $state<{ id: string; revision: number; url: string; active: string | null; generation: number; reason: string } | null>(null);
+  let blocked = $state(false);
+  let disposed = false;
+  onDestroy(() => { disposed = true; });
+
+  function matches(row: ProxyConfig | undefined, source: string): row is ProxyConfig {
+    return !!row?.id && Number.isSafeInteger(row.revision) && row.revision > 0 &&
+      !row.managedSource && row.subscription?.url === source && !row.subscription.pendingApply &&
+      !subscriptionUnconfirmed(row.id) && !subscriptionHistory(row.subscription)?.unknown;
+  }
 
   $effect(() => {
     const sub = config?.subscription ?? null;
@@ -59,20 +70,31 @@
     useProxyTouched = false;
   });
 
+  function downloadFailure(reason: string) {
+    return ['subscription_download', 'subscription_http', 'provider_download', 'provider_http'].includes(reason);
+  }
+
   async function save() {
-    if (saving || config?.managedSource) return;
+    if (saving || blocked || config?.managedSource) return;
+    if (!name.trim() || !url.trim()) { error = '请输入名称和订阅地址'; return; }
+    if (intervalUnit !== '0' && (!Number.isSafeInteger(interval) || interval < 60)) {
+      error = '更新间隔至少为 1 分钟';
+      return;
+    }
     saving = true;
     error = '';
+    const ticket = retry;
+    const source = url.trim();
+    const existingId = config?.id ?? ticket?.id;
     try {
-      if (!name.trim() || !url.trim()) throw new Error('请输入名称和订阅地址');
-      if (intervalUnit !== '0' && (!Number.isSafeInteger(interval) || interval < 60)) {
-        throw new Error('更新间隔至少为 1 分钟');
-      }
       const updateIntervalSecs = intervalUnit === '0' ? 0 : interval;
-      const existingId = config?.id ?? savedConfigId;
       const useProxyPatch = !config || config.subscription?.useProxy != null || useProxyTouched ? useProxy : undefined;
 
       if (!existingId) {
+        const app = await getAppConfig();
+        const generation = app.selectionGeneration;
+        if (disposed || app.pendingProxyConfigActivation || app.activeProxyConfigId === undefined ||
+            generation == null || !Number.isSafeInteger(generation) || generation < 0) throw { code: 'conflict' };
         const outcome = await addSubscriptionConfig({
           name: name.trim(),
           url: url.trim(),
@@ -82,17 +104,44 @@
           userAgent: userAgent.trim() || null,
           useProxy: useProxyPatch,
         });
-        savedConfigId = outcome.config.id;
-        if (outcome.config.subscription?.lastError) {
-          error = `订阅配置已创建，首次下载失败：${outcome.config.subscription.lastError}。可直接修改地址后重试，或关闭此窗口稍后更新。`;
+        const row = outcome.config;
+        if (!matches(row, source) || outcome.applyOutcome !== null) throw { code: 'config_apply_uncertain' };
+        if (row.content == null && row.subscription?.lastError?.trim() && outcome.contentUpdated === false) {
+          const reason = row.subscription.lastErrorReason;
+          if (!reason || reason === 'unknown' || reason === 'refresh_rollback') throw { code: 'config_apply_uncertain' };
+          retry = { id: row.id, revision: row.revision, url: source, active: app.activeProxyConfigId,
+            generation, reason };
+          error = downloadFailure(reason) ? '订阅配置已创建，首次下载失败。可修改地址后重试，或关闭此窗口稍后更新。'
+            : '订阅配置已创建，但内容校验未通过。请修正地址后再提交。';
           await onsaved();
           return;
         }
+        if (row.content == null || row.subscription?.lastError || outcome.contentUpdated !== true) {
+          throw { code: 'config_apply_uncertain' };
+        }
       } else {
-        if (config && !Number.isSafeInteger(config.revision)) throw new Error('修订无法确认，请刷新配置列表');
-        await updateProxyConfig({
+        if (ticket) {
+          if (source === ticket.url && !downloadFailure(ticket.reason)) {
+            error = '订阅内容未通过校验，请先修正地址。';
+            return;
+          }
+          const [rows, app] = await Promise.all([listProxyConfigs(), getAppConfig()]);
+          const row = rows.find(item => item.id === ticket.id);
+          if (disposed || !matches(row, ticket.url) || row.revision !== ticket.revision ||
+              row.content != null || !row.subscription?.lastError?.trim() || row.subscription.lastErrorReason !== ticket.reason ||
+              app.pendingProxyConfigActivation ||
+              app.activeProxyConfigId !== ticket.active || ticket.active === existingId ||
+              app.selectionGeneration !== ticket.generation) throw { code: 'conflict' };
+          if (rows.some(item => item.id !== existingId && item.subscription?.url?.trim() === source)) {
+            error = '订阅地址已存在，请核对配置列表。';
+            return;
+          }
+        }
+        const expectedRevision = config?.revision ?? ticket?.revision;
+        if (!Number.isSafeInteger(expectedRevision) || subscriptionUnconfirmed(existingId)) throw { code: 'conflict' };
+        const [updated, apply] = await updateProxyConfig({
           id: existingId,
-          expectedRevision: config?.revision,
+          expectedRevision,
           name: name.trim(),
           subscription: {
             url: url.trim(),
@@ -103,21 +152,32 @@
             useProxy: useProxyPatch,
           },
         });
-        if (!config) {
-          // Retrying initial sync after earlier creation failure
-          const outcome = await syncSubscriptionConfig(existingId);
-          if (outcome.config.subscription?.lastError) {
-            error = `配置属性已保存，更新仍失败：${outcome.config.subscription.lastError}`;
-            await onsaved();
-            return;
-          }
+        if (ticket) {
+          if (disposed || !matches(updated, source) || updated.id !== existingId || updated.content != null ||
+              updated.revision !== ticket.revision + 1 || apply !== null) throw { code: 'config_apply_uncertain' };
+          const result = await syncSubscriptionConfig(existingId, undefined, {
+            expectedRevision: updated.revision, expectedActiveId: ticket.active, expectedUrl: source,
+            expectedSelectionGeneration: ticket.generation,
+          });
+          if (!matches(result.config, source) || result.config.id !== existingId || result.config.content == null ||
+              result.config.revision <= updated.revision || !result.contentUpdated || result.applyOutcome !== null ||
+              result.config.subscription?.lastError) throw { code: 'config_apply_uncertain' };
         }
       }
 
       await onsaved();
       onclose();
     } catch (cause) {
-      error = getAppErrorMessage(cause, '保存订阅配置失败');
+      const failure = cause as { code?: string; details?: { savedConfigId?: string } } | null;
+      const warning = existingId && recordSubscriptionError(existingId, cause);
+      if (failure?.code === 'invalid_argument' && !failure.details?.savedConfigId && !ticket) {
+        error = '请核对配置或订阅设置。';
+      } else {
+        blocked = true;
+        error = warning || (failure?.code === 'conflict'
+          ? '配置版本冲突或状态已变化，请关闭并刷新列表核对。'
+          : '配置版本冲突或订阅结果未确认，请关闭并刷新列表核对，不要重复提交。');
+      }
     } finally {
       saving = false;
     }
@@ -172,9 +232,9 @@
       {#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
     </Dialog.Body>
     <Dialog.Footer>
-      <Button variant="outline" disabled={saving} onclick={onclose}>{savedConfigId ? '关闭' : '取消'}</Button>
-      <Button disabled={saving} onclick={save}>
-        {saving ? '保存中…' : savedConfigId ? '保存并重试更新' : config ? '保存属性' : '保存并更新'}
+      <Button variant="outline" disabled={saving} onclick={onclose}>{retry ? '关闭' : '取消'}</Button>
+      <Button disabled={saving || blocked} onclick={save}>
+        {saving ? '保存中…' : retry ? '保存并重试更新' : config ? '保存属性' : '保存并更新'}
       </Button>
     </Dialog.Footer>
   </Dialog.Content>

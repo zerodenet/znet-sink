@@ -6,7 +6,7 @@
 	import { Textarea } from '$lib/components/ui/textarea';
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
 	import {
-		AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY,
+		DEFAULT_SUBSCRIPTION_USER_AGENT_HINT,
 		deriveSubscriptionNameFromUrl,
 		formatSubscriptionUserAgentLabel,
 		MAX_PROFILE_NAME_LENGTH,
@@ -27,7 +27,7 @@
 	let lastAutoFilledName = $state(initialDerivedName);
 	let userAgent = $state('');
 	let uaPickerOpen = $state(false);
-	let submitting = $state(false);
+	let submitting = $derived(mobileApp.importBusy);
 	let pasting = $state(false);
 	let qrScanOpen = $state(false);
 	let clipboardError = $state<string | null>(null);
@@ -109,17 +109,12 @@
 		const trimmed = source.trim();
 		if (!trimmed) return;
 		clearClipboardFeedback();
-		submitting = true;
-		try {
-			if (detected.kind === 'url') {
-				await mobileApp.importSubscriptionLink(trimmed, name.trim() || undefined, {
-					userAgent: userAgent.trim() || undefined,
-				});
-			} else {
-				await mobileApp.importLocalConfig(trimmed, name.trim() || '导入配置');
-			}
-		} finally {
-			submitting = false;
+		if (detected.kind === 'url') {
+			await mobileApp.importSubscriptionLink(trimmed, name.trim() || undefined, {
+				userAgent: userAgent.trim() || undefined,
+			});
+		} else {
+			await mobileApp.importLocalConfig(trimmed, name.trim() || '导入配置');
 		}
 	}
 </script>
@@ -242,11 +237,11 @@
 							User-Agent
 						</span>
 						<span class="font-num tnum block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-							{formatSubscriptionUserAgentLabel(userAgent, { url: source })}
+							{formatSubscriptionUserAgentLabel(userAgent)}
 						</span>
 						{#if !userAgent.trim()}
 							<span class="mt-0.5 block text-[12px] leading-[17px] font-normal text-m-muted">
-								可识别：{AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY}
+								{DEFAULT_SUBSCRIPTION_USER_AGENT_HINT}
 							</span>
 						{/if}
 					</span>

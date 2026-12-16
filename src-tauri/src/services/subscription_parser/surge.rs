@@ -91,6 +91,40 @@ pub(super) fn convert_subscription(content: &str) -> AppResult<Value> {
     convert(content, true)
 }
 
+pub(super) fn inventory_parts(content: &str) -> (Vec<Value>, Vec<&str>, Vec<&str>) {
+    let mut section = SurgeSection::None;
+    let mut leaves = Vec::new();
+    let mut rules = Vec::new();
+    let mut groups = Vec::new();
+    for line in content.lines().map(str::trim) {
+        if line.is_empty() || is_comment_line(line) {
+            continue;
+        }
+        if let Some(header) = parse_section_header(line) {
+            section = header;
+            continue;
+        }
+        match section {
+            SurgeSection::Rule => rules.push(line),
+            SurgeSection::ProxyGroup => groups.push(line),
+            SurgeSection::Proxy => {
+                let Some((tag, raw)) = line.split_once('=') else {
+                    continue;
+                };
+                let parts = split_csv_preserving_quotes(raw.trim());
+                let Some(kind) = parts.first() else { continue };
+                if let Some((protocol, None)) =
+                    build_surge_protocol(&kind.trim().to_ascii_lowercase(), &parts[1..])
+                {
+                    leaves.push(json!({"tag":tag.trim(), "protocol":protocol}));
+                }
+            }
+            _ => {}
+        }
+    }
+    (leaves, rules, groups)
+}
+
 fn convert(content: &str, strict: bool) -> AppResult<Value> {
     let mut section = SurgeSection::None;
     let mut proxy_lines: Vec<(String, String)> = Vec::new();

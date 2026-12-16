@@ -7,28 +7,48 @@ export type ProxyDnsPreference = 'auto' | 'use-client' | 'use-profile';
 export interface SubscriptionOptions {
   url: string;
   enabled: boolean;
-  reloadAfterUpdate?: boolean;
   pendingApply?: { candidateRevision: number; startedAtUnixMs: number } | null;
   updateIntervalSecs: number;
   format: SubscriptionFormat;
   userAgent?: string | null;
   useProxy?: boolean | null;
-  nodeFilter?: string | null;
   websiteUrl?: string | null;
   probeAfterUpdate?: boolean | null;
   sendDeviceId?: boolean | null;
   fetchSiteIcon?: boolean | null;
   siteIconDataUrl?: string | null;
   lastResolvedUserAgent?: string | null;
+  lastParsedSource?: {
+    parsedFormat: 'zero_base64_json' | 'clash_yaml' | 'uri' | 'sing_box' | 'surge';
+    base64Wrapped: boolean;
+  };
+  lastMainDownload?: {
+    builtinAgent?: 'clash_meta' | 'mihomo' | 'clash_verge' | 'sing_box' | 'v2ray' | 'shadowrocket' | 'surge' | 'zero' | 'zero_combo';
+    attempts?: number;
+    source?: SubscriptionOptions['lastParsedSource'];
+  };
   hasDecryptPassword?: boolean;
 
   etag?: string | null;
   lastModified?: string | null;
   contentSha256?: string | null;
+  clashRulesVerified?: boolean;
 
   lastUpdatedAtUnixMs?: number | null;
   lastCheckedAtUnixMs?: number | null;
   lastError?: string | null;
+  lastErrorReason?: string | null;
+  routingState?: 'pending' | 'blocked' | null;
+  nodeWarning?: SubscriptionOptions['lastErrorDetail'];
+  lastErrorDetail?:
+    | { source: 'main'; kind: string | { http: { status: number } } | {
+        nodes: { unsupported: number; invalid: number; duplicate: number };
+      }; index?: number }
+    | { source: 'rule'; kind: string; index: number; category: string; fields: number }
+    | { source: 'rules'; index: number; total: number; failure: string | {
+        classical: { kind: string; rule: string; index: number; arguments: number };
+      } }
+    | null;
 
   nodeCount?: number | null;
   uploadBytes?: number | null;
@@ -71,6 +91,7 @@ export interface ProxyRuleSet {
   etag?: string | null;
   lastModified?: string | null;
   rawSha256?: string | null;
+  clashConversionVerified?: boolean;
   artifactSha256?: string | null;
   entryCount?: number | null;
   lastCheckedAtUnixMs?: number | null;
@@ -139,12 +160,10 @@ export interface ImportProxyConfigInput {
 export interface SubscriptionOptionsPatch {
   url?: string;
   enabled?: boolean;
-  reloadAfterUpdate?: boolean;
   updateIntervalSecs?: number;
   format?: string;
   userAgent?: string | null;
   useProxy?: boolean | null;
-  nodeFilter?: string | null;
   websiteUrl?: string | null;
   probeAfterUpdate?: boolean | null;
   sendDeviceId?: boolean | null;
@@ -170,11 +189,9 @@ export interface AddSubscriptionInput {
   dnsPreference?: ProxyDnsPreference;
   enabled?: boolean;
   updateIntervalSecs?: number;
-  reloadAfterUpdate?: boolean;
   format?: string;
   userAgent?: string | null;
   useProxy?: boolean | null;
-  nodeFilter?: string | null;
   websiteUrl?: string | null;
   probeAfterUpdate?: boolean | null;
   sendDeviceId?: boolean | null;
@@ -185,9 +202,11 @@ export interface AddSubscriptionInput {
 
 export interface RemoveProxyConfigInput {
   id: string;
+  expectedSelectionGeneration: number;
+  expectedReplacementRevision?: number;
   replacementId?: string | null;
-  expectedRevision?: number;
-  expectedActive?: boolean;
+  expectedRevision: number;
+  expectedActive: boolean;
 }
 
 export interface RemoveProxyConfigOutcome {
@@ -240,7 +259,7 @@ export interface SyncAllOutcome {
   total: number;
   succeeded: number;
   failed: number;
-  errors: SyncFailureItem[];
+  errors: (SyncFailureItem & { status: 'failed' | 'unknown' })[];
 }
 
 // ── Built-in read-only rule-set library ──
@@ -282,6 +301,7 @@ export interface UserRuleSet {
   etag?: string | null;
   lastModified?: string | null;
   rawSha256?: string | null;
+  clashConversionVerified?: boolean;
   artifactSha256?: string | null;
   entryCount?: number | null;
   lastCheckedAtUnixMs?: number | null;

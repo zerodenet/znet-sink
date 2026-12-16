@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { ProxyDnsPreference } from '$lib/types/domain';
 	import DnsPreferenceSelect from './DnsPreferenceSelect.svelte';
-	import { onDestroy } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import {
 		Check,
 		ChevronDown,
@@ -18,7 +18,7 @@
 	import { copyTextToClipboard } from '$lib/services/clipboard';
 	import { openExternalUrl } from '$lib/services/platform';
 	import {
-		AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY,
+		DEFAULT_SUBSCRIPTION_USER_AGENT_HINT,
 		formatLocalProfileImportTime,
 		formatRelativeUpdated,
 		formatSubscriptionTraffic,
@@ -29,7 +29,6 @@
 	} from '$lib/features/mobile-v2/helpers';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import {
-		formatMobileErrorMessage,
 		mobileApp,
 		validateProfileWebsiteUrl,
 	} from '$lib/features/mobile-v2/state.svelte';
@@ -57,11 +56,9 @@
 	let draftName = $state('');
 	let draftUrl = $state('');
 	let draftUserAgent = $state('');
-	let draftNodeFilter = $state('');
 	let draftWebsiteUrl = $state('');
 	let draftDecryptPassword = $state('');
 	let draftClearDecryptPassword = $state(false);
-	let draftReloadAfterUpdate = $state(true);
 	let draftProbeAfterUpdate = $state(false);
 	let draftSendDeviceId = $state(false);
 	let draftPreserveRules = $state(true);
@@ -73,6 +70,7 @@
 		profileId ? mobileApp.profiles.find((p) => p.id === profileId) : mobileApp.activeProfile,
 	);
 	const switching = $derived(mobileApp.isSwitchingProfile);
+	let baseline = $state.raw<typeof profile>(undefined);
 	const updating = $derived(Boolean(profile && mobileApp.isUpdatingProfile(profile.id)));
 	const unconfirmed = $derived(Boolean(profile && mobileApp.subscriptionLocked(profile)));
 
@@ -80,13 +78,12 @@
 		if (!profile) return;
 		const key = [
 			profile.id,
+			profile.revision,
 			profile.name,
 			profile.url ?? '',
 			profile.userAgent ?? '',
-			profile.nodeFilter ?? '',
 			profile.websiteUrl ?? '',
 			String(profile.hasDecryptPassword),
-			String(profile.reloadAfterUpdate),
 			String(profile.probeAfterUpdate),
 			String(profile.sendDeviceId),
 			String(profile.preserveRules),
@@ -94,15 +91,15 @@
 			String(profile.fetchSiteIcon),
 		].join('::');
 		if (syncedProfileKey !== key) {
+			if (baseline?.id === profile.id && untrack(() => hasDraftChanges)) return;
+			baseline = profile;
 			syncedProfileKey = key;
 			draftName = profile.name;
 			draftUrl = profile.url ?? '';
 			draftUserAgent = profile.userAgent ?? '';
-			draftNodeFilter = profile.nodeFilter ?? '';
 			draftWebsiteUrl = profile.websiteUrl ?? '';
 			draftDecryptPassword = '';
 			draftClearDecryptPassword = false;
-			draftReloadAfterUpdate = profile.reloadAfterUpdate ?? true;
 			draftProbeAfterUpdate = profile.probeAfterUpdate ?? false;
 			draftSendDeviceId = profile.sendDeviceId ?? false;
 			draftPreserveRules = profile.preserveRules ?? true;
@@ -126,19 +123,13 @@
 		return check.ok && check.normalized ? check.normalized : null;
 	});
 
-	const activeResolvedAutoUserAgent = $derived(
-		!draftUserAgent.trim() &&
-			!profile?.userAgent?.trim() &&
-			trimmedUrl === (profile?.url ?? '').trim()
-			? profile?.lastResolvedUserAgent
-			: undefined,
-	);
-	const userAgentDisplayLabel = $derived(
-		formatSubscriptionUserAgentLabel(draftUserAgent, {
-			url: draftUrl,
-			lastResolvedUserAgent: activeResolvedAutoUserAgent,
-		}),
-	);
+	const userAgentDisplayLabel = $derived(formatSubscriptionUserAgentLabel(
+		draftUserAgent,
+		profile?.subscriptionFormat,
+		trimmedUrl === profile?.url && !draftClearDecryptPassword && !draftDecryptPassword &&
+			draftSendDeviceId === (profile.sendDeviceId ?? false) && draftPreserveRules === (profile.preserveRules ?? true)
+			? profile.cachedAgent : undefined,
+	));
 	const hasCustomUserAgent = $derived(
 		draftUserAgent.trim().length > 0 && !isSubscriptionUserAgentPreset(draftUserAgent),
 	);
@@ -171,6 +162,7 @@
 	});
 
 	const hasDraftChanges = $derived.by(() => {
+		const profile = baseline;
 		if (!profile) return false;
 		if (trimmedName !== profile.name) return true;
 		if (draftPreserveRules !== (profile.preserveRules ?? true)) return true;
@@ -178,11 +170,9 @@
 		if (isSubscription) {
 			if (trimmedUrl !== (profile.url ?? '')) return true;
 			if (draftUserAgent.trim() !== (profile.userAgent ?? '')) return true;
-			if (draftNodeFilter.trim() !== (profile.nodeFilter ?? '')) return true;
 			if (draftWebsiteUrl.trim() !== (profile.websiteUrl ?? '')) return true;
 			if (draftDecryptPassword.trim().length > 0) return true;
 			if (draftClearDecryptPassword && Boolean(profile.hasDecryptPassword)) return true;
-			if (draftReloadAfterUpdate !== (profile.reloadAfterUpdate ?? true)) return true;
 			if (draftProbeAfterUpdate !== (profile.probeAfterUpdate ?? false)) return true;
 			if (draftSendDeviceId !== (profile.sendDeviceId ?? false)) return true;
 			if (draftFetchSiteIcon !== (profile.fetchSiteIcon ?? false)) return true;
@@ -202,44 +192,53 @@
 
 	async function handleSaveEdits() {
 		if (!profile || !canSave) return;
+		if (!baseline || baseline.id !== profile.id || baseline.revision !== profile.revision || baseline.url !== profile.url) {
+			saveError = '配置已变化，请核对后重新编辑。';
+			return;
+		}
 		clearSaveFeedback();
 		const seq = feedbackSeq;
 		saving = true;
 		try {
+			// A bootstrap summary can omit both preferences. Display defaults are not edits.
+			const preferences = {
+				...(draftPreserveRules !== (profile.preserveRules ?? true)
+					? { preserveRules: draftPreserveRules } : {}),
+				...(draftDnsPreference !== (profile.dnsPreference ?? 'auto')
+					? { dnsPreference: draftDnsPreference } : {}),
+			};
 			const ok = isSubscription
 				? await mobileApp.updateSubscriptionOptions(profile.id, {
 						name: trimmedName,
 						url: trimmedUrl,
 						userAgent: draftUserAgent.trim(),
-						nodeFilter: draftNodeFilter.trim(),
 						websiteUrl: draftWebsiteUrl.trim(),
 						decryptPassword:
 							!draftClearDecryptPassword && draftDecryptPassword.trim().length > 0
 								? draftDecryptPassword
 								: undefined,
 						clearDecryptPassword: draftClearDecryptPassword ? true : undefined,
-						reloadAfterUpdate: draftReloadAfterUpdate,
 						probeAfterUpdate: draftProbeAfterUpdate,
 						sendDeviceId: draftSendDeviceId,
-						preserveRules: draftPreserveRules,
-						dnsPreference: draftDnsPreference,
+						...preferences,
 						fetchSiteIcon: draftFetchSiteIcon,
 					})
 				: await mobileApp.updateSubscriptionOptions(profile.id, {
 						name: trimmedName,
-						preserveRules: draftPreserveRules,
-						dnsPreference: draftDnsPreference,
+						...preferences,
 					});
 			if (seq !== feedbackSeq) return;
 			if (!ok) {
 				saveError = mobileApp.lastActionError || '保存修改失败，请检查名称或订阅链接后重试。';
 			} else {
+				syncedProfileKey = null;
+				baseline = undefined;
 				draftDecryptPassword = '';
 				draftClearDecryptPassword = false;
 			}
 		} catch (err) {
 			if (seq === feedbackSeq) {
-				saveError = formatMobileErrorMessage(err, '保存修改失败，请稍后重试。');
+				saveError = '保存修改失败，请稍后重试。';
 			}
 		} finally {
 			saving = false;
@@ -250,7 +249,7 @@
 		try {
 			await openExternalUrl(url);
 		} catch (err) {
-			mobileApp.showToast(formatMobileErrorMessage(err, '无法打开官网链接'));
+			mobileApp.showToast('无法打开官网链接');
 		}
 	}
 
@@ -413,7 +412,7 @@
 										</span>
 										{#if !draftUserAgent.trim()}
 											<span class="mt-0.5 block text-[12px] leading-[17px] font-normal text-m-muted">
-												可识别：{AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY}
+												{DEFAULT_SUBSCRIPTION_USER_AGENT_HINT}
 											</span>
 										{/if}
 									</span>
@@ -476,24 +475,7 @@
 								{/if}
 							</div>
 
-							<!-- 1. Node Filter -->
-							<label class="block min-h-[52px] border-b-[0.5px] border-m-line px-4 py-2 transition-colors focus-within:bg-m-fill/60">
-								<span class="block text-[13px] leading-[18px] font-normal text-m-sub">节点过滤</span>
-								<Input
-									id="profile-detail-node-filter"
-									type="text"
-									bind:value={draftNodeFilter}
-									oninput={clearSaveFeedback}
-									disabled={saving}
-									placeholder="关键词或排除规则，如 香港|日本,!过期"
-									autocomplete="off"
-									autocapitalize="off"
-									spellcheck={false}
-									class={INLINE_INPUT_CLASS}
-								/>
-							</label>
-
-							<!-- 2. Website URL -->
+							<!-- 1. Website URL -->
 							<div class="min-h-[52px] border-b-[0.5px] border-m-line px-4 py-2 transition-colors focus-within:bg-m-fill/60">
 								<label for="profile-detail-website-url" class="block text-[13px] leading-[18px] font-normal text-m-sub">
 									官网
@@ -519,7 +501,7 @@
 								{/if}
 							</div>
 
-							<!-- 3. Decrypt Password -->
+							<!-- 2. Decrypt Password -->
 							<div class="min-h-[52px] border-b-[0.5px] border-m-line px-4 py-2 transition-colors focus-within:bg-m-fill/60">
 								<div class="flex items-center justify-between gap-2">
 									<label for="profile-detail-decrypt-password" class="text-[13px] leading-[18px] font-normal text-m-sub">
@@ -580,24 +562,7 @@
 								{/if}
 							</div>
 
-							<!-- 4. Reload After Update -->
-							<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
-								<div class="min-w-0 flex-1">
-									<div class="text-[15px] leading-[21px] font-normal text-m-text">更新后重新加载</div>
-									<div class="mt-0.5 text-[12px] leading-[17px] font-normal text-m-muted">
-										当前配置更新后自动生效
-									</div>
-								</div>
-								<Switch
-									size="ios"
-									aria-label="更新后重新加载"
-									bind:checked={draftReloadAfterUpdate}
-									onCheckedChange={clearSaveFeedback}
-									disabled={saving}
-								/>
-							</div>
-
-							<!-- 5. Probe After Update -->
+							<!-- 3. Probe After Update -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 								<div class="min-w-0 flex-1">
 									<div class="text-[15px] leading-[21px] font-normal text-m-text">更新后测延迟</div>
@@ -614,7 +579,7 @@
 								/>
 							</div>
 
-							<!-- 7. Send Device ID -->
+							<!-- 4. Send Device ID -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 								<div class="min-w-0 flex-1">
 									<div class="text-[15px] leading-[21px] font-normal text-m-text">发送设备标识</div>
@@ -631,7 +596,7 @@
 								/>
 							</div>
 
-							<!-- 8. Fetch Site Icon -->
+							<!-- 5. Fetch Site Icon -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 								<div class="min-w-0 flex-1">
 									<div class="text-[15px] leading-[21px] font-normal text-m-text">获取网站图标</div>
@@ -648,7 +613,7 @@
 								/>
 							</div>
 
-							<!-- 9. Preserve Subscription Rules -->
+							<!-- 6. Preserve Subscription Rules -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 								<div class="min-w-0 flex-1">
 									<div class="text-[15px] leading-[21px] font-normal text-m-text">保留订阅自带分流规则</div>
@@ -665,7 +630,7 @@
 								/>
 							</div>
 
-							<!-- 10. DNS source -->
+							<!-- 7. DNS source -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5">
 								<div class="min-w-0 flex-1">
 									<div class="text-[15px] leading-[21px] font-normal text-m-text">DNS 来源</div>
@@ -808,8 +773,10 @@
 			</Card>
 
 			<div class="mx-4 flex flex-col gap-3">
-				{#if unconfirmed}
+				{#if unconfirmed && !saveError}
 					<p role="alert" class="text-m-sub">应用结果尚未确认，请核对已保存配置和运行状态，不要重复提交。</p>
+				{:else if (profile.syncFailure || profile.mainDownload) && !saveError}
+					<p role={profile.syncFailure ? 'alert' : 'status'}>上次同步：{[profile.syncFailure, profile.mainDownload].filter(Boolean).join(' ')}</p>
 				{/if}
 				{#if !profile.active}
 					<button

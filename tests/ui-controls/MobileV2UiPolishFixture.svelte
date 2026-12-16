@@ -25,11 +25,12 @@
 
   const params = new URLSearchParams(window.location.search);
   const view = params.get('view') ?? 'add-sheet';
+  const coldStart = view === 'shell-toast' && params.has('cold-start');
 
   let ready = $state(false);
-  let sheetOpen = $state(true);
 
   onMount(() => {
+    if (view === 'add-sheet') mobileNav.openProfileAddSheet('remote');
     document.documentElement.dataset.znetPresentation = 'mobile';
     document.documentElement.dataset.znetPlatform = 'android';
     const fixtureWindow = window as unknown as {
@@ -63,6 +64,7 @@
       clear: () => mobileApp.clearToast(),
       getToast: () => mobileApp.toast,
     };
+    if (coldStart) return; // Only the shell's real bootstrap may populate the initial profiles.
     void Promise.allSettled([guiState.refreshAll(), mobileApp.refreshAll()]).finally(() => {
       ready = true;
     });
@@ -71,11 +73,13 @@
 
 <div
   class="flex h-screen flex-col overflow-y-auto bg-m-bg text-m-text"
-  data-fixture-ready={ready ? 'true' : 'false'}
+  data-fixture-ready={(coldStart ? mobileApp.initialized : ready) ? 'true' : 'false'}
   data-active-route={mobileNav.currentRoute?.page ?? 'root'}
 >
   {#if view === 'add-sheet'}
-    <ProfileAddSheet bind:open={sheetOpen} />
+    {#if mobileNav.sheet?.kind === 'profile-add'}
+      <ProfileAddSheet open={true} onOpenChange={(open) => { if (!open) mobileNav.closeSheet(); }} />
+    {/if}
   {:else if view === 'import-link'}
     <ImportLinkView />
   {:else if view === 'nodes'}

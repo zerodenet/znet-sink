@@ -119,16 +119,319 @@ impl std::fmt::Debug for SubscriptionSecret {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AbandonStoppedInput {
+    pub kind: StoppedIntent,
+    pub id: String,
+    pub expected_revision: u64,
+    pub expected_selection_generation: u64,
+    pub started_at_unix_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StoppedIntent {
+    Switch,
+    Refresh,
+}
+
+/// Missing active identity is not the same as explicitly expecting no selection.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProfileOperationGuard {
+    pub expected_url: Option<String>,
+    pub expected_selection_generation: Option<u64>,
+    pub expected_revision: u64,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    pub expected_active_id: Option<String>,
+    #[serde(default)]
+    pub recover_empty: bool,
+}
+
+/// Saved diagnostics contain only closed categories and one-based positions.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SubscriptionDiagnostic {
+    Main {
+        kind: MainFailure,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
+    },
+    Rule {
+        kind: MainFailure,
+        index: usize,
+        category: ClassicalKind,
+        fields: usize,
+    },
+    Rules {
+        index: usize,
+        total: usize,
+        failure: RuleFailure,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MainFailure {
+    YamlSyntax,
+    NoUsableNodes,
+    Nodes {
+        unsupported: usize,
+        invalid: usize,
+        duplicate: usize,
+    },
+    ProxyList,
+    RuleList,
+    RuleNonString,
+    RuleFinalPosition,
+    ProxyProvider,
+    ProviderTable,
+    ProviderLimit,
+    ProviderName,
+    ProviderEntry,
+    ProviderMerge,
+    ProviderType,
+    ProviderUrlMissing,
+    ProviderUrlInvalid,
+    ProviderFilter,
+    ProviderExclude,
+    ProviderEmpty,
+    ProviderEnvelope,
+    ProviderShape,
+    ProviderFormat,
+    ProviderUri,
+    ProviderBase64Uri,
+    ProviderMissing,
+    GroupFilter,
+    GroupPruned,
+    Relay,
+    RuleArity,
+    RuleTargetGroupPruned,
+    RuleTargetMissing,
+    RuleKind,
+    RuleOption,
+    Transport,
+    TransportTimeout,
+    TransportConnect,
+    TransportResponseBody,
+    TransportOther,
+    AdmissionDenied,
+    PermissionDenied,
+    Disabled,
+    Busy,
+    Revoked,
+    Expired,
+    Deadline,
+    Cancelled,
+    BudgetExceeded,
+    InvalidRequest,
+    DecodeCancelled,
+    Worker,
+    Route,
+    RuleProviderMissing,
+    RuleProviderType,
+    RuleProviderBehavior,
+    RuleProviderFormat,
+    RuleProviderUrl,
+    ProviderSource,
+    ProviderResolve,
+    Parse,
+    Html,
+    JsonResponse,
+    PlainZero,
+    Clash,
+    SingBox,
+    Surge,
+    Uri,
+    Base64,
+    UnknownFormat,
+    TooLarge,
+    EmptyBody,
+    Utf8,
+    Encoding,
+    Gzip,
+    Decrypt,
+    Compose,
+    Validate,
+    #[serde(rename = "invalid_304")]
+    Invalid304,
+    Http { status: u16 },
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleFailure {
+    Lease,
+    Route,
+    Budget,
+    Policy,
+    Transport,
+    Take,
+    Worker,
+    #[serde(rename = "invalid_304")]
+    Invalid304,
+    #[serde(rename = "http_408")]
+    Http408,
+    #[serde(rename = "http_429")]
+    Http429,
+    #[serde(rename = "http_4xx")]
+    Http4xx,
+    #[serde(rename = "http_5xx")]
+    Http5xx,
+    HttpOther,
+    EmptyBody,
+    Encoding,
+    Utf8,
+    Yaml,
+    Shape,
+    UnsupportedFormat,
+    Classical {
+        kind: EntryFailure,
+        rule: ClassicalKind,
+        index: usize,
+        arguments: usize,
+    },
+    EmptySet,
+    Ir,
+    Compile,
+    Encode,
+    Checksum,
+    Verify,
+    Write,
+    Readback,
+    Metadata,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryFailure {
+    NonString,
+    MissingValue,
+    UnsupportedKind,
+    UnsupportedOption,
+    UnsupportedNoResolve,
+    ExtraArguments,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ClassicalKind {
+    Final,
+    RuleSet,
+    NonString,
+    Domain,
+    DomainSuffix,
+    DomainKeyword,
+    IpCidr,
+    IpCidr6,
+    ProcessName,
+    ProcessPath,
+    DomainRegex,
+    DomainWildcard,
+    IpAsn,
+    IpSuffix,
+    Geoip,
+    Geosite,
+    SrcIpCidr,
+    DstPort,
+    SrcPort,
+    Network,
+    UserAgent,
+    UrlRegex,
+    Logical,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SubscriptionFailureReason {
+    Unknown,
+    SubscriptionDownload,
+    SubscriptionHttp,
+    ProviderDownload,
+    ProviderHttp,
+    SubscriptionParse,
+    SubscriptionRules,
+    RuleTransport,
+    RuleHttpTransient,
+    RuleHttp,
+    RuleConvert,
+    RuleCompile,
+    RulePublish,
+    KernelConfigSchema,
+    KernelDnsValidation,
+    SubscriptionCandidate,
+    RefreshRollback,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RoutingState {
+    Pending,
+    Blocked,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ParsedFormat {
+    ZeroBase64Json,
+    ClashYaml,
+    Uri,
+    SingBox,
+    Surge,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BuiltinAgent {
+    ClashMeta,
+    Mihomo,
+    ClashVerge,
+    SingBox,
+    V2ray,
+    Shadowrocket,
+    Surge,
+    Zero,
+    ZeroCombo,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ParsedSource {
+    pub parsed_format: ParsedFormat,
+    pub base64_wrapped: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MainDownload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub builtin_agent: Option<BuiltinAgent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempts: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<ParsedSource>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscriptionOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_main_download: Option<MainDownload>,
+    /// Format of committed content, not of a later rejected response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_parsed_source: Option<ParsedSource>,
+    /// A persisted inventory is not permission to submit an incomplete route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_state: Option<RoutingState>,
+    /// Nonblocking node conversion warning, independent of routing failures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_warning: Option<SubscriptionDiagnostic>,
     pub url: String,
     /// Whether scheduled automatic refresh is enabled.
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// Apply refreshed material only when this configuration is still active.
-    #[serde(default = "default_true")]
-    pub reload_after_update: bool,
     /// The host persisted intent before attempting an active refresh. This is
     /// not a runtime receipt and cannot be cleared by reading current identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -142,8 +445,6 @@ pub struct SubscriptionOptions {
     pub user_agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_proxy: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node_filter: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub website_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -175,6 +476,10 @@ pub struct SubscriptionOptions {
     pub last_modified: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_sha256: Option<String>,
+    /// Retained rules validated under Clash-specific process semantics. A legacy
+    /// strictRules flag does not establish that a 304 is safe.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clash_rules_verified: bool,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_updated_at_unix_ms: Option<u64>,
@@ -182,6 +487,10 @@ pub struct SubscriptionOptions {
     pub last_checked_at_unix_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error_reason: Option<SubscriptionFailureReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error_detail: Option<SubscriptionDiagnostic>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_count: Option<u32>,
@@ -246,6 +555,9 @@ pub struct ProxyRuleSet {
     pub last_modified: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw_sha256: Option<String>,
+    /// Legacy strictConversion artifacts may encode generic process names.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clash_conversion_verified: bool,
     /// Content-addressed ZRS artifact digest (`rule-artifacts/<sha256>.zrs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_sha256: Option<String>,
@@ -310,6 +622,41 @@ pub struct ProxyConfigCapabilities {
 
 // ── Operation Request / Response DTOs ──
 
+/// Bind IPC intent to the selection seen at preview, independently of row edits.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SelectionPreview<T> {
+    pub expected_selection_generation: Option<u64>,
+    #[serde(flatten)]
+    pub input: T,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ProfileOperationKind {
+    Switch,
+    Refresh,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ProfileOperationStatus {
+    Pending,
+    Committed,
+    Published,
+    Failed,
+    Unknown,
+}
+
+/// Deliberately no row, URL, runtime diagnostics or free-form error fields.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProfileOperationReceipt {
+    pub operation_id: String,
+    pub kind: ProfileOperationKind,
+    pub status: ProfileOperationStatus,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateProxyConfigInput {
@@ -358,8 +705,6 @@ pub struct AddSubscriptionInput {
     pub url: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default = "default_true")]
-    pub reload_after_update: bool,
     #[serde(default)]
     pub update_interval_secs: u64,
     #[serde(default)]
@@ -368,8 +713,6 @@ pub struct AddSubscriptionInput {
     pub user_agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_proxy: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node_filter: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub website_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -393,15 +736,12 @@ pub struct AddSubscriptionInput {
 pub struct SubscriptionOptionsPatch {
     pub url: Option<String>,
     pub enabled: Option<bool>,
-    pub reload_after_update: Option<bool>,
     pub update_interval_secs: Option<u64>,
     pub format: Option<String>,
     #[serde(default, deserialize_with = "deserialize_nullable_user_agent")]
     pub user_agent: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub use_proxy: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node_filter: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub website_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -426,6 +766,7 @@ where
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RemoveProxyConfigInput {
+    pub expected_replacement_revision: Option<u64>,
     pub id: String,
     pub expected_revision: Option<u64>,
     pub expected_active: Option<bool>,
@@ -467,6 +808,7 @@ pub struct SyncAllOutcome {
 #[serde(rename_all = "camelCase")]
 pub struct SyncFailureItem {
     pub id: String,
+    pub status: &'static str,
     pub name: String,
     pub message: String,
 }
@@ -534,24 +876,30 @@ mod subscription_option_tests {
     use serde_json::json;
 
     #[test]
-    fn v2_subscription_reload_distinguishes_omitted_and_explicit_off() {
-        let default: AddSubscriptionInput = serde_json::from_value(json!({
+    fn v2_options_reject_removed_subscription_controls() {
+        assert!(serde_json::from_value::<AddSubscriptionInput>(json!({
+            "name": "Example", "url": "https://example.invalid/sub", "reloadAfterUpdate": false
+        }))
+        .is_err());
+        assert!(serde_json::from_value::<AddSubscriptionInput>(json!({
+            "name": "Example", "url": "https://example.invalid/sub", "nodeFilter": "HK"
+        }))
+        .is_err());
+        assert!(
+            serde_json::from_value::<SubscriptionOptionsPatch>(json!({"reloadAfterUpdate": false}))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<SubscriptionOptionsPatch>(json!({"nodeFilter": "HK"})).is_err()
+        );
+        let input: AddSubscriptionInput = serde_json::from_value(json!({
             "name": "Example", "url": "https://example.invalid/sub"
         }))
         .unwrap();
-        assert!(default.reload_after_update);
-        let input: AddSubscriptionInput = serde_json::from_value(json!({
-            "name": "Example", "url": "https://example.invalid/sub", "reloadAfterUpdate": false
-        }))
-        .unwrap();
-        assert!(!input.reload_after_update);
-        let absent: SubscriptionOptionsPatch = serde_json::from_value(json!({})).unwrap();
-        assert_eq!(absent.reload_after_update, None);
-        let off: SubscriptionOptionsPatch =
-            serde_json::from_value(json!({"reloadAfterUpdate": false})).unwrap();
-        assert_eq!(off.reload_after_update, Some(false));
         let opts: SubscriptionOptions = serde_json::from_value(json!({"url": input.url})).unwrap();
-        assert!(opts.reload_after_update);
+        let serialized = serde_json::to_value(opts).unwrap();
+        assert!(serialized.get("reloadAfterUpdate").is_none());
+        assert!(serialized.get("nodeFilter").is_none());
     }
 
     #[test]

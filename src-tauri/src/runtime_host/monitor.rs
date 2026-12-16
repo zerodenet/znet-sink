@@ -143,6 +143,9 @@ pub(super) fn spawn_monitor(
                 process.status.state = CoreProcessState::Exited;
                 process.status.exit_reason = Some(reason);
                 process.status.exited_at_unix_ms = Some(crate::services::common::now_unix_ms());
+                if exited_info.is_some() {
+                    process.reaped_generation = Some(monitor_generation);
+                }
                 process.child = None;
                 let dial_gate_to_drain = process.invalidate_and_take_dial_gate();
                 process.status.pid = None;
@@ -252,9 +255,13 @@ pub(super) fn spawn_monitor(
                     restart_budget = restart_budget.saturating_sub(1);
                     continue;
                 };
-                let launch_snapshot = state
-                    .get_app_config()
-                    .and_then(|cfg| crate::services::core_config::snapshot_from_config(&cfg.core))
+                let admission =
+                    crate::configuration::runtime_apply::admitted_runtime(state.inner());
+                let Ok((cfg, _)) = admission else {
+                    operation.finish(&admission);
+                    return;
+                };
+                let launch_snapshot = crate::services::core_config::snapshot_from_config(&cfg.core)
                     .unwrap_or_else(|_| snapshot.clone());
                 let result = crate::services::core_config::prepare_bootstrap(state.inner())
                     .and_then(|_| spawn_core_child(state.inner(), &launch_snapshot, &app_handle));

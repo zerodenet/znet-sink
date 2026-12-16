@@ -13,6 +13,7 @@ export type MobileHistoryEntryKind = 'root' | 'page' | 'sheet';
 export interface MobileHistoryRouteSnapshot {
 	page: MobileV2Page;
 	params?: Record<string, string>;
+	groupRef?: string;
 }
 
 export type MobileHistorySheetSnapshot =
@@ -28,7 +29,7 @@ export type MobileHistorySheetSnapshot =
 	  }
 	| { kind: 'node-display'; section: NodeDisplaySection }
 	| { kind: 'connection-filter' }
-	| { kind: 'profile-delete'; profileId: string; profileName: string };
+	| { kind: 'profile-delete'; profileId: string };
 
 export interface MobileHistorySnapshot {
 	mobileNavSeq: number;
@@ -58,6 +59,7 @@ export interface MobileHistoryStateRecord {
 }
 
 export interface MobileHistoryNavTarget {
+	readonly historyGroups?: HistoryGroups;
 	readonly activeTab: MobileV2Tab;
 	readonly currentStack: readonly MobileV2Route[];
 	readonly sheet: MobileV2Sheet | null;
@@ -118,7 +120,37 @@ export function isValidMobilePage(value: unknown): value is MobileV2Page {
 	return typeof value === 'string' && VALID_PAGES.has(value as MobileV2Page);
 }
 
-const STRIPPED_HISTORY_PARAM_KEYS = new Set<string>(['source']);
+const STRIPPED_HISTORY_PARAM_KEYS = new Set<string>(['source', 'profileName', 'group', 'groupRef']);
+
+// Owned by one navigation session. Keep forward entries after back, but bound retention.
+export class HistoryGroups {
+	private readonly names = new Map<string, string>();
+	private readonly refs = new WeakMap<MobileV2Route, string>();
+
+	encode(route: MobileV2Route): MobileHistoryRouteSnapshot {
+		const name = route.params?.group;
+		if (route.page !== 'group-detail' || !name) return cloneRouteSnapshot(route);
+		const existing = this.refs.get(route);
+		if (existing && this.names.get(existing) === name) {
+			return { page: route.page, groupRef: existing };
+		}
+		const bytes = globalThis.crypto?.getRandomValues(new Uint8Array(16));
+		if (!bytes) return { page: route.page };
+		const groupRef = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+		this.refs.set(route, groupRef);
+		this.names.set(groupRef, name);
+		if (this.names.size > 256) this.names.delete(this.names.keys().next().value!);
+		return { page: route.page, groupRef };
+	}
+
+	resolve(route: MobileHistoryRouteSnapshot) {
+		return route.groupRef ? this.names.get(route.groupRef) : undefined;
+	}
+
+	clear() {
+		this.names.clear();
+	}
+}
 
 function cloneParams(params?: Record<string, string>): Record<string, string> | undefined {
 	if (!params || typeof params !== 'object') return undefined;
@@ -132,15 +164,21 @@ function cloneParams(params?: Record<string, string>): Record<string, string> | 
 	return Object.fromEntries(entries);
 }
 
-export function cloneRouteSnapshot(route: {
-	page: MobileV2Page;
-	params?: Record<string, string>;
-}): MobileHistoryRouteSnapshot {
+export function cloneRouteSnapshot(route: MobileHistoryRouteSnapshot): MobileHistoryRouteSnapshot {
+	if (route.page === 'group-detail') return { page: route.page };
 	const params = cloneParams(route.params);
 	return params ? { page: route.page, params } : { page: route.page };
 }
 
 export function cloneSheetSnapshot(
+	sheet: MobileV2Sheet | MobileHistorySheetSnapshot | null | undefined,
+): MobileV2Sheet | null {
+	// Navigation needs a loading label. Only the fresh preview supplies the actual name.
+	const snapshot = projectHistorySheet(sheet);
+	return snapshot?.kind === 'profile-delete' ? { ...snapshot, profileName: '此配置' } : snapshot;
+}
+
+function projectHistorySheet(
 	sheet: MobileV2Sheet | MobileHistorySheetSnapshot | null | undefined,
 ): MobileHistorySheetSnapshot | null {
 	if (!sheet || typeof sheet !== 'object') return null;
@@ -157,16 +195,9 @@ export function cloneSheetSnapshot(
 				? { kind: 'profile-add', initialTab: sheet.initialTab }
 				: { kind: 'profile-add' };
 		case 'profile-more':
-			return typeof sheet.profileId === 'string'
-				? { kind: 'profile-more', profileId: sheet.profileId }
-				: null;
 		case 'profile-delete':
-			return typeof sheet.profileId === 'string' && typeof sheet.profileName === 'string'
-				? {
-						kind: 'profile-delete',
-						profileId: sheet.profileId,
-						profileName: sheet.profileName,
-					}
+			return typeof sheet.profileId === 'string'
+				? { kind: sheet.kind, profileId: sheet.profileId }
 				: null;
 		case 'error':
 			return typeof sheet.title === 'string' && typeof sheet.message === 'string'
@@ -186,9 +217,14 @@ export function cloneSheetSnapshot(
 export function buildHistoryStatePayload(
 	existingState: unknown,
 	meta: MobileHistoryEntryMeta,
+	groups?: HistoryGroups,
 ): MobileHistoryStateRecord {
-	const stack = meta.stack.map((route) => cloneRouteSnapshot(route));
-	const sheet = cloneSheetSnapshot(meta.sheet);
+	const stack = meta.stack.map((route) =>
+		route.page === 'group-detail' && groups?.resolve(route)
+			? { page: route.page, groupRef: route.groupRef }
+			: cloneRouteSnapshot(route),
+	);
+	const sheet = projectHistorySheet(meta.sheet);
 	const preservedExisting =
 		existingState && typeof existingState === 'object'
 			? Object.fromEntries(
@@ -221,25 +257,34 @@ export function readMobileHistoryState(raw: unknown): MobileHistoryStateRecord |
 
 export function extractHistorySnapshot(
 	state: MobileHistoryStateRecord | null,
+	groups?: HistoryGroups,
 ): MobileHistorySnapshot | null {
 	if (!state) return null;
 	const rawTab = state.tab ?? state.mobileNavTab;
 	if (!isValidMobileTab(rawTab)) return null;
 
 	const stack: MobileHistoryRouteSnapshot[] = [];
+	let expired = false;
 	if (Array.isArray(state.stack)) {
 		for (const item of state.stack) {
 			if (!item || typeof item !== 'object') continue;
-			const rec = item as { page?: unknown; params?: Record<string, string> };
-			if (isValidMobilePage(rec.page)) {
-				stack.push(cloneRouteSnapshot({ page: rec.page, params: rec.params }));
+			if (item.page === 'group-detail') {
+				// Never trust inline names or reopen children of an expired group.
+				if (!groups?.resolve(item)) {
+					expired = true;
+					break;
+				}
+				stack.push({ page: item.page, groupRef: item.groupRef });
+			} else if (isValidMobilePage(item.page)) {
+				stack.push(cloneRouteSnapshot(item));
 			}
 		}
 	} else if (isValidMobilePage(state.mobileNavPage)) {
-		stack.push({ page: state.mobileNavPage });
+		if (state.mobileNavPage === 'group-detail') expired = true;
+		else stack.push({ page: state.mobileNavPage });
 	}
 
-	const sheet = cloneSheetSnapshot(state.sheet);
+	const sheet = expired ? null : projectHistorySheet(state.sheet);
 	const depth = stack.length + (sheet !== null ? 1 : 0);
 	const kind: MobileHistoryEntryKind =
 		sheet !== null ? 'sheet' : stack.length > 0 ? 'page' : 'root';
@@ -268,6 +313,9 @@ function snapshotsMatchCurrentNav(
 		const cur = nav.currentStack[i];
 		const target = snapshot.stack[i];
 		if (!cur || cur.page !== target.page) return false;
+		if (target.page === 'group-detail' && cur.params?.group !== nav.historyGroups?.resolve(target)) {
+			return false;
+		}
 		const curParams = cloneParams(cur.params) ?? {};
 		const targetParams = cloneParams(target.params) ?? {};
 		const curKeys = Object.keys(curParams);
@@ -277,7 +325,7 @@ function snapshotsMatchCurrentNav(
 			if (curParams[key] !== targetParams[key]) return false;
 		}
 	}
-	const curSheet = cloneSheetSnapshot(nav.sheet);
+	const curSheet = projectHistorySheet(nav.sheet);
 	return JSON.stringify(curSheet) === JSON.stringify(snapshot.sheet);
 }
 
@@ -363,7 +411,7 @@ export function createMobileHistorySync(
 			} else {
 				entries[cursor] = meta.mobileNavSeq;
 			}
-			host.replaceState(buildHistoryStatePayload(host.getState(), meta));
+			host.replaceState(buildHistoryStatePayload(host.getState(), meta, nav.historyGroups));
 		} catch {
 			// Ignore replaceState failures in restricted WebViews
 		}
@@ -379,7 +427,7 @@ export function createMobileHistorySync(
 			lastKnownSeq = meta.mobileNavSeq;
 			entries = [...entries.slice(0, cursor + 1), meta.mobileNavSeq];
 			cursor = entries.length - 1;
-			host.pushState(buildHistoryStatePayload(host.getState(), meta));
+			host.pushState(buildHistoryStatePayload(host.getState(), meta, nav.historyGroups));
 		} catch {
 			historyDepth = prevDepth;
 			cursor = prevCursor;
@@ -734,7 +782,7 @@ export function createMobileHistorySync(
 				clearPendingPopTimer();
 			}
 
-			const snapshot = extractHistorySnapshot(state);
+			const snapshot = extractHistorySnapshot(state, nav.historyGroups);
 			if (timedOutProgrammaticPops.length > 0) {
 				const timedOutMatchIdx = findTimedOutPopIndex(state, stateSeq, stateDepth);
 				const matchedTimedOut =
@@ -817,6 +865,7 @@ export function createMobileHistorySync(
 
 		dispose() {
 			disposed = true;
+			nav.historyGroups?.clear();
 			clearPendingPopTimer();
 			pendingProgrammaticPops.length = 0;
 			timedOutProgrammaticPops.length = 0;

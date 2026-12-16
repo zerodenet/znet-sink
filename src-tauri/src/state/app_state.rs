@@ -29,6 +29,15 @@ use crate::state::sync_registry::ConfigSyncRegistry;
 #[derive(Clone)]
 pub struct AppState(Arc<AppStateInner>);
 
+// Process-local proof only. A saved row, selection or IPC discovery cannot issue it.
+struct AppliedObservation {
+    scope: ClientScope,
+    pending_child: bool,
+    instance: String,
+    native_revision: Option<String>,
+    since: u64,
+}
+
 impl std::ops::Deref for AppState {
     type Target = AppStateInner;
     fn deref(&self) -> &Self::Target {
@@ -59,10 +68,12 @@ pub struct AppStateInner {
     proxy_configs: RwLock<Vec<ProxyConfig>>,
     builtin_rule_sets: RwLock<Vec<BuiltinRuleSet>>,
     sync_registry: ConfigSyncRegistry,
+    pub(crate) provider_resumes: crate::services::proxy_config::ProviderResumes,
     endpoint_restoration: crate::services::endpoint_restoration::EndpointRestoration,
     diagnostic_exports: crate::services::diagnostics::DiagnosticExports,
     mobile_release_scheduler: crate::services::mobile_release_scheduler::MobileReleaseScheduler,
     runtime_bridge: znet_engine_client::bridge::RuntimeBridge,
+    applied_observation: Mutex<Option<AppliedObservation>>,
     flow_closes: crate::services::flow_close::Owner,
     pub(crate) last_applied: Mutex<Option<crate::configuration::capture_apply::ConfirmedBundle>>,
     runtime_apply_lock: tokio::sync::Mutex<()>,
@@ -219,12 +230,14 @@ impl AppState {
             proxy_configs: RwLock::new(proxy_configs),
             builtin_rule_sets: RwLock::new(builtin_rule_sets),
             sync_registry: ConfigSyncRegistry::default(),
+            provider_resumes: Default::default(),
             endpoint_restoration:
                 crate::services::endpoint_restoration::EndpointRestoration::default(),
             diagnostic_exports: crate::services::diagnostics::DiagnosticExports::default(),
             mobile_release_scheduler:
                 crate::services::mobile_release_scheduler::MobileReleaseScheduler::default(),
             runtime_bridge: znet_engine_client::bridge::RuntimeBridge::default(),
+            applied_observation: Mutex::new(None),
             flow_closes: crate::services::flow_close::Owner::default(),
             last_applied: Mutex::new(None),
             runtime_apply_lock: tokio::sync::Mutex::new(()),
@@ -524,6 +537,15 @@ impl AppState {
     pub(crate) fn client_core_instance_started(&self) {
         let mut core = self.client_core.lock().unwrap_or_else(|e| e.into_inner());
         core.core_instance_started(crate::services::common::now_unix_ms());
+        // Desktop startup applies before publishing the new local generation.
+        if let Ok(mut guard) = self.applied_observation.lock() {
+            if let Some(proof) = guard.as_mut().filter(|proof| proof.pending_child) {
+                proof.scope.core_instance_id = core.snapshot().scope.core_instance_id;
+                proof.pending_child = false;
+            } else {
+                *guard = None;
+            }
+        }
         crate::models::debug::invalidate_capture_scope(&core.snapshot().scope);
         self.runtime_bridge.invalidate();
         #[cfg(feature = "tool-node-probe")]
@@ -544,6 +566,7 @@ impl AppState {
 
     pub(crate) fn client_core_instance_lost(&self) {
         let mut core = self.client_core.lock().unwrap_or_else(|e| e.into_inner());
+        self.clear_observation_binding();
         core.core_instance_lost(crate::services::common::now_unix_ms());
         crate::models::debug::invalidate_capture_scope(&core.snapshot().scope);
         self.runtime_bridge.invalidate();
@@ -1011,6 +1034,34 @@ impl AppState {
         Ok(active_ref)
     }
 
+    /// Reserve both publication locks before consuming an intent. A poisoned
+    /// mirror or unreadable transaction must leave the reservation intact.
+    pub(crate) fn commit_profiles<T>(
+        &self,
+        write: impl FnOnce(&AppDatabase) -> AppResult<crate::services::app_database::ProfileCommit<T>>,
+    ) -> AppResult<T> {
+        let mut app = self
+            .app_config
+            .write()
+            .map_err(|_| AppError::internal("app_config write lock poisoned"))?;
+        let mut configs = self
+            .proxy_configs
+            .write()
+            .map_err(|_| AppError::internal("proxy_configs write lock poisoned"))?;
+        let saved = write(&self.db)?;
+        *app = saved.app;
+        *configs = saved.configs;
+        let active = app
+            .active_proxy_config_id
+            .as_ref()
+            .and_then(|id| configs.iter().find(|row| &row.id == id))
+            .cloned();
+        drop(configs);
+        drop(app);
+        self.client_core_configuration_committed(active.as_ref());
+        Ok(saved.value)
+    }
+
     pub fn sync_memory_from_db(&self) -> AppResult<()> {
         let active_ref = self.reload_memory_from_db()?;
         self.client_core_configuration_committed(active_ref.as_ref());
@@ -1027,12 +1078,63 @@ impl AppState {
         Ok(())
     }
 
-    pub(crate) fn record_applied_scope(
+    fn clear_observation_binding(&self) {
+        *self
+            .applied_observation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    pub(crate) fn invalidate_observation(&self) {
+        self.clear_observation_binding();
+        #[cfg(feature = "tool-node-probe")]
+        self.probe_runtime.invalidate(
+            crate::client_core::ProbeJobState::InvalidatedByConfigChange,
+            crate::services::common::now_unix_ms(),
+        );
+    }
+
+    pub(crate) fn bind_observation(
         &self,
-        profile_id: Option<String>,
-        _core_instance_id: &str,
-        _config_revision: &str,
-    ) -> AppResult<()> {
+        candidate: &ProxyConfig,
+        instance: &str,
+        native_revision: Option<&str>,
+        pending_child: bool,
+    ) {
+        let mut scope = self.client_core_snapshot().scope;
+        scope.profile_id = Some(ProfileId(candidate.id.clone()));
+        scope.config_revision = config_revision(Some(candidate));
+        let proof = AppliedObservation {
+            scope,
+            pending_child,
+            instance: instance.to_owned(),
+            native_revision: native_revision.map(str::to_owned),
+            since: crate::services::common::now_unix_ms(),
+        };
+        *self
+            .applied_observation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(proof);
+    }
+
+    pub(crate) fn observation_since(
+        &self,
+        scope: &ClientScope,
+        instance: &str,
+        native_revision: Option<&str>,
+    ) -> Option<u64> {
+        let guard = self.applied_observation.lock().ok()?;
+        let proof = guard.as_ref()?;
+        (!proof.pending_child
+            && &proof.scope == scope
+            && !instance.trim().is_empty()
+            && proof.instance == instance
+            && proof.native_revision.as_deref() == native_revision
+            && native_revision.is_none_or(|v| !v.trim().is_empty()))
+        .then_some(proof.since)
+    }
+
+    pub(crate) fn record_applied_scope(&self, profile_id: Option<String>) -> AppResult<()> {
         let active = match profile_id.as_deref() {
             Some(id) => self.get_proxy_config(id)?,
             None => None,

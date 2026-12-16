@@ -164,7 +164,8 @@ for (const action of ['replace', 'stop'] as const) {
     await expect(dialog).toHaveCount(0);
     await expect(card).toHaveCount(0);
     expect(await writes()).toEqual([['remove', 'work'], {
-      id: 'work', expectedRevision: 1, expectedActive: true, replacementId: replace ? 'main' : null,
+      id: 'work', expectedRevision: 1, expectedActive: true, expectedSelectionGeneration: 0, replacementId: replace ? 'main' : null,
+      ...(replace && { expectedReplacementRevision: 1 }),
     }]);
     expect(await readRows(page)).toEqual(before.filter(row => row.id !== 'work'));
     if (replace) await expect(page.getByRole('article', { name: '配置 日常网络配置' })).toContainText('使用中');
@@ -193,7 +194,7 @@ for (const operation of ['edit', 'delete']) {
       await dialog.getByRole('button', { name: '确认删除' }).click();
       await expect(dialog.getByRole('alert')).toContainText('配置已变化，请重新确认删除范围');
       expect(await writes()).toEqual([['remove', 'work'], {
-        id: 'work', expectedRevision: 1, expectedActive: false, replacementId: null,
+        id: 'work', expectedRevision: 1, expectedActive: false, expectedSelectionGeneration: 0, replacementId: null,
       }]);
     }
     await dialog.getByRole('button', { name: '取消', exact: true }).click();
@@ -263,6 +264,80 @@ test('failed initial update leaves one saved source and cannot create duplicates
   await dialog.getByRole('button',{name:'编辑订阅属性'}).click();
   await expect(dialog.getByRole('spinbutton',{name:'更新间隔'})).toHaveValue('24');
   await expect(dialog.getByRole('button',{name:'更新间隔单位'})).toContainText('小时');
+});
+
+for (const scenario of ['changed revision', 'existing source']) {
+  test('initial retry refuses ' + scenario + ' before sync', async ({ page }) => {
+    const commands: string[] = [];
+    await page.exposeFunction('collectRetry', (command: string) => commands.push(command));
+    await page.addInitScript(() => window.addEventListener('fixture-card-command', event =>
+      (window as any).collectRetry((event as CustomEvent).detail[0])));
+    await page.goto('/?panel=profiles&mode=unified&initial-update-failure' +
+      (scenario === 'changed revision' ? '&external-update' : ''));
+    await page.getByRole('button', { name: '添加配置', exact: true }).click();
+    await page.getByRole('button', { name: 'URL 订阅', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('名称', { exact: true }).fill('新增来源');
+    const url = dialog.getByLabel('订阅地址', { exact: true });
+    await url.fill('https://new.test/sub');
+    await dialog.getByRole('button', { name: '保存并更新' }).click();
+    await expect(dialog.getByRole('alert')).toContainText('首次下载失败');
+    if (scenario === 'existing source') await url.fill('https://example.test/work');
+    await dialog.getByRole('button', { name: '保存并重试更新' }).click();
+    await expect(dialog.getByRole('alert')).toContainText('核对');
+    expect(commands).toEqual(scenario === 'existing source' ? ['add'] : ['add', 'update']);
+  });
+}
+
+test('unconfirmed selection cannot be retried through a refresh, bulk update or active deletion', async ({ page }) => {
+  await page.goto('/?panel=profiles&mode=unified&lost-selection');
+  const writes = await watchWrites(page);
+  const activate = page.getByRole('article', { name: '配置 工作配置' }).getByRole('button', { name: '启用配置' });
+  await activate.click();
+  await expect(page.getByRole('alert')).toContainText('未确认');
+  await page.getByRole('button', { name: '刷新配置列表' }).click();
+  await expect(activate).toBeDisabled();
+  await expect(page.getByRole('button', { name: '更新全部订阅' })).toBeDisabled();
+  await page.getByRole('article', { name: '配置 日常网络配置' }).getByRole('button', { name: '更多配置操作' }).click();
+  await expect(page.getByRole('button', { name: '删除配置', exact: true })).toBeDisabled();
+  await expect(page.locator('body')).not.toContainText('private-canary');
+  expect(await writes()).toEqual([['activate', 'work']]);
+});
+
+test('sanitized unknown history blocks both update paths without a pending marker', async ({ page }) => {
+  await page.goto('/?panel=subscriptions&receipt=history');
+  const card = page.getByRole('article', { name: '配置 日常网络配置' });
+  await expect(card).toBeVisible();
+  await page.evaluate(() => Object.assign(window.subscriptionProbe.rows[0].subscription!, {
+    lastError: '上次订阅更新未完成', lastErrorReason: 'unknown',
+  }));
+  await page.getByRole('button', { name: '刷新配置列表' }).click();
+  await expect(card.getByRole('button', { name: '更新订阅' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: '更新全部订阅' })).toBeDisabled();
+  await card.getByRole('button', { name: '更多配置操作' }).click();
+  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('订阅结果未确认');
+  expect(await page.evaluate(() => window.subscriptionProbe.calls.length)).toBe(0);
+});
+
+test('final write reason survives a generic host message; nested diagnostics stay private', async ({ page }) => {
+  await page.goto('/?panel=subscriptions&receipt=final-write');
+  const card = page.getByRole('article', { name: '配置 日常网络配置' });
+  await expect(card).toBeVisible();
+  await page.evaluate(() => {
+    const bridge = (window as any).__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    bridge.invoke = (command: string, args: unknown) => {
+      if (command === 'proxy_config_sync_subscription') throw {
+        code: 'config_apply_uncertain', message: '配置结果尚未确认，请核对',
+        details: { reason: 'subscription_finalize_failed', diagnostic: 'private-canary' },
+      };
+      return invoke(command, args);
+    };
+  });
+  await card.getByRole('button', { name: '更新订阅' }).click();
+  await expect(page.getByRole('alert')).toContainText('订阅保存结果未能确认');
+  await expect(page.locator('body')).not.toContainText('private-canary');
+  await expect(page.getByRole('button', { name: '更新全部订阅' })).toBeDisabled();
 });
 
 test('confirmed subscriptions allow detail and bulk updates', async ({page}) => {
@@ -568,7 +643,8 @@ for (const replacementId of ['main', null]) {
     await expect(page.getByRole('article', { name: '配置 日常网络配置' })).toBeVisible();
     if (replacementId) await expect(page.getByRole('article', { name: '配置 日常网络配置' })).toContainText('使用中');
     else await expect(page.getByText('使用中', { exact: true })).toHaveCount(0);
-    expect(calls).toEqual([['remove', 'work'], { id: 'work', expectedRevision: 1, expectedActive: true, replacementId }]);
+    expect(calls).toEqual([['remove', 'work'], { id: 'work', expectedRevision: 1, expectedActive: true, expectedSelectionGeneration: 0, replacementId,
+      ...(replacementId && { expectedReplacementRevision: 1 }) }]);
   });
 }
 

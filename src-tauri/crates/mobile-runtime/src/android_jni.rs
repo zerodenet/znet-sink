@@ -22,7 +22,7 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use jni::objects::{GlobalRef, JClass, JMethodID, JObject, JString};
+use jni::objects::{GlobalRef, JClass, JMethodID, JObject, JString, JValue};
 use jni::signature::{Primitive, ReturnType};
 use jni::sys::jvalue;
 use jni::sys::{jint, jlong, jstring};
@@ -95,7 +95,7 @@ fn bridge_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
 
 /// Fail-closed bridge to VpnService.protect or the default-network binder.
 struct JniSocketProtector {
-    vm: JavaVM,
+    vm: Arc<JavaVM>,
     endpoint: GlobalRef,
     // JNI method IDs are valid only while their defining class is live.
     _class: GlobalRef,
@@ -128,7 +128,7 @@ impl JniSocketProtector {
             let (method, signature) = if default_network { ("protectStatus", "(I)I") } else { ("protect", "(I)Z") };
             let protect = env.get_method_id(&class, method, signature)?;
             Ok(Self {
-                vm: env.get_java_vm()?,
+                vm: Arc::new(env.get_java_vm()?),
                 endpoint: env.new_global_ref(endpoint)?,
                 _class: env.new_global_ref(class)?,
                 protect,
@@ -203,6 +203,55 @@ impl JniSocketProtector {
 }
 
 impl SocketProtector for JniSocketProtector {
+    fn tun_package_name(
+        &self,
+        protocol: u8,
+        local: std::net::SocketAddr,
+        remote: std::net::SocketAddr,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + '_>> {
+        Box::pin(async move {
+            if self.default_network || !matches!(protocol, 6 | 17) || local.is_ipv4() != remote.is_ipv4() {
+                return None;
+            }
+            let vm = self.vm.clone();
+            let service = self.endpoint.clone();
+            crate::package_lookup::bounded(move || {
+                let mut env = vm.attach_current_thread_as_daemon().ok()?;
+                let result = env.with_local_frame(12, |env| -> jni::errors::Result<Option<String>> {
+                    let (src, src_scope) = raw_address(local);
+                    let (dst, dst_scope) = raw_address(remote);
+                    let src = env.byte_array_from_slice(&src)?;
+                    let dst = env.byte_array_from_slice(&dst)?;
+                    let value = env.call_method(
+                        &service,
+                        "tunPackageName",
+                        "(I[BII[BII)Ljava/lang/String;",
+                        &[
+                            JValue::Int(protocol.into()),
+                            JValue::Object(&src),
+                            JValue::Int(local.port().into()),
+                            JValue::Int(src_scope),
+                            JValue::Object(&dst),
+                            JValue::Int(remote.port().into()),
+                            JValue::Int(dst_scope),
+                        ],
+                    )?.l()?;
+                    if value.is_null() {
+                        return Ok(None);
+                    }
+                    let value = JString::from(value);
+                    let name: String = env.get_string(&value)?.into();
+                    Ok((!name.is_empty()).then_some(name))
+                });
+                if env.exception_check().unwrap_or(true) {
+                    let _ = env.exception_clear();
+                    return None;
+                }
+                result.ok().flatten()
+            }).await
+        })
+    }
+
     fn requires_loopback_tcp_protection(&self) -> bool {
         !self.skip_loopback_tcp
     }
@@ -226,6 +275,13 @@ impl SocketProtector for JniSocketProtector {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = io::Result<()>> + Send + 'a>> {
         use std::os::fd::AsRawFd;
         Box::pin(crate::protect_retry::protect(deadline, move || self.attempt(fd.as_raw_fd())))
+    }
+}
+
+fn raw_address(addr: std::net::SocketAddr) -> (Vec<u8>, jint) {
+    match addr {
+        std::net::SocketAddr::V4(v4) => (v4.ip().octets().to_vec(), 0),
+        std::net::SocketAddr::V6(v6) => (v6.ip().octets().to_vec(), v6.scope_id() as jint),
     }
 }
 

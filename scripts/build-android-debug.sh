@@ -57,7 +57,7 @@ fi
 MOBILE_RUNTIME_FEATURES="${ZNET_MOBILE_RUNTIME_FEATURES:-socks5,http,mixed,vless,hysteria2,shadowsocks,trojan,vmess,mieru,dns,wireguard}"
 python3 scripts/test-debug-android-apk.py 2>&1 | tee android-debug-host-evidence/verifier-tests.log
 pnpm test:licenses 2>&1 | tee android-debug-host-evidence/license-tests.log
-pnpm build 2>&1 | tee android-debug-host-evidence/frontend-build.log
+ZNET_MOBILE_ONLY=1 pnpm build 2>&1 | tee android-debug-host-evidence/frontend-build.log
 node scripts/license-rust.mjs \
   --target "$rust_target" \
   --profile debug \
@@ -180,16 +180,34 @@ build_gui() {
   CARGO_PROFILE_DEV_STRIP=none \
   pnpm tauri android build --debug --apk --target "$target" --ci --config '{"build":{"beforeBuildCommand":"","devUrl":null}}' -- --locked --config "$gui_link_config"
 }
-for attempt in 1 2 3; do
-  if build_gui 2>&1 | tee "$state/gui-attempt.log" | tee -a android-debug-host-evidence/debug-build.log; then
-    break
-  fi
-  if [[ $attempt == 3 ]] || ! grep -Fq 'Received status code 429 from server' "$state/gui-attempt.log"; then
-    exit 1
-  fi
-  echo 'Gradle dependency download rate limited. Retrying after backoff.' >&2
-  sleep "$((attempt * 45 + RANDOM % 20))"
-done
+
+# Maven Central can return HTTP 429 to shared CI runners. Retry only rate-limit
+# failures with exponential backoff plus jitter; compile and test failures stop.
+retry_gradle_rate_limit() {
+  local log="$1"
+  local evidence_log="$2"
+  shift 2
+  local max_attempts="${ZNET_GRADLE_RETRY_ATTEMPTS:-8}"
+  local attempt=1
+  local wait_seconds base_seconds
+  while true; do
+    if "$@" 2>&1 | tee "$log" | tee -a "$evidence_log"; then
+      return 0
+    fi
+    if (( attempt >= max_attempts )) || ! grep -Eq 'Received status code 429 from server|status code 429|Too Many Requests' "$log"; then
+      return 1
+    fi
+    base_seconds=$((30 * (1 << (attempt - 1))))
+    if (( base_seconds > 180 )); then base_seconds=180; fi
+    wait_seconds=$((base_seconds + RANDOM % 20))
+    if (( wait_seconds > 180 )); then wait_seconds=180; fi
+    echo "Gradle dependency download rate limited (attempt ${attempt}/${max_attempts}). Retrying in ${wait_seconds}s." >&2
+    sleep "$wait_seconds"
+    attempt=$((attempt + 1))
+  done
+}
+
+retry_gradle_rate_limit "$state/gui-attempt.log" android-debug-host-evidence/debug-build.log build_gui
 gui_build_id="$(archive_elf_symbols "$gui_target_dir/$rust_target/debug/libgui_lib.so" libgui_lib.so)"
 "$llvm_readelf" --sections --wide "android-debug-host-evidence/debug-symbols/$expected_abi/$gui_build_id/libgui_lib.so.debug" \
   | awk '/[[:space:]]\.symtab[[:space:]]/ {found=1} END {exit !found}' \
@@ -197,10 +215,13 @@ gui_build_id="$(archive_elf_symbols "$gui_target_dir/$rust_target/debug/libgui_l
 test -f "$ANDROID_USER_HOME/debug.keystore"
 # The app Gradle file owns the authorized packaging switch; it may be edited.
 git diff --exit-code -- src-tauri/Cargo.lock src-tauri/tauri.android.conf.json
-(
-  cd src-tauri/gen/android
-  ./gradlew :app:testUniversalDebugUnitTest :znet-native-io:testDebugUnitTest --no-daemon
-) 2>&1 | tee android-debug-host-evidence/host-tests.log
+run_host_tests() {
+  (
+    cd src-tauri/gen/android
+    ./gradlew :app:testUniversalDebugUnitTest :znet-native-io:testDebugUnitTest --no-daemon
+  )
+}
+retry_gradle_rate_limit "$state/host-tests-attempt.log" android-debug-host-evidence/host-tests.log run_host_tests
 cp -R src-tauri/gen/android/app/build/test-results android-debug-host-evidence/host-test-results
 apk=src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
 for library in libznet_mobile_runtime.so libgui_lib.so; do

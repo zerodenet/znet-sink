@@ -1,24 +1,18 @@
 <script lang="ts">
-	import type { ProxyDnsPreference } from '$lib/types/domain';
-	import DnsPreferenceSelect from './DnsPreferenceSelect.svelte';
 	import { ClipboardPaste } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { Switch } from '$lib/components/ui/switch';
 	import { maskSubscriptionUrl } from '$lib/features/mobile-v2/helpers';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import { detectMobileImportSourceFormat } from '$lib/features/mobile-v2/qr-scanner';
-	import { formatMobileErrorMessage, mobileApp } from '$lib/features/mobile-v2/state.svelte';
+	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
 	import { readTextFromClipboard } from '$lib/services/clipboard';
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
 
 	let clipText = $state(mobileApp.clipboardSample);
 	let preserveRules = $state(mobileNav.currentRoute?.params?.preserveRules !== '0');
-	const requestedDns = mobileNav.currentRoute?.params?.dnsPreference;
-	let dnsPreference = $state<ProxyDnsPreference>(
-		requestedDns === 'use-client' || requestedDns === 'use-profile' ? requestedDns : 'auto',
-	);
 	let reading = $state(false);
-	let importing = $state(false);
+	let importing = $derived(mobileApp.importBusy);
 	let readError = $state<string | null>(null);
 
 	const detected = $derived(detectMobileImportSourceFormat(clipText));
@@ -70,10 +64,7 @@
 			} else {
 				mobileApp.showToast('已识别剪贴板配置内容');
 			}
-		} catch (err) {
-			if (import.meta.env.DEV) {
-				console.debug('[import-clipboard] read failed', err instanceof Error ? err.name : 'unknown');
-			}
+		} catch {
 			readError = '读取剪贴板失败，请前往「订阅链接」页面长按输入框粘贴。';
 			mobileApp.showToast('读取剪贴板失败', { tone: 'error' });
 		} finally {
@@ -84,27 +75,15 @@
 	async function handleImport() {
 		if (!canImport) return;
 		readError = null;
-		importing = true;
 		try {
 			if (detectedUrl) {
-				await mobileApp.importSubscriptionLink(detectedUrl, undefined, {
-					preserveRules,
-					dnsPreference,
-				});
+				await mobileApp.importSubscriptionLink(detectedUrl, undefined, { preserveRules });
 			} else if (detectedRawConfig) {
-				await mobileApp.importLocalConfig(detectedRawConfig, '剪贴板配置', {
-					preserveRules,
-					dnsPreference,
-				});
+				await mobileApp.importLocalConfig(detectedRawConfig, '剪贴板配置', { preserveRules });
 			}
-		} catch (err) {
-			if (import.meta.env.DEV) {
-				console.debug('[import-clipboard] import failed', err instanceof Error ? err.name : 'unknown');
-			}
-			readError = formatMobileErrorMessage(err, '导入剪贴板配置失败，请检查内容后重试。');
+		} catch {
+			readError = '导入剪贴板配置失败，请检查内容后重试。';
 			mobileApp.showToast('导入失败', { tone: 'error' });
-		} finally {
-			importing = false;
 		}
 	}
 </script>
@@ -162,15 +141,6 @@
 					bind:checked={preserveRules}
 					disabled={importing}
 				/>
-			</div>
-			<div class="m-divider-row flex min-h-[60px] items-center justify-between gap-3 px-4 py-2.5">
-				<div class="min-w-0 flex-1">
-					<div class="text-[16px] leading-[22px] font-normal text-m-text">DNS 来源</div>
-					<div class="text-[13px] leading-[18px] font-normal text-m-sub">
-						自动模式下，已自定义的客户端 DNS 优先
-					</div>
-				</div>
-				<DnsPreferenceSelect bind:value={dnsPreference} disabled={importing} />
 			</div>
 		</Card>
 

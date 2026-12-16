@@ -163,8 +163,13 @@ async fn detach_subscription_and_delete_matrix_follow_v2_invariants() {
     cfg_b.subscription = Some(SubscriptionOptions {
         use_proxy: None,
         last_resolved_user_agent: None,
+        last_main_download: None,
+        last_parsed_source: None,
         pending_apply: None,
-        node_filter: None,
+        routing_state: None,
+        node_warning: None,
+        last_error_reason: None,
+        last_error_detail: None,
         website_url: None,
         probe_after_update: None,
         send_device_id: None,
@@ -174,13 +179,13 @@ async fn detach_subscription_and_delete_matrix_follow_v2_invariants() {
         has_decrypt_secret: false,
         url: "https://example.invalid/sub".into(),
         enabled: true,
-        reload_after_update: true,
         update_interval_secs: 3600,
         format: SubscriptionFormat::Auto,
         user_agent: None,
         etag: None,
         last_modified: None,
         content_sha256: None,
+        clash_rules_verified: false,
         last_updated_at_unix_ms: None,
         last_checked_at_unix_ms: None,
         last_error: None,
@@ -207,6 +212,7 @@ async fn detach_subscription_and_delete_matrix_follow_v2_invariants() {
     let rm_inactive = proxy_config::remove(
         &state,
         RemoveProxyConfigInput {
+            expected_replacement_revision: None,
             expected_revision: None,
             expected_active: None,
             id: cfg_b.id.clone(),
@@ -225,6 +231,7 @@ async fn detach_subscription_and_delete_matrix_follow_v2_invariants() {
     let rm_last = proxy_config::remove(
         &state,
         RemoveProxyConfigInput {
+            expected_replacement_revision: None,
             expected_revision: None,
             expected_active: None,
             id: cfg_a.id.clone(),
@@ -328,8 +335,7 @@ fn content_addressed_rule_artifacts_deduplicate_and_gc_safely() {
     let ir_bytes = serde_json::to_vec(&ir).unwrap();
 
     let zrs_bytes =
-        rule_artifact::compile_rule_payload(&ir_bytes, "zero-rule-ir-v1", "test-rules", true)
-            .unwrap();
+        rule_artifact::compile_rule_payload(&ir_bytes, "zero-rule-ir-v1", "test-rules").unwrap();
 
     let manager = znet_client_core::capability::Manager::default();
     let meta_1 = rule_artifact::store_verified_zrs(&db, &manager, &zrs_bytes).unwrap();

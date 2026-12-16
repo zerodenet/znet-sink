@@ -26,7 +26,7 @@
 			view = next;
 		},
 		(result) => {
-			void mobileApp.finalizeProfileRemoval(result, profileName);
+			void mobileApp.finalizeProfileRemoval(result);
 		},
 	);
 	let view = $state(session.view);
@@ -172,7 +172,7 @@
 			{#if view.preview}
 				{#if view.preview.subscriptions.length > 0}
 					<div class="rounded-xl bg-m-bg px-3.5 py-2.5 text-[12px] leading-[17px] text-m-muted">
-						关联订阅（{view.preview.subscriptions.map((s) => s.name).join('、')}）将保留并解除关联，不会删除来源地址。
+						删除此配置会一并删除本地订阅设置和来源地址记录，不会取消远端订阅。
 					</div>
 				{/if}
 

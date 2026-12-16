@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { checkActivation, readActivation, rustFn, steps } from './profile-activation-checks.mjs';
 import { isBrowserShortcut, isRefreshShortcut } from '../src/lib/services/desktop-webview.ts';
 import { getTabTransitionDirection } from '../src/lib/utils/tab-transition.ts';
 
@@ -99,7 +100,6 @@ const appStore = read('src/lib/services/store.svelte.ts');
 const overviewTab = read('src/lib/components/tabs/OverviewTab.svelte');
 const nodesTab = read('src/lib/components/tabs/NodesTab.svelte');
 const nodesToolbar = read('src/lib/components/tabs/NodesToolbar.svelte');
-const proxyConfigCommands = read('src-tauri/src/commands/proxy_config.rs');
 const configEditor = read('src/lib/components/settings/ConfigEditorPanel.svelte');
 const segmentedConsumers = [
   'src/lib/components/TitleBar.svelte',
@@ -211,13 +211,161 @@ assert.ok(
     !overviewTab.includes('class="lite-chart"'),
   'Lite Overview should keep the unified power hero card, full-width scroll host, mode selector, and narrow subscription source chooser',
 );
-assert.ok(
-  proxyConfigCommands.includes('pub async fn proxy_config_set_active') &&
-    proxyConfigCommands.includes('proxy_config::set_active(state.inner(), id).await') &&
-    !proxyConfigCommands.includes('subscription_authorized') &&
-    !proxyConfigCommands.includes('require_pro_mode'),
-  'profile activation must remain usable in either layout without a subscription-only authorization branch',
-);
+const [command, proxy, runtime, db, state] = readActivation(path => read(`src-tauri/src/${path}`));
+const desktop = {
+  lite: overviewTab,
+  pro: read('src/lib/components/overview/OverviewController.svelte'),
+  panel: read('src/lib/components/overview/ProfessionalOverview.svelte'),
+  service: read('src/lib/services/config.ts'),
+  command, proxy, runtime, db, state,
+};
+
+function serviceFn(source, name) {
+  const body = source.match(new RegExp(`^(?:export async )?function ${name}\\([\\s\\S]*?^}`, 'm'))?.[0];
+  assert.ok(body, `missing service function ${name}`);
+  return body;
+}
+
+function checkService(service) {
+  // Ignore diagnostic strings, but preserve literals used by the contract.
+  const activate = serviceFn(service, 'setActiveProxyConfig').replace(
+    /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`/g,
+    value => /^'(proxy_config_set_active|switch-config|not-submitted|succeeded|failed|config_apply_failed)'$/.test(value) ? value : "''",
+  );
+  steps('operation ID source', serviceFn(service, 'newOperationId'),
+    'const bytes = crypto.getRandomValues(new Uint8Array(16));');
+  const request = "const request = invoke<ApplyOutcome>('proxy_config_set_active', { id, operationId, ...(guard && { guard }) });";
+  const receipt = 'const outcome = await (guard ? request.catch(guardedFailure) : request);';
+  const applied = 'const applied = checkApply(outcome);';
+  steps('omit absent guards', activate,
+    'export async function setActiveProxyConfig(id: string | null, guard?: ProfileOperationGuard): Promise<ApplyOutcome> {', request);
+  assert.equal(activate.match(/\binvoke\b/g)?.length, 1, 'only one activation request');
+  assert.equal(activate.match(/\breturn\b/g)?.length, 1, 'activation must not return before reconciliation');
+  assert.equal(activate.match(/\breconcileTunAfterConfigMutation\b/g)?.length, 1, 'only one reconciliation');
+  steps('guard before IPC', activate, 'if (guard) checkGuard(id, guard);', 'const operationId = newOperationId();', request);
+  assert.doesNotMatch(activate.slice(0, activate.indexOf('const request')).replace(/if\s*\(guard\)\s*checkGuard\(id, guard\);/, ''),
+    /\b(?:if|throw|switch|requireProMode|subscriptionAuthorized)\b/, 'activation must not gate IPC on layout or guard presence');
+  steps('guarded rejection', activate, request, receipt);
+  steps('apply classification', activate, receipt, applied);
+  steps('missing receipt', activate, receipt, 'if (!outcome) uncertainReceipt();', applied);
+  steps('guarded receipt', activate, receipt,
+    "if (guard) verifyApply(outcome, id, guard.expectedRevision, 'switch-config');",
+    "if (guard && outcome.status === 'failed') throw { code: 'config_apply_failed' };", applied);
+  steps('unguarded receipt', activate, receipt,
+    `if (!guard) {
+       if (id === null) {
+         if (outcome.trigger !== 'switch-config' || outcome.profileId != null || outcome.status !== 'not-submitted' ||
+             outcome.coreInstanceId != null || outcome.configRevision != null) uncertainReceipt();
+       } else {
+         const revision = Number(outcome.configRevision);
+         if (outcome.status === 'succeeded' && (!Number.isSafeInteger(revision) || revision < 1)) uncertainReceipt();
+         verifyApply(outcome, id, revision, 'switch-config');
+       }
+       if (outcome.status === 'failed') throw { code: 'config_apply_failed' };
+     }`, applied);
+  steps('post-apply reconciliation', activate, applied,
+    'if (applied && !guard) await reconcileTunAfterConfigMutation(', 'return outcome;');
+  steps('uncertain receipt', serviceFn(service, 'uncertainReceipt'), "throw { code: 'config_apply_uncertain' };");
+  const failure = serviceFn(service, 'guardedFailure');
+  assert.doesNotMatch(failure, /throw\s+(?:error|failure)\b/, 'guarded failure must not expose the request');
+  steps('guarded failure', failure,
+    'const details = reason && operationReasons.has(reason) ? { reason } : undefined;',
+    'if (code && operationCodes.has(code)) throw { code, details };',
+    "if (details) throw { code: 'failed', details };", 'uncertainReceipt(); }');
+  steps('guard validation', serviceFn(service, 'checkGuard'),
+    'const generation = guard.expectedSelectionGeneration;',
+    `if (!id || !Number.isSafeInteger(guard.expectedRevision) || guard.expectedRevision < 1 ||
+       (generation !== undefined && (!Number.isSafeInteger(generation) || generation < 0)) ||
+       (guard.expectedActiveId !== null && !guard.expectedActiveId?.trim())) uncertainReceipt();`);
+  steps('receipt validation', serviceFn(service, 'verifyApply'),
+    'if (!id || receipt?.trigger !== trigger || receipt.profileId !== id) uncertainReceipt();',
+    `if (receipt.status === 'succeeded') {
+       if (typeof receipt.coreInstanceId !== 'string' || !receipt.coreInstanceId.trim() ||
+           receipt.configRevision !== String(revision)) uncertainReceipt();
+     } else if (receipt.status === 'not-submitted' || receipt.status === 'failed') {
+       if (receipt.coreInstanceId != null || receipt.configRevision != null) uncertainReceipt();
+     } else { uncertainReceipt(); }`);
+}
+
+function checkDesktopActivation({ lite, pro, panel, service, command, proxy, runtime, db, state }) {
+  const code = source => source.replace(/<!--[\s\S]*?-->|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ' ');
+  const overview = code(lite);
+  const controller = code(pro);
+  assert.match(overview, /\{#if store\.uiMode === 'pro'\}\s*<OverviewController [^>]*\/>\s*\{:else\}[\s\S]*?void activateSource\(value\);/,
+    'Lite and Pro must expose the profile chooser');
+  assert.match(code(panel), /bind:value=\{\(\) => profiles\.selected, actions\.chooseProfile\}/, 'Pro chooser binding');
+  assert.match(controller, /<ProfessionalOverview [^>]*\{actions\}/, 'Pro chooser actions');
+  for (const [mode, body] of [
+    ['Lite', overview.match(/^  async function activateSource\(id: string\) \{[\s\S]*?^  }/m)?.[0]],
+    ['Pro', controller.match(/^    chooseProfile: \(id\) => \{[\s\S]*?^    },/m)?.[0]],
+  ]) {
+    assert.ok(body && !/uiMode|requireProMode|subscriptionAuthorized/.test(body) &&
+      /^\s*const activation = await setActiveProxyConfig\(id\);/m.test(body),
+      `${mode} must activate without a guard or layout permission`);
+  }
+  checkService(code(service));
+  assert.doesNotMatch(command, /subscription_authorized|require_pro_mode/,
+    'profile activation must remain usable in either layout without a subscription-only authorization branch');
+  checkActivation(command, proxy, runtime, db, state);
+}
+
+checkDesktopActivation(desktop);
+const delegate = /let result =\s*proxy_config::set_active_tracked/;
+const payload = '{ id, operationId, ...(guard && { guard }) }';
+for (const [key, from, to, failure, fn = 'setActiveProxyConfig'] of [
+  ['lite', 'await setActiveProxyConfig(id)', 'await setActiveProxyConfig(id, guard)', /Lite must activate/],
+  ['pro', 'await setActiveProxyConfig(id)', 'await setActiveProxyConfig(id, guard)', /Pro must activate/],
+  ...['{ id, operationId, guard: null }', '{ id, operationId, guard: undefined }',
+    '{ id, ...(guard && { guard }) }', '{ id, ...(guard && { guard: { ...guard, operationId } }) }',
+    '{ id, operationId, extra: true, ...(guard && { guard }) }',
+  ].map(invalid => ['service', payload, invalid, /^omit absent guards:/]),
+  ['service', 'crypto.getRandomValues(new Uint8Array(16))', 'new Uint8Array(16)', /^operation ID source:/, 'newOperationId'],
+  ['service', 'if (guard) checkGuard(id, guard);', '', /^guard before IPC:/],
+  ['service', 'const request =', 'if (!guard) throw new Error(); const request =', /must not gate IPC/],
+  ['service', 'request.catch(guardedFailure)', 'request', /^guarded rejection:/],
+  ['service', 'if (!outcome) uncertainReceipt();', '', /^missing receipt:/],
+  ['service', "if (guard) verifyApply(outcome, id, guard.expectedRevision, 'switch-config');", '', /^guarded receipt:/],
+  ['service', "if (guard && outcome.status === 'failed') throw { code: 'config_apply_failed' };", '', /^guarded receipt:/],
+  ['service', 'const applied = checkApply(outcome);', 'const applied = true;', /^apply classification:/],
+  ['service', 'if (applied && !guard)', 'if (applied)', /^post-apply reconciliation:/],
+  ['service', "throw { code: 'config_apply_uncertain' };", '', /^uncertain receipt:/, 'uncertainReceipt'],
+  ['service', 'operationReasons.has(reason)', 'true', /^guarded failure:/, 'guardedFailure'],
+  ['service', 'operationCodes.has(code)', 'true', /^guarded failure:/, 'guardedFailure'],
+  ['service', 'uncertainReceipt();', 'throw error;', /must not expose/, 'guardedFailure'],
+  ['service', 'guard.expectedRevision < 1', 'false', /^guard validation:/, 'checkGuard'],
+  ['service', '!guard.expectedActiveId?.trim()', 'false', /^guard validation:/, 'checkGuard'],
+  ['service', 'generation < 0', 'false', /^guard validation:/, 'checkGuard'],
+  ['service', 'receipt?.trigger !== trigger', 'false', /^receipt validation:/, 'verifyApply'],
+  ['service', 'receipt.profileId !== id', 'false', /^receipt validation:/, 'verifyApply'],
+  ['service', '!receipt.coreInstanceId.trim()', 'false', /^receipt validation:/, 'verifyApply'],
+  ['service', 'receipt.configRevision !== String(revision)', 'false', /^receipt validation:/, 'verifyApply'],
+  ['service', 'receipt.coreInstanceId != null || receipt.configRevision != null', 'false', /^receipt validation:/, 'verifyApply'],
+  ['service', "receipt.status === 'failed'", 'false', /^receipt validation:/, 'verifyApply'],
+  ['service', /else\s*\{\s*uncertainReceipt\(\);\s*\}/, '', /^receipt validation:/, 'verifyApply'],
+  ['service', "verifyApply(outcome, id, revision, 'switch-config');", '', /^unguarded receipt:/],
+  ['service', 'outcome.coreInstanceId != null || outcome.configRevision != null', 'false', /^unguarded receipt:/],
+  ['service', '!Number.isSafeInteger(revision)', 'false', /^unguarded receipt:/],
+  ['service', "if (outcome.status === 'failed') throw { code: 'config_apply_failed' };", '', /^unguarded receipt:/],
+  ['command', 'guard: Option<ProfileOperationGuard>', 'guard: ProfileOperationGuard', /^activation IPC:/],
+  ['command', /id\.clone\(\),\s*guard\.as_ref\(\)/, 'id.clone(), None', /^activation IPC:/],
+  ['command', delegate, 'require_pro_mode()?; let result = proxy_config::set_active_tracked', /either layout/],
+  ['command', delegate, 'subscription_authorized()?; let result = proxy_config::set_active_tracked', /either layout/],
+  ['proxy', /None => state\s*\.get_proxy_config\(target_id\)\?/, 'None => unreachable!()', /^select_locked:/, 'select_locked'],
+  ['proxy', 'select_locked(state, &target_id, guard, operation)', 'select_locked(state, &target_id, None, operation)', /^set_active_tracked:/, 'set_active_tracked'],
+  ['proxy', 'runtime_apply::switch_locked(state, cfg, None, generation, operation).await', 'unreachable!()', /^select_locked:/, 'select_locked'],
+  ['runtime', 'switch_fenced(', 'bypass_coordinator(', /^switch_locked:/, 'switch_locked'],
+]) {
+  const owner = key === 'command' ? rustFn(command, 'proxy_config_set_active') :
+    key === 'service' ? serviceFn(desktop.service, fn) :
+    key === 'runtime' || key === 'proxy' ? rustFn(desktop[key], fn) : desktop[key];
+  const pattern = typeof from === 'string' ? from : new RegExp(from.source, 'g');
+  let hits = 0;
+  const broken = owner.replaceAll(pattern, () => { hits++; return to; });
+  assert.equal(hits, 1, 'expected one desktop activation mutation: ' + from);
+  assert.ok(broken !== owner, 'unchanged desktop activation fixture');
+  const changed = desktop[key].replace(owner, () => broken);
+  assert.throws(() => checkDesktopActivation({ ...desktop, [key]: changed }), { code: 'ERR_ASSERTION', message: failure });
+}
 assert.ok(
   !nodesTab.includes("store.uiMode === 'lite' ? 'list' : 'grid'") &&
     !nodesTab.includes('isLite={') &&

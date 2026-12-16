@@ -674,11 +674,47 @@ pub fn get_conditional_with_route(
 /// One sync pass can share the transport while every resource retains its own lease.
 /// Cached clients are keyed by `(user_agent, route)` so mismatched routes never reuse a client.
 #[derive(Default)]
-pub struct ConditionalGetBatch(std::sync::Mutex<Vec<(String, Route, Client)>>);
+pub struct ConditionalGetBatch {
+    clients: std::sync::Mutex<Vec<(String, Route, Client)>>,
+    remaining: Option<std::sync::atomic::AtomicUsize>,
+    limited: std::sync::atomic::AtomicBool,
+}
 
 impl ConditionalGetBatch {
+    pub fn bounded(bytes: usize) -> Self {
+        Self {
+            remaining: Some(std::sync::atomic::AtomicUsize::new(bytes)),
+            ..Self::default()
+        }
+    }
+
+    pub fn rate_limited(&self) -> bool {
+        self.limited.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn check_start(&self, lease: &Lease) -> Result<(), Error> {
+        if let Some(left) = &self.remaining {
+            lease.check(None)?;
+            if left.load(std::sync::atomic::Ordering::Acquire) == 0 {
+                return Err(Error::BudgetExceeded);
+            }
+        }
+        Ok(())
+    }
+
+    // Resource::take releases the lease's live resource charge. A negotiation
+    // also needs a cumulative limit, even for failed and discarded bodies.
+    fn debit(&self, bytes: usize) -> Result<(), Error> {
+        use std::sync::atomic::Ordering;
+        if let Some(left) = &self.remaining {
+            left.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(bytes))
+                .map_err(|_| Error::BudgetExceeded)?;
+        }
+        Ok(())
+    }
+
     fn get_cached(&self, user_agent: &str, route: &Route) -> Option<Client> {
-        self.0
+        self.clients
             .lock()
             .ok()?
             .iter()
@@ -687,7 +723,7 @@ impl ConditionalGetBatch {
     }
 
     fn insert_cached(&self, user_agent: &str, route: &Route, client: &Client) {
-        let Ok(mut entries) = self.0.lock() else {
+        let Ok(mut entries) = self.clients.lock() else {
             return;
         };
         if entries
@@ -1172,12 +1208,47 @@ pub fn get_conditional_in_batch_with_route_resolver_headers_and_policy<E, F>(
     extra_headers: &BTreeMap<String, String>,
     target_policy: TargetAddressPolicy,
     batch: Option<&ConditionalGetBatch>,
+    resolve_route: F,
+) -> Result<Resource<Response>, RouteResolveError<E>>
+where
+    E: Send + Sync + 'static,
+    F: FnMut(&str) -> Result<HopRoute<E>, E>,
+{
+    get_conditional_diagnosed(
+        lease,
+        url,
+        user_agent,
+        max_bytes,
+        response_headers,
+        validators,
+        extra_headers,
+        target_policy,
+        batch,
+        &mut None,
+        resolve_route,
+    )
+}
+
+/// Same conditional exchange. A route or final lease error supersedes transport.
+#[allow(clippy::too_many_arguments)]
+pub fn get_conditional_diagnosed<E, F>(
+    lease: &Lease,
+    url: &str,
+    user_agent: &str,
+    max_bytes: usize,
+    response_headers: &[&str],
+    validators: &Validators,
+    extra_headers: &BTreeMap<String, String>,
+    target_policy: TargetAddressPolicy,
+    batch: Option<&ConditionalGetBatch>,
+    transport: &mut Option<TransportFailure>,
     mut resolve_route: F,
 ) -> Result<Resource<Response>, RouteResolveError<E>>
 where
     E: Send + Sync + 'static,
     F: FnMut(&str) -> Result<HopRoute<E>, E>,
 {
+    *transport = None;
     let mut headers = BTreeMap::new();
     if let Some(value) = &validators.etag {
         headers.insert("if-none-match".into(), value.clone());
@@ -1202,6 +1273,7 @@ where
         headers.insert(normalized, value.clone());
     }
     let mut route_error: Option<E> = None;
+    let mut observed = None;
     let result = exchange_diagnosed_with_hop_resolver(
         lease,
         &Request {
@@ -1222,7 +1294,7 @@ where
             target_policy,
         },
         None,
-        &mut None,
+        &mut observed,
         Some(&mut resolve_route),
         &mut route_error,
     );
@@ -1230,7 +1302,10 @@ where
         Ok(resource) => Ok(resource),
         Err(Error::Transport) => match route_error {
             Some(error) => Err(RouteResolveError::Route(error)),
-            None => Err(RouteResolveError::Capability(Error::Transport)),
+            None => {
+                *transport = observed;
+                Err(RouteResolveError::Capability(Error::Transport))
+            }
         },
         Err(error) => Err(RouteResolveError::Capability(error)),
     }
@@ -1743,6 +1818,9 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
             };
             let sent_conditional_headers = request_headers.contains_key("if-none-match")
                 || request_headers.contains_key("if-modified-since");
+            if let Some(batch) = batch {
+                batch.check_start(lease)?;
+            }
             let method = reqwest::Method::from_bytes(input.method.as_bytes())
                 .map_err(|_| Error::InvalidRequest)?;
             let send_outcome = client
@@ -1772,6 +1850,9 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
                                     Some(remaining_timeout),
                                     None,
                                 ) {
+                                    if let Some(batch) = batch {
+                                        batch.check_start(lease)?;
+                                    }
                                     fb_client
                                         .request(method, url.clone())
                                         .headers(request_headers.clone())
@@ -1850,6 +1931,11 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
                 continue;
             }
             let status = response.status().as_u16();
+            if status == 429 {
+                if let Some(batch) = batch.filter(|b| b.remaining.is_some()) {
+                    batch.limited.store(true, std::sync::atomic::Ordering::Release);
+                }
+            }
             if status != 304
                 && input.method != "HEAD"
                 && response
@@ -1896,6 +1982,9 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
                 if count > max_bytes.saturating_sub(body.len()) {
                     return Err(Error::BudgetExceeded);
                 }
+                if let Some(batch) = batch {
+                    batch.debit(count)?;
+                }
                 body.extend_from_slice(&buffer[..count]);
             }
             drop(response);
@@ -1931,6 +2020,19 @@ mod subscription_extra_header_tests {
         sync::{atomic::AtomicBool, Arc},
     };
     use znet_client_core::capability::{Budget, Manager, Permission};
+
+    #[test]
+    fn main_policy_wire_budget_is_shared_without_refunds() {
+        let batch = ConditionalGetBatch::bounded(10);
+        std::thread::scope(|scope| {
+            let a = scope.spawn(|| batch.debit(6));
+            let b = scope.spawn(|| batch.debit(6));
+            assert_ne!(a.join().unwrap().is_ok(), b.join().unwrap().is_ok());
+        });
+        assert_eq!(batch.debit(4), Ok(()));
+        assert_eq!(batch.debit(1), Err(Error::BudgetExceeded));
+        assert_eq!(ConditionalGetBatch::default().debit(11), Ok(()));
+    }
 
     fn test_lease(origin: &str) -> Lease {
         let manager = Manager::default();

@@ -584,6 +584,7 @@ fn native_error(error: zero_config::ConfigError) -> AppError {
         InvalidApi(_) => ("api", "invalid_api"),
         InvalidMode(_) => ("mode", "invalid_mode"),
         InvalidDns(_) => ("runtime.dns", "invalid_dns"),
+        InvalidHosts(_) => ("hosts", "invalid_hosts"),
         InvalidRuleSet(_) | UndefinedRuleSetTag { .. } => ("route.rule_sets", "invalid_rule_set"),
         InvalidRouteAction(_) | InvalidRuleCondition(_) | UndefinedRouteTargetTag { .. } => {
             ("route", "invalid_route_or_reference")

@@ -26,6 +26,29 @@ fn reason(error: &AppError) -> &str {
 }
 
 #[test]
+fn invalid_hosts_is_distinct_from_dns_and_redacted() {
+    use zero_config::ConfigError::{InvalidDns, InvalidHosts};
+    let mut input = base();
+    input["hosts"] = json!({"probe.invalid": []});
+    let err = zero_config::RuntimeConfig::parse(&input.to_string()).unwrap_err();
+    assert!(matches!(err, InvalidHosts(_)));
+    for (error, field, code) in [
+        (err, "hosts", "invalid_hosts"),
+        (InvalidHosts(CANARY.into()), "hosts", "invalid_hosts"),
+        (InvalidDns(CANARY.into()), "runtime.dns", "invalid_dns"),
+    ] {
+        let e = native_error(error);
+        assert_eq!(e.code, "native_validation_failed");
+        assert_eq!(reason(&e), code);
+        let details = e.details.as_ref().unwrap();
+        assert_eq!(details["validation_scope"], VALIDATION_SCOPE);
+        assert_eq!(details["errors"][0]["field_path"], field);
+        let wire = serde_json::to_string(&e).unwrap();
+        assert!(!wire.contains(CANARY) && !wire.contains("probe.invalid"));
+    }
+}
+
+#[test]
 fn original_defaults_advanced_fields_and_max_u64_survive_round_trip() {
     let mut value = base();
     value["runtime"] = json!({"log":{"level":"info","files":[{
@@ -213,10 +236,11 @@ fn fifo_rule_and_geoip_dependencies_return_before_opening_a_reader() {
         assert_eq!(reason(&error), "dependency_authorization_required");
         worker.join().unwrap();
     }
+}
 
-    #[test]
-    fn accepts_zero_v2_top_level_hosts_and_rejects_invalid_wildcards() {
-        let valid = r#"{
+#[test]
+fn accepts_zero_v2_top_level_hosts_and_rejects_invalid_wildcards() {
+    let valid = r#"{
             "inbounds": [],
             "outbounds": [{ "tag": "direct", "protocol": { "type": "direct" } }],
             "route": { "rules": [], "final": { "type": "direct" } },
@@ -225,10 +249,10 @@ fn fifo_rule_and_geoip_dependencies_return_before_opening_a_reader() {
                 "*.corp.internal": ["10.0.0.2", "fd00::2"]
             }
         }"#;
-        let parsed = validate_text(valid).expect("valid top-level hosts should be accepted");
-        assert!(parsed.get("hosts").is_some());
+    let parsed = validate_text(valid).expect("valid top-level hosts should be accepted");
+    assert!(parsed.get("hosts").is_some());
 
-        let invalid = r#"{
+    let invalid = r#"{
             "inbounds": [],
             "outbounds": [{ "tag": "direct", "protocol": { "type": "direct" } }],
             "route": { "rules": [], "final": { "type": "direct" } },
@@ -236,9 +260,8 @@ fn fifo_rule_and_geoip_dependencies_return_before_opening_a_reader() {
                 "bad.*.internal": "10.0.0.1"
             }
         }"#;
-        let err = validate_text(invalid).unwrap_err();
-        assert_eq!(reason(&err), "invalid_hosts");
-    }
+    let err = validate_text(invalid).unwrap_err();
+    assert_eq!(reason(&err), "invalid_hosts");
 }
 
 #[test]

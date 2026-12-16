@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { compileModule, parse } from 'svelte/compiler';
+import * as client from 'svelte/internal/client';
+import ts from 'typescript';
 
 function read(path) {
   return readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 }
 
 const overviewData = read('src/lib/services/overview-data.svelte.ts');
-const page = read('src/routes/+page.svelte');
+const page = read('src/lib/components/DesktopAppShell.svelte');
 const overview = read('src/lib/components/tabs/OverviewTab.svelte');
 const guiState = read('src/lib/services/gui-state.svelte.ts');
 const runtimePerformance = read('src/lib/components/RuntimePerformance.svelte');
@@ -132,5 +135,105 @@ assert.ok(
     !runtimePerformance.includes('formatMemory(snapshot?.totalMemoryBytes)'),
   'Lite and Pro CPU/memory displays should both report the managed Zero process instead of mixing process boundaries',
 );
+
+// Run the shell's effects with real Svelte tracking, but no DOM, host imports or onMount.
+function sessionHarness(shell) {
+  const gui = ts.createSourceFile('gui.ts', guiState, ts.ScriptTarget.Latest);
+  const store = gui.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'GuiStateStore');
+  const getters = store.members
+    .filter(member => ts.isGetAccessorDeclaration(member) &&
+      ['isCaptureEnabled', 'isSystemProxyEnabled', 'isTunEnabled'].includes(member.name.getText(gui)))
+    .map(member => member.getText(gui)).join('\n');
+  const script = parse(shell, { modern: true }).instance.content;
+  const body = script.body.filter(node => node.type !== 'ImportDeclaration')
+    .map(node => shell.slice(node.start, node.end)).join('\n');
+  const source = `
+    ${overviewData}
+    export const guiState = $state({ connection: null, tunStatus: null, ${getters} });
+    export const dispose = $effect.root(() => {
+      const store = { isInitialized: false }, coreEvents = { statusTick: 0 };
+      const onMount = () => {};
+      ${body}
+    });
+  `;
+  const transpile = (code, module) => ts.transpileModule(code, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module },
+  }).outputText;
+  const compiled = compileModule(transpile(source, ts.ModuleKind.ESNext), { generate: 'client' });
+  const exports = {};
+  const adapter = name => {
+    if (name === '$lib/services/core') return {};
+    assert.equal(name, 'svelte/internal/client');
+    return client;
+  };
+  let now = 1000;
+  new Function('exports', 'require', 'untrack', 'Date', transpile(compiled.js.code, ts.ModuleKind.CommonJS))(
+    exports, adapter, client.untrack, { now: () => now },
+  );
+  return { ...exports, advance: () => (now += 1000) };
+}
+
+function checkContinuity(shell) {
+  const { guiState: gui, overviewData: data, dispose, advance } = sessionHarness(shell);
+  function capture(actual, enabled, owned = false) {
+    advance();
+    gui.connection = { systemProxyActualEnabled: actual, systemProxyEnabled: owned };
+    gui.tunStatus = { enabled, desiredEnabled: true };
+    client.flush();
+  }
+  function sample(totalUploadBytes, totalDownloadBytes, up, down) {
+    assert.equal(data.applyTrafficRateSample({
+      sampledAtUnixMs: advance(), stable: true, totalUploadBytes, totalDownloadBytes,
+      uploadBytesPerSec: 900, downloadBytesPerSec: 800, connectionCount: 1,
+    }), true);
+    client.flush();
+    assert.deepEqual([data.captureSessionUpBytes, data.captureSessionDownBytes], [up, down],
+      'session deltas must survive capture mode changes');
+    assert.equal(data.captureSessionTotalBytes, up + down);
+  }
+  try {
+    capture(false, false, true);
+    assert.equal(data.captureSessionActive, false);
+    capture(true, false);
+    assert.equal(data.captureSessionActive, true);
+    const start = data.captureSessionStartedAtUnixMs;
+    assert.ok(start > 0);
+    sample(100, 200, 0, 0);
+    sample(110, 230, 10, 30);
+    capture(true, true);
+    sample(130, 260, 30, 60);
+    assert.equal(data.captureSessionStartedAtUnixMs, start);
+    capture(false, true);
+    sample(140, 270, 40, 70);
+    sample(3, 5, 43, 75); // Kernel counters restarted, not the GUI session.
+    assert.equal(data.captureSessionStartedAtUnixMs, start);
+    capture(false, false);
+    assert.equal(data.captureSessionActive, false);
+    assert.equal(data.captureSessionStartedAtUnixMs, null);
+    sample(50, 60, 43, 75);
+
+    capture(false, true);
+    const restart = data.captureSessionStartedAtUnixMs;
+    assert.ok(restart > start);
+    assert.equal(data.captureSessionTotalBytes, 0);
+    sample(52, 63, 2, 3);
+    capture(true, true);
+    sample(54, 68, 4, 8);
+    capture(undefined, false, true);
+    sample(56, 70, 6, 10);
+    assert.equal(data.captureSessionStartedAtUnixMs, restart);
+  } finally {
+    dispose();
+  }
+}
+
+checkContinuity(page);
+// Negative control: the original static checks still match this broken shell.
+const resetOnOverlap = page.replace('overviewData.beginCaptureSession()', `
+  if (guiState.isTunEnabled && guiState.isSystemProxyEnabled) overviewData.endCaptureSession();
+  overviewData.beginCaptureSession()`);
+assert.throws(() => checkContinuity(resetOnOverlap), {
+  code: 'ERR_ASSERTION', message: /session deltas/, actual: [20, 30], expected: [30, 60],
+});
 
 console.log('lite-session-traffic: ok');

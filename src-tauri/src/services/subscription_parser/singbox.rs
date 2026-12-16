@@ -684,7 +684,7 @@ fn singbox_server_port(obj: &Map<String, Value>) -> Option<(String, u16)> {
     Some((server, port))
 }
 
-fn build_singbox_protocol(
+pub(super) fn build_singbox_protocol(
     kind: &str,
     obj: &Map<String, Value>,
 ) -> Result<Map<String, Value>, &'static str> {

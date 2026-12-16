@@ -8,7 +8,7 @@
 	import QrScanSheet from './QrScanSheet.svelte';
 
 	let qrScanOpen = $state(false);
-	let importingQr = $state(false);
+	let importingQr = $derived(mobileApp.importBusy);
 
 	async function handleQrDetected(text: string) {
 		if (importingQr) return;
@@ -20,18 +20,8 @@
 			mobileNav.open('import-link', { draftId });
 			return;
 		}
-		importingQr = true;
-		try {
-			const ok =
-				detected.kind === 'url'
-					? await mobileApp.importSubscriptionLink(trimmed)
-					: await mobileApp.importLocalConfig(trimmed, '扫码配置');
-			if (ok && mobileNav.currentRoute?.page === 'import') {
-				mobileNav.back();
-			}
-		} finally {
-			importingQr = false;
-		}
+		if (detected.kind === 'url') await mobileApp.importSubscriptionLink(trimmed);
+		else await mobileApp.importLocalConfig(trimmed, '扫码配置');
 	}
 </script>
 

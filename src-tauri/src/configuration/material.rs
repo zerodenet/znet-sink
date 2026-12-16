@@ -139,6 +139,9 @@ pub(crate) fn parse_config_content_with_options(
                     &value,
                 );
             }
+            if looks_like_local_clash_object(&value) {
+                return convert_local_clash_value(value, preserve_rules);
+            }
             Ok(value)
         }
         Err(error) => {
@@ -171,12 +174,48 @@ pub(crate) fn parse_config_content_with_options(
     }
 }
 
+fn looks_like_local_clash_object(value: &Value) -> bool {
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    // Native Zero top-level fields take precedence over a Clash-only key.
+    // Do not silently discard a native document that also contains `proxies`.
+    const NATIVE_ZERO_MAIN_FIELDS: [&str; 8] = [
+        "schema_version",
+        "endpoints",
+        "inbounds",
+        "outbounds",
+        "outbound_groups",
+        "runtime",
+        "route",
+        "api",
+    ];
+    if NATIVE_ZERO_MAIN_FIELDS
+        .iter()
+        .any(|key| obj.contains_key(*key))
+    {
+        return false;
+    }
+    obj.contains_key("proxies")
+        || obj
+            .get("proxy-providers")
+            .and_then(Value::as_object)
+            .is_some_and(|items| !items.is_empty())
+}
+
 pub(super) fn try_parse_local_clash_yaml(
     content: &str,
     preserve_rules: bool,
 ) -> Option<AppResult<Value>> {
-    let mut yaml_root = serde_yaml::from_str::<Value>(content).ok()?;
-    let obj = yaml_root.as_object()?;
+    let yaml_root = serde_yaml::from_str::<Value>(content).ok()?;
+    looks_like_local_clash_object(&yaml_root)
+        .then(|| convert_local_clash_value(yaml_root, preserve_rules))
+}
+
+fn convert_local_clash_value(mut yaml_root: Value, preserve_rules: bool) -> AppResult<Value> {
+    let obj = yaml_root
+        .as_object()
+        .ok_or_else(|| AppError::invalid_argument("Clash 配置必须是 JSON 对象或 YAML 映射"))?;
     let has_inline_proxies = obj
         .get("proxies")
         .and_then(Value::as_array)
@@ -213,37 +252,37 @@ pub(super) fn try_parse_local_clash_yaml(
                 })
             });
     if has_proxy_providers && (!has_inline_proxies || references_proxy_providers) {
-        return Some(Err(AppError::invalid_argument(
+        return Err(AppError::invalid_argument(
             "本地 YAML 包含未解析的远端 proxy-providers 依赖，请改用远程订阅链接导入",
-        )));
+        ));
     }
-    if obj.contains_key("proxies") || has_proxy_providers {
-        let unresolved_rules = obj
-            .get("rules")
-            .and_then(Value::as_array)
-            .is_some_and(|rules| {
-                rules.iter().filter_map(Value::as_str).any(|rule| {
-                    rule.split(',')
-                        .next()
-                        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("RULE-SET"))
-                })
-            });
-        if preserve_rules && unresolved_rules {
-            return Some(Err(AppError::invalid_argument(
-                "本地 YAML 包含远端 rule-providers 依赖，请改用远程订阅链接导入或移除远端规则集引用",
-            )));
-        }
-        if !preserve_rules {
-            yaml_root.as_object_mut()?.remove("rules");
-        }
-        return Some(crate::services::subscription_parser::convert_clash_to_zero(&yaml_root).map(|(mut content, _)| {
-            if !preserve_rules {
-                crate::services::proxy_config::subscription_options::strip_imported_route_rules(&mut content);
-            }
-            content
-        }));
+    let unresolved_rules = obj
+        .get("rules")
+        .and_then(Value::as_array)
+        .is_some_and(|rules| {
+            rules.iter().filter_map(Value::as_str).any(|rule| {
+                rule.split(',')
+                    .next()
+                    .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("RULE-SET"))
+            })
+        });
+    if preserve_rules && unresolved_rules {
+        return Err(AppError::invalid_argument(
+            "本地 YAML 包含远端 rule-providers 依赖，请改用远程订阅链接导入或移除远端规则集引用",
+        ));
     }
-    None
+    if !preserve_rules {
+        if let Some(obj) = yaml_root.as_object_mut() {
+            obj.remove("rules");
+        }
+    }
+    let (mut content, _) = crate::services::subscription_parser::convert_clash_to_zero(&yaml_root)?;
+    if !preserve_rules {
+        crate::services::proxy_config::subscription_options::strip_imported_route_rules(
+            &mut content,
+        );
+    }
+    Ok(content)
 }
 
 #[cfg(test)]

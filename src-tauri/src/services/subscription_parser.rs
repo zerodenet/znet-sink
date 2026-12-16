@@ -11,8 +11,23 @@ use base64::{engine::general_purpose, Engine as _};
 use serde_json::{json, Map, Value};
 
 use crate::errors::{AppError, AppResult};
+use crate::models::proxy_config::{
+    ClassicalKind, MainFailure, ParsedFormat, ParsedSource, SubscriptionDiagnostic,
+};
 use crate::models::proxy_config::{ProxyConfigCapabilities, SubscriptionFormat};
 
+mod inventory;
+pub(crate) use inventory::{
+    parse_negotiated_inventory, parse_remote_inventory, parse_remote_inventory_diagnosed,
+    remote_provider_requests,
+};
+
+fn branch(parsed_format: ParsedFormat, base64_wrapped: bool) -> ParsedSource {
+    ParsedSource {
+        parsed_format,
+        base64_wrapped,
+    }
+}
 mod providers;
 mod relay;
 pub(crate) mod singbox;
@@ -92,30 +107,81 @@ impl ProviderSource {
         bodies: Vec<(String, String)>,
         preserve_rules: bool,
     ) -> AppResult<ParsedSubscriptionConfig> {
+        // A partial inventory must never replace a previously usable snapshot.
+        let missing = || ClashImport::Provider.error("provider_missing");
+        let expected: BTreeSet<_> = self.providers.iter().map(|p| p.name.as_str()).collect();
+        let received: BTreeSet<_> = bodies.iter().map(|(name, _)| name.as_str()).collect();
+        if bodies.len() != expected.len() || received != expected {
+            return Err(missing());
+        }
+        let groups = self.clash["proxy-groups"].as_array();
+        for group in groups.into_iter().flatten() {
+            if let Some(dependencies) = group.get("use") {
+                for dependency in dependencies.as_array().ok_or_else(missing)? {
+                    if !expected.contains(dependency.as_str().ok_or_else(missing)?.trim()) {
+                        return Err(missing());
+                    }
+                }
+            }
+        }
+        let declared_groups = groups.map_or(0, Vec::len);
         let mut resolved = Vec::new();
         let mut budget =
             crate::services::proxy_config::subscription_options::MAX_CLASH_REGEX_STEPS_TOTAL;
         for (name, body) in bodies {
-            let Some(provider) = self.providers.iter().find(|provider| provider.name == name)
-            else {
-                continue;
-            };
-            let nodes = providers::parse_clash_proxy_provider_payload(&body)?;
-            resolved.push((
-                name,
-                providers::apply_proxy_provider_filters_and_prefix(provider, nodes, &mut budget)?,
-            ));
+            let (offset, provider) = self
+                .providers
+                .iter()
+                .enumerate()
+                .find(|(_, p)| p.name == name)
+                .ok_or_else(missing)?;
+            let nodes = providers::parse_clash_proxy_provider_payload(&body, offset + 1)?;
+            if nodes.is_empty() {
+                return Err(ClashImport::Provider.error("no_usable_nodes"));
+            }
+            let before = nodes.len();
+            let filtered =
+                providers::apply_proxy_provider_filters_and_prefix(provider, nodes, &mut budget)
+                    .map_err(|_| ClashImport::Provider.error("group_filter"))?;
+            crate::services::file_logger::emit(
+                "info",
+                "subscription",
+                "subscription.clash.provider_filtered",
+                Some(json!({"parsed": before, "filtered": before - filtered.len()})),
+            );
+            resolved.push((name, filtered));
         }
         let mut clash = self.clash;
         if !preserve_rules {
             clash.as_object_mut().unwrap().remove("rules");
         }
-        let (content, remote_rule_sets) = compose_clash(&clash, &resolved)?;
+        let (content, remote_rule_sets) = compose_clash(&clash, &resolved, ClashImport::Provider)?;
+        let retained = content["outbound_groups"].as_array().map_or(0, Vec::len);
+        crate::services::file_logger::emit(
+            "info",
+            "subscription",
+            "subscription.clash.provider_resolved",
+            Some(json!({
+                "providers": resolved.len(), "groups": declared_groups, "retained": retained,
+                "rules": content["route"]["rules"].as_array().map_or(0, Vec::len),
+            })),
+        );
+        // compose_clash already reports explicit rule targets. Guard implicit final too.
+        if retained < declared_groups {
+            let explicit_final = clash["rules"]
+                .as_array()
+                .and_then(|rules| rules.last())
+                .and_then(Value::as_str)
+                .and_then(|rule| rule.split_once(','))
+                .is_some_and(|(kind, _)| kind.trim().eq_ignore_ascii_case("MATCH"));
+            let first = clash["proxy-groups"][0]["name"].as_str().map(str::trim);
+            if !explicit_final && first != content["outbound_groups"][0]["tag"].as_str() {
+                return Err(ClashImport::Provider.error("group_pruned"));
+            }
+        }
         let node_count = count_proxy_nodes(&content);
         if node_count == 0 {
-            return Err(AppError::invalid_argument(
-                "未能从订阅源及其代理提供者读取可用节点",
-            ));
+            return Err(ClashImport::Provider.error("no_usable_nodes"));
         }
         Ok(ParsedSubscriptionConfig {
             content,
@@ -164,6 +230,24 @@ pub(crate) fn parse_provider_source(
     content: &str,
     format: SubscriptionFormat,
 ) -> AppResult<Option<ProviderSource>> {
+    let Some((mut value, _)) = clash_source(content, format, ClashScan::Providers)? else {
+        return Ok(None);
+    };
+    let providers = providers::extract_clash_proxy_providers(value.as_object_mut().unwrap())?;
+    Ok(Some(ProviderSource { clash: value, providers }))
+}
+
+enum ClashScan<'a> {
+    Inventory,
+    Providers,
+    Discover(&'a mut Option<(Value, bool)>),
+}
+
+fn clash_source(
+    content: &str,
+    format: SubscriptionFormat,
+    mut scan: ClashScan<'_>,
+) -> AppResult<Option<(Value, bool)>> {
     if !matches!(
         format,
         SubscriptionFormat::Auto | SubscriptionFormat::ClashYaml
@@ -171,36 +255,46 @@ pub(crate) fn parse_provider_source(
         return Ok(None);
     }
     let content = normalized_text(content);
-    let yaml = |text: &str| {
+    let mut yaml = |text: &str, wrapped: bool| {
         let text = normalized_text(text);
         if text.starts_with('<') {
             return None;
         }
-        serde_yaml::from_str::<Value>(text)
-            .ok()
-            .filter(|value| value.get("proxy-providers").is_some() && !is_response_envelope(value))
+        let value = serde_yaml::from_str::<Value>(text).ok()?;
+        if value.get("proxy-providers").is_some() {
+            return (!is_response_envelope(&value)).then_some(value);
+        }
+        if value.get("proxies").is_none() || is_response_envelope(&value) {
+            return None;
+        }
+        match &mut scan {
+            ClashScan::Inventory => return Some(value),
+            ClashScan::Providers => {}
+            // Retain only an untouched inline inventory. Fall through so the
+            // original provider scan still checks Base64 and its byte budget.
+            ClashScan::Discover(slot) => {
+                slot.get_or_insert((value, wrapped));
+            }
+        }
+        None
     };
-    let value = if let Some(value) = yaml(content) {
-        value
+    let value = if let Some(value) = yaml(content, false) {
+        (value, false)
     } else {
         let decoded = match decode_base64(content) {
             Ok(decoded) => decoded,
             Err(error) if is_base64_budget_exceeded_error(&error) => return Err(error),
             Err(_) => return Ok(None),
         };
-        let Some(value) = std::str::from_utf8(&decoded).ok().and_then(yaml) else {
+        let Some(value) = std::str::from_utf8(&decoded)
+            .ok()
+            .and_then(|s| yaml(s, true))
+        else {
             return Ok(None);
         };
-        value
+        (value, true)
     };
-    let root = value
-        .as_object()
-        .ok_or_else(|| AppError::invalid_argument("invalid Clash provider source"))?;
-    let providers = providers::extract_clash_proxy_providers(root)?;
-    Ok(Some(ProviderSource {
-        clash: value,
-        providers,
-    }))
+    Ok(Some(value))
 }
 
 pub fn parse_subscription_userinfo(header: &str) -> SubscriptionUserinfo {
@@ -229,19 +323,46 @@ pub fn parse_subscription_content(
     content: &str,
     format: SubscriptionFormat,
 ) -> AppResult<ParsedSubscriptionConfig> {
+    parse_content(content, format, true, &mut None).map_err(|failure| match failure {
+        ParseFailure::Clash(error) | ParseFailure::Other(error) => error,
+    })
+}
+
+// Only the Clash path constructs fixed diagnostics at the failure site.
+// Never infer that a local error is safe from its prefix.
+enum ParseFailure {
+    Clash(AppError),
+    Other(AppError),
+}
+
+impl From<AppError> for ParseFailure {
+    fn from(error: AppError) -> Self {
+        Self::Other(error)
+    }
+}
+
+fn parse_content(
+    content: &str,
+    format: SubscriptionFormat,
+    preserve_rules: bool,
+    source: &mut Option<ParsedSource>,
+) -> Result<ParsedSubscriptionConfig, ParseFailure> {
     let trimmed = normalized_text(content);
     if trimmed.is_empty() {
-        return Err(AppError::invalid_argument(
-            "subscription response must not be empty",
-        ));
+        return Err(AppError::invalid_argument("subscription response must not be empty").into());
     }
 
     let mut parsed = match format {
-        SubscriptionFormat::Auto => parse_auto(trimmed)?,
-        SubscriptionFormat::ZeroBase64Json => parse_base64_json(trimmed)?,
-        SubscriptionFormat::Uri => parse_uri_list(trimmed)?,
+        SubscriptionFormat::Auto => parse_auto(trimmed, preserve_rules, source)?,
+        SubscriptionFormat::ZeroBase64Json => {
+            let parsed = parse_base64_json(trimmed)?;
+            *source = Some(branch(ParsedFormat::ZeroBase64Json, true));
+            parsed
+        }
+        SubscriptionFormat::Uri => parse_uri_list(trimmed, source)?,
         SubscriptionFormat::ClashYaml => {
-            parse_clash_yaml(trimmed).or_else(|_| parse_base64_clash_yaml(trimmed))?
+            parse_clash_yaml(trimmed, preserve_rules, true, source, false)
+                .map_err(ParseFailure::Clash)?
         }
     };
 
@@ -275,7 +396,28 @@ pub(crate) fn parse_remote_content(
     content: &str,
     format: SubscriptionFormat,
 ) -> AppResult<ParsedSubscriptionConfig> {
-    parse_subscription_content(content, format).map_err(|error| {
+    parse_remote_content_with_options(content, format, true)
+}
+
+pub(crate) fn parse_remote_content_with_options(
+    content: &str,
+    format: SubscriptionFormat,
+    preserve_rules: bool,
+) -> AppResult<ParsedSubscriptionConfig> {
+    parse_remote_diagnosed(content, format, preserve_rules, &mut None)
+}
+
+fn parse_remote_diagnosed(
+    content: &str,
+    format: SubscriptionFormat,
+    preserve_rules: bool,
+    source: &mut Option<ParsedSource>,
+) -> AppResult<ParsedSubscriptionConfig> {
+    let parsed = parse_content(content, format, preserve_rules, source).map_err(|failure| {
+        let error = match failure {
+            ParseFailure::Clash(error) => return error,
+            ParseFailure::Other(error) => error,
+        };
         let hint = match error.message.as_str() {
             HTML
             | JSON_RESPONSE
@@ -294,7 +436,11 @@ pub(crate) fn parse_remote_content(
             _ => UNKNOWN,
         };
         AppError::invalid_argument(hint)
-    })
+    })?;
+    if parsed.format == SubscriptionFormat::ClashYaml && parsed.node_count == 0 {
+        return Err(clash_error("no_usable_nodes"));
+    }
+    Ok(parsed)
 }
 
 fn normalized_text(text: &str) -> &str {
@@ -324,63 +470,67 @@ fn is_response_envelope(value: &Value) -> bool {
     })
 }
 
-fn parse_auto(content: &str) -> AppResult<ParsedSubscriptionConfig> {
+fn parse_auto(
+    content: &str,
+    preserve_rules: bool,
+    source: &mut Option<ParsedSource>,
+) -> Result<ParsedSubscriptionConfig, ParseFailure> {
     // Only one transport wrapper. Never reinterpret arbitrary decoded JSON as Zero.
     let bytes = match decode_base64(content) {
         Ok(bytes) => Some(bytes),
-        Err(e) if is_base64_budget_exceeded_error(&e) => return Err(e),
+        Err(e) if is_base64_budget_exceeded_error(&e) => return Err(e.into()),
         Err(_) => None,
     };
     let decoded = bytes.as_deref().and_then(|b| std::str::from_utf8(b).ok());
     let text = decoded.map(normalized_text).unwrap_or(content);
     if text.starts_with('<') {
-        return Err(AppError::invalid_argument(HTML));
+        return Err(AppError::invalid_argument(HTML).into());
     }
     if text.starts_with(['{', '[']) {
         if let Ok(value) = serde_json::from_str::<Value>(text) {
             if is_response_envelope(&value) {
-                return Err(AppError::invalid_argument(JSON_RESPONSE));
+                return Err(AppError::invalid_argument(JSON_RESPONSE).into());
             }
             if singbox::looks_like_singbox_config(&value) {
-                return converted_auto(singbox::convert_subscription(&value), SING_BOX);
+                *source = Some(branch(ParsedFormat::SingBox, decoded.is_some()));
+                return Ok(converted_auto(
+                    singbox::convert_subscription(&value),
+                    SING_BOX,
+                )?);
             }
             if value.get("proxies").is_none() {
                 if !looks_like_zero_config(&value) {
-                    return Err(AppError::invalid_argument(JSON_RESPONSE));
+                    return Err(AppError::invalid_argument(JSON_RESPONSE).into());
                 }
                 if decoded.is_none() {
-                    return Err(AppError::invalid_argument(RAW_ZERO));
+                    return Err(AppError::invalid_argument(RAW_ZERO).into());
                 }
-                return zero_subscription(value);
+                let parsed = zero_subscription(value)?;
+                *source = Some(branch(ParsedFormat::ZeroBase64Json, true));
+                return Ok(parsed);
             }
         }
     }
     if surge::has_section_first(text) && surge::looks_like_surge_config(text) {
-        return converted_auto(surge::convert_subscription(text), SURGE);
+        *source = Some(branch(ParsedFormat::Surge, decoded.is_some()));
+        return Ok(converted_auto(surge::convert_subscription(text), SURGE)?);
     }
     if uri_list::looks_like_uri_list_text(text)
         || (decoded.is_some()
             && uri_list::looks_like_uri_line(text.lines().next().unwrap_or_default()))
     {
-        return uri_list::parse_raw_uri_list(text).map(uri_subscription);
+        *source = Some(branch(ParsedFormat::Uri, decoded.is_some()));
+        return Ok(uri_subscription(uri_list::parse_raw_uri_list(text)?));
     }
     // The existing URI decoder also accepts redundant trailing padding.
     if decoded.is_none() && content.ends_with('=') {
         if let Some(uri_text) = uri_list::decode_base64_uri_list_text(content)? {
-            return uri_list::parse_raw_uri_list(&uri_text).map(uri_subscription);
+            *source = Some(branch(ParsedFormat::Uri, true));
+            return Ok(uri_subscription(uri_list::parse_raw_uri_list(&uri_text)?));
         }
     }
-    parse_clash_yaml(text).map_err(|_| {
-        let hint = if text
-            .lines()
-            .any(|line| line.trim_start().starts_with("proxies:"))
-        {
-            CLASH
-        } else {
-            UNKNOWN
-        };
-        AppError::invalid_argument(hint)
-    })
+    parse_clash_yaml(text, preserve_rules, false, source, decoded.is_some())
+        .map_err(ParseFailure::Clash)
 }
 
 fn converted_auto(
@@ -410,12 +560,17 @@ pub(crate) fn parse_uri_list_if_applicable(content: &str) -> Option<AppResult<Va
     }
 }
 
-fn parse_uri_list(content: &str) -> AppResult<ParsedSubscriptionConfig> {
-    let parsed = if uri_list::looks_like_uri_list_text(content) {
+fn parse_uri_list(
+    content: &str,
+    source: &mut Option<ParsedSource>,
+) -> AppResult<ParsedSubscriptionConfig> {
+    let plain = uri_list::looks_like_uri_list_text(content);
+    let parsed = if plain {
         uri_list::parse_raw_uri_list(content)
     } else {
         uri_list::parse_base64_uri_list(content)
     }?;
+    *source = Some(branch(ParsedFormat::Uri, !plain));
     Ok(uri_subscription(parsed))
 }
 
@@ -472,30 +627,85 @@ fn zero_subscription(value: Value) -> AppResult<ParsedSubscriptionConfig> {
     })
 }
 
-fn parse_clash_yaml(content: &str) -> AppResult<ParsedSubscriptionConfig> {
-    let clash: Value = serde_yaml::from_str(content).map_err(|error| {
-        AppError::invalid_argument(format!("subscription Clash YAML is invalid: {error}"))
-    })?;
+// Only match complete, host-owned constants. Never parse a diagnostic from
+// an exception, a provider name or a formatted rule position.
+pub(crate) fn parse_failure(mut error: AppError, fallback: MainFailure) -> AppError {
+    if error.details.is_none() {
+        let kind = match error.message.as_str() {
+            HTML => MainFailure::Html,
+            JSON_RESPONSE => MainFailure::JsonResponse,
+            RAW_ZERO => MainFailure::PlainZero,
+            CLASH => MainFailure::Clash,
+            SING_BOX => MainFailure::SingBox,
+            SURGE => MainFailure::Surge,
+            UNKNOWN => MainFailure::UnknownFormat,
+            BASE64_BUDGET_EXCEEDED_MESSAGE => MainFailure::TooLarge,
+            "subscription response must not be empty" => MainFailure::EmptyBody,
+            "节点 URI 列表无效，请检查格式和协议" => MainFailure::Uri,
+            "Base64 Zero JSON 配置无效" => MainFailure::Base64,
+            _ => fallback,
+        };
+        error.details = Some(json!(SubscriptionDiagnostic::Main { kind, index: None }));
+    }
+    error
+}
+
+fn clash_error(reason: &'static str) -> AppError {
+    ClashImport::Remote { preserve_rules: true }.error(reason)
+}
+
+fn parse_clash_yaml(
+    content: &str,
+    preserve_rules: bool,
+    explicit: bool,
+    source: &mut Option<ParsedSource>,
+    mut wrapped: bool,
+) -> AppResult<ParsedSubscriptionConfig> {
+    let syntax = || clash_error("yaml_syntax");
+    let clash = match serde_yaml::from_str::<Value>(content) {
+        Ok(value) if value.get("proxies").is_some() => value,
+        result => {
+            let recognized = content
+                .lines()
+                .any(|line| line.trim_start().starts_with("proxies:"));
+            if recognized || !explicit {
+                return Err(if recognized {
+                    if result.is_err() {
+                        syntax()
+                    } else {
+                        AppError::invalid_argument(CLASH)
+                    }
+                } else {
+                    AppError::invalid_argument(UNKNOWN)
+                });
+            }
+            // Only unrecognized explicit input may still be transport-wrapped.
+            let bytes = decode_base64(content).map_err(|error| {
+                if is_base64_budget_exceeded_error(&error) {
+                    error
+                } else {
+                    syntax()
+                }
+            })?;
+            let text = std::str::from_utf8(&bytes).map_err(|_| syntax())?;
+            wrapped = true;
+            serde_yaml::from_str(normalized_text(text)).map_err(|_| syntax())?
+        }
+    };
     if is_response_envelope(&clash) {
         return Err(AppError::invalid_argument(JSON_RESPONSE));
     }
-    let (value, rule_providers) = convert_clash_to_zero(&clash)?;
+    if clash.get("proxies").is_some() {
+        *source = Some(branch(ParsedFormat::ClashYaml, wrapped));
+    }
+    let (value, rule_providers) =
+        compose_clash(&clash, &[], ClashImport::Remote { preserve_rules })?;
     Ok(ParsedSubscriptionConfig {
         content: value,
         format: SubscriptionFormat::ClashYaml,
         remote_rule_sets: rule_providers,
         node_count: 0,
     })
-}
-
-fn parse_base64_clash_yaml(content: &str) -> AppResult<ParsedSubscriptionConfig> {
-    let decoded = decode_base64(content)?;
-    let decoded = String::from_utf8(decoded).map_err(|error| {
-        AppError::invalid_argument(format!(
-            "subscription decoded content is not valid UTF-8: {error}"
-        ))
-    })?;
-    parse_clash_yaml(normalized_text(&decoded))
 }
 
 pub fn extract_zero_url_rule_sets(content: &Value) -> AppResult<Vec<RemoteRuleSetRef>> {
@@ -662,29 +872,100 @@ fn resolve_outbound_protocol(node: &Value) -> &str {
 }
 
 pub(crate) fn convert_clash_to_zero(clash: &Value) -> AppResult<(Value, Vec<RemoteRuleSetRef>)> {
-    compose_clash(clash, &[])
+    compose_clash(clash, &[], ClashImport::Local)
+}
+
+#[derive(Clone, Copy)]
+enum ClashImport {
+    Local,
+    Provider,
+    Remote { preserve_rules: bool },
+}
+
+impl ClashImport {
+    fn stage(self) -> &'static str {
+        match self {
+            Self::Provider => "provider / ",
+            _ => "",
+        }
+    }
+
+    fn error(self, reason: &'static str) -> AppError {
+        self.error_at(reason, None)
+    }
+
+    fn kind(reason: &'static str) -> MainFailure {
+        match reason {
+            "rule_arity_list" => MainFailure::RuleList,
+            "rule_arity_non_string" => MainFailure::RuleNonString,
+            "rule_arity_final_position" => MainFailure::RuleFinalPosition,
+            "yaml_syntax" => MainFailure::YamlSyntax,
+            "no_usable_nodes" => MainFailure::NoUsableNodes,
+            "proxy_provider" => MainFailure::ProxyProvider,
+            "provider_missing" => MainFailure::ProviderMissing,
+            "group_filter" => MainFailure::GroupFilter,
+            "group_pruned" => MainFailure::GroupPruned,
+            "relay" => MainFailure::Relay,
+            "rule_arity" => MainFailure::RuleArity,
+            "rule_target_group_pruned" => MainFailure::RuleTargetGroupPruned,
+            "rule_target_missing" => MainFailure::RuleTargetMissing,
+            "rule_kind" => MainFailure::RuleKind,
+            "rule_option" => MainFailure::RuleOption,
+            "rule_provider_missing" => MainFailure::RuleProviderMissing,
+            "rule_provider_type" => MainFailure::RuleProviderType,
+            "rule_provider_behavior" => MainFailure::RuleProviderBehavior,
+            "rule_provider_format" => MainFailure::RuleProviderFormat,
+            "rule_provider_url" => MainFailure::RuleProviderUrl,
+            _ => MainFailure::Parse,
+        }
+    }
+
+    fn error_at(self, reason: &'static str, index: Option<usize>) -> AppError {
+        let kind = Self::kind(reason);
+        let position = index.map(|n| if kind == MainFailure::GroupFilter {
+            format!("，第 {n} 个分组")
+        } else {
+            format!("，第 {n} 条规则")
+        }).unwrap_or_default();
+        let mut error = AppError::invalid_argument(format!(
+            "{CLASH}（{}{reason}{position}）", self.stage()
+        ));
+        error.details = Some(json!(SubscriptionDiagnostic::Main { kind, index }));
+        error
+    }
 }
 
 fn compose_clash(
     clash: &Value,
     providers: &[(String, Vec<ConvertedClashProxy>)],
+    import: ClashImport,
 ) -> AppResult<(Value, Vec<RemoteRuleSetRef>)> {
-    let root = clash.as_object().ok_or_else(|| {
-        AppError::invalid_argument("subscription Clash YAML root must be an object")
-    })?;
-
+    let preserve_rules = !matches!(
+        import,
+        ClashImport::Remote {
+            preserve_rules: false
+        }
+    );
+    let root = clash
+        .as_object()
+        .ok_or_else(|| AppError::invalid_argument(CLASH))?;
     let proxies = root.get("proxies").and_then(Value::as_array);
     if proxies.is_none() && providers.is_empty() {
-        return Err(AppError::invalid_argument(
-            "subscription Clash YAML must contain proxies",
-        ));
+        return Err(if root.contains_key("proxy-providers") {
+            import.error("no_usable_nodes")
+        } else {
+            super::proxy_config::main_failure(AppError::invalid_argument(CLASH), MainFailure::ProxyList)
+        });
     }
 
+    let mut unsupported = 0usize;
+    let mut unsupported_protocol = 0usize;
+    let mut duplicate = 0usize;
     let mut nodes = Vec::new();
     let mut seen = BTreeSet::from(["direct".to_owned(), "block".to_owned()]);
     let mut inline_tags = Vec::new();
     for proxy in proxies.into_iter().flatten() {
-        if let Some(outbound) = convert_clash_proxy(proxy) {
+        if let Some(outbound) = convert_clash_proxy_counted(proxy, &mut unsupported_protocol) {
             let tag = outbound["tag"].as_str().unwrap().to_owned();
             if seen.insert(tag.clone()) {
                 inline_tags.push(tag.clone());
@@ -696,7 +977,11 @@ fn compose_clash(
                     outbound,
                     dialer_proxy,
                 });
+            } else {
+                duplicate += 1;
             }
+        } else {
+            unsupported += 1;
         }
     }
     let mut provider_tags = std::collections::BTreeMap::new();
@@ -706,6 +991,7 @@ fn compose_clash(
         let mut tags = Vec::new();
         for proxy in provider_nodes {
             if proxy.tag.eq_ignore_ascii_case("direct") || proxy.tag.eq_ignore_ascii_case("block") {
+                duplicate += 1;
                 continue;
             }
             tags.push(proxy.tag.clone());
@@ -718,15 +1004,41 @@ fn compose_clash(
                     outbound: proxy.outbound.clone(),
                     dialer_proxy: proxy.dialer_proxy.clone(),
                 });
+            } else {
+                duplicate += 1;
             }
         }
         provider_tags.insert(name.clone(), tags);
     }
 
+    if unsupported + duplicate > 0 {
+        crate::services::file_logger::emit(
+            "warn",
+            "subscription",
+            "subscription.clash.nodes_skipped",
+            Some(json!({"unsupported": unsupported, "duplicate": duplicate})),
+        );
+    }
+    if nodes.is_empty() && !matches!(import, ClashImport::Local) {
+        let mut error = import.error("no_usable_nodes");
+        if unsupported + duplicate > 0 {
+            error.details = Some(json!(SubscriptionDiagnostic::Main {
+                kind: MainFailure::Nodes {
+                    unsupported: unsupported_protocol,
+                    invalid: unsupported - unsupported_protocol,
+                    duplicate,
+                },
+                index: None,
+            }));
+        }
+        return Err(error);
+    }
     let mut known_tags = seen;
+    let mut declared_groups = BTreeSet::new();
     if let Some(groups) = root.get("proxy-groups").and_then(Value::as_array) {
         for group in groups {
             if let Some(name) = group.as_object().and_then(|o| string_field(o, "name")) {
+                declared_groups.insert(name.clone());
                 known_tags.insert(name);
             }
         }
@@ -736,11 +1048,12 @@ fn compose_clash(
     let mut regex_steps =
         crate::services::proxy_config::subscription_options::MAX_CLASH_REGEX_STEPS_TOTAL;
     let mut expanded = 0;
-    for group in root
+    for (index, group) in root
         .get("proxy-groups")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
+        .enumerate()
     {
         if let Some(group) = providers::convert_clash_proxy_group(
             group,
@@ -750,7 +1063,9 @@ fn compose_clash(
             &all_provider_tags,
             &mut regex_steps,
             &mut expanded,
-        )? {
+        )
+        .map_err(|_| import.error_at("group_filter", Some(index + 1)))?
+        {
             outbound_groups.push(group);
         }
     }
@@ -759,7 +1074,8 @@ fn compose_clash(
         &mut outbound_groups,
         &mut known_tags,
         &BTreeSet::new(),
-    )?;
+    )
+    .map_err(|_| import.error("relay"))?;
     let tags = outbounds
         .iter()
         .filter_map(|node| node["tag"].as_str())
@@ -768,83 +1084,79 @@ fn compose_clash(
     prune_empty_clash_groups(&mut outbound_groups, &tags, &mut known_tags);
 
     let mut rules = Vec::new();
+    let mut final_target = None;
+    let mut referenced_rule_sets = std::collections::BTreeMap::new();
     if let Some(source_rules) = root.get("rules") {
         let source_rules = source_rules
             .as_array()
-            .ok_or_else(|| AppError::invalid_argument("subscription rules must be an array"))?;
+            .ok_or_else(|| import.error("rule_arity_list"))?;
         for (index, rule) in source_rules.iter().enumerate() {
-            let parts = rule
-                .as_str()
-                .map(|raw| raw.split(',').map(str::trim).collect::<Vec<_>>())
-                .unwrap_or_default();
-            let is_final = parts
-                .first()
-                .is_some_and(|kind| kind.eq_ignore_ascii_case("MATCH"));
-            if is_final
-                && parts.len() == 2
-                && index + 1 == source_rules.len()
-                && clash_match_outbound(rule, &known_tags).is_some()
-            {
+            let raw = rule.as_str().unwrap_or_default();
+            let mut parts = raw.split(',').map(str::trim);
+            let kind = parts.next().unwrap_or_default();
+            let is_final = kind.eq_ignore_ascii_case("MATCH");
+            if !preserve_rules && !is_final {
                 continue;
             }
-            if !is_final && parts.len() == 3 {
-                if let Some(converted) = convert_clash_rule(rule, &known_tags) {
-                    rules.push(converted);
-                    continue;
+            let fail = |reason| {
+                let reason = if rule.is_string() { reason } else { "rule_arity_non_string" };
+                let mut error = import.error_at(reason, Some(index + 1));
+                error.details = Some(json!(SubscriptionDiagnostic::Rule {
+                    kind: ClashImport::kind(reason),
+                    index: index + 1,
+                    category: if rule.is_string() {
+                        ClassicalKind::classify(&kind.to_ascii_uppercase())
+                    } else {
+                        ClassicalKind::NonString
+                    },
+                    fields: if rule.is_string() { raw.matches(',').count() + 1 } else { 0 },
+                }));
+                error
+            };
+            let target = |tag: &str| {
+                normalize_outbound_ref(tag, &known_tags).ok_or_else(|| {
+                    fail(if declared_groups.contains(tag) {
+                        "rule_target_group_pruned"
+                    } else {
+                        "rule_target_missing"
+                    })
+                })
+            };
+            let value = parts.next().ok_or_else(|| fail("rule_arity"))?;
+            if is_final {
+                if parts.next().is_some() {
+                    return Err(fail("rule_arity"));
                 }
+                if index + 1 != source_rules.len() {
+                    return Err(fail("rule_arity_final_position"));
+                }
+                final_target = Some(target(value)?);
+                continue;
             }
-            return Err(AppError::invalid_argument(format!(
-                "订阅第 {} 条规则无法完整转换：不支持的规则类型、参数或目标；已拒绝导入以保留原路由策略",
-                index + 1
-            )));
+            let tag = parts.next().ok_or_else(|| fail("rule_arity"))?;
+            let kind = kind.to_ascii_uppercase();
+            let no_resolve = match (kind.as_str(), parts.next(), parts.next()) {
+                (_, None, None) => false,
+                ("IP-CIDR" | "IP-CIDR6" | "GEOIP", Some("no-resolve"), None) => true,
+                (_, _, Some(_)) => return Err(fail("rule_arity")),
+                _ => return Err(fail("rule_option")),
+            };
+            let converted = convert_clash_rule(&kind, value, target(tag)?, no_resolve)
+                .ok_or_else(|| fail("rule_kind"))?;
+            if kind == "RULE-SET" {
+                referenced_rule_sets.entry(value.to_owned()).or_insert(index + 1);
+            }
+            rules.push(converted);
         }
     }
-
-    let referenced_rule_sets = rules
-        .iter()
-        .filter_map(|rule| {
-            rule.get("condition")
-                .and_then(|c| c.get("type"))
-                .and_then(Value::as_str)
-                .filter(|kind| *kind == "rule_set")
-                .and_then(|_| rule.get("condition"))
-                .and_then(|c| c.get("tag"))
-                .and_then(Value::as_str)
-        })
-        .map(ToString::to_string)
-        .collect::<BTreeSet<_>>();
-    let rule_providers = convert_clash_rule_providers(root, &referenced_rule_sets);
-    let available_rule_sets = rule_providers
-        .iter()
-        .map(|provider| provider.tag.clone())
-        .collect::<BTreeSet<_>>();
-    let missing = referenced_rule_sets
-        .difference(&available_rule_sets)
-        .cloned()
-        .collect::<Vec<_>>();
-    if !missing.is_empty() {
-        return Err(AppError::invalid_argument(format!(
-            "subscription rule provider definitions are missing or unsupported: {}",
-            missing.join(", ")
-        )));
-    }
-
-    let final_outbound = root
-        .get("rules")
-        .and_then(Value::as_array)
-        .and_then(|rules| {
-            rules
-                .iter()
-                .rev()
-                .find_map(|rule| clash_match_outbound(rule, &known_tags))
-        })
-        .unwrap_or_else(|| {
-            outbound_groups
-                .first()
-                .and_then(|group| group.get("tag").and_then(Value::as_str))
-                .unwrap_or("direct")
-                .to_string()
-        });
+    let rule_providers = convert_clash_rule_providers(root, &referenced_rule_sets, import)?;
+    let final_outbound = final_target.unwrap_or_else(|| {
+        outbound_groups
+            .first()
+            .and_then(|group| group.get("tag").and_then(Value::as_str))
+            .unwrap_or("direct")
+            .to_string()
+    });
 
     Ok((
         json!({
@@ -862,31 +1174,40 @@ fn compose_clash(
 
 fn convert_clash_rule_providers(
     root: &Map<String, Value>,
-    referenced: &BTreeSet<String>,
-) -> Vec<RemoteRuleSetRef> {
-    let Some(providers) = root.get("rule-providers").and_then(Value::as_object) else {
-        return Vec::new();
-    };
-
+    referenced: &std::collections::BTreeMap<String, usize>,
+    import: ClashImport,
+) -> AppResult<Vec<RemoteRuleSetRef>> {
+    let providers = root.get("rule-providers").and_then(Value::as_object);
     let mut converted = Vec::with_capacity(referenced.len());
-    for tag in referenced {
-        let Some(provider) = providers.get(tag).and_then(Value::as_object) else {
-            continue;
+    for (tag, &index) in referenced {
+        let fail = |reason| import.error_at(reason, Some(index));
+        let Some(provider) = providers.and_then(|map| map.get(tag)).and_then(Value::as_object) else {
+            return Err(fail("rule_provider_missing"));
         };
         let provider_type = string_field(provider, "type")
             .unwrap_or_else(|| "http".to_string())
             .to_ascii_lowercase();
         if provider_type != "http" {
-            continue;
+            return Err(fail("rule_provider_type"));
         }
         let behavior = string_field(provider, "behavior")
             .unwrap_or_else(|| "classical".to_string())
             .to_ascii_lowercase();
         if behavior != "classical" {
-            continue;
+            return Err(fail("rule_provider_behavior"));
         }
+        let format = match provider.get("format") {
+            None => "clash-classical-yaml",
+            Some(Value::String(s)) if s.trim().eq_ignore_ascii_case("yaml") => {
+                "clash-classical-yaml"
+            }
+            Some(Value::String(s)) if s.trim().eq_ignore_ascii_case("text") => {
+                "clash-classical-text"
+            }
+            _ => return Err(fail("rule_provider_format")),
+        };
         let Some(url) = string_field(provider, "url") else {
-            continue;
+            return Err(fail("rule_provider_url"));
         };
         let update_interval_secs = provider
             .get("interval")
@@ -894,22 +1215,19 @@ fn convert_clash_rule_providers(
             .filter(|seconds| *seconds > 0);
         converted.push(RemoteRuleSetRef {
             tag: tag.to_string(),
-            url: normalize_clash_rule_provider_url(&url),
-            format: "clash-classical-yaml".to_string(),
+            url,
+            format: format.to_string(),
             update_interval_secs,
         });
     }
-    converted
-}
-
-fn normalize_clash_rule_provider_url(url: &str) -> String {
-    const DLER_RAW_PREFIX: &str = "https://raw.dler.io/";
-    url.strip_prefix(DLER_RAW_PREFIX)
-        .map(|path| format!("https://raw.githubusercontent.com/{path}"))
-        .unwrap_or_else(|| url.to_string())
+    Ok(converted)
 }
 
 fn convert_clash_proxy(proxy: &Value) -> Option<Value> {
+    convert_clash_proxy_counted(proxy, &mut 0)
+}
+
+fn convert_clash_proxy_counted(proxy: &Value, unsupported_protocol: &mut usize) -> Option<Value> {
     let source = proxy.as_object()?;
     let tag = string_field(source, "name")?;
     let proxy_type = string_field(source, "type")?.to_ascii_lowercase();
@@ -924,7 +1242,10 @@ fn convert_clash_proxy(proxy: &Value) -> Option<Value> {
         "http" | "https" => build_http(source)?,
         "hysteria2" | "hysteria" => build_hysteria2(source)?,
         "mieru" => build_mieru(source)?,
-        _ => return None,
+        _ => {
+            *unsupported_protocol += 1;
+            return None;
+        }
     };
 
     let mut outbound = Map::new();
@@ -972,6 +1293,10 @@ fn server_port(source: &Map<String, Value>) -> Option<(String, u64)> {
 }
 
 fn build_shadowsocks(s: &Map<String, Value>) -> Option<Map<String, Value>> {
+    // A subscription cannot authorize a local SIP003 executable.
+    if string_field(s, "plugin").is_some() {
+        return None;
+    }
     let (server, port) = server_port(s)?;
     let password = string_field(s, "password")?;
     let cipher = string_field(s, "cipher").unwrap_or_else(|| "chacha20-ietf-poly1305".to_string());
@@ -1025,6 +1350,7 @@ fn build_trojan(s: &Map<String, Value>) -> Option<Map<String, Value>> {
     if let Some(fp) = resolve_client_fingerprint(s) {
         p.insert("client_fingerprint".to_string(), json!(fp));
     }
+    build_clash_transport(s, &mut p)?;
     Some(p)
 }
 
@@ -1044,12 +1370,7 @@ fn build_vmess(s: &Map<String, Value>) -> Option<Map<String, Value>> {
     if let Some(tls) = build_tls(s) {
         p.insert("tls".to_string(), Value::Object(tls));
     }
-    if let Some(ws) = build_ws(s) {
-        p.insert("ws".to_string(), Value::Object(ws));
-    }
-    if let Some(grpc) = build_grpc(s) {
-        p.insert("grpc".to_string(), Value::Object(grpc));
-    }
+    build_clash_transport(s, &mut p)?;
     Some(p)
 }
 
@@ -1061,20 +1382,24 @@ fn build_vless(s: &Map<String, Value>) -> Option<Map<String, Value>> {
     p.insert("server".to_string(), json!(server));
     p.insert("port".to_string(), json!(port));
     p.insert("id".to_string(), json!(id));
-    if let Some(reality) = build_reality(s) {
-        p.insert("reality".to_string(), Value::Object(reality));
+    if let Some(flow) = string_field(s, "flow") {
+        p.insert("flow".into(), json!(flow));
     }
-    if let Some(tls) = build_tls(s) {
+    // Clash also sets tls for REALITY. Invalid options must not fall back to ordinary TLS.
+    if s.contains_key("reality-opts") || s.contains_key("reality_opts") {
+        p.insert("reality".into(), Value::Object(build_reality(s)?));
+    } else if let Some(tls) = build_tls(s) {
         p.insert("tls".to_string(), Value::Object(tls));
     }
-    if let Some(ws) = build_ws(s) {
-        p.insert("ws".to_string(), Value::Object(ws));
-    }
+    build_clash_transport(s, &mut p)?;
     Some(p)
 }
 
 fn build_socks(s: &Map<String, Value>) -> Option<Map<String, Value>> {
     let (server, port) = server_port(s)?;
+    if !(1..=u16::MAX as u64).contains(&port) {
+        return None;
+    }
     let mut p = Map::new();
     p.insert("type".to_string(), json!("socks5"));
     p.insert("server".to_string(), json!(server));
@@ -1120,6 +1445,16 @@ fn build_hysteria2(s: &Map<String, Value>) -> Option<Map<String, Value>> {
     p.insert("server".to_string(), json!(server));
     p.insert("port".to_string(), json!(port));
     p.insert("password".to_string(), json!(password));
+    if let Some(name) = resolve_sni(s) {
+        p.insert("server_name".into(), json!(name));
+    }
+    if let Some(kind) = string_field(s, "obfs") {
+        if kind != "salamander" {
+            return None;
+        }
+        let secret = string_field(s, "obfs-password")?;
+        p.insert("transport".into(), json!({"obfs":{"type":kind, "password":secret}}));
+    }
     if let Some(insecure) = resolve_insecure(s) {
         p.insert("insecure".to_string(), json!(insecure));
     }
@@ -1130,6 +1465,9 @@ fn build_hysteria2(s: &Map<String, Value>) -> Option<Map<String, Value>> {
 }
 
 fn build_tls(s: &Map<String, Value>) -> Option<Map<String, Value>> {
+    if s.get("tls") == Some(&Value::Bool(false)) {
+        return None;
+    }
     let server_name = resolve_sni(s);
     let insecure = resolve_insecure(s);
     let alpn = s.get("alpn").and_then(Value::as_array).cloned();
@@ -1137,10 +1475,18 @@ fn build_tls(s: &Map<String, Value>) -> Option<Map<String, Value>> {
         .get("disable-sni")
         .or_else(|| s.get("disable_sni"))
         .and_then(Value::as_bool);
-    if server_name.is_none() && insecure.is_none() && alpn.is_none() && disable_sni.is_none() {
+    if s.get("tls") != Some(&Value::Bool(true))
+        && server_name.is_none()
+        && insecure.is_none()
+        && alpn.is_none()
+        && disable_sni.is_none()
+    {
         return None;
     }
     let mut tls = Map::new();
+    if let Some(fp) = resolve_client_fingerprint(s) {
+        tls.insert("client_fingerprint".into(), json!(fp));
+    }
     if let Some(server_name) = server_name {
         tls.insert("server_name".to_string(), json!(server_name));
     }
@@ -1156,39 +1502,64 @@ fn build_tls(s: &Map<String, Value>) -> Option<Map<String, Value>> {
     Some(tls)
 }
 
-fn build_ws(s: &Map<String, Value>) -> Option<Map<String, Value>> {
-    let ws = s
-        .get("ws-opts")
-        .or_else(|| s.get("ws_opts"))
-        .and_then(Value::as_object)?;
+fn build_clash_transport(s: &Map<String, Value>, protocol: &mut Map<String, Value>) -> Option<()> {
+    let network = string_field(s, "network").map(|v| v.to_ascii_lowercase());
+    let ws = s.get("ws-opts").or_else(|| s.get("ws_opts"));
+    let grpc = s.get("grpc-opts").or_else(|| s.get("grpc_opts"));
+    match (network.as_deref(), ws, grpc) {
+        (None | Some("tcp" | "raw"), None, None) => return Some(()),
+        (Some("ws"), None, None) => {
+            protocol.insert("ws".into(), json!({}));
+        }
+        (None | Some("ws"), Some(opts), None) => {
+            protocol.insert("ws".into(), Value::Object(build_ws(opts.as_object()?)?));
+        }
+        (None | Some("grpc"), None, Some(opts)) => {
+            protocol.insert("grpc".into(), Value::Object(build_grpc(opts.as_object()?)?));
+        }
+        _ => return None,
+    }
+    // The kernel only supports REALITY over raw TCP.
+    (!protocol.contains_key("reality")).then_some(())
+}
+
+fn build_ws(ws: &Map<String, Value>) -> Option<Map<String, Value>> {
     let mut w = Map::new();
     if let Some(path) = string_field(ws, "path") {
         w.insert("path".to_string(), json!(path));
     }
-    if let Some(headers) = ws.get("headers").and_then(Value::as_object).cloned() {
-        w.insert("headers".to_string(), Value::Object(headers));
+    if ws.contains_key("host") {
+        w.insert("host".into(), json!(string_field(ws, "host")?));
     }
-    if w.is_empty() {
-        return None;
+    if let Some(headers) = ws.get("headers") {
+        let mut extras = Map::new();
+        for (name, value) in headers.as_object()? {
+            if name.eq_ignore_ascii_case("host") {
+                if value.as_str()?.trim().is_empty() || w.contains_key("host") {
+                    return None;
+                }
+                w.insert("host".into(), value.clone());
+            } else {
+                extras.insert(name.clone(), value.clone());
+            }
+        }
+        w.insert("headers".into(), Value::Object(extras));
     }
     Some(w)
 }
 
-fn build_grpc(s: &Map<String, Value>) -> Option<Map<String, Value>> {
-    let grpc = s
-        .get("grpc-opts")
-        .or_else(|| s.get("grpc_opts"))
-        .and_then(Value::as_object)?;
+fn build_grpc(grpc: &Map<String, Value>) -> Option<Map<String, Value>> {
     let service = string_field(grpc, "grpc-service-name")
         .or_else(|| string_field(grpc, "grpc_service_name"))
         .or_else(|| string_field(grpc, "service-name"))
-        .or_else(|| string_field(grpc, "serviceName"));
+        .or_else(|| string_field(grpc, "serviceName"))?;
     let mut g = Map::new();
-    if let Some(service) = service {
-        g.insert("service_name".to_string(), json!(service));
+    g.insert("service_names".into(), json!([service]));
+    if let Some(authority) = string_field(grpc, "authority") {
+        g.insert("authority".into(), json!(authority));
     }
-    if g.is_empty() {
-        return None;
+    if let Some(multi) = grpc.get("multi-mode").or_else(|| grpc.get("multi_mode")) {
+        g.insert("multi_mode".into(), json!(multi.as_bool()?));
     }
     Some(g)
 }
@@ -1201,11 +1572,16 @@ fn build_reality(s: &Map<String, Value>) -> Option<Map<String, Value>> {
     let public_key = string_field(r, "public-key").or_else(|| string_field(r, "public_key"))?;
     let mut reality = Map::new();
     reality.insert("public_key".to_string(), json!(public_key));
-    if let Some(short_id) = string_field(r, "short-id").or_else(|| string_field(r, "short_id")) {
+    if let Some(fp) = resolve_client_fingerprint(r).or_else(|| resolve_client_fingerprint(s)) {
+        reality.insert("client_fingerprint".into(), json!(fp));
+    }
+    if let Some(value) = r.get("short-id").or_else(|| r.get("short_id")) {
+        let short_id = value.as_str()?;
         reality.insert("short_id".to_string(), json!(short_id));
     }
     let server_name = string_field(r, "server-name")
         .or_else(|| string_field(r, "server_name"))
+        .or_else(|| resolve_sni(r))
         .or_else(|| resolve_sni(s));
     if let Some(server_name) = server_name {
         reality.insert("server_name".to_string(), json!(server_name));
@@ -1293,29 +1669,27 @@ fn convert_clash_proxy_group(group: &Value, known_tags: &BTreeSet<String>) -> Op
     Some(Value::Object(converted))
 }
 
-fn convert_clash_rule(rule: &Value, known_tags: &BTreeSet<String>) -> Option<Value> {
-    let raw = rule.as_str()?.trim();
-    let parts = raw.split(',').map(str::trim).collect::<Vec<_>>();
-    if parts.len() < 2 {
-        return None;
-    }
-
-    let rule_type = parts[0].to_ascii_uppercase();
-    if rule_type == "MATCH" {
-        return None;
-    }
-
-    let outbound = normalize_outbound_ref(parts.last()?, known_tags)?;
-    let value = parts.get(1)?.to_string();
-    let condition = match rule_type.as_str() {
-        "DOMAIN" => json!({ "type": "domain_regex", "values": [exact_domain_regex(&value)] }),
+fn convert_clash_rule(
+    rule_type: &str,
+    value: &str,
+    outbound: String,
+    no_resolve: bool,
+) -> Option<Value> {
+    let mut condition = match rule_type {
+        "DOMAIN" => json!({ "type": "domain_regex", "values": [exact_domain_regex(value)] }),
         "DOMAIN-SUFFIX" => json!({ "type": "domain", "values": [value] }),
         "DOMAIN-KEYWORD" => json!({ "type": "domain_keyword", "values": [value] }),
+        "PROCESS-NAME" if !value.is_empty() && !value.contains('\0') => {
+            json!({ "type": "clash_process_name", "values": [value] })
+        }
         "IP-CIDR" | "IP-CIDR6" => json!({ "type": "ip", "values": [value] }),
         "GEOIP" => json!({ "type": "geoip", "values": [value] }),
         "RULE-SET" => json!({ "type": "rule_set", "tag": value }),
         _ => return None,
     };
+    if no_resolve {
+        condition["no_resolve"] = json!(true);
+    }
 
     Some(json!({
         "condition": condition,
@@ -1337,18 +1711,6 @@ fn exact_domain_regex(domain: &str) -> String {
     }
     escaped.push('$');
     escaped
-}
-
-fn clash_match_outbound(rule: &Value, known_tags: &BTreeSet<String>) -> Option<String> {
-    let raw = rule.as_str()?.trim();
-    let parts = raw.split(',').map(str::trim).collect::<Vec<_>>();
-    if parts
-        .first()
-        .is_some_and(|part| part.eq_ignore_ascii_case("MATCH"))
-    {
-        return normalize_outbound_ref(parts.last()?, known_tags);
-    }
-    None
 }
 
 fn normalize_outbound_ref(tag: &str, known_tags: &BTreeSet<String>) -> Option<String> {
@@ -1553,6 +1915,462 @@ pub fn decode_base64(content: &str) -> AppResult<Vec<u8>> {
     })?;
     output.truncate(len);
     Ok(output)
+}
+
+#[cfg(test)]
+mod clash_protocol_tests {
+    use super::*;
+    use SubscriptionFormat::Auto;
+
+    const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    const ID: &str = "00000000-0000-4000-8000-000000000001";
+
+    fn checked_group(nodes: &[Value]) -> Value {
+        let names: Vec<_> = nodes.iter().map(|n| &n["name"]).collect();
+        let body = format!("proxies: {}", json!(nodes));
+        let plain = format!(
+            "{body}\nproxy-groups: [{{name: Group, type: select, proxies: {}}}]\nrules: ['MATCH,Group']",
+            json!(names)
+        );
+        let provider = "proxy-providers: {Pool: {type: http, url: 'https://example.invalid/pool'}}\n\
+            proxy-groups: [{name: Group, type: select, use: [Pool]}]\nrules: ['MATCH,Group']";
+        let direct = parse_remote_content(&plain, Auto).unwrap();
+        let resolved = parse_provider_source(provider, Auto)
+            .unwrap()
+            .unwrap()
+            .resolve(vec![("Pool".into(), body)], true)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for parsed in [&direct, &resolved] {
+            assert_eq!(parsed.node_count as usize, nodes.len());
+            let doc = &parsed.content;
+            assert_eq!(doc["outbound_groups"][0]["outbounds"], json!(names));
+            zero_config::RuntimeConfig::parse(&doc.to_string()).unwrap();
+            let bundle = crate::configuration::compose::build_protected_runtime_config(
+                &Default::default(), doc, dir.path(), None,
+            ).unwrap();
+            zero_config::RuntimeConfig::parse(&bundle.kernel_config.to_string()).unwrap();
+        }
+        assert_eq!(direct.content["outbounds"], resolved.content["outbounds"]);
+        direct.content
+    }
+
+    fn protocol<'a>(doc: &'a Value, tag: &str) -> &'a Value {
+        &doc["outbounds"].as_array().unwrap().iter()
+            .find(|out| out["tag"] == tag).unwrap()["protocol"]
+    }
+
+    fn vless() -> Value {
+        json!({"name":"R", "type":"vless", "server":"192.0.2.1", "port":443,
+            "uuid":ID, "tls":true, "servername":"s.example.invalid", "client-fingerprint":"firefox",
+            "flow":"xtls-rprx-vision", "reality-opts":{"public-key":KEY, "short-id":"0011"}})
+    }
+
+    #[test]
+    fn reality_and_tls_are_exclusive_and_invalid_options_never_downgrade() {
+        let mut node = vless();
+        let mut doc = checked_group(&[node.clone()]);
+        let real = protocol(&doc, "R");
+        let uri = format!("vless://{ID}@192.0.2.1:443?security=reality&sni=s.example.invalid&pbk={KEY}&sid=0011&flow=xtls-rprx-vision&fp=firefox&type=tcp#R");
+        let from_uri = uri_list::parse_raw_uri_list(&uri).unwrap();
+        assert_eq!(protocol(&from_uri, "R"), real);
+        assert!(real.get("tls").is_none());
+        assert_eq!(real["flow"], "xtls-rprx-vision");
+        assert_eq!(real["reality"], json!({"server_name":"s.example.invalid",
+            "public_key":KEY, "short_id":"0011", "client_fingerprint":"firefox"}));
+        let out = doc["outbounds"].as_array_mut().unwrap().iter_mut()
+            .find(|out| out["tag"] == "R").unwrap();
+        out["protocol"]["tls"] = json!({"server_name":"s.example.invalid"});
+        assert!(matches!(zero_config::RuntimeConfig::parse(&doc.to_string()),
+            Err(zero_config::ConfigError::InvalidOutbound(message))
+                if message.contains("cannot set both `tls` and `reality`")));
+
+        for network in ["ws", "grpc", "h2"] {
+            let mut conflict = node.clone();
+            conflict["network"] = json!(network);
+            assert!(convert_clash_proxy(&conflict).is_none());
+        }
+        node["reality-opts"]["server-name"] = json!("nested.example.invalid");
+        let nested = checked_group(&[node.clone()]);
+        let real = protocol(&nested, "R");
+        assert_eq!(real["reality"]["server_name"], "nested.example.invalid");
+        assert!(real.get("tls").is_none());
+        node.as_object_mut().unwrap().remove("servername");
+        checked_group(&[node.clone()]);
+        node["servername"] = json!("s.example.invalid");
+        for bad in [Value::Null, json!({}), json!({"public-key":" "})] {
+            node["reality-opts"] = bad;
+            assert!(convert_clash_proxy(&node).is_none());
+        }
+
+        let fields = node.as_object_mut().unwrap();
+        fields.remove("reality-opts");
+        fields.remove("flow");
+        node["alpn"] = json!(["h2"]);
+        node["skip-cert-verify"] = json!(false);
+        let tls = checked_group(&[node.clone()]);
+        let protocol = protocol(&tls, "R");
+        assert!(protocol.get("reality").is_none());
+        assert_eq!(protocol["tls"]["server_name"], "s.example.invalid");
+        assert_eq!(protocol["tls"]["client_fingerprint"], "firefox");
+        assert_eq!(protocol["tls"]["alpn"], json!(["h2"]));
+        assert_eq!(protocol["tls"]["insecure"], false);
+        node["tls"] = json!(false);
+        assert!(convert_clash_proxy(&node).unwrap()["protocol"].get("tls").is_none());
+        let mut plain = json!({"tls":true});
+        assert_eq!(build_tls(plain.as_object().unwrap()), Some(Map::new()));
+        plain.as_object_mut().unwrap().clear();
+        assert!(build_tls(plain.as_object().unwrap()).is_none());
+    }
+
+    #[test]
+    fn ws_host_header_is_case_insensitive_and_rejects_conflicts_or_invalid_values() {
+        let opts = json!({"headers":{"hOsT":"ws.example.invalid", "X-Test":"keep"}});
+        let ws = build_ws(opts.as_object().unwrap()).unwrap();
+        assert_eq!(ws["host"], "ws.example.invalid");
+        assert_eq!(ws["headers"], json!({"X-Test":"keep"}));
+        for opts in [
+            json!({"host":"one.invalid", "headers":{"Host":"two.invalid"}}),
+            json!({"headers":{"Host":"one.invalid", "HOST":"two.invalid"}}),
+            json!({"headers":{"host":"  "}}),
+            json!({"headers":{"Host":42}}),
+            json!({"headers":[]}),
+            json!({"host":" "}),
+            json!({"host":false}),
+        ] {
+            assert!(build_ws(opts.as_object().unwrap()).is_none());
+        }
+    }
+
+    #[test]
+    fn six_protocols_validate_alone_and_in_one_selector() {
+        let mut nodes = [
+            vless(),
+            json!({"name":"V", "type":"vmess", "server":"192.0.2.2", "port":443,
+                "uuid":ID, "cipher":"auto", "network":"ws",
+                "ws-opts":{"path":"/ws", "headers":{"Host":"ws.example.invalid"}}}),
+            json!({"name":"S", "type":"ss", "server":"192.0.2.3", "port":443,
+                "cipher":"aes-128-gcm", "password":"fixture"}),
+            json!({"name":"T", "type":"trojan", "server":"192.0.2.4", "port":443,
+                "password":"fixture", "network":"grpc",
+                "grpc-opts":{"grpc-service-name":"test", "authority":"g.example.invalid", "multi-mode":true}}),
+            json!({"name":"H", "type":"hysteria2", "server":"192.0.2.5", "port":443,
+                "password":"fixture", "sni":"h.example.invalid", "obfs":"salamander", "obfs-password":"fixture"}),
+            json!({"name":"M", "type":"mieru", "server":"192.0.2.6", "port":443,
+                "username":"test", "password":"fixture", "transport":"TCP", "mtu":1400}),
+        ];
+        for node in &nodes {
+            checked_group(std::slice::from_ref(node));
+        }
+        let doc = checked_group(&nodes);
+        nodes.rotate_left(1);
+        checked_group(&nodes);
+        assert_eq!(protocol(&doc, "V")["ws"]["path"], "/ws");
+        assert_eq!(protocol(&doc, "V")["ws"]["host"], "ws.example.invalid");
+        assert!(protocol(&doc, "V")["ws"]["headers"].get("Host").is_none());
+        assert_eq!(protocol(&doc, "S")["cipher"], "aes-128-gcm");
+        assert_eq!(protocol(&doc, "T")["grpc"]["service_names"], json!(["test"]));
+        assert_eq!(protocol(&doc, "T")["grpc"]["multi_mode"], true);
+        assert_eq!(protocol(&doc, "T")["grpc"]["authority"], "g.example.invalid");
+        assert_eq!(protocol(&doc, "H")["server_name"], "h.example.invalid");
+        assert_eq!(protocol(&doc, "H")["transport"]["obfs"]["type"], "salamander");
+        assert_eq!(protocol(&doc, "M")["transport"], "tcp");
+        assert_eq!(protocol(&doc, "M")["mtu"], 1400);
+        let mut plugin = nodes[1].clone();
+        plugin["plugin"] = json!("unsupported");
+        assert!(convert_clash_proxy(&plugin).is_none());
+    }
+}
+
+#[cfg(test)]
+mod remote_clash_tests {
+    use super::*;
+    use SubscriptionFormat::{Auto, ClashYaml};
+
+    const NODE: &str = "proxies: [{name: N, type: socks5, server: example.invalid, port: 443}]";
+    const GROUPS: &str = "proxy-groups: [{name: A, type: select, proxies: [N]}, {name: B, type: select, proxies: [A]}]";
+
+    fn safe(error: AppError, reason: &str) {
+        assert_eq!(error.code, "invalid_argument");
+        let detail = error.details.unwrap();
+        let diagnostic: SubscriptionDiagnostic = serde_json::from_value(detail.clone()).unwrap();
+        assert_eq!(detail, json!(diagnostic));
+        assert!(!error.message.contains("PRIVATE"));
+        assert!(error.message.contains(reason), "missing {reason}");
+    }
+
+    #[test]
+    fn no_resolve_is_local_to_each_ip_condition() {
+        let rules = "rules:
+  - IP-CIDR,192.0.2.0/24,DIRECT,no-resolve
+  - PROCESS-NAME,Agent Helper.exe,B
+  - IP-CIDR6,2001:db8::/32,A, no-resolve
+  - GEOIP,CN,REJECT,no-resolve
+  - IP-CIDR,198.51.100.0/24,A
+  - GEOIP,JP,B
+  - MATCH,B";
+        let plain = format!("{NODE}\n{GROUPS}\n{rules}");
+        let provider = format!("proxy-providers: {{P: {{type: http, url: 'https://example.invalid/sub'}}}}\nproxy-groups: [{{name: A, type: select, use: [P]}}, {{name: B, type: select, proxies: [A]}}]\n{rules}");
+        let plan = parse_provider_source(&provider, Auto).unwrap().unwrap();
+        let expected = json!({
+            "rules": [
+                {"condition": {"type":"ip", "values":["192.0.2.0/24"], "no_resolve":true}, "action":{"type":"route", "outbound":"direct"}},
+                {"condition": {"type":"clash_process_name", "values":["Agent Helper.exe"]}, "action":{"type":"route", "outbound":"B"}},
+                {"condition": {"type":"ip", "values":["2001:db8::/32"], "no_resolve":true}, "action":{"type":"route", "outbound":"A"}},
+                {"condition": {"type":"geoip", "values":["CN"], "no_resolve":true}, "action":{"type":"route", "outbound":"block"}},
+                {"condition": {"type":"ip", "values":["198.51.100.0/24"]}, "action":{"type":"route", "outbound":"A"}},
+                {"condition": {"type":"geoip", "values":["JP"]}, "action":{"type":"route", "outbound":"B"}}
+            ],
+            "rule_sets": [],
+            "final": {"type":"route", "outbound":"B"}
+        });
+        for parsed in [
+            parse_subscription_content(&plain, ClashYaml).unwrap(),
+            parse_remote_content(&plain, Auto).unwrap(),
+            parse_remote_content(&general_purpose::STANDARD.encode(&plain), Auto).unwrap(),
+            plan.resolve(vec![("P".into(), NODE.into())], true).unwrap(),
+        ] {
+            assert_eq!(parsed.content["route"], expected);
+        }
+    }
+
+    #[test]
+    fn remote_switch_precedes_conversion_and_keeps_final() {
+        for (rule, reason) in [
+            ("IP-CIDR,192.0.2.0/24,A,", "rule_option"),
+            ("IP-CIDR6,::/0,A,PRIVATE", "rule_option"),
+            ("GEOIP,CN,A,no-resolve,no-resolve", "rule_arity"),
+            ("GEOIP,CN,no-resolve,A", "rule_option"),
+            ("GEOIP,CN,PRIVATE,no-resolve", "rule_target_missing"),
+            ("DOMAIN,x,A,no-resolve", "rule_option"),
+            ("PROCESS-NAME, ,A", "rule_kind"),
+            ("PROCESS-NAME,PRIVATE,A,no-resolve", "rule_option"),
+            ("PROCESS-NAME,PRIVATE,A,src,extra", "rule_arity"),
+            ("RULE-SET,PRIVATE,A,no-resolve", "rule_option"),
+            ("DOMAIN,PRIVATE,A,src", "rule_option"),
+            ("DOMAIN,PRIVATE,A,src,extra", "rule_arity"),
+            ("PRIVATE,x,A", "rule_kind"),
+            ("DOMAIN,x,PRIVATE", "rule_target_missing"),
+            ("DOMAIN,x,", "rule_target_missing"),
+            ("RULE-SET,PRIVATE,A", "rule_provider"),
+        ] {
+            let plain = format!("{NODE}\n{GROUPS}\nrules: ['{rule}', 'MATCH,B']");
+            for text in [plain.clone(), general_purpose::STANDARD.encode(&plain)] {
+                for format in [Auto, ClashYaml] {
+                    let error = parse_remote_content(&text, format).unwrap_err();
+                    assert_eq!(error.details.as_ref().unwrap()["index"], 1);
+                    safe(error, reason);
+                    let parsed = parse_remote_content_with_options(&text, format, false).unwrap();
+                    assert_eq!(parsed.node_count, 1);
+                    assert_eq!(
+                        parsed.content["outbound_groups"][1]["outbounds"],
+                        json!(["A"])
+                    );
+                    assert_eq!(parsed.content["route"]["final"]["outbound"], "B");
+                    assert_eq!(parsed.content["route"]["rules"], json!([]));
+                    assert_eq!(parsed.content["route"]["rule_sets"], json!([]));
+                    assert!(parsed.remote_rule_sets.is_empty());
+                    let caps = inspect_capabilities(Some(&parsed.content));
+                    assert!(!caps.has_route_rules && !caps.has_rule_sets);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn strict_rule_set_and_order() {
+        let text = format!("{NODE}\n{GROUPS}\nrule-providers: {{R: {{type: http, url: 'https://example.invalid/rules'}}}}\nrules: ['DOMAIN-SUFFIX,x,A', 'RULE-SET,R,B', 'MATCH,REJECT']");
+        let plain = text.replace("type: http", "type: http, format: text");
+        let parsed = parse_remote_content(&plain, ClashYaml).unwrap();
+        assert_eq!(parsed.remote_rule_sets[0].format, "clash-classical-text");
+        for unsupported in ["mrs", "null", "unknown"] {
+            let invalid = plain.replace("format: text", &format!("format: {unsupported}"));
+            safe(
+                parse_remote_content(&invalid, ClashYaml).unwrap_err(),
+                "rule_provider",
+            );
+        }
+        for preserve in [true, false] {
+            let parsed = parse_remote_content_with_options(&text, Auto, preserve).unwrap();
+            let route = &parsed.content["route"];
+            assert_eq!(route["final"]["outbound"], "block");
+            assert_eq!(parsed.remote_rule_sets.len(), usize::from(preserve));
+            if preserve {
+                assert_eq!(parsed.remote_rule_sets[0].tag, "R");
+                assert_eq!(parsed.remote_rule_sets[0].format, "clash-classical-yaml");
+                assert_eq!(route["rules"][0]["action"]["outbound"], "A");
+                assert_eq!(route["rules"][1]["condition"]["tag"], "R");
+                assert_eq!(route["rules"][1]["action"]["outbound"], "B");
+            } else {
+                assert_eq!(route["rules"], json!([]));
+            }
+        }
+    }
+
+    #[test]
+    fn final_is_never_silently_replaced() {
+        for preserve in [true, false] {
+            let parse = |s: &str| parse_remote_content_with_options(s, Auto, preserve);
+            for (suffix, expected) in [("", "direct"), (GROUPS, "A"), ("rules: ['MATCH,N']", "N")] {
+                assert_eq!(
+                    parse(&format!("{NODE}\n{suffix}")).unwrap().content["route"]["final"]
+                        ["outbound"],
+                    expected
+                );
+            }
+            for (rules, reason) in [
+                ("'MATCH,PRIVATE'", "rule_target_missing"),
+                ("'MATCH,REJECT-DROP'", "rule_target_missing"),
+                ("'MATCH,A', 'DOMAIN,x,A'", "rule_arity"),
+                ("'MATCH,A,PRIVATE'", "rule_arity"),
+            ] {
+                safe(
+                    parse(&format!("{NODE}\n{GROUPS}\nrules: [{rules}]")).unwrap_err(),
+                    reason,
+                );
+            }
+            let pruned = format!("{NODE}\nproxy-groups: [{{name: A, proxies: [N]}}, {{name: PRIVATE, proxies: [missing]}}, {{name: C, proxies: [PRIVATE]}}]");
+            for name in ["PRIVATE", "C"] {
+                safe(
+                    parse(&format!("{pruned}\nrules: ['MATCH,{name}']")).unwrap_err(),
+                    "rule_target_group_pruned",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn safe_stages_and_mixed_nodes() {
+        for (input, reason) in [
+            ("proxies: [PRIVATE".to_string(), "yaml_syntax"),
+            (
+                format!("{NODE}\nproxy-groups: [{{name: PRIVATE, filter: '[PRIVATE'}}]"),
+                "group_filter",
+            ),
+            (
+                NODE.replace("port: 443", "port: 443, dialer-proxy: PRIVATE"),
+                "relay",
+            ),
+            (
+                "proxies: [{name: PRIVATE, type: unknown}]".to_string(),
+                "no_usable_nodes",
+            ),
+        ] {
+            for text in [input.clone(), general_purpose::STANDARD.encode(&input)] {
+                for format in [Auto, ClashYaml] {
+                    safe(parse_remote_content(&text, format).unwrap_err(), reason);
+                }
+            }
+        }
+        let mixed = NODE.replace("]", ", {name: PRIVATE, type: unknown}, {name: N, type: socks5, server: example.invalid, port: 444}]");
+        let parsed = parse_remote_content(&format!("{mixed}\n{GROUPS}"), Auto).unwrap();
+        assert_eq!(parsed.node_count, 1);
+        assert_eq!(
+            parsed.content["outbound_groups"][0]["outbounds"],
+            json!(["N"])
+        );
+    }
+
+    #[test]
+    fn group_expansion_and_regex_budgets_are_inclusive() {
+        use crate::services::proxy_config::subscription_options as limits;
+        let cap = limits::MAX_CLASH_GROUP_EXPANSION;
+        let total = limits::MAX_CLASH_TOTAL_GROUP_EXPANSIONS;
+        let tags: Vec<_> = (0..=cap).map(|i| format!("N{i}")).collect();
+        let known = tags.iter().cloned().collect();
+        let expand = |count, mut expanded, filter: &str, steps: &mut usize| {
+            providers::convert_clash_proxy_group(
+                &json!({"name": "A", "include-all": true, "filter": filter}),
+                &known,
+                &Default::default(),
+                &tags[..count],
+                &[],
+                steps,
+                &mut expanded,
+            )
+        };
+        let mut steps = limits::MAX_CLASH_REGEX_STEPS_TOTAL;
+        let full = expand(cap, total - cap, "", &mut steps).unwrap().unwrap();
+        assert_eq!(full["outbounds"].as_array().unwrap().len(), cap);
+        assert!(expand(cap + 1, 0, "", &mut steps).is_err());
+        assert!(expand(1, total, "", &mut steps).is_err());
+        expand(1, 0, "^N", &mut steps).unwrap();
+        let cost = limits::MAX_CLASH_REGEX_STEPS_TOTAL - steps;
+        assert!(cost > 0);
+        let mut exact = cost;
+        expand(1, 0, "^N", &mut exact).unwrap();
+        assert_eq!(exact, 0);
+        let mut short = cost - 1;
+        assert!(expand(1, 0, "^N", &mut short).is_err());
+    }
+
+    #[test]
+    fn provider_stage_does_not_require_a_provider_download() {
+        let plain = format!("{NODE}\n{GROUPS}\nrules: ['DOMAIN,x,A', 'IP-CIDR,192.0.2.0/24,A,PRIVATE', 'MATCH,B']");
+        assert!(parse_provider_source(&plain, Auto).unwrap().is_none());
+        let ordinary = parse_remote_content(&plain, Auto).unwrap_err();
+        assert!(!ordinary.message.contains("provider /"));
+        safe(ordinary, "rule_option，第 2 条规则");
+        let input = format!("proxy-providers: {{}}\n{plain}");
+        let plan = parse_provider_source(&input, Auto).unwrap().unwrap();
+        assert_eq!(plan.requests().count(), 0);
+        safe(
+            plan.resolve(vec![], true).unwrap_err(),
+            "provider / rule_option，第 2 条规则",
+        );
+    }
+
+    #[test]
+    fn provider_default_resolves_nodes_groups_and_rules() {
+        let source = "proxy-providers: {PRIVATE: {type: http, url: 'https://example.invalid/sub', prefix: 'P-', filter: '^N'}}\nproxy-groups: [{name: A, type: url-test, use: [PRIVATE], tolerance: 80}, {name: B, type: select, proxies: [A]}]\nrules: ['DOMAIN,x,A', 'MATCH,B']";
+        let body = NODE.replace("]", ", {name: PRIVATE, type: unknown}, {name: N, type: socks5, server: example.invalid, port: 444}, {name: X, type: socks5, server: example.invalid, port: 445}]");
+        for text in [source.to_owned(), general_purpose::STANDARD.encode(source)] {
+            let resolve = |payload: &str| {
+                let plan = parse_provider_source(&text, Auto).unwrap().unwrap();
+                assert_eq!(plan.requests().count(), 1);
+                plan.resolve(vec![("PRIVATE".into(), payload.into())], true)
+            };
+            for payload in [body.clone(), general_purpose::STANDARD.encode(&body)] {
+                let parsed = resolve(&payload).unwrap();
+                assert_eq!(parsed.node_count, 1);
+                let groups = &parsed.content["outbound_groups"];
+                assert_eq!(groups[0]["outbounds"], json!(["P-N"]));
+                assert_eq!(groups[0]["tolerance_ms"], 80);
+                assert_eq!(groups[1]["outbounds"], json!(["A"]));
+                assert_eq!(
+                    parsed.content["route"]["rules"][0]["action"]["outbound"],
+                    "A"
+                );
+                assert_eq!(parsed.content["route"]["final"]["outbound"], "B");
+            }
+            safe(
+                resolve("proxies: [{name: PRIVATE, type: unknown}]").unwrap_err(),
+                "no_usable_nodes",
+            );
+            safe(
+                resolve(&NODE.replace("name: N", "name: X")).unwrap_err(),
+                "no_usable_nodes",
+            );
+            safe(resolve("proxies: [PRIVATE").unwrap_err(), "proxy_provider");
+        }
+    }
+
+    #[test]
+    fn provider_retains_its_no_rules_default() {
+        let text = "proxy-providers: {PRIVATE: {type: http, url: 'https://example.invalid/sub'}}\nproxy-groups: [{name: A, use: [PRIVATE]}]\nrules: ['DOMAIN,x,A,src', 'MATCH,REJECT']";
+        let resolve = |body: &str, preserve| {
+            parse_provider_source(text, Auto)
+                .unwrap()
+                .unwrap()
+                .resolve(vec![("PRIVATE".into(), body.into())], preserve)
+        };
+        safe(resolve(NODE, true).unwrap_err(), "rule_option");
+        safe(resolve("PRIVATE", false).unwrap_err(), "proxy_provider");
+        let parsed = resolve(NODE, false).unwrap();
+        assert_eq!(parsed.node_count, 1);
+        assert_eq!(parsed.content["route"]["final"]["outbound"], "A");
+        assert_eq!(parsed.content["route"]["rules"], json!([]));
+    }
 }
 
 #[cfg(test)]

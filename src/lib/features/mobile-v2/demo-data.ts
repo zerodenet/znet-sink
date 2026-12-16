@@ -25,6 +25,10 @@ export interface MobilePolicyGroup {
 
 export interface MobileProfileItem {
   id: string;
+  syncFailure?: string;
+  mainDownload?: string;
+  routingState?: import('$lib/types/domain').SubscriptionOptions['routingState'];
+  hasContent?: boolean;
   importFailed?: boolean;
   /** Host CAS revision, available after detail hydration or a mutation receipt. */
   revision?: number;
@@ -37,12 +41,11 @@ export interface MobileProfileItem {
   subscriptionPending?: boolean;
   usedBytes?: number;
   userAgent?: string;
-  lastResolvedUserAgent?: string;
+  subscriptionFormat?: import('$lib/types/domain').SubscriptionFormat;
+  cachedAgent?: string;
   useProxy?: boolean;
-  nodeFilter?: string;
   websiteUrl?: string;
   hasDecryptPassword?: boolean;
-  reloadAfterUpdate?: boolean;
   probeAfterUpdate?: boolean;
   sendDeviceId?: boolean;
   preserveRules?: boolean;

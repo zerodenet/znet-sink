@@ -3,7 +3,6 @@
 pub(crate) mod runtime;
 use crate::client_core::{ProbeJobKind, ProbeObservation, ProbeObservationSource};
 use crate::models::gui_core::{GuiPolicyGroup, GuiPolicyMember, GuiPolicyProbeCompletedEvent};
-use crate::services::common;
 use crate::state::app_state::AppState;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -52,12 +51,61 @@ fn policy_probe_summary(event: &GuiPolicyProbeCompletedEvent) -> (bool, Option<u
 /// Reconcile a normalized Zero policy completion event into its exact manual
 /// policy job. Automatic startup/scheduled observations never complete a
 /// manual request.
-pub fn record_policy_probe_completed(app_handle: &AppHandle, event: &GuiPolicyProbeCompletedEvent) {
+pub fn record_policy_probe_completed(
+    app_handle: &AppHandle,
+    instance: Option<&str>,
+    event: &GuiPolicyProbeCompletedEvent,
+) {
+    let state = app_handle.state::<AppState>();
+    let Some(scope) = record_policy_history(&state, instance, event) else {
+        return;
+    };
+    if scope != state.client_core_snapshot().scope {
+        return;
+    }
+    let _ = app_handle.emit(CLIENT_CORE_UPDATED_EVENT, state.client_core_snapshot());
+
+    #[cfg(feature = "tool-node-probe")]
+    manual::complete_policy_jobs(app_handle, event);
+}
+
+pub(crate) fn record_policy_history(
+    state: &AppState,
+    instance: Option<&str>,
+    event: &GuiPolicyProbeCompletedEvent,
+) -> Option<crate::client_core::ClientScope> {
+    let current_scope = state.client_core_snapshot().scope;
+    let instance = instance?;
+    #[cfg(target_os = "android")]
+    let since = {
+        let native = crate::mobile_host::android_vpn::native_snapshot().ok()?;
+        if native.core_instance_id.as_deref() != Some(instance) {
+            return None;
+        }
+        super::policy_screen::native_observation_since(state, &current_scope, &native)?
+    };
+    #[cfg(not(target_os = "android"))]
+    let since = state.observation_since(&current_scope, instance, None)?;
+    // A delayed completion or a snapshot with carried-over samples can come
+    // from a previous configuration of this very same kernel instance.
+    let observed_at_unix_ms = event.completed_at_unix_ms?;
+    if event
+        .members
+        .iter()
+        .all(|m| m.alive.is_none() && m.delay_ms.is_none() && m.last_error.is_none())
+        || observed_at_unix_ms <= since
+        || event.started_at_unix_ms.is_some_and(|at| at <= since)
+        || event.members.iter().any(|m| {
+            m.last_checked_unix_ms
+                .or(event.started_at_unix_ms)
+                .is_none_or(|at| at <= since)
+        })
+    {
+        return None;
+    }
     let scheduled =
         crate::kernel::zero::events::policy_probe_is_automatic(event.trigger.as_deref());
 
-    let state = app_handle.state::<AppState>();
-    let current_scope = state.client_core_snapshot().scope;
     let observation_source = if scheduled {
         ProbeObservationSource::ScheduledPolicy
     } else {
@@ -68,14 +116,14 @@ pub fn record_policy_probe_completed(app_handle: &AppHandle, event: &GuiPolicyPr
     } else {
         ProbeJobKind::ManualPolicy
     };
-    let observed_at_unix_ms = event
-        .completed_at_unix_ms
-        .unwrap_or_else(common::now_unix_ms);
     let (reachable, latency_ms, failed) = policy_probe_summary(event);
     let message =
         (failed > 0).then(|| format!("{failed}/{} policy members failed", event.members.len()));
 
     for member in &event.members {
+        if member.alive.is_none() && member.delay_ms.is_none() && member.last_error.is_none() {
+            continue;
+        }
         state.record_client_probe_observation(ProbeObservation {
             scope: current_scope.clone(),
             job_kind: observation_kind,
@@ -106,15 +154,16 @@ pub fn record_policy_probe_completed(app_handle: &AppHandle, event: &GuiPolicyPr
         policy_tag: Some(event.policy_tag.clone()),
         selected_tag: event.selected.clone(),
     });
-    let _ = app_handle.emit(CLIENT_CORE_UPDATED_EVENT, state.client_core_snapshot());
-
-    #[cfg(feature = "tool-node-probe")]
-    manual::complete_policy_jobs(app_handle, event);
+    Some(current_scope)
 }
 
 /// Recover manual policy jobs after an event gap by comparing the latest
 /// kernel policy snapshot with each job's request time.
-pub fn reconcile_policy_snapshot(app_handle: &AppHandle, groups: &[GuiPolicyGroup]) {
+pub fn reconcile_policy_snapshot(
+    app_handle: &AppHandle,
+    instance: Option<&str>,
+    groups: &[GuiPolicyGroup],
+) {
     for group in groups.iter().filter(|group| is_urltest_kind(&group.kind)) {
         let completed_at_unix_ms = group
             .outbounds
@@ -126,6 +175,7 @@ pub fn reconcile_policy_snapshot(app_handle: &AppHandle, groups: &[GuiPolicyGrou
         };
         record_policy_probe_completed(
             app_handle,
+            instance,
             &GuiPolicyProbeCompletedEvent {
                 operation_id: None,
                 policy_tag: group.name.clone(),
