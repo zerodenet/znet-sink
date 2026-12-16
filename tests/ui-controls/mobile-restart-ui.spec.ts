@@ -2,56 +2,61 @@ import { expect, test, type Page } from '@playwright/test';
 import { openMobileMenusFixture } from './mobile-v2-menus-fixture';
 
 const rulesCard = (page: Page) => page.locator('button', { hasText: '条规则' });
+const releaseRuleReads = (page: Page) => page.evaluate(() => {
+  (window as unknown as { __releaseRuleReads: () => void }).__releaseRuleReads();
+});
+const ruleReadCount = (page: Page) => page.evaluate(
+  () => (window as unknown as { __ruleReadCount: number }).__ruleReadCount,
+);
 
-test('cold-start home shows unloaded rule placeholder until the existing lazy loader hydrates', async ({ page }) => {
+test('cold-start home auto-hydrates rule counts after first frame without entering the rules page', async ({ page }) => {
   await openMobileMenusFixture(page, {
     coldStart: true,
+    holdRuleReads: true,
     ruleSets: [{ id: 'rs-direct', name: '直连规则', commonBinding: { action: 'direct' } }],
   });
   await expect(rulesCard(page)).toContainText('—');
   await expect(rulesCard(page)).not.toContainText('0');
+  await expect.poll(() => ruleReadCount(page)).toBe(1);
+  await expect(rulesCard(page)).toContainText('—');
 
-  await page.evaluate(() => {
-    const w = window as unknown as {
-      __TAURI_INTERNALS__: { invoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> };
-      __releaseRules: () => void;
-      __rulesReads: number;
-    };
-    const host = w.__TAURI_INTERNALS__;
-    const invoke = host.invoke;
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    w.__releaseRules = release;
-    w.__rulesReads = 0;
-    host.invoke = async (cmd, args) => {
-      if (cmd === 'proxy_config_get' && args?.id === 'prof-1') {
-        w.__rulesReads++;
-        await gate;
-      }
-      return invoke(cmd, args);
-    };
+  await releaseRuleReads(page);
+  await expect(rulesCard(page)).toContainText('1');
+  await expect(rulesCard(page)).toContainText('自动 0 · 直连 1');
+  expect(await ruleReadCount(page)).toBe(1);
+});
+
+test('cold-start autoload does not duplicate reads when the rules page opens while pending', async ({ page }) => {
+  await openMobileMenusFixture(page, {
+    coldStart: true,
+    holdRuleReads: true,
+    ruleSets: [{ id: 'rs-direct', name: '直连规则', commonBinding: { action: 'direct' } }],
   });
+  await expect(rulesCard(page)).toContainText('—');
+  await expect.poll(() => ruleReadCount(page)).toBe(1);
 
   await rulesCard(page).click();
+  await expect(page.locator('[data-active-route="rules"]')).toBeVisible();
+  await expect(page.getByRole('button', { name: /路由规则/ })).toBeVisible();
+  await page.waitForTimeout(100);
+  expect(await ruleReadCount(page)).toBe(1);
+
+  await releaseRuleReads(page);
   await page.getByRole('button', { name: /路由规则/ }).click();
-  await expect(page.getByText('正在读取当前配置中的规则…')).toBeVisible();
-  expect(await page.evaluate(() => (window as unknown as { __rulesReads: number }).__rulesReads)).toBe(1);
-  await page.evaluate(() => (window as unknown as { __releaseRules: () => void }).__releaseRules());
   await expect(page.getByRole('button', { name: /路由规则/ })).toContainText('(1)');
   await page.evaluate(() => window.dispatchEvent(new Event('mobile:back', { cancelable: true })));
   await expect(rulesCard(page)).toContainText('1');
   await expect(rulesCard(page)).toContainText('自动 0 · 直连 1');
+  expect(await ruleReadCount(page)).toBe(1);
 });
 
-test('legitimate empty rules display zero only after hydration', async ({ page }) => {
-  await openMobileMenusFixture(page, { coldStart: true });
+test('legitimate empty rules auto-hydrate to zero without entering the rules page', async ({ page }) => {
+  await openMobileMenusFixture(page, { coldStart: true, holdRuleReads: true });
   await expect(rulesCard(page)).toContainText('—');
   await expect(rulesCard(page)).not.toContainText('0');
+  await expect.poll(() => ruleReadCount(page)).toBe(1);
 
-  await rulesCard(page).click();
-  await page.getByRole('button', { name: /路由规则/ }).click();
-  await expect(page.getByText('当前配置未包含显式路由规则')).toBeVisible();
-  await page.evaluate(() => window.dispatchEvent(new Event('mobile:back', { cancelable: true })));
+  await releaseRuleReads(page);
   await expect(rulesCard(page)).toContainText('0');
   await expect(rulesCard(page)).toContainText('自动 0 · 直连 0');
 });
@@ -153,26 +158,58 @@ test('profile switch drops old runtime groups and late old responses cannot repl
 test('late rules read from the previous profile cannot error or overwrite the new profile', async ({ page }) => {
   await openMobileMenusFixture(page, {
     coldStart: true,
+    holdRuleReads: true,
+    holdRuleReadsFor: 'prof-1',
     ruleSets: [{ id: 'rs-direct', name: '直连规则', commonBinding: { action: 'direct' } }],
   });
-  await page.evaluate(() => {
-    const w = window as unknown as HarnessWindow & { __rulesStarted: boolean };
+  await expect.poll(() => ruleReadCount(page)).toBe(1);
+  await page.evaluate(async () => {
+    const w = window as unknown as HarnessWindow;
+    const url = performance.getEntriesByType('resource').find(r => r.name.includes('/mobile-v2/state.svelte.ts'))!.name;
+    const { mobileApp } = await import(url);
     const host = w.__TAURI_INTERNALS__;
     const invoke = host.invoke;
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    w.__releaseOldRuntime = release;
-    w.__rulesStarted = false;
+    const nextContent = { outbounds: [], route: { rules: [
+      { condition: { type: 'domain', values: ['new.example'] }, action: { type: 'direct' } },
+      { condition: { type: 'domain', values: ['blocked.example'] }, action: { type: 'reject' } },
+    ], final: { type: 'direct' } } };
     host.invoke = async (cmd, args) => {
-      if (cmd === 'proxy_config_get' && args?.id === 'prof-1') {
-        w.__rulesStarted = true;
-        await gate;
+      if (cmd === 'app_config_get') return { ...(await invoke(cmd, args) as object), activeProxyConfigId: 'prof-3' };
+      if (cmd === 'proxy_config_list') {
+        return (await invoke(cmd, args) as Array<{ id: string }>).map(profile =>
+          profile.id === 'prof-3' ? { ...profile, content: nextContent } : profile);
+      }
+      if (cmd === 'proxy_config_get' && args?.id === 'prof-3') {
+        return { ...(await invoke(cmd, args) as object), id: 'prof-3', content: nextContent };
       }
       return invoke(cmd, args);
     };
+    await mobileApp.refreshAll();
+    if (mobileApp.rulesProjection.profileId !== 'prof-3' || mobileApp.rulesLoadState !== 'ready') {
+      throw new Error('new profile rules did not load');
+    }
+    if (mobileApp.ruleCounts.total !== 2 || mobileApp.ruleCounts.direct !== 1 || mobileApp.ruleCounts.reject !== 1) {
+      throw new Error('new profile rule counts mismatch');
+    }
+    (w as unknown as { __releaseRuleReads: () => void }).__releaseRuleReads();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    if (mobileApp.rulesLoadError || mobileApp.rulesProjection.profileId !== 'prof-3'
+        || mobileApp.ruleCounts.total !== 2) {
+      throw new Error('late old rules response polluted the new profile');
+    }
   });
-  await rulesCard(page).click();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __rulesStarted: boolean }).__rulesStarted)).toBe(true);
+  await expect(rulesCard(page)).toContainText('2');
+  await expect(rulesCard(page)).toContainText('自动 0 · 直连 1');
+});
+
+test('new profile rules are not blocked by an old in-flight rules read', async ({ page }) => {
+  await openMobileMenusFixture(page, {
+    coldStart: true,
+    holdRuleReads: true,
+    holdRuleReadsFor: 'prof-1',
+    ruleSets: [{ id: 'rs-direct', name: '直连规则', commonBinding: { action: 'direct' } }],
+  });
+  await expect.poll(() => ruleReadCount(page)).toBe(1);
   await page.evaluate(async () => {
     const w = window as unknown as HarnessWindow;
     const url = performance.getEntriesByType('resource').find(r => r.name.includes('/mobile-v2/state.svelte.ts'))!.name;
@@ -183,19 +220,29 @@ test('late rules read from the previous profile cannot error or overwrite the ne
       if (cmd === 'app_config_get') return { ...(await invoke(cmd, args) as object), activeProxyConfigId: 'prof-3' };
       if (cmd === 'proxy_config_get' && args?.id === 'prof-3') {
         return { ...(await invoke(cmd, args) as object), id: 'prof-3',
-          content: { outbounds: [], route: { rules: [], final: { type: 'direct' } } } };
+          content: { outbounds: [], route: { rules: [
+            { condition: { type: 'domain', values: ['new.example'] }, action: { type: 'direct' } },
+            { condition: { type: 'domain', values: ['blocked.example'] }, action: { type: 'reject' } },
+          ], final: { type: 'direct' } } } };
       }
       return invoke(cmd, args);
     };
-    await mobileApp.refreshAll();
+    mobileApp.profiles = mobileApp.profiles.map((profile: { id: string }) => ({
+      ...profile, active: profile.id === 'prof-3',
+    }));
+    await mobileApp.ensureRulesLoaded();
     if (mobileApp.rulesProjection.profileId !== 'prof-3' || mobileApp.rulesLoadState !== 'ready') {
-      throw new Error('new profile rules did not load');
+      throw new Error('old in-flight read blocked the new profile rules');
     }
-    w.__releaseOldRuntime?.();
+    if (mobileApp.ruleCounts.total !== 2 || mobileApp.ruleCounts.direct !== 1 || mobileApp.ruleCounts.reject !== 1) {
+      throw new Error('new profile rule counts mismatch');
+    }
+    (w as unknown as { __releaseRuleReads: () => void }).__releaseRuleReads();
     await new Promise(resolve => setTimeout(resolve, 30));
     if (mobileApp.rulesLoadError || mobileApp.rulesProjection.profileId !== 'prof-3'
-        || mobileApp.ruleCounts.total !== 0) {
+        || mobileApp.ruleCounts.total !== 2) {
       throw new Error('late old rules response polluted the new profile');
     }
   });
+  await expect(rulesCard(page)).toContainText('2');
 });

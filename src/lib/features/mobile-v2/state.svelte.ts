@@ -3184,6 +3184,7 @@ class MobileV2AppStore {
   private settingsHydrated = false;
   private settingsInFlight = false;
   private rulesInFlight = false;
+  private rulesInFlightKey: string | null = null;
   private deferredPostPaintTimer: number | null = null;
   private liveOutboundTrafficInFlight = false;
   private liveConnectionsInFlight = false;
@@ -4058,6 +4059,9 @@ class MobileV2AppStore {
       }
 
       this.rulesRefreshSeq++;
+      this.rulesInFlightToken++;
+      this.rulesInFlight = false;
+      this.rulesInFlightKey = null;
       this.rulesProjection = createEmptyRulesProjection();
       this.rules = [];
       this.rulesProjectionOwner = null;
@@ -4104,6 +4108,9 @@ class MobileV2AppStore {
       this.deferredPostPaintTimer = null;
       void this.loadAppVersion();
       void this.ensureSubscriptionsLoaded();
+      if (this.explicitActiveProfile && this.rulesLoadState === 'idle' && !this.rulesInFlight && !this.loading) {
+        void this.ensureRulesLoaded();
+      }
       if (this.isConnected) {
         void guiState.refreshCoreOverview();
         void this.refreshLiveTraffic();
@@ -4152,14 +4159,21 @@ class MobileV2AppStore {
       this.rulesLoadState = 'ready';
       return;
     }
-    if (!force && (this.rulesLoadState === 'ready' || this.rulesInFlight)) return;
-    const inFlightToken = ++this.rulesInFlightToken;
-    this.rulesInFlight = true;
     const epoch = this.liveSessionEpoch;
-    const rulesReqSeq = ++this.rulesRefreshSeq;
     const activeProfile = this.explicitActiveProfile ?? null;
     const activeProfileId = activeProfile?.id ?? null;
     const activeProfileRevision = activeProfile?.revision ?? null;
+    const requestKey = `${epoch}:${activeProfileId ?? ''}:${activeProfileRevision ?? ''}`;
+    const hydratedForCurrent = this.rulesLoadState === 'ready'
+      && !this.rulesLoadError
+      && this.rulesProjectionOwner?.profileId === activeProfileId
+      && this.rulesProjectionOwner?.revision === activeProfileRevision
+      && this.rulesProjection.profileId === activeProfileId;
+    if (!force && (hydratedForCurrent || (this.rulesInFlight && this.rulesInFlightKey === requestKey))) return;
+    const inFlightToken = ++this.rulesInFlightToken;
+    this.rulesInFlight = true;
+    this.rulesInFlightKey = requestKey;
+    const rulesReqSeq = ++this.rulesRefreshSeq;
     if (this.rulesLoadState === 'idle') {
       this.rulesLoadState = 'loading';
     }
@@ -4215,7 +4229,10 @@ class MobileV2AppStore {
         this.rulesLoadWarning = null;
       }
     } finally {
-      if (this.rulesInFlightToken === inFlightToken) this.rulesInFlight = false;
+      if (this.rulesInFlightToken === inFlightToken) {
+        this.rulesInFlight = false;
+        this.rulesInFlightKey = null;
+      }
     }
   }
 

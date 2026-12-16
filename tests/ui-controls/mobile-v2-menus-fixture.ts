@@ -13,6 +13,10 @@ export interface MobileMenusFixtureOptions {
   desktopDark?: boolean;
   width?: number;
   height?: number;
+  /** Hold local rule config reads until window.__releaseRuleReads() is called. */
+  holdRuleReads?: boolean;
+  /** Restrict held rule reads to one profile id (defaults to all proxy_config_get reads). */
+  holdRuleReadsFor?: string;
   /** Mobile v2 page to push on top of the shell. */
   route?: string;
   routeParams?: Record<string, string>;
@@ -47,7 +51,7 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
   const opts = { theme: 'light' as MobileMenuTheme, desktopDark: false, width: 390, height: 800, ...options };
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: opts.width, height: opts.height });
-  await page.addInitScript(({ longName, theme, ruleSets, app, detailSubscriptionId }) => {
+  await page.addInitScript(({ longName, theme, ruleSets, app, detailSubscriptionId, holdRuleReads, holdRuleReadsFor }) => {
     const routes = ruleSets.flatMap(({ id, commonBinding }) => commonBinding ? [{
       enabled: true, id, placement: 'before_profile',
       rule: { condition: { type: 'rule_set', tag: id }, action: { type: commonBinding.action } },
@@ -79,11 +83,21 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
     });
     window.addEventListener('fixture-replacement-edited', () => { profiles[2].revision++; });
     let callbackId = 0;
+    let releaseRuleReads: (() => void) | null = null;
+    const ruleReadGate = holdRuleReads
+      ? new Promise<void>((resolve) => { releaseRuleReads = resolve; })
+      : null;
     const w = window as unknown as Record<string, unknown>;
+    w.__releaseRuleReads = () => releaseRuleReads?.();
+    w.__ruleReadCount = 0;
     w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
     w.__TAURI_INTERNALS__ = {
       transformCallback: () => ++callbackId,
       invoke: async function read(command: string, args?: Record<string, unknown>): Promise<unknown> {
+        if (ruleReadGate && command === 'proxy_config_get' && (!holdRuleReadsFor || args?.id === holdRuleReadsFor)) {
+          w.__ruleReadCount = (w.__ruleReadCount as number) + 1;
+          await ruleReadGate;
+        }
         switch (command) {
           case 'mobile_bootstrap_snapshot':
             return window.fixtureBootstrap(read);
@@ -168,7 +182,7 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
         }
       },
     };
-  }, { app: mobileAppConfig, longName: LONG_PROFILE_NAME, theme: opts.theme, ruleSets: opts.ruleSets ?? [], detailSubscriptionId: opts.detailSubscriptionId });
+  }, { app: mobileAppConfig, longName: LONG_PROFILE_NAME, theme: opts.theme, ruleSets: opts.ruleSets ?? [], detailSubscriptionId: opts.detailSubscriptionId, holdRuleReads: opts.holdRuleReads ?? false, holdRuleReadsFor: opts.holdRuleReadsFor ?? null });
 
   await page.goto('/mobile-v2-ui-polish.html?view=shell-toast' + (opts.coldStart ? '&cold-start' : ''));
   await expect(page.locator('[data-fixture-ready="true"]')).toBeVisible();
