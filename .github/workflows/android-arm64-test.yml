@@ -18,7 +18,7 @@ jobs:
     env:
       ZNET_MOBILE_ONLY: '1'
       CORE_REF: refs/heads/feat/android-mobile-core
-      CORE_SHA: ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc
+      CORE_SHA: 4ad122d5e776768afbbeb9d32aa5795323671087
       CARGO_INCREMENTAL: '0'
       CARGO_BUILD_JOBS: '2'
       CARGO_TARGET_DIR: ${{ github.workspace }}/target/android-unsigned-host

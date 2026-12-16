@@ -54,9 +54,9 @@ tempfile = "3"
 tauri-plugin-dialog = "2.7.1"
 tauri-plugin-notification = "2"
 dirs = "6.0.0"
-zero-rule = { git = "https://github.com/zerodenet/core.git", rev = "ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc" }
-zero-api = { git = "https://github.com/zerodenet/core.git", rev = "ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc" }
-zero-config = { git = "https://github.com/zerodenet/core.git", rev = "ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc" }
+zero-rule = { git = "https://github.com/zerodenet/core.git", rev = "4ad122d5e776768afbbeb9d32aa5795323671087" }
+zero-api = { git = "https://github.com/zerodenet/core.git", rev = "4ad122d5e776768afbbeb9d32aa5795323671087" }
+zero-config = { git = "https://github.com/zerodenet/core.git", rev = "4ad122d5e776768afbbeb9d32aa5795323671087" }
 tauri-plugin-clipboard-manager = { version = "2", default-features = false }
 libc = "0.2"
 
