@@ -30,6 +30,7 @@ Lite and Pro use the same application commands and runtime state. Changing their
 ## Application and kernel contracts
 
 - Keep typed request and response shapes, errors, and event semantics at the service boundary. Adapter details do not leak into page components. UI visibility or an advertised capability is not runtime authorization.
+- Resolve kernel operations through `AppState::active_kernel()` backed by `KernelRegistry` and `Arc<dyn KernelAdapter>` rather than instantiating `ZeroAdapter::new()` directly in business layers (`commands/`, `services/`, `capture/`, `configuration/`). Keep kernel identity, control transport, artifact policy, and static capabilities in `KernelDescriptor`; unknown kernel IDs and unsupported capabilities must fail closed with `code = "unsupported"` instead of silently falling back to Zero. Switching `AppConfig.core.kernel` must invalidate stale per-kernel runtime caches. Enforced by `kernel::architecture_tests::business_layers_never_instantiate_zero_adapter_directly` and `kernel::multi_kernel_tests::*`.
 - Distinguish dispatch, persisted success, confirmed application, failure, and unknown outcome. Define reconciliation for unknown results and stale or out-of-order events where applicable. Do not silently change an existing field's meaning or success conditions.
 - Test at the changed boundary and cover at least the accepted case and the rejected, incompatible, or unknown case. Check affected callers and any shared desktop/mobile contract, without treating that check as mobile platform qualification.
 
