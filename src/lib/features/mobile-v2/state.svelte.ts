@@ -1,6 +1,7 @@
 import { browser } from '$app/environment';
 import { SvelteMap } from 'svelte/reactivity';
 import { mainDownloadLabel, nodeWarningLabel, subscriptionDetail } from './subscription-detail';
+import { mobileConnectFailureDetail, mobileConnectStatusDetail } from './connect-diagnostic';
 import { listenConfigurationSources } from '$lib/services/configuration-catalog-events';
 import { invoke } from '@tauri-apps/api/core';
 import type { UnlistenFn } from '@tauri-apps/api/event';
@@ -5876,7 +5877,7 @@ class MobileV2AppStore {
           this.openErrorSheet({
             title: '连接失败',
             message,
-            detail: message,
+            detail: mobileConnectStatusDetail(),
             onRetry: () => this.connect(),
           });
           return false;
@@ -5897,6 +5898,7 @@ class MobileV2AppStore {
         const shutdownUnconfirmed = isUnknownConfigApply(err) || [
           'previous_runtime_stop_unconfirmed', 'runtime_stop_failed', 'previous_runtime_stop_in_progress', 'stop_timeout_in_progress',
         ].includes(details?.runtimeReason ?? '');
+        const diagnosticDetail = mobileConnectFailureDetail(err);
         this.lastActionError = message;
         this.activeMobileOpToken = null;
         this.activeMobileOpKind = null;
@@ -5904,7 +5906,7 @@ class MobileV2AppStore {
         this.openErrorSheet({
           title: '连接失败',
           message,
-          detail: message,
+          detail: diagnosticDetail ?? message,
           ...(dnsError ? { retryLabel: '修复 DNS', onRetry: () => mobileNav.open('dns') }
             : shutdownUnconfirmed ? { retryLabel: '刷新核对', onRetry: () => this.refreshAuthoritativeVpnStatus() }
             : { onRetry: () => this.connect() }),

@@ -10,6 +10,11 @@ interface FixtureOptions {
   };
   holdConnect?: boolean;
   holdDisconnect?: boolean;
+  connectError?: {
+    code?: string;
+    message: string;
+    details?: Record<string, unknown>;
+  };
 }
 
 interface HomeFixtureController {
@@ -177,6 +182,9 @@ async function openMobileV2Home(page: Page, options: FixtureOptions) {
           case 'builtin_rule_set_list':
             return [];
           case 'gui_connect':
+            if (opts.connectError) {
+              throw structuredClone(opts.connectError);
+            }
             if (opts.holdConnect) {
               return new Promise((resolve, reject) => {
                 connectResolvers.push({
@@ -310,4 +318,146 @@ test('Scenario B: tapping power while connecting preempts with gui_disconnect, i
   await expect(page.locator('[data-connection-state="disconnected"]')).toBeVisible();
   await expect(page.locator('[data-last-action-error=""]')).toBeVisible();
   await expect(page.getByRole('status').filter({ hasText: '未连接' })).toBeVisible();
+});
+
+test('connect failure detail shows only fixed classification and never raw host text', async ({
+  page,
+}) => {
+  const sentinel = 'PRIVATE_SENTINEL_NODE_AND_TOKEN';
+  await openMobileV2Home(page, {
+    proxyModeStatus: {
+      currentMode: 'rule',
+      requiresReconnect: false,
+    },
+    connectError: {
+      code: 'invalid_argument',
+      message: sentinel,
+      details: {
+        reason: 'kernel_config_validation',
+        connectStage: 'prepare',
+        connectReason: 'kernel_config_validation',
+        connectTimings: {
+          admissionMs: 1,
+          prepareMs: 12,
+          startCallMs: 30002,
+          totalMs: 30015,
+          raw: sentinel,
+        },
+        raw: sentinel,
+      },
+    },
+  });
+
+  await page.getByRole('button', { name: '开启代理连接' }).click();
+  await expect(page.getByText('连接失败')).toBeVisible();
+  await expect(page.getByText('未能建立连接，请检查配置与网络权限后重试。')).toBeVisible();
+  await expect(page.getByText(sentinel)).toHaveCount(0);
+
+  await page.getByRole('button', { name: '详情' }).click();
+  await expect(
+    page.getByText(
+      '失败阶段：配置准备与校验；原因：配置未通过内核校验。耗时：准入 1ms；准备 12ms；调用 30002ms；总计 30015ms。',
+    ),
+  ).toBeVisible();
+  await expect(page.getByText(sentinel)).toHaveCount(0);
+});
+
+test('connect failure distinguishes kernel readiness timeout and service wait timeout with safe timings', async ({
+  page,
+}) => {
+  await openMobileV2Home(page, {
+    proxyModeStatus: {
+      currentMode: 'rule',
+      requiresReconnect: false,
+    },
+    connectError: {
+      code: 'internal',
+      message: 'PRIVATE_SENTINEL_TIMEOUT',
+      details: {
+        reason: 'core-start-failed',
+        connectStage: 'runtime',
+        connectReason: 'start_timeout_in_progress',
+        connectTimings: {
+          admissionMs: 2,
+          prepareMs: 35,
+          startCallMs: 30001,
+          totalMs: 30038,
+        },
+      },
+    },
+  });
+
+  await page.getByRole('button', { name: '开启代理连接' }).click();
+  await expect(page.getByText('连接失败')).toBeVisible();
+  await page.getByRole('button', { name: '详情' }).click();
+  await expect(
+    page.getByText(
+      '失败阶段：内置内核启动；原因：内核就绪超时。耗时：准入 2ms；准备 35ms；调用 30001ms；总计 30038ms。',
+    ),
+  ).toBeVisible();
+  await expect(page.getByText('PRIVATE_SENTINEL_TIMEOUT')).toHaveCount(0);
+});
+
+test('connect failure service wait timeout uses fixed service stage label', async ({ page }) => {
+  await openMobileV2Home(page, {
+    proxyModeStatus: {
+      currentMode: 'rule',
+      requiresReconnect: false,
+    },
+    connectError: {
+      code: 'internal',
+      message: 'PRIVATE_SENTINEL_SERVICE_TIMEOUT',
+      details: {
+        reason: 'vpn-start-timeout',
+        connectStage: 'service',
+        connectReason: 'vpn-start-timeout',
+        connectTimings: {
+          startCallMs: 35002,
+          totalMs: 35040,
+        },
+      },
+    },
+  });
+
+  await page.getByRole('button', { name: '开启代理连接' }).click();
+  await expect(page.getByText('连接失败')).toBeVisible();
+  await page.getByRole('button', { name: '详情' }).click();
+  await expect(
+    page.getByText(
+      '失败阶段：移动 VPN 服务启动；原因：服务等待超时。耗时：调用 35002ms；总计 35040ms。',
+    ),
+  ).toBeVisible();
+  await expect(page.getByText('PRIVATE_SENTINEL_SERVICE_TIMEOUT')).toHaveCount(0);
+});
+
+test('connect failure without fixed classification falls back to generic text without raw error', async ({
+  page,
+}) => {
+  const sentinel = 'PRIVATE_SENTINEL_UNCLASSIFIED';
+  await openMobileV2Home(page, {
+    proxyModeStatus: {
+      currentMode: 'rule',
+      requiresReconnect: false,
+    },
+    connectError: {
+      code: 'internal',
+      message: sentinel,
+      details: {
+        connectStage: 'unexpected-stage',
+        connectReason: 'unexpected-reason',
+        connectTimings: { totalMs: 5, raw: sentinel },
+      },
+    },
+  });
+
+  await page.getByRole('button', { name: '开启代理连接' }).click();
+  await expect(page.getByText('连接失败')).toBeVisible();
+  await expect(page.getByText(sentinel)).toHaveCount(0);
+
+  await page.getByRole('button', { name: '详情' }).click();
+  await expect(
+    page.getByText('未能建立连接，请检查配置与网络权限后重试。').last(),
+  ).toBeVisible();
+  await expect(page.getByText(/耗时：/)).toHaveCount(0);
+  await expect(page.getByText(sentinel)).toHaveCount(0);
 });
