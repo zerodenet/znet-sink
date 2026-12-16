@@ -69,9 +69,6 @@
 	const activeProfile = $derived(
 		mobileApp.profiles.find((profile) => preview ? profile.id === preview.id : profile.active) ?? null,
 	);
-	const inactiveProfiles = $derived(
-		mobileApp.profiles.filter((profile) => profile.id !== activeProfile?.id),
-	);
 
 	// A home shortcut can point through a nested selector. Reveal the group
 	// containing the leaf, without changing the selected policy or node.
@@ -392,62 +389,270 @@
 			</Card>
 		{:else}
 			<div class="flex flex-col gap-3">
-				<!-- Level 1: Active Profile Unified Tree Card -->
-				{#if activeProfile}
-					{@const isSubscription = activeProfile.kind === 'subscription'}
-					{@const isUpdating = mobileApp.isUpdatingProfile(activeProfile.id)}
-					{@const totalNodes = resolveNodeTotal(activeProfile)}
-					{@const traffic = formatSubscriptionTraffic(activeProfile)}
-					<section
-						aria-label={`${preview ? '预选配置' : '当前配置'} ${activeProfile.name}`}
-						class="overflow-hidden rounded-[var(--m-r-card)] bg-m-card shadow-(--m-card-current-shadow)"
-					>
-						<!-- Level 1 Header (faint blue wash + slim rounded accent capsule beside the avatar) -->
-						<div class="m-current-head">
-							<div class="flex items-start gap-2 px-4 pt-3 {traffic ? 'pb-2' : 'pb-3'}">
+				<!-- Profiles stay in persisted order; the active card expands in place. -->
+				{#each mobileApp.profiles as profile (profile.id)}
+					{#if activeProfile && profile.id === activeProfile.id}
+						{@const isSubscription = activeProfile.kind === 'subscription'}
+						{@const isUpdating = mobileApp.isUpdatingProfile(activeProfile.id)}
+						{@const totalNodes = resolveNodeTotal(activeProfile)}
+						{@const traffic = formatSubscriptionTraffic(activeProfile)}
+						<section
+							data-profile-card={activeProfile.id}
+							aria-label={`${preview ? '预选配置' : '当前配置'} ${activeProfile.name}`}
+							class="overflow-hidden rounded-[var(--m-r-card)] bg-m-card shadow-(--m-card-current-shadow)"
+						>
+							<!-- Level 1 Header (faint blue wash + slim rounded accent capsule beside the avatar) -->
+							<div class="m-current-head">
+								<div class="flex items-start gap-2 px-4 pt-3 {traffic ? 'pb-2' : 'pb-3'}">
+									<button
+										data-slot="surface-button"
+										type="button"
+										aria-expanded={!activeTreeCollapsed}
+										aria-controls={treeId}
+										aria-label={preview ? (activeProfile.routingState == null ? '切换到此配置' : '退出节点预选') : activeTreeCollapsed
+											? `展开 ${activeProfile.name}`
+											: `收起 ${activeProfile.name}`}
+										class="flex min-h-[44px] min-w-0 flex-1 items-center gap-2.5 rounded-xl text-left transition-opacity duration-150 active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+										onclick={() => handleHeader(activeProfile)}
+									>
+										<ProfileAvatar profile={activeProfile} />
+										<span class="min-w-0 flex-1">
+											<span class="flex min-w-0 items-center gap-1.5">
+												<span class="min-w-0 truncate text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">
+													{activeProfile.name}
+												</span>
+												<span
+													class="inline-flex h-[18px] flex-none items-center rounded-full bg-m-blue-soft px-2 text-[11px] leading-[14px] font-medium text-m-blue-text"
+												>
+													{preview ? '预选' : '当前'}
+												</span>
+												<ChevronDown size={16} strokeWidth={2} aria-hidden="true"
+													class="flex-none text-m-muted motion-safe:transition-transform {activeTreeCollapsed ? 'duration-[182ms] ease-in' : 'rotate-180 duration-[280ms] ease-out'}" />
+											</span>
+											<span class="font-num tnum mt-0.5 block truncate text-[12px] leading-[17px] font-normal text-m-muted">
+												{isSubscription ? '远程' : '本地'} · {totalNodes} 个节点 · {preview
+													? activeProfile.routingState === 'pending' ? '规则同步中' : activeProfile.routingState != null ? '路由未就绪' : '点按切换配置'
+													: formatProfileTimestamp(activeProfile)}
+											</span>
+										</span>
+									</button>
+
+									<div class="-mt-1 -mr-1.5 flex flex-none items-center">
+										{#if isSubscription}
+											<button
+												data-slot="surface-button"
+												type="button"
+												disabled={isUpdating || mobileApp.subscriptionLocked(activeProfile)}
+												aria-busy={isUpdating}
+												aria-label={`刷新订阅 ${activeProfile.name}`}
+												class="grid size-11 place-items-center rounded-full text-m-blue transition-colors duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg disabled:opacity-75 disabled:active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+												onclick={() => void handleUpdateProfile(activeProfile)}
+											>
+												<RefreshArrowIcon
+													size={18}
+													strokeWidth={1.75}
+													class={isUpdating ? 'm-progress-spin' : ''}
+													aria-hidden="true"
+												/>
+											</button>
+										{/if}
+										<button
+											data-slot="surface-button"
+											type="button"
+											aria-label={`更多操作：${activeProfile.name}`}
+											class="grid size-11 place-items-center rounded-full text-m-sub transition-opacity duration-150 active:bg-m-blue-soft/60 active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+											onclick={() => mobileNav.openProfileMoreSheet(activeProfile.id)}
+										>
+											<Ellipsis size={20} strokeWidth={1.75} aria-hidden="true" />
+										</button>
+									</div>
+								</div>
+
+								<!-- Level 1 Traffic Progress Bar (strictly omitted if no traffic data) -->
+								{#if traffic}
+									<div class="px-4 pb-3">
+										<div class="font-num tnum mb-1.5 flex items-center justify-between gap-2 text-[11px] leading-[14px] font-normal text-m-sub">
+											<span class="truncate">{traffic.usageLabel}</span>
+											{#if traffic.expireLabel}
+												<span class="flex-none text-m-muted">{traffic.expireLabel}</span>
+											{/if}
+										</div>
+										{#if traffic.clampedPercent !== null}
+											<div class="h-[5px] w-full overflow-hidden rounded-full bg-m-fill">
+												<div
+													class="h-full rounded-full transition-[width] duration-200 {traffic.barColorClass}"
+													style="width: {traffic.clampedPercent}%"
+												></div>
+											</div>
+										{/if}
+									</div>
+								{/if}
+							</div>
+
+							<!-- Seamless Body Inside Same Card -->
+							<NodeDisclosure id={treeId} expanded={!activeTreeCollapsed} {instant} duration={280}>
+								<div class="border-t-[0.5px] border-m-line"></div>
+								{#if !preview && mobileApp.groups.length > 0}
+									<!-- Level 2: Policy Groups (Max 3 Levels Hard Cap) -->
+									<div class="m-divider-list m-divider-inset-text">
+										{#each mobileApp.groups as group, index (group.name)}
+											{@const expanded = isGroupExpanded(group.name, index)}
+											{@const selectedNode = resolveGroupSelectedNode(group)}
+											{@const groupProbing = mobileApp.groupProbeProgress(group.name)}
+											{@const groupMemberCount = mobileApp.visibleGroupMemberTags(group).length}
+											{@const panelId = treeId + '-group-' + index}
+											<div
+												class="m-divider-row"
+												data-tour-target={index === 0 ? 'node-select' : undefined}
+											>
+												<div class="flex items-center justify-between gap-1 px-4 py-2">
+													<button
+														data-slot="surface-button"
+														type="button"
+														aria-expanded={expanded}
+														aria-controls={panelId}
+														aria-label={expanded ? `收起分组 ${group.name}` : `展开分组 ${group.name}`}
+														class="flex min-h-[44px] min-w-0 flex-1 items-center gap-2.5 rounded-xl py-0.5 text-left active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+														onclick={() => toggleGroup(group.name, index)}
+													>
+														<span
+															class="size-2 flex-none rounded-full transition-colors {expanded
+																? 'bg-m-blue'
+																: 'bg-m-dim'}"
+															aria-hidden="true"
+														></span>
+														<span class="min-w-0 flex-1">
+															<span class="flex items-center gap-1.5">
+																<span class="truncate text-[16px] leading-[22px] font-medium tracking-normal text-m-text">
+																	{group.name}
+																</span>
+																<span class="font-num tnum inline-flex h-[18px] flex-none items-center rounded-full bg-m-fill px-2 text-[11px] leading-[14px] font-medium text-m-sub">
+																	{groupMemberCount} 个节点
+																</span>
+																<ChevronDown
+																	size={16}
+																	strokeWidth={2}
+																	class="flex-none text-m-muted motion-safe:transition-transform {expanded ? 'rotate-180 duration-[220ms] ease-out' : 'duration-[143ms] ease-in'}"
+																	aria-hidden="true"
+																/>
+															</span>
+															<span class="mt-0.5 flex items-center gap-1.5 text-[12px] leading-[17px] font-normal text-m-muted">
+																<span class="truncate">
+																	{formatGroupKindLabel(group.kind)} · {group.selected
+																		? `当前 ${cleanNodeDisplayName(group.selected)}`
+																		: '点按展开选择'}
+																</span>
+																{#if groupProbing}
+																	<span class="flex-none text-[12px] leading-[17px] font-medium text-m-blue-text">
+																		测速中
+																	</span>
+																{:else if selectedNode}
+																	<span
+																		class="font-num tnum flex-none text-[12px] leading-[17px] font-normal {latencyColorClass(selectedNode.delayMs, selectedNode.alive)}"
+																	>
+																		{formatLatencyText(selectedNode.delayMs, selectedNode.alive, selectedNode.probeErrorKind)}
+																	</span>
+																{/if}
+															</span>
+														</span>
+													</button>
+
+													<NodeProbeButton {group} />
+
+													<button
+														data-slot="surface-button"
+														type="button"
+														aria-label={`查看分组详情 ${group.name}`}
+														class="-mr-1.5 grid size-11 flex-none place-items-center rounded-full text-m-muted active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+														onclick={() => mobileNav.open('group-detail', { group: group.name })}
+													>
+														<ChevronRight size={18} strokeWidth={2} aria-hidden="true" />
+													</button>
+												</div>
+												{#if groupProbing}
+													<div role="progressbar" aria-label={group.name + ' 测速进度'}
+														aria-valuenow={groupProbing.done} aria-valuemin={0} aria-valuemax={groupProbing.total}
+														class="mx-4 -mt-1 mb-1 h-[3px] overflow-hidden rounded-full bg-m-fill">
+														<div class="h-full origin-left bg-m-blue" style:transform={'scaleX(' + groupProbing.done / groupProbing.total + ')'}></div>
+													</div>
+												{/if}
+
+												<NodeDisclosure id={panelId} {expanded} {instant} duration={220}>
+													{@const allMembers = getLevel3Members(group)}
+													<div class="px-2 pb-2">
+														{#if allMembers.length === 0}
+															<p class="px-4 py-3 text-center text-[12px] leading-[17px] font-normal text-m-muted">
+																该策略组暂无可用成员
+															</p>
+														{:else}
+															<div class="grid gap-2 {gridClass}">
+																{#each allMembers as member (member.tag)}
+																	{@render nodeTile(member, group.name, group.selected === member.tag)}
+																{/each}
+															</div>
+														{/if}
+													</div>
+												</NodeDisclosure>
+											</div>
+										{/each}
+									</div>
+								{:else if fallbackNodes.length > 0}
+									<div class="px-2 py-2" data-tour-target="node-select">
+										<div class="grid gap-2 {gridClass}">
+											{#each fallbackNodes as node (node.tag)}
+												{@render nodeTile(
+													{ kind: 'node', tag: node.tag, node },
+													node.groups[0] ?? mobileApp.activeGroupName,
+													preview ? preview.selected === node.tag : mobileApp.demoMode && mobileApp.currentNode?.tag === node.tag,
+													preview ?? undefined,
+												)}
+											{/each}
+										</div>
+									</div>
+								{:else}
+									<p class="px-4 py-4 text-center text-[13px] leading-[18px] font-normal text-m-muted">
+										当前配置暂无可用节点，可刷新订阅或添加新配置。
+									</p>
+								{/if}
+							</NodeDisclosure>
+						</section>
+					{:else}
+						{@const isSubscription = profile.kind === 'subscription'}
+						{@const isUpdating = mobileApp.isUpdatingProfile(profile.id)}
+						{@const totalNodes = resolveNodeTotal(profile)}
+						{@const traffic = formatSubscriptionTraffic(profile)}
+						<div data-profile-card={profile.id} class="overflow-hidden rounded-[var(--m-r-card)] bg-m-card shadow-(--m-card-shadow)">
+							<div class="flex items-center gap-2 px-4 py-2.5">
 								<button
 									data-slot="surface-button"
 									type="button"
-									aria-expanded={!activeTreeCollapsed}
-									aria-controls={treeId}
-									aria-label={preview ? (activeProfile.routingState == null ? '切换到此配置' : '退出节点预选') : activeTreeCollapsed
-										? `展开 ${activeProfile.name}`
-										: `收起 ${activeProfile.name}`}
-									class="flex min-h-[44px] min-w-0 flex-1 items-center gap-2.5 rounded-xl text-left transition-opacity duration-150 active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-									onclick={() => handleHeader(activeProfile)}
+									disabled={mobileApp.isSwitchingProfile}
+									aria-busy={mobileApp.isSwitchingProfile}
+									aria-label={`${profile.active ? '返回当前配置' : canPreview(profile) ? '预选节点' : '切换并展开配置'}：${profile.name}`}
+									class="flex min-h-[48px] min-w-0 flex-1 items-center gap-2.5 rounded-xl text-left transition-opacity duration-150 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+									onclick={() => void handleSelectProfile(profile)}
 								>
-									<ProfileAvatar profile={activeProfile} />
+									<ProfileAvatar {profile} />
 									<span class="min-w-0 flex-1">
-										<span class="flex min-w-0 items-center gap-1.5">
-											<span class="min-w-0 truncate text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">
-												{activeProfile.name}
-											</span>
-											<span
-												class="inline-flex h-[18px] flex-none items-center rounded-full bg-m-blue-soft px-2 text-[11px] leading-[14px] font-medium text-m-blue-text"
-											>
-												{preview ? '预选' : '当前'}
-											</span>
-											<ChevronDown size={16} strokeWidth={2} aria-hidden="true"
-												class="flex-none text-m-muted motion-safe:transition-transform {activeTreeCollapsed ? 'duration-[182ms] ease-in' : 'rotate-180 duration-[280ms] ease-out'}" />
+										<span class="block truncate text-[16px] leading-[22px] font-medium tracking-[-0.01em] text-m-text">
+											{profile.name}
 										</span>
 										<span class="font-num tnum mt-0.5 block truncate text-[12px] leading-[17px] font-normal text-m-muted">
-											{isSubscription ? '远程' : '本地'} · {totalNodes} 个节点 · {preview
-												? activeProfile.routingState === 'pending' ? '规则同步中' : activeProfile.routingState != null ? '路由未就绪' : '点按切换配置'
-												: formatProfileTimestamp(activeProfile)}
+											{profile.active ? '当前' : isSubscription ? '远程' : '本地'} · {totalNodes} 个节点 · {formatProfileTimestamp(profile)}
 										</span>
 									</span>
 								</button>
 
-								<div class="-mt-1 -mr-1.5 flex flex-none items-center">
+								<div class="-mr-1.5 flex flex-none items-center">
 									{#if isSubscription}
 										<button
 											data-slot="surface-button"
 											type="button"
-											disabled={isUpdating || mobileApp.subscriptionLocked(activeProfile)}
+											disabled={isUpdating || mobileApp.subscriptionLocked(profile)}
 											aria-busy={isUpdating}
-											aria-label={`刷新订阅 ${activeProfile.name}`}
+											aria-label={`刷新订阅 ${profile.name}`}
 											class="grid size-11 place-items-center rounded-full text-m-blue transition-colors duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg disabled:opacity-75 disabled:active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-											onclick={() => void handleUpdateProfile(activeProfile)}
+											onclick={() => void handleUpdateProfile(profile)}
 										>
 											<RefreshArrowIcon
 												size={18}
@@ -460,16 +665,15 @@
 									<button
 										data-slot="surface-button"
 										type="button"
-										aria-label={`更多操作：${activeProfile.name}`}
-										class="grid size-11 place-items-center rounded-full text-m-sub transition-opacity duration-150 active:bg-m-blue-soft/60 active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-										onclick={() => mobileNav.openProfileMoreSheet(activeProfile.id)}
+										aria-label={`更多操作：${profile.name}`}
+										class="grid size-11 place-items-center rounded-full text-m-sub transition-opacity duration-150 active:bg-m-fill active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+										onclick={() => mobileNav.openProfileMoreSheet(profile.id)}
 									>
 										<Ellipsis size={20} strokeWidth={1.75} aria-hidden="true" />
 									</button>
 								</div>
 							</div>
 
-							<!-- Level 1 Traffic Progress Bar (strictly omitted if no traffic data) -->
 							{#if traffic}
 								<div class="px-4 pb-3">
 									<div class="font-num tnum mb-1.5 flex items-center justify-between gap-2 text-[11px] leading-[14px] font-normal text-m-sub">
@@ -489,214 +693,7 @@
 								</div>
 							{/if}
 						</div>
-
-						<!-- Seamless Body Inside Same Card -->
-						<NodeDisclosure id={treeId} expanded={!activeTreeCollapsed} {instant} duration={280}>
-							<div class="border-t-[0.5px] border-m-line"></div>
-							{#if !preview && mobileApp.groups.length > 0}
-								<!-- Level 2: Policy Groups (Max 3 Levels Hard Cap) -->
-								<div class="m-divider-list m-divider-inset-text">
-									{#each mobileApp.groups as group, index (group.name)}
-										{@const expanded = isGroupExpanded(group.name, index)}
-										{@const selectedNode = resolveGroupSelectedNode(group)}
-										{@const groupProbing = mobileApp.groupProbeProgress(group.name)}
-										{@const groupMemberCount = mobileApp.visibleGroupMemberTags(group).length}
-										{@const panelId = treeId + '-group-' + index}
-										<div
-											class="m-divider-row"
-											data-tour-target={index === 0 ? 'node-select' : undefined}
-										>
-											<div class="flex items-center justify-between gap-1 px-4 py-2">
-												<button
-													data-slot="surface-button"
-													type="button"
-													aria-expanded={expanded}
-													aria-controls={panelId}
-													aria-label={expanded ? `收起分组 ${group.name}` : `展开分组 ${group.name}`}
-													class="flex min-h-[44px] min-w-0 flex-1 items-center gap-2.5 rounded-xl py-0.5 text-left active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-													onclick={() => toggleGroup(group.name, index)}
-												>
-													<span
-														class="size-2 flex-none rounded-full transition-colors {expanded
-															? 'bg-m-blue'
-															: 'bg-m-dim'}"
-														aria-hidden="true"
-													></span>
-													<span class="min-w-0 flex-1">
-														<span class="flex items-center gap-1.5">
-															<span class="truncate text-[16px] leading-[22px] font-medium tracking-normal text-m-text">
-																{group.name}
-															</span>
-															<span class="font-num tnum inline-flex h-[18px] flex-none items-center rounded-full bg-m-fill px-2 text-[11px] leading-[14px] font-medium text-m-sub">
-																{groupMemberCount} 个节点
-															</span>
-															<ChevronDown
-																size={16}
-																strokeWidth={2}
-																class="flex-none text-m-muted motion-safe:transition-transform {expanded ? 'rotate-180 duration-[220ms] ease-out' : 'duration-[143ms] ease-in'}"
-																aria-hidden="true"
-															/>
-														</span>
-														<span class="mt-0.5 flex items-center gap-1.5 text-[12px] leading-[17px] font-normal text-m-muted">
-															<span class="truncate">
-																{formatGroupKindLabel(group.kind)} · {group.selected
-																	? `当前 ${cleanNodeDisplayName(group.selected)}`
-																	: '点按展开选择'}
-															</span>
-															{#if groupProbing}
-																<span class="flex-none text-[12px] leading-[17px] font-medium text-m-blue-text">
-																	测速中
-																</span>
-															{:else if selectedNode}
-																<span
-																	class="font-num tnum flex-none text-[12px] leading-[17px] font-normal {latencyColorClass(selectedNode.delayMs, selectedNode.alive)}"
-																>
-																	{formatLatencyText(selectedNode.delayMs, selectedNode.alive, selectedNode.probeErrorKind)}
-																</span>
-															{/if}
-														</span>
-													</span>
-												</button>
-
-												<NodeProbeButton {group} />
-
-												<button
-													data-slot="surface-button"
-													type="button"
-													aria-label={`查看分组详情 ${group.name}`}
-													class="-mr-1.5 grid size-11 flex-none place-items-center rounded-full text-m-muted active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-													onclick={() => mobileNav.open('group-detail', { group: group.name })}
-												>
-													<ChevronRight size={18} strokeWidth={2} aria-hidden="true" />
-												</button>
-											</div>
-											{#if groupProbing}
-												<div role="progressbar" aria-label={group.name + ' 测速进度'}
-													aria-valuenow={groupProbing.done} aria-valuemin={0} aria-valuemax={groupProbing.total}
-													class="mx-4 -mt-1 mb-1 h-[3px] overflow-hidden rounded-full bg-m-fill">
-													<div class="h-full origin-left bg-m-blue" style:transform={'scaleX(' + groupProbing.done / groupProbing.total + ')'}></div>
-												</div>
-											{/if}
-
-											<NodeDisclosure id={panelId} {expanded} {instant} duration={220}>
-												{@const allMembers = getLevel3Members(group)}
-												<div class="px-2 pb-2">
-													{#if allMembers.length === 0}
-														<p class="px-4 py-3 text-center text-[12px] leading-[17px] font-normal text-m-muted">
-															该策略组暂无可用成员
-														</p>
-													{:else}
-														<div class="grid gap-2 {gridClass}">
-															{#each allMembers as member (member.tag)}
-																{@render nodeTile(member, group.name, group.selected === member.tag)}
-															{/each}
-														</div>
-													{/if}
-												</div>
-											</NodeDisclosure>
-										</div>
-									{/each}
-								</div>
-							{:else if fallbackNodes.length > 0}
-								<div class="px-2 py-2" data-tour-target="node-select">
-									<div class="grid gap-2 {gridClass}">
-										{#each fallbackNodes as node (node.tag)}
-											{@render nodeTile(
-												{ kind: 'node', tag: node.tag, node },
-												node.groups[0] ?? mobileApp.activeGroupName,
-												preview ? preview.selected === node.tag : mobileApp.demoMode && mobileApp.currentNode?.tag === node.tag,
-												preview ?? undefined,
-											)}
-										{/each}
-									</div>
-								</div>
-							{:else}
-								<p class="px-4 py-4 text-center text-[13px] leading-[18px] font-normal text-m-muted">
-									当前配置暂无可用节点，可刷新订阅或添加新配置。
-								</p>
-							{/if}
-						</NodeDisclosure>
-					</section>
-				{/if}
-
-				<!-- Other Inactive Profiles: Compact Flat White Cards (Tap to Activate & Expand) -->
-				{#each inactiveProfiles as profile (profile.id)}
-					{@const isSubscription = profile.kind === 'subscription'}
-					{@const isUpdating = mobileApp.isUpdatingProfile(profile.id)}
-					{@const totalNodes = resolveNodeTotal(profile)}
-					{@const traffic = formatSubscriptionTraffic(profile)}
-					<div class="overflow-hidden rounded-[var(--m-r-card)] bg-m-card shadow-(--m-card-shadow)">
-						<div class="flex items-center gap-2 px-4 py-2.5">
-							<button
-								data-slot="surface-button"
-								type="button"
-								disabled={mobileApp.isSwitchingProfile}
-								aria-busy={mobileApp.isSwitchingProfile}
-								aria-label={`${profile.active ? '返回当前配置' : canPreview(profile) ? '预选节点' : '切换并展开配置'}：${profile.name}`}
-								class="flex min-h-[48px] min-w-0 flex-1 items-center gap-2.5 rounded-xl text-left transition-opacity duration-150 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-								onclick={() => void handleSelectProfile(profile)}
-							>
-								<ProfileAvatar {profile} />
-								<span class="min-w-0 flex-1">
-									<span class="block truncate text-[16px] leading-[22px] font-medium tracking-[-0.01em] text-m-text">
-										{profile.name}
-									</span>
-									<span class="font-num tnum mt-0.5 block truncate text-[12px] leading-[17px] font-normal text-m-muted">
-										{profile.active ? '当前' : isSubscription ? '远程' : '本地'} · {totalNodes} 个节点 · {formatProfileTimestamp(profile)}
-									</span>
-								</span>
-							</button>
-
-							<div class="-mr-1.5 flex flex-none items-center">
-								{#if isSubscription}
-									<button
-										data-slot="surface-button"
-										type="button"
-										disabled={isUpdating || mobileApp.subscriptionLocked(profile)}
-										aria-busy={isUpdating}
-										aria-label={`刷新订阅 ${profile.name}`}
-										class="grid size-11 place-items-center rounded-full text-m-blue transition-colors duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg disabled:opacity-75 disabled:active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-										onclick={() => void handleUpdateProfile(profile)}
-									>
-										<RefreshArrowIcon
-											size={18}
-											strokeWidth={1.75}
-											class={isUpdating ? 'm-progress-spin' : ''}
-											aria-hidden="true"
-										/>
-									</button>
-								{/if}
-								<button
-									data-slot="surface-button"
-									type="button"
-									aria-label={`更多操作：${profile.name}`}
-									class="grid size-11 place-items-center rounded-full text-m-sub transition-opacity duration-150 active:bg-m-fill active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-									onclick={() => mobileNav.openProfileMoreSheet(profile.id)}
-								>
-									<Ellipsis size={20} strokeWidth={1.75} aria-hidden="true" />
-								</button>
-							</div>
-						</div>
-
-						{#if traffic}
-							<div class="px-4 pb-3">
-								<div class="font-num tnum mb-1.5 flex items-center justify-between gap-2 text-[11px] leading-[14px] font-normal text-m-sub">
-									<span class="truncate">{traffic.usageLabel}</span>
-									{#if traffic.expireLabel}
-										<span class="flex-none text-m-muted">{traffic.expireLabel}</span>
-									{/if}
-								</div>
-								{#if traffic.clampedPercent !== null}
-									<div class="h-[5px] w-full overflow-hidden rounded-full bg-m-fill">
-										<div
-											class="h-full rounded-full transition-[width] duration-200 {traffic.barColorClass}"
-											style="width: {traffic.clampedPercent}%"
-										></div>
-									</div>
-								{/if}
-							</div>
-						{/if}
-					</div>
+					{/if}
 				{/each}
 			</div>
 		{/if}
