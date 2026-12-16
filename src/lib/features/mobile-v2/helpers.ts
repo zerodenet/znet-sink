@@ -1,4 +1,3 @@
-import appPackage from '../../../../package.json' with { type: 'json' };
 import { subscriptionUsage } from '../mobile/subscription-usage';
 import { parseNodeName } from '$lib/services/node-utils';
 import type { ClientScope, PolicyGroup, ProbeObservation } from '$lib/types/gui-api';
@@ -330,13 +329,14 @@ export interface SubscriptionUserAgentPreset {
   description: string;
 }
 
-export const DEFAULT_SUBSCRIPTION_USER_AGENT_HINT = '首次使用 Zero，必要时依次尝试组合标识和独立客户端；刷新优先沿用成功身份';
+export const DEFAULT_SUBSCRIPTION_USER_AGENT_HINT = '自动选择适合此订阅的客户端标识。';
 
 export const SUBSCRIPTION_USER_AGENT_PRESETS: readonly SubscriptionUserAgentPreset[] = [
   {
     value: '',
-    label: '自动（首次优先 ZNet-Sink）',
-    description: DEFAULT_SUBSCRIPTION_USER_AGENT_HINT,
+    label: '自动',
+    // The row already shows DEFAULT_SUBSCRIPTION_USER_AGENT_HINT; do not repeat it here.
+    description: '',
   },
   { value: 'Clash.Meta', label: 'Clash Meta / Mihomo', description: 'Clash.Meta' },
   { value: 'mihomo/1.19.28', label: 'Mihomo (1.19)', description: 'mihomo/1.19.28' },
@@ -360,16 +360,9 @@ export function formatSubscriptionUserAgentLabel(
   cachedAgent?: string,
 ): string {
   const trimmed = (value ?? '').trim();
-  if (!trimmed) {
-    const client = 'ZNet-Sink/' + appPackage.version;
-    if (format !== 'auto') return '固定 · ' + (format === 'clash-yaml' ? 'Clash.Meta' : client);
-    if (cachedAgent === client + ' (Android; Clash.Meta; mihomo; sing-box)') return '刷新优先 · Zero 组合兼容';
-    // Only negotiated presets can be reused; the explicit Zero preset isn't
-    // the host's versioned default. Never display arbitrary cached strings.
-    const known = cachedAgent === client || (cachedAgent && cachedAgent !== 'Zero/0.0.3' &&
-      SUBSCRIPTION_USER_AGENT_PRESETS.some(p => p.value === cachedAgent));
-    return known ? '刷新优先 · ' + cachedAgent : '首次 · ' + client;
-  }
+  if (!trimmed) return '自动';
+  // Runtime branch selection is unchanged elsewhere; this display summary is
+  // intentionally limited to 自动 for every automatic path.
   const preset = SUBSCRIPTION_USER_AGENT_PRESETS.find((item) => item.value === trimmed);
   return preset ? `${preset.label}（${preset.value}）` : trimmed;
 }

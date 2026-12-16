@@ -5,25 +5,30 @@ import { test } from 'node:test';
 test('mobile main policy: current host identity, explicit settings and closed diagnostics', async () => {
   const ua = await import('../src/lib/features/mobile-v2/helpers.ts');
   const version = readFileSync('src-tauri/Cargo.toml', 'utf8').match(/^version = "([^"]+)"/m)[1];
-  const first = '首次 · ZNet-Sink/' + version;
+  const auto = '自动';
   const combo = 'ZNet-Sink/' + version + ' (Android; Clash.Meta; mihomo; sing-box)';
-  assert.equal(ua.formatSubscriptionUserAgentLabel('', 'auto', combo), '刷新优先 · Zero 组合兼容');
-  assert.equal(ua.formatSubscriptionUserAgentLabel('', 'auto', combo + ' private-marker'), first);
-  assert.equal(ua.formatSubscriptionUserAgentLabel('', 'auto', 'Surge/5'), '刷新优先 · Surge/5');
+  // Copy-only: every automatic path collapses to the same short summary; no
+  // cached identity, format, version or attempt order is exposed in the UI.
+  const automaticCases = [
+    ua.formatSubscriptionUserAgentLabel('', 'auto', combo),
+    ua.formatSubscriptionUserAgentLabel('', 'auto', combo + ' private-marker'),
+    ua.formatSubscriptionUserAgentLabel('', 'auto', 'Surge/5'),
+    ua.formatSubscriptionUserAgentLabel('', 'auto', 'Clash.Meta'),
+    ua.formatSubscriptionUserAgentLabel('', 'auto', 'private-marker'),
+    ua.formatSubscriptionUserAgentLabel('', 'auto', 'Zero/0.0.3'),
+    ua.formatSubscriptionUserAgentLabel('', 'clash-yaml', 'Surge/5'),
+    ua.formatSubscriptionUserAgentLabel('', 'uri', 'Surge/5'),
+  ];
   for (const blank of [undefined, null, '', '   ']) {
-    assert.equal(ua.formatSubscriptionUserAgentLabel(blank), first);
+    automaticCases.push(ua.formatSubscriptionUserAgentLabel(blank));
   }
-  assert.equal(ua.formatSubscriptionUserAgentLabel('', 'auto', 'Clash.Meta'), '刷新优先 · Clash.Meta');
-  assert.equal(ua.formatSubscriptionUserAgentLabel('', 'auto', 'private-marker'), first);
-  assert.equal(ua.formatSubscriptionUserAgentLabel('', 'auto', 'Zero/0.0.3'), first);
-  assert.equal(ua.formatSubscriptionUserAgentLabel('', 'clash-yaml', 'Surge/5'), '固定 · Clash.Meta');
-  assert.equal(ua.formatSubscriptionUserAgentLabel('', 'uri', 'Surge/5'), '固定 · ZNet-Sink/' + version);
+  for (const label of automaticCases) assert.equal(label, auto);
   assert.equal(ua.formatSubscriptionUserAgentLabel(' manual ', 'auto', 'Surge/5'), 'manual');
-  assert.match(ua.DEFAULT_SUBSCRIPTION_USER_AGENT_HINT, /首次使用 Zero.*依次.*刷新优先/);
+  assert.equal(ua.DEFAULT_SUBSCRIPTION_USER_AGENT_HINT, '自动选择适合此订阅的客户端标识。');
   assert.deepEqual(
     ua.SUBSCRIPTION_USER_AGENT_PRESETS.map((p) => [p.value, p.label, p.description]),
     [
-      ['', '自动（首次优先 ZNet-Sink）', ua.DEFAULT_SUBSCRIPTION_USER_AGENT_HINT],
+      ['', '自动', ''],
       ['Clash.Meta', 'Clash Meta / Mihomo', 'Clash.Meta'],
       ['mihomo/1.19.28', 'Mihomo (1.19)', 'mihomo/1.19.28'],
       ['clash-verge/v2.2.3', 'Clash Verge', 'clash-verge/v2.2.3'],
@@ -34,6 +39,9 @@ test('mobile main policy: current host identity, explicit settings and closed di
       ['Zero/0.0.3', 'Zero', 'Zero/0.0.3'],
     ],
   );
+  // One short hint lives in the row; the auto option must not repeat it.
+  assert.equal(ua.SUBSCRIPTION_USER_AGENT_PRESETS[0].description, '');
+  assert.match(ua.DEFAULT_SUBSCRIPTION_USER_AGENT_HINT, /^自动选择适合此订阅的客户端标识。$/);
   assert.equal(ua.formatSubscriptionUserAgentLabel('Clash.Meta'), 'Clash Meta / Mihomo（Clash.Meta）');
   assert.equal(ua.formatSubscriptionUserAgentLabel('mihomo/1.19.28'), 'Mihomo (1.19)（mihomo/1.19.28）');
   assert.equal(ua.formatSubscriptionUserAgentLabel('Surge/5'), 'Surge（Surge/5）');

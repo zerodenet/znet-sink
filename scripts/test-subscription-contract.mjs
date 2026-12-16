@@ -11,13 +11,13 @@ assert.match(parser, /SubscriptionFormat::ZeroBase64Json => parse_base64_json\(t
 assert.match(proxyConfigService, /const DEFAULT_USER_AGENT: &str/);
 assert.match(proxyConfigService, /\.unwrap_or\(DEFAULT_USER_AGENT\)/);
 
-assert.match(editor, /\{ value: 'auto', label: '自动检测' \}/);
+assert.match(editor, /\{ value: 'auto', label: '自动' \}/);
 assert.match(editor, /\{ value: 'zero-base64-json', label: 'Zero' \}/);
 assert.match(editor, /\{ value: 'clash-yaml', label: 'Clash' \}/);
 assert.doesNotMatch(editor, /value: 'zero-json'/);
 assert.doesNotMatch(editor, /DraggableModal/);
 assert.match(editor, /\$lib\/components\/ui\/dialog/);
-assert.match(editor, /填写后完全覆盖默认 User-Agent/);
+assert.match(editor, /填写后以此标识下载订阅。/);
 assert.match(editor, /<Dialog\.Body class="grid gap-\[15px\]">/);
 
 assert.match(sourceCard, /subscriptionUsage\(sub\)/);
