@@ -3170,6 +3170,7 @@ class MobileV2AppStore {
   private lastAppConfig: AppConfig | null = null;
   importBusy = $state(false);
   importError = $state<string | null>(null);
+  importErrorTitle = $state<string | undefined>();
   importErrorDetail = $state<string | undefined>();
   importRetryable = $state(false);
   private importSeq = 0;
@@ -6888,6 +6889,7 @@ class MobileV2AppStore {
     const current = () => this.importSeq === seq && this.importViewEpoch === viewEpoch && mobileNav.activeTab === tab &&
       mobileNav.sheet === sheet && mobileNav.currentRoute?.key === route?.key;
     this.importError = null;
+    this.importErrorTitle = undefined;
     this.importErrorDetail = undefined;
     this.importRetryable = false;
     this.lastActionError = null;
@@ -6924,6 +6926,12 @@ class MobileV2AppStore {
     return false;
   }
 
+  private rejectUnconfirmedSubscription(current: () => boolean, message: string) {
+    const title = '订阅导入结果未确认';
+    if (current()) this.importErrorTitle = title;
+    return this.rejectImport(current, message, title);
+  }
+
   importSubscriptionLink(url: string, name?: string, options?: ImportSubscriptionOptions): Promise<boolean> {
     const draft = options && { ...options };
     const generation = this.profileSelectionGeneration;
@@ -6946,7 +6954,7 @@ class MobileV2AppStore {
     if (!urlCheck.ok) return this.rejectImport(current, urlCheck.error);
     const cleanUrl = urlCheck.normalized;
     if (this.uncertainImportUrls.has(cleanUrl)) {
-      return this.rejectImport(current, '上一次应用结果尚未确认。请刷新核对，不要重复提交。');
+      return this.rejectUnconfirmedSubscription(current, '上一次应用结果尚未确认。请刷新核对，不要重复提交。');
     }
     let attempts = this.importAttempts.get(owner);
     if (!attempts) {
@@ -7212,6 +7220,11 @@ class MobileV2AppStore {
       if (!retryable && !savedId) this.uncertainImportUrls.add(cleanUrl);
       if (!retryable || savedId) attempts.set(cleanUrl, { id: savedId, revision: savedRevision, active: expectedActiveId,
         generation: selectionGeneration, hostGeneration, blocked: retryable ? undefined : message, detail });
+      // The command receipt can be lost, and file permissions are set after COMMIT.
+      const code = conflict?.code;
+      if (!retryable && !savedId && (unknown || !code || code === 'timeout' || code === 'result_unknown' || code === 'io_error')) {
+        return this.rejectUnconfirmedSubscription(current, message);
+      }
       const retry = retryable ? () => {
         if (!current()) return Promise.resolve(false);
         return this.runImport(next => this.submitSubscription(next, owner, selectionGeneration, url, name, options));
