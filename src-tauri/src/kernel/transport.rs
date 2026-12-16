@@ -170,15 +170,20 @@ fn default_socket_path(kernel_name: &str) -> AppResult<String> {
 }
 
 #[cfg(unix)]
-fn default_socket_path(_kernel_name: &str) -> AppResult<String> {
-    // Default Zero daemon socket: ~/.zero/control.sock
+fn default_socket_path(kernel_name: &str) -> AppResult<String> {
+    let kernel_id = crate::kernel::normalize_kernel_id(kernel_name);
     let home = dirs::home_dir().ok_or_else(|| AppError {
         code: "internal",
         message: "cannot determine home directory for default socket path".to_string(),
         details: None,
     })?;
+    let dir_name = if kernel_id == crate::kernel::DEFAULT_KERNEL_ID {
+        ".zero".to_string()
+    } else {
+        format!(".{kernel_id}")
+    };
     Ok(home
-        .join(".zero")
+        .join(dir_name)
         .join("control.sock")
         .to_string_lossy()
         .to_string())

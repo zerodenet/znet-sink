@@ -45,25 +45,43 @@ static TRAFFIC_BALL_CREATING: AtomicBool = AtomicBool::new(false);
 #[derive(Default)]
 struct RateBaseline {
     generation: u64,
+    kernel_id: String,
     sample: Option<TrafficSample>,
     latest_snapshot: Option<crate::models::gui_core::GuiTrafficSnapshot>,
 }
 
 impl RateBaseline {
+    fn next_for_kernel(
+        &mut self,
+        kernel_id: &str,
+        generation: u64,
+        totals: &GuiTrafficStats,
+        sampled_at: u64,
+    ) -> Option<crate::models::gui_core::GuiTrafficSnapshot> {
+        if self.generation != generation || self.kernel_id != kernel_id {
+            self.generation = generation;
+            self.kernel_id = kernel_id.to_string();
+            self.sample = None;
+            self.latest_snapshot = None;
+        }
+        let snapshot = rate_sample_for_kernel(kernel_id, &mut self.sample, totals, sampled_at)?;
+        self.latest_snapshot = Some(snapshot.clone());
+        Some(snapshot)
+    }
+
+    #[cfg(test)]
     fn next(
         &mut self,
         generation: u64,
         totals: &GuiTrafficStats,
         sampled_at: u64,
     ) -> Option<crate::models::gui_core::GuiTrafficSnapshot> {
-        if self.generation != generation {
-            self.generation = generation;
-            self.sample = None;
-            self.latest_snapshot = None;
-        }
-        let snapshot = rate_sample(&mut self.sample, totals, sampled_at)?;
-        self.latest_snapshot = Some(snapshot.clone());
-        Some(snapshot)
+        self.next_for_kernel(
+            crate::kernel::DEFAULT_KERNEL_ID,
+            generation,
+            totals,
+            sampled_at,
+        )
     }
 
     fn fresh_stable(
@@ -82,20 +100,27 @@ impl RateBaseline {
     }
 }
 
+/// Reset the process-global tray traffic baseline (used when switching kernels).
+pub(crate) fn reset_baseline() {
+    *tray_baseline()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = RateBaseline::default();
+}
+
 /// Return the latest stable traffic snapshot calculated by the active event
 /// stream when it is still fresh (preserving the real observation timestamp).
 pub(crate) fn latest_stable_snapshot(
     app: &AppHandle,
     max_age_ms: u64,
 ) -> Option<crate::models::gui_core::GuiTrafficSnapshot> {
+    let state = app.state::<AppState>();
+    let active_kernel = state.active_kernel_id();
     let baseline = tray_baseline()
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     if baseline.generation == 0
-        || !app
-            .state::<AppState>()
-            .observations()
-            .is_current(baseline.generation)
+        || baseline.kernel_id != active_kernel
+        || !state.observations().is_current(baseline.generation)
     {
         return None;
     }
@@ -129,7 +154,9 @@ pub(crate) fn handle_stats_sample(
         {
             return;
         }
-        let Some(snapshot) = baseline.next(generation, totals, sampled_at_unix_ms) else {
+        let Some(snapshot) =
+            baseline.next_for_kernel(&kernel_id, generation, totals, sampled_at_unix_ms)
+        else {
             return;
         };
         snapshot
@@ -182,11 +209,32 @@ pub fn notify_traffic_ball_runtime_changed(app: &AppHandle) {
     }
 }
 
+#[cfg(test)]
 fn rate_sample(
     baseline: &mut Option<TrafficSample>,
     totals: &GuiTrafficStats,
     sampled_at_unix_ms: u64,
 ) -> Option<crate::models::gui_core::GuiTrafficSnapshot> {
+    rate_sample_for_kernel(
+        crate::kernel::DEFAULT_KERNEL_ID,
+        baseline,
+        totals,
+        sampled_at_unix_ms,
+    )
+}
+
+fn rate_sample_for_kernel(
+    kernel_id: &str,
+    baseline: &mut Option<TrafficSample>,
+    totals: &GuiTrafficStats,
+    sampled_at_unix_ms: u64,
+) -> Option<crate::models::gui_core::GuiTrafficSnapshot> {
+    if baseline
+        .as_ref()
+        .is_some_and(|prev| prev.kernel_id != kernel_id)
+    {
+        *baseline = None;
+    }
     // If the host wall-clock steps backward noticeably (e.g. NTP sync after
     // wake), re-establish the baseline immediately instead of dropping every
     // sample until the clock catches up. Smaller <=2s delayed duplicates are
@@ -211,14 +259,19 @@ fn rate_sample(
     {
         *baseline = None;
     }
+    let source = if kernel_id == crate::kernel::DEFAULT_KERNEL_ID {
+        "zero-stats".to_string()
+    } else {
+        format!("{kernel_id}-stats")
+    };
     let snapshot = build_traffic_snapshot_for_source(
         totals.clone(),
         baseline.as_ref(),
         sampled_at_unix_ms,
-        "zero-stats",
+        &source,
     );
     *baseline = Some(TrafficSample::new(
-        crate::kernel::DEFAULT_KERNEL_ID,
+        kernel_id,
         totals.clone(),
         sampled_at_unix_ms,
     ));

@@ -20,12 +20,20 @@ pub fn get(state: &AppState) -> AppResult<AppConfig> {
 }
 
 pub fn replace(state: &AppState, next: AppConfig) -> AppResult<()> {
-    let mut guard = state
-        .app_config()
-        .write()
-        .map_err(|_| AppError::internal("app_config write lock poisoned"))?;
-    state.db().save_app_config(&next)?;
-    *guard = next;
+    let kernel_changed = {
+        let mut guard = state
+            .app_config()
+            .write()
+            .map_err(|_| AppError::internal("app_config write lock poisoned"))?;
+        let changed = crate::kernel::normalize_kernel_id(&guard.core.kernel)
+            != crate::kernel::normalize_kernel_id(&next.core.kernel);
+        state.db().save_app_config(&next)?;
+        *guard = next;
+        changed
+    };
+    if kernel_changed {
+        state.clear_kernel_runtime_caches();
+    }
     Ok(())
 }
 

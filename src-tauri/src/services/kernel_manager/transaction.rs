@@ -14,8 +14,14 @@ struct BackupEntry {
     existed: bool,
 }
 
+fn default_receipt_kernel_id() -> String {
+    crate::kernel::DEFAULT_KERNEL_ID.to_string()
+}
+
 #[derive(Serialize, Deserialize)]
 struct Receipt {
+    #[serde(default = "default_receipt_kernel_id")]
+    kernel_id: String,
     target: PathBuf,
     state: String,
     owner_pid: u32,
@@ -46,6 +52,17 @@ impl Drop for BundleTransaction {
 /// Only an in-memory live transaction may launch its uncommitted candidate.
 /// PID equality is insufficient after an interrupted upgrade or PID reuse.
 pub fn ensure_no_interrupted_upgrade(backup_root: &Path) -> AppResult<()> {
+    ensure_no_interrupted_upgrade_for(backup_root, None)
+}
+
+/// Check interrupted upgrade receipts scoped to `kernel_id` when provided.
+/// Receipts belonging to a different kernel do not block starting an unrelated
+/// kernel, while corrupted or unreadable receipts always fail closed.
+pub fn ensure_no_interrupted_upgrade_for(
+    backup_root: &Path,
+    kernel_id: Option<&str>,
+) -> AppResult<()> {
+    let target_kernel = kernel_id.map(crate::kernel::normalize_kernel_id);
     let directories = match fs::read_dir(backup_root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -99,6 +116,11 @@ pub fn ensure_no_interrupted_upgrade(backup_root: &Path) -> AppResult<()> {
             message: format!("内核升级记录无法读取，请先检查备份：{}", backup.display()),
             details: Some(serde_json::json!({"backupPath": backup})),
         })?;
+        if let Some(expected_kernel) = target_kernel.as_deref() {
+            if crate::kernel::normalize_kernel_id(&receipt.kernel_id) != expected_kernel {
+                continue;
+            }
+        }
         if !matches!(
             receipt.state.as_str(),
             "committed" | "rolled_back" | "cancelled"
@@ -109,7 +131,11 @@ pub fn ensure_no_interrupted_upgrade(backup_root: &Path) -> AppResult<()> {
                     "检测到未完成的内核升级，已暂停启动和再次升级；请先从备份恢复：{}",
                     backup.display()
                 ),
-                details: Some(serde_json::json!({"backupPath": backup, "state": receipt.state})),
+                details: Some(serde_json::json!({
+                    "backupPath": backup,
+                    "state": receipt.state,
+                    "kernelId": receipt.kernel_id
+                })),
             });
         }
     }
@@ -148,6 +174,7 @@ impl BundleTransaction {
             });
         }
         let receipt = Receipt {
+            kernel_id: default_receipt_kernel_id(),
             target: target.to_owned(),
             state: "pending".into(),
             owner_pid: std::process::id(),

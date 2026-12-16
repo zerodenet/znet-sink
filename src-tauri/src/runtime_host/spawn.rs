@@ -28,10 +28,15 @@ pub(super) fn spawn_core_child(
     app_handle: &AppHandle,
 ) -> AppResult<CoreProcessStatus> {
     let executable_path = snapshot.executable_path.as_deref().unwrap_or_default();
+    let adapter = state.active_kernel()?;
+    let descriptor = adapter.descriptor();
 
-    if let Err(error) = crate::services::kernel_manager::transaction::ensure_no_interrupted_upgrade(
-        &crate::services::data_dir()?.join("kernel-rollback"),
-    ) {
+    if let Err(error) =
+        crate::services::kernel_manager::transaction::ensure_no_interrupted_upgrade_for(
+            &crate::services::data_dir()?.join("kernel-rollback"),
+            Some(&descriptor.id),
+        )
+    {
         let mut process = lock(state.runtime_host().process(), "core_process")?;
         process.status.state = CoreProcessState::Failed;
         process.status.last_error = Some(error.message.clone());
@@ -55,10 +60,14 @@ pub(super) fn spawn_core_child(
     if let Some(working_dir) = snapshot.working_dir.as_deref() {
         command.current_dir(working_dir);
     }
-    // Keep the write end in `Child::stdin` for the entire managed lifetime.
-    // If the GUI exits normally, crashes, or is force-killed, every desktop
-    // OS closes this inherited pipe and Zero observes EOF.
-    command.stdin(Stdio::piped());
+    // Keep the write end in `Child::stdin` when the kernel supports a
+    // parent-lifetime stdin EOF contract (e.g., Zero's `--parent-lifetime-stdin`).
+    let needs_stdin_pipe = adapter.requires_stdin_lifetime_pipe();
+    if needs_stdin_pipe {
+        command.stdin(Stdio::piped());
+    } else {
+        command.stdin(Stdio::null());
+    }
     command.stdout(Stdio::null());
     command.stderr(Stdio::piped());
 
@@ -88,7 +97,7 @@ pub(super) fn spawn_core_child(
     };
 
     let pid = child.id();
-    if child.stdin.is_none() {
+    if needs_stdin_pipe && child.stdin.is_none() {
         let _ = child.kill();
         let _ = child.wait();
         return Err(AppError::internal(
@@ -123,12 +132,14 @@ pub(super) fn spawn_core_child(
         }
     });
 
-    // Running means the IPC endpoint is healthy and belongs to this exact
-    // child, including when starting after an upgrade or watchdog recovery.
-    let ready = readiness::wait_for_ready(&mut child, &snapshot.endpoint)
+    // Running means the active kernel's readiness probe confirmed this child
+    // is healthy, including when starting after an upgrade or watchdog recovery.
+    let ready = readiness::wait_for_ready(&mut child, &snapshot.endpoint, adapter.as_ref())
         .map_err(|error| (ProcessEvent::ReadinessFailed, "startup readiness", error))
         .and_then(|()| {
-            crate::kernel::connection::reset_endpoint(&snapshot.endpoint);
+            if descriptor.control_transport == crate::kernel::KernelControlTransport::LocalIpc {
+                crate::kernel::connection::reset_endpoint(&snapshot.endpoint);
+            }
             tauri::async_runtime::block_on(crate::services::core_config::apply_active_runtime(
                 state,
                 crate::models::core::CoreIpcOptions {

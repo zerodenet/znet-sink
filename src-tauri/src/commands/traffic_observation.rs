@@ -8,7 +8,7 @@ use crate::{
     state::app_state::AppState,
 };
 use serde_json::Value;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 fn options(state: &AppState) -> AppResult<CoreIpcOptions> {
     Ok(core_config::ipc_options_from_app_config(
         &state.get_app_config()?.core,
@@ -52,6 +52,7 @@ pub fn gui_traffic_subscribe_view(
     active: bool,
     watched_keys: Vec<String>,
 ) -> AppResult<traffic_aggregator::TrafficViewPayload> {
+    require_traffic_observation(app.state::<AppState>().inner())?;
     traffic_aggregator::subscribe_view(&app, active, watched_keys)
 }
 #[tauri::command]
@@ -59,6 +60,7 @@ pub fn gui_traffic_refresh_view(
     app: AppHandle,
     rediscover: bool,
 ) -> AppResult<traffic_aggregator::TrafficViewPayload> {
+    require_traffic_observation(app.state::<AppState>().inner())?;
     traffic_aggregator::refresh_view(&app, rediscover)
 }
 #[tauri::command]
@@ -67,6 +69,7 @@ pub async fn gui_traffic_reset_view(
     state: State<'_, AppState>,
     input: ResetInput,
 ) -> AppResult<traffic_aggregator::TrafficViewPayload> {
+    require_traffic_observation(state.inner())?;
     let _operation = state.proxy_config_operation().lock().await;
     traffic_aggregator::reset_view(&app, input, options(state.inner())?).await
 }

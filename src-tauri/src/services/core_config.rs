@@ -5,7 +5,7 @@ use std::time::SystemTime;
 use tauri::State;
 
 use super::data_dir;
-use crate::configuration::{compose, runtime_apply};
+use crate::configuration::runtime_apply;
 use crate::errors::{AppError, AppResult};
 use crate::kernel::transport;
 use crate::models::{
@@ -16,7 +16,7 @@ use crate::models::{
 use crate::services::common::normalize_optional;
 use crate::state::app_state::AppState;
 
-const BOOTSTRAP_FILE: &str = "zero-temp-stub.json";
+pub(crate) const ZERO_BOOTSTRAP_FILE: &str = "zero-temp-stub.json";
 const EXPORTED_CORE_CONFIG_FILE: &str = "zero-active-config.json";
 const MANAGED_CORE_LOG_FILE: &str = "core.log.jsonl";
 
@@ -33,18 +33,19 @@ pub(crate) fn snapshot_for_state(state: &AppState) -> AppResult<CoreConfigSnapsh
 pub fn inspect(state: State<'_, AppState>) -> AppResult<CoreKernelInfo> {
     let app = state.get_app_config()?;
     let has_active_config = app.active_proxy_config_id.is_some();
-    inspect_from_config(&app.core, has_active_config)
+    inspect_from_config_with_registry(&app.core, has_active_config, state.kernel_registry())
 }
 
 pub fn export_active(state: State<'_, AppState>) -> AppResult<CoreConfigExportResult> {
     let (app, active) = state.snapshot_app_and_active()?;
     let active = active.ok_or_else(|| AppError::invalid_argument("no active proxy config"))?;
+    let adapter = state.active_kernel()?;
     let path = default_export_path()?;
     let log_path = managed_core_log_path().ok();
-    let bundle =
-        compose::build_runtime_config(&app, &active, state.db().data_dir(), log_path.as_deref())?;
-    write_core_config(&path, &bundle.kernel_config)?;
-    let snapshot = snapshot_from_app(&app)?;
+    let rendered =
+        adapter.render_runtime_config(&app, &active, state.db().data_dir(), log_path.as_deref())?;
+    write_core_config(&path, &rendered)?;
+    let snapshot = snapshot_from_app_with_registry(&app, state.kernel_registry())?;
 
     Ok(CoreConfigExportResult {
         proxy_config_id: active.id,
@@ -54,9 +55,13 @@ pub fn export_active(state: State<'_, AppState>) -> AppResult<CoreConfigExportRe
 }
 
 /// Persistent management-only bootstrap; never contains profile content.
-pub(crate) fn prepare_bootstrap(_state: &AppState) -> AppResult<()> {
-    let _ = write_minimal_temp_config()?;
-    Ok(())
+/// Delegates to the active [`KernelAdapter`] so non-Zero kernels are never
+/// forced to materialize Zero's bootstrap JSON stub.
+pub(crate) fn prepare_bootstrap(state: &AppState) -> AppResult<Option<PathBuf>> {
+    let adapter = state.active_kernel()?;
+    let dir = data_dir()?;
+    let log_path = managed_core_log_path().ok();
+    adapter.prepare_bootstrap_config(&dir, log_path.as_deref())
 }
 
 pub(crate) fn runtime_candidate(state: &AppState) -> AppResult<Option<serde_json::Value>> {
@@ -67,10 +72,11 @@ pub(crate) fn runtime_candidate(state: &AppState) -> AppResult<Option<serde_json
     if active.content.is_none() {
         return Ok(None);
     }
+    let adapter = state.active_kernel()?;
     let log_path = managed_core_log_path().ok();
-    let bundle =
-        compose::build_runtime_config(&app, &active, state.db().data_dir(), log_path.as_deref())?;
-    Ok(Some(bundle.kernel_config))
+    let rendered =
+        adapter.render_runtime_config(&app, &active, state.db().data_dir(), log_path.as_deref())?;
+    Ok(Some(rendered))
 }
 
 pub(crate) async fn apply_active_runtime(
@@ -99,19 +105,26 @@ fn snapshot_from_app_with_registry(
     registry: &crate::kernel::KernelRegistry,
 ) -> AppResult<CoreConfigSnapshot> {
     let config = &app.core;
-    let executable_path = resolve_executable_path(config);
+    let resolved_adapter = registry.resolve(&config.kernel);
+    let executable_path = resolve_executable_path_with_registry(config, registry);
     let executable_exists = executable_path.as_ref().is_some_and(|path| path.is_file());
     let working_dir = resolve_working_dir(config, executable_path.as_deref());
-    let config_path = data_dir().ok().map(|dir| dir.join(BOOTSTRAP_FILE));
+    let config_path = match (&resolved_adapter, data_dir().ok()) {
+        (Ok(adapter), Some(dir)) => adapter.bootstrap_config_path(&dir),
+        _ => None,
+    };
     let socket = resolve_socket_for_runtime(config, executable_path.as_deref());
     let endpoint = endpoint_from_socket_for_kernel(socket.as_deref(), &config.kernel)?;
     let launch_socket = resolve_launch_socket(config, executable_path.as_deref());
-    let launch_args = match registry.resolve(&config.kernel) {
+    let mut warnings = Vec::new();
+    let launch_args = match &resolved_adapter {
         Ok(adapter) => adapter.build_launch_args(config_path.as_deref(), launch_socket.as_deref()),
-        Err(_) => Vec::new(),
+        Err(error) => {
+            warnings.push(error.message.clone());
+            Vec::new()
+        }
     };
 
-    let mut warnings = Vec::new();
     if executable_path.is_none() {
         warnings.push("core executable path is not configured".to_string());
     } else if !executable_exists {
@@ -145,7 +158,16 @@ pub fn inspect_from_config(
     config: &AppCoreConfig,
     has_active_config: bool,
 ) -> AppResult<CoreKernelInfo> {
-    let executable_path = resolve_executable_path(config);
+    let registry = crate::kernel::KernelRegistry::with_builtin_defaults();
+    inspect_from_config_with_registry(config, has_active_config, &registry)
+}
+
+fn inspect_from_config_with_registry(
+    config: &AppCoreConfig,
+    has_active_config: bool,
+    registry: &crate::kernel::KernelRegistry,
+) -> AppResult<CoreKernelInfo> {
+    let executable_path = resolve_executable_path_with_registry(config, registry);
     let executable_exists = executable_path.as_ref().is_some_and(|path| path.is_file());
     let metadata = executable_path
         .as_ref()
@@ -161,6 +183,9 @@ pub fn inspect_from_config(
         .and_then(system_time_to_unix_ms);
 
     let mut warnings = Vec::new();
+    if let Err(error) = registry.resolve(&config.kernel) {
+        warnings.push(error.message);
+    }
     if executable_path.is_none() {
         warnings.push("core executable path is not configured".to_string());
     } else if !executable_exists {
@@ -181,45 +206,31 @@ pub fn inspect_from_config(
 }
 
 pub fn resolve_executable_path(config: &AppCoreConfig) -> Option<PathBuf> {
-    normalize_optional(config.executable_path.clone())
-        .map(PathBuf::from)
-        .or_else(discover_executable_path)
+    let registry = crate::kernel::KernelRegistry::with_builtin_defaults();
+    resolve_executable_path_with_registry(config, &registry)
 }
 
-/// Locate a Zero binary supplied by the application or an adjacent development
-/// checkout. An explicitly configured path always wins, including when it is
-/// currently missing, so a user choice is never silently replaced.
-fn discover_executable_path() -> Option<PathBuf> {
-    let executable_name = if cfg!(windows) { "zero.exe" } else { "zero" };
-    let mut candidates = Vec::new();
+pub(crate) fn resolve_executable_path_for_state(state: &AppState) -> AppResult<Option<PathBuf>> {
+    let app = state.get_app_config()?;
+    Ok(resolve_executable_path_with_registry(
+        &app.core,
+        state.kernel_registry(),
+    ))
+}
 
-    // Kernel manager installs releases here. This also makes a previously
-    // installed kernel usable after app-config.json is recreated.
-    if let Ok(dir) = data_dir() {
-        candidates.push(dir.join("core").join(executable_name));
-    }
-
-    // Packaged/sidecar builds place the kernel beside the GUI executable.
-    if let Ok(gui_executable) = std::env::current_exe() {
-        if let Some(dir) = gui_executable.parent() {
-            candidates.push(dir.join(executable_name));
-        }
-    }
-
-    // Developer layout: rust/gui/src-tauri and rust/zero are sibling projects.
-    // Restrict build-host path discovery strictly to debug builds so release
-    // artifacts never probe the CI builder's filesystem.
-    #[cfg(debug_assertions)]
-    {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        if let Some(rust_dir) = manifest_dir.parent().and_then(Path::parent) {
-            let zero_target = rust_dir.join("zero").join("target");
-            candidates.push(zero_target.join("debug").join(executable_name));
-            candidates.push(zero_target.join("release").join(executable_name));
-        }
-    }
-
-    candidates.into_iter().find(|path| path.is_file())
+pub(crate) fn resolve_executable_path_with_registry(
+    config: &AppCoreConfig,
+    registry: &crate::kernel::KernelRegistry,
+) -> Option<PathBuf> {
+    normalize_optional(config.executable_path.clone())
+        .map(PathBuf::from)
+        .or_else(|| {
+            let dir = data_dir().ok()?;
+            registry
+                .resolve(&config.kernel)
+                .ok()
+                .and_then(|adapter| adapter.discover_executable(&dir))
+        })
 }
 
 pub fn resolve_socket(config: &AppCoreConfig) -> Option<PathBuf> {
@@ -330,13 +341,23 @@ pub(crate) fn default_export_path() -> AppResult<PathBuf> {
     Ok(data_dir()?.join(EXPORTED_CORE_CONFIG_FILE))
 }
 
-/// Write a minimal temp config so the kernel can start its control plane
-/// even without any proxy configuration. The GUI shows "kernel running,
-/// no proxy config" instead of treating this as a startup failure.
+/// Write a minimal Zero bootstrap config so Zero can start its control plane
+/// even without any proxy configuration.
 pub fn write_minimal_temp_config() -> AppResult<PathBuf> {
-    let path = data_dir()?.join(BOOTSTRAP_FILE);
+    let dir = data_dir()?;
+    let log_path = managed_core_log_path().ok();
+    write_zero_bootstrap_config(&dir, log_path.as_deref())
+}
+
+pub(crate) fn write_zero_bootstrap_config(
+    data_dir: &Path,
+    log_path: Option<&Path>,
+) -> AppResult<PathBuf> {
+    let path = data_dir.join(ZERO_BOOTSTRAP_FILE);
     let mut minimal = minimal_temp_config_content();
-    inject_managed_core_log(&mut minimal)?;
+    if let Some(log_path) = log_path {
+        inject_managed_core_log_at_path(&mut minimal, log_path)?;
+    }
     write_core_config(&path, &minimal)?;
     Ok(path)
 }

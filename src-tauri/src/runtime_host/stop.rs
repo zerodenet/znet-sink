@@ -95,7 +95,7 @@ fn stop_with_cleanup_inner(
         super::cleanup::release_capture(cleanup_system_proxy, crate::capture::dns::release, || {
             system_proxy_guard::clear_on_exit(owned_listener)
         });
-    let (child, stderr_handle, exit_cleanup) = {
+    let (child, stderr_handle, exit_cleanup, owned_kernel, owned_endpoint) = {
         let mut process = lock(state.runtime_host().process(), "core_process")?;
         let exit_cleanup = refresh_locked_status(&mut process, state)?;
         if process.child.is_some() {
@@ -107,15 +107,28 @@ fn stop_with_cleanup_inner(
             process.status.exit_reason = Some(CoreProcessExitReason::Stopped);
             process.status.last_error = None;
         }
+        let owned_kernel = process.status.kernel.clone();
+        let owned_endpoint = process.endpoint.clone();
         // Retire only the endpoint recorded when this owned child became ready.
         if let Some(endpoint) = process.endpoint.as_ref() {
-            crate::kernel::connection::reset_endpoint(endpoint);
+            if state
+                .kernel_registry()
+                .resolve(&owned_kernel)
+                .is_ok_and(|adapter| {
+                    adapter.descriptor().control_transport
+                        == crate::kernel::KernelControlTransport::LocalIpc
+                })
+            {
+                crate::kernel::connection::reset_endpoint(endpoint);
+            }
         }
         process.status.exit_reason = Some(CoreProcessExitReason::Stopped);
         (
             process.child.take(),
             process.stderr_handle.take(),
             exit_cleanup,
+            owned_kernel,
+            owned_endpoint,
         )
     };
     if let Some(cleanup) = exit_cleanup {
@@ -124,14 +137,27 @@ fn stop_with_cleanup_inner(
 
     let Some(mut child) = child else {
         // The GUI only controls children it owns. An independently launched
-        // Zero process is deliberately outside this lifecycle.
+        // kernel process is deliberately outside this lifecycle.
         capture_result?;
         let status = refresh_status(state);
         return status;
     };
 
     let pid = child.id();
-    let wait_result = stop_owned_child(&mut child, Duration::from_secs(5));
+    let graceful_requested = state
+        .kernel_registry()
+        .resolve(&owned_kernel)
+        .ok()
+        .is_some_and(|adapter| {
+            let opts = crate::models::core::CoreIpcOptions {
+                socket: owned_endpoint.as_ref().map(|e| e.path.clone()),
+                timeout_ms: Some(2_000),
+            };
+            tauri::async_runtime::block_on(adapter.request_graceful_stop(pid, opts))
+                .unwrap_or(false)
+        });
+    let wait_result =
+        stop_owned_child_with_hint(&mut child, Duration::from_secs(5), graceful_requested);
 
     let mut process = lock(state.runtime_host().process(), "core_process")?;
     match wait_result {
@@ -190,13 +216,29 @@ fn stop_with_cleanup_inner(
     }
 }
 
-/// Ask Zero to stop by closing the parent-lifetime pipe, then fall back to
-/// terminating this exact child if graceful cleanup does not finish in time.
+/// Ask the managed child to stop gracefully (via stdin parent-lifetime EOF
+/// or adapter graceful-stop hook), then fall back to terminating this exact
+/// child if graceful cleanup does not finish in time.
 pub(super) fn stop_owned_child(
     child: &mut std::process::Child,
     graceful_timeout: Duration,
 ) -> std::io::Result<std::process::ExitStatus> {
-    child.stdin.take();
+    stop_owned_child_with_hint(child, graceful_timeout, false)
+}
+
+fn stop_owned_child_with_hint(
+    child: &mut std::process::Child,
+    graceful_timeout: Duration,
+    graceful_requested: bool,
+) -> std::io::Result<std::process::ExitStatus> {
+    let had_stdin = child.stdin.take().is_some();
+    if !had_stdin && !graceful_requested {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        child.kill()?;
+        return child.wait();
+    }
     let deadline = Instant::now() + graceful_timeout;
     loop {
         if let Some(status) = child.try_wait()? {

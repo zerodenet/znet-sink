@@ -15,12 +15,13 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
 use serde_json::Value;
 
 use crate::errors::{AppError, AppResult};
+use crate::models::app_config::AppConfig;
 use crate::models::core::CoreIpcOptions;
 #[cfg(feature = "tool-dns")]
 use crate::models::gui_core::GuiFakeIpClearResult;
@@ -32,6 +33,7 @@ use crate::models::gui_core::{
     GuiDnsQueryRecord, GuiFeatureStatus, GuiPolicyGroup, GuiPolicySelectionResult, GuiTrafficStats,
     GuiZeroCapabilities,
 };
+use crate::models::proxy_config::ProxyConfig;
 use crate::models::zero_runtime::GuiTunStatus;
 
 use super::descriptor::KernelDescriptor;
@@ -89,7 +91,60 @@ pub trait KernelAdapter: Send + Sync {
         Vec::new()
     }
 
-    // ── Health & capabilities (required) ────────────────────────
+    /// Default executable file names for this kernel on the current OS.
+    fn default_executable_names(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Discover an installed binary for this kernel when the user has not
+    /// configured an explicit `executable_path`. Non-Zero adapters default to
+    /// `None` so they never silently discover and launch Zero.
+    fn discover_executable(&self, _data_dir: &Path) -> Option<PathBuf> {
+        None
+    }
+
+    /// Whether this kernel expects the host to keep `stdin` open as a
+    /// parent-lifetime watchdog pipe (Zero's `--parent-lifetime-stdin`).
+    fn requires_stdin_lifetime_pipe(&self) -> bool {
+        false
+    }
+
+    /// Expected path of the management bootstrap config file if this kernel
+    /// starts from a bootstrap stub before receiving runtime configuration.
+    fn bootstrap_config_path(&self, _data_dir: &Path) -> Option<PathBuf> {
+        None
+    }
+
+    /// Materialize any bootstrap file required before spawning a managed child.
+    /// Kernels that do not require a bootstrap stub return `Ok(None)`.
+    fn prepare_bootstrap_config(
+        &self,
+        _data_dir: &Path,
+        _log_path: Option<&Path>,
+    ) -> AppResult<Option<PathBuf>> {
+        Ok(None)
+    }
+
+    /// Render the runtime configuration payload consumed by this kernel from
+    /// the client's `AppConfig` and active `ProxyConfig`.
+    ///
+    /// Zero overrides this to run `configuration::compose::build_runtime_config`.
+    /// Non-Zero adapters can override this to produce native formats (or keep
+    /// native profile content untouched without forcing Zero JSON schema).
+    fn render_runtime_config(
+        &self,
+        _app: &AppConfig,
+        active: &ProxyConfig,
+        _data_dir: &Path,
+        _log_path: Option<&Path>,
+    ) -> AppResult<Value> {
+        active
+            .content
+            .clone()
+            .ok_or_else(|| AppError::invalid_argument("选中的代理配置暂无内容"))
+    }
+
+    // ── Health, readiness & lifecycle probes (required + defaults) ──
 
     /// Detailed health info (version, uptime, build metadata).
     fn health<'a>(&'a self, options: CoreIpcOptions) -> KernelFuture<'a, GuiCoreHealth>;
@@ -97,6 +152,49 @@ pub trait KernelAdapter: Send + Sync {
     /// Fast liveness check — defaults to [`Self::health`].
     fn readiness_health<'a>(&'a self, options: CoreIpcOptions) -> KernelFuture<'a, GuiCoreHealth> {
         self.health(options)
+    }
+
+    /// Probe whether a newly spawned managed child (`pid`) is ready to accept
+    /// control operations. Zero overrides this to verify PID ownership over
+    /// its bound local IPC handshake; other kernels default to `readiness_health`.
+    fn probe_managed_readiness<'a>(
+        &'a self,
+        _pid: u32,
+        options: CoreIpcOptions,
+    ) -> KernelFuture<'a, ()> {
+        Box::pin(async move {
+            let health = self.readiness_health(options).await?;
+            if health.healthy {
+                Ok(())
+            } else {
+                Err(AppError::internal("kernel has not reported healthy"))
+            }
+        })
+    }
+
+    /// Periodic watchdog liveness check for a managed child process.
+    /// Zero overrides this to send a lightweight IPC `ping`; other kernels
+    /// default to `readiness_health`.
+    fn probe_watchdog_liveness<'a>(&'a self, options: CoreIpcOptions) -> KernelFuture<'a, ()> {
+        Box::pin(async move {
+            let health = self.readiness_health(options).await?;
+            if health.healthy {
+                Ok(())
+            } else {
+                Err(AppError::internal("kernel watchdog health check failed"))
+            }
+        })
+    }
+
+    /// Optional control-plane graceful stop hook invoked before closing the
+    /// lifetime pipe or sending OS termination signals. Returns `Ok(true)` if
+    /// the kernel accepted a graceful shutdown request.
+    fn request_graceful_stop<'a>(
+        &'a self,
+        _pid: u32,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, bool> {
+        Box::pin(async move { Ok(false) })
     }
 
     /// Kernel capability surface (features, adapters, contracts, protocols).

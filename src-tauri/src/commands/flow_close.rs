@@ -7,7 +7,15 @@ use crate::{
 use tauri::{State, Window};
 fn host(state: &AppState, window: &Window) -> AppResult<()> {
     native_documents::require_host(window.label())?;
-    interaction_mode::require_pro_mode(state, "connections")
+    interaction_mode::require_pro_mode(state, "connections")?;
+    let descriptor = state.active_kernel_descriptor()?;
+    if !descriptor.capabilities.connection_close || !descriptor.capabilities.raw_ipc {
+        return Err(crate::errors::AppError::unsupported(format!(
+            "当前内核「{}」不支持批量连接关闭事务",
+            descriptor.display_name
+        )));
+    }
+    Ok(())
 }
 #[tauri::command]
 pub async fn gui_flow_close_inventory(

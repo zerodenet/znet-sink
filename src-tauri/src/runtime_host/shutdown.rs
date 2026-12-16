@@ -77,23 +77,43 @@ pub async fn shutdown_managed_runtime(app_handle: AppHandle) {
                 ));
             }
             if let Some((pid, endpoint)) = owned {
-                let cleanup = tauri::async_runtime::block_on(async {
-                    tokio::time::timeout(
-                        std::time::Duration::from_secs(10),
-                        crate::capture::shutdown::stop_owned_tun(pid, endpoint),
-                    )
-                    .await
-                });
-                let failure = match cleanup {
-                    Ok(Ok(())) => None,
-                    Ok(Err(error)) => Some(error.message),
-                    Err(_) => Some("TUN cleanup timed out".into()),
-                };
-                if let Some(failure) = failure {
-                    state.runtime_host().record_error(failure.clone());
-                    crate::services::file_logger::line(&format!(
-                        "shutdown: {failure}; continuing owned child cleanup"
-                    ));
+                let tun_cleanup_mode = state
+                    .active_kernel_descriptor()
+                    .ok()
+                    .map(|d| (d.capabilities.tun_management, d.capabilities.raw_ipc))
+                    .unwrap_or((false, false));
+                if tun_cleanup_mode.0 {
+                    let cleanup = tauri::async_runtime::block_on(async {
+                        if tun_cleanup_mode.1 {
+                            tokio::time::timeout(
+                                std::time::Duration::from_secs(10),
+                                crate::capture::shutdown::stop_owned_tun(pid, endpoint),
+                            )
+                            .await
+                        } else if let Ok(adapter) = state.active_kernel() {
+                            let opts = crate::models::core::CoreIpcOptions {
+                                socket: Some(endpoint),
+                                timeout_ms: Some(10_000),
+                            };
+                            tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+                                adapter.disable_tun(opts).await.map(|_| ())
+                            })
+                            .await
+                        } else {
+                            Ok(Ok(()))
+                        }
+                    });
+                    let failure = match cleanup {
+                        Ok(Ok(())) => None,
+                        Ok(Err(error)) => Some(error.message),
+                        Err(_) => Some("TUN cleanup timed out".into()),
+                    };
+                    if let Some(failure) = failure {
+                        state.runtime_host().record_error(failure.clone());
+                        crate::services::file_logger::line(&format!(
+                            "shutdown: {failure}; continuing owned child cleanup"
+                        ));
+                    }
                 }
             }
             let cleanup_proxy = state

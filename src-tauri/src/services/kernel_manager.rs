@@ -24,6 +24,7 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600); // 10 min for large
 const RUNTIME_MANIFEST_FILE: &str = ".znet-sink-zero-runtime.json";
 
 mod install;
+pub(crate) mod manifest;
 mod preflight;
 pub(crate) mod transaction;
 pub use install::PreparedKernelInstall;
@@ -148,20 +149,30 @@ pub fn prepare_version(
     };
     let temp_file = workspace.root.join(format!("zero-download.{ext}"));
 
-    // Version listing is metadata-only. Resolve the checksum lazily for the
-    // single release the user actually installs instead of issuing one extra
-    // network request per release while opening the version manager.
-    let expected_sha256 = match expected_sha256
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-    {
-        Some(value) => Some(value),
-        None => fetch_checksum_for_download(manager, &download_url, platform_asset_name())?,
-    };
+    // Resolve verification metadata: prefer Zero's official `release-manifest.json`
+    // (archive sha256 + extracted binary_name + binary_sha256) and fall back to
+    // legacy `.sha256` / `checksums.txt` when installing older releases.
+    let asset_name_hint = download_url
+        .rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| platform_asset_name());
+    let explicit_sha256 = expected_sha256
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty());
+    let verification = fetch_release_verification(
+        manager,
+        &version,
+        &download_url,
+        asset_name_hint,
+        explicit_sha256.as_deref(),
+    )?;
+    let expected_sha256 = verification.archive_sha256;
+    let expected_binary_sha256 = verification.binary_sha256;
+    let manifest_binary_name = verification.binary_name;
 
     let identity = format!(
-        "kernel:{version}:{}:{}",
-        platform_asset_name(),
+        "kernel:{version}:{asset_name_hint}:{}",
         expected_sha256.as_deref().unwrap_or("unverified")
     );
     let download = super::download::fetch(
@@ -231,7 +242,10 @@ pub fn prepare_version(
         .map_err(|e| AppError::internal(format!("failed to create staging dir: {e}")))?;
     extract_archive(&temp_file, &staging)?;
 
-    let executable_name = if cfg!(windows) { "zero.exe" } else { "zero" };
+    let default_executable_name = if cfg!(windows) { "zero.exe" } else { "zero" };
+    let executable_name = manifest_binary_name
+        .as_deref()
+        .unwrap_or(default_executable_name);
 
     // The archive may contain the binary directly or nested inside a
     // subdirectory (e.g. zero-windows-x86_64/zero.exe).  Search for it.
@@ -241,6 +255,9 @@ pub fn prepare_version(
             executable_name
         ))
     })?;
+    if let Some(expected_bin_sha) = expected_binary_sha256.as_deref() {
+        manifest::verify_file_sha256(&staged_binary, expected_bin_sha, "解压后的内核二进制")?;
+    }
     let staged_bundle_dir = staged_binary
         .parent()
         .map(Path::to_path_buf)
@@ -249,10 +266,7 @@ pub fn prepare_version(
     // Target path in the install directory.
     let executable_path = dir.join(executable_name);
     let state = app.state::<crate::state::app_state::AppState>();
-    let current_executable_path = {
-        let app_config = state.get_app_config()?;
-        core_config::resolve_executable_path(&app_config.core)
-    };
+    let current_executable_path = core_config::resolve_executable_path_for_state(&state)?;
     let preflight_config_path = prepare_preflight_config_file(&state, &workspace.root)?;
     let default_install_dir = data_dir()?.join("core");
     let managed_default_dir = same_path(&dir, &default_install_dir);
@@ -297,9 +311,17 @@ pub fn prepare_version(
 }
 
 pub fn detect_installed_version(config: &AppCoreConfig) -> AppResult<KernelVersionDetect> {
+    let registry = crate::kernel::KernelRegistry::with_builtin_defaults();
+    detect_installed_version_with_registry(config, &registry)
+}
+
+pub(crate) fn detect_installed_version_with_registry(
+    config: &AppCoreConfig,
+    registry: &crate::kernel::KernelRegistry,
+) -> AppResult<KernelVersionDetect> {
     crate::mobile_host::require_desktop_runtime("kernel_detect_version")?;
     let _files = install::lock_installed_files()?;
-    let executable_path = core_config::resolve_executable_path(config);
+    let executable_path = core_config::resolve_executable_path_with_registry(config, registry);
 
     match executable_path {
         Some(path) if path.is_file() => {
@@ -325,6 +347,59 @@ pub fn detect_installed_version(config: &AppCoreConfig) -> AppResult<KernelVersi
             executable_exists: false,
         }),
     }
+}
+
+/// Validate a non-Zero local kernel binary (existence, regular file, and
+/// executable permissions) without enforcing Zero's `--parent-lifetime-stdin`
+/// CLI contract.
+pub(crate) fn validate_generic_local_executable(raw_path: &str) -> AppResult<(String, String)> {
+    crate::mobile_host::require_desktop_runtime("kernel_switch_executable")?;
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::invalid_argument("内核可执行文件路径不能为空"));
+    }
+
+    let candidate_path = {
+        let path = PathBuf::from(trimmed);
+        if path.is_absolute() {
+            path
+        } else {
+            std::env::current_dir()
+                .map(|dir| dir.join(&path))
+                .unwrap_or(path)
+        }
+    };
+
+    let metadata = fs::metadata(&candidate_path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            AppError::invalid_argument(format!(
+                "所选内核文件不存在：{}，当前内核保持不变",
+                candidate_path.display()
+            ))
+        } else {
+            AppError::invalid_argument(format!("无法读取所选内核文件（{error}），当前内核保持不变"))
+        }
+    })?;
+
+    if !metadata.is_file() {
+        return Err(AppError::invalid_argument(format!(
+            "所选路径不是可执行文件：{}，当前内核保持不变",
+            candidate_path.display()
+        )));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return Err(AppError::invalid_argument(
+                "所选文件缺少可执行权限，请先赋予可执行权限（chmod +x）后再切换；当前内核保持不变",
+            ));
+        }
+    }
+
+    let detected_version = detect_cli_version(&candidate_path).unwrap_or_else(|| "custom".into());
+    Ok((path_to_string(&candidate_path), detected_version))
 }
 
 pub(crate) fn validate_local_executable(raw_path: &str) -> AppResult<(String, String)> {
@@ -614,6 +689,92 @@ fn is_allowed_github_https_url(url: &str) -> bool {
         .unwrap_or_default()
         .to_ascii_lowercase();
     host == "github.com" || host.ends_with(".githubusercontent.com")
+}
+
+fn fetch_release_verification(
+    manager: &znet_client_core::capability::Manager,
+    requested_version: &str,
+    download_url: &str,
+    asset_name: &str,
+    explicit_sha256: Option<&str>,
+) -> AppResult<manifest::ResolvedArtifactVerification> {
+    if !is_allowed_github_https_url(download_url) {
+        return Err(AppError::invalid_argument(
+            "内核下载地址不在允许的 GitHub 域名范围内",
+        ));
+    }
+
+    if let Some((release_root, _)) = download_url.rsplit_once('/') {
+        let manifest_url = format!("{release_root}/{}", manifest::RELEASE_MANIFEST_FILE);
+        if let Ok(lease) = znet_client_capabilities::host::network(
+            manager,
+            "builtin.kernel.manifest",
+            "network.get",
+            1,
+            2 * 1024 * 1024,
+            Duration::from_secs(30),
+        ) {
+            if let Ok(response) = znet_client_capabilities::network::get(
+                &lease,
+                &manifest_url,
+                "znet-sink",
+                1024 * 1024,
+                &[],
+            )
+            .and_then(|resource| resource.take(&lease))
+            {
+                if (200..300).contains(&response.status) {
+                    let parsed = manifest::parse_zero_release_manifest(&response.body)?;
+                    let normalized_requested = requested_version.trim().trim_start_matches('v');
+                    if !normalized_requested.is_empty() && parsed.version != normalized_requested {
+                        return Err(AppError::internal(format!(
+                            "release-manifest.json 版本不匹配：预期 {normalized_requested}，实际 {}",
+                            parsed.version
+                        )));
+                    }
+                    let (target_os, target_arch) = manifest::current_manifest_target();
+                    let artifact = manifest::select_artifact(
+                        &parsed,
+                        target_os,
+                        target_arch,
+                        Some(asset_name),
+                        None,
+                    )
+                    .ok_or_else(|| {
+                        AppError::internal(format!(
+                            "release-manifest.json 中未找到目标产物 {asset_name} ({target_os}/{target_arch})"
+                        ))
+                    })?;
+                    if let Some(caller_sha) = explicit_sha256 {
+                        if !caller_sha.eq_ignore_ascii_case(&artifact.sha256) {
+                            return Err(AppError::internal(
+                                "调用方提供的压缩包 SHA256 与 release-manifest.json 不一致",
+                            ));
+                        }
+                    }
+                    return Ok(manifest::ResolvedArtifactVerification {
+                        archive_sha256: Some(artifact.sha256.clone()),
+                        binary_name: Some(artifact.binary_name.clone()),
+                        binary_sha256: Some(artifact.binary_sha256.clone()),
+                        from_release_manifest: true,
+                    });
+                }
+            }
+        }
+    }
+
+    // Legacy fallback: `.sha256` sidecar or `checksums.txt` when release-manifest.json
+    // is not published for an older Zero release.
+    let archive_sha256 = match explicit_sha256 {
+        Some(value) => Some(value.to_string()),
+        None => fetch_checksum_for_download(manager, download_url, asset_name)?,
+    };
+    Ok(manifest::ResolvedArtifactVerification {
+        archive_sha256,
+        binary_name: None,
+        binary_sha256: None,
+        from_release_manifest: false,
+    })
 }
 
 fn fetch_checksum_for_download(

@@ -50,7 +50,10 @@ pub async fn interaction_surface(
     let mobile_presentation = cfg!(any(target_os = "android", target_os = "ios"))
         || matches!(presentation, Some(InteractionPresentation::Mobile));
     let is_pro = full_management_presentation(&ui_mode, presentation);
-    let active_kernel_descriptor = state.active_kernel_descriptor().ok();
+    let active_kernel_descriptor = match state.active_kernel_descriptor() {
+        Ok(descriptor) => descriptor,
+        Err(_) => crate::kernel::KernelDescriptor::unregistered(state.active_kernel_id()),
+    };
     let kernel_features = cached_or_query_kernel_features(state.inner()).await;
     let app_config = state.get_app_config()?;
     let ui = app_config.ui;
@@ -87,15 +90,11 @@ pub async fn interaction_surface(
             has_active_config,
             mobile_presentation || endpoints_menu_visible(&ui, has_endpoints),
         ),
-        actions: action_items_for_kernel(
-            is_pro,
-            &kernel_features,
-            active_kernel_descriptor.as_ref(),
-        ),
+        actions: action_items_for_kernel(is_pro, &kernel_features, Some(&active_kernel_descriptor)),
         features: feature_surface_items_for_kernel(
             is_pro,
             &kernel_features,
-            active_kernel_descriptor.as_ref(),
+            Some(&active_kernel_descriptor),
         ),
     })
 }

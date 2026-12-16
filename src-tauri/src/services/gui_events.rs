@@ -538,15 +538,26 @@ fn subscribe_and_forward_events(
                 && last_device_load_at.elapsed() >= DEVICE_LOAD_FALLBACK_INTERVAL
             {
                 last_device_load_at = Instant::now();
-                let opts = app
-                    .try_state::<AppState>()
-                    .and_then(|state| state.get_app_config().ok())
-                    .map(|cfg| {
-                        crate::services::core_config::ipc_options_from_app_config(&cfg.core)
-                    });
-                match tauri::async_runtime::block_on(crate::kernel::zero::queries::device_load(
-                    opts,
-                )) {
+                let query_result = match app.try_state::<AppState>() {
+                    Some(state) => match state.active_kernel() {
+                        Ok(adapter) if adapter.descriptor().capabilities.device_load => {
+                            let opts = state
+                                .get_app_config()
+                                .ok()
+                                .map(|cfg| {
+                                    crate::services::core_config::ipc_options_from_app_config(
+                                        &cfg.core,
+                                    )
+                                })
+                                .unwrap_or_default();
+                            tauri::async_runtime::block_on(adapter.device_load(opts))
+                        }
+                        Ok(_) => Ok(None),
+                        Err(error) => Err(error),
+                    },
+                    None => Ok(None),
+                };
+                match query_result {
                     Ok(Some(snapshot)) => {
                         device_load_supported = Some(true);
                         if subscription.is_current() {

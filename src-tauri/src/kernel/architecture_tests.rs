@@ -38,7 +38,13 @@ fn production_prefix(source: &str) -> &str {
 fn business_layers_never_instantiate_zero_adapter_directly() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let src_root = manifest_dir.join("src");
-    let guarded_dirs = ["commands", "services", "capture", "configuration"];
+    let guarded_dirs = [
+        "commands",
+        "services",
+        "capture",
+        "configuration",
+        "runtime_host",
+    ];
 
     let mut violations = Vec::new();
     for dir_name in guarded_dirs {

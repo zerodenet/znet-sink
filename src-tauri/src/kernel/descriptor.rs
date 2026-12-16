@@ -116,6 +116,30 @@ pub struct KernelDescriptor {
     pub artifact_policy: KernelArtifactPolicy,
 }
 
+impl KernelDescriptor {
+    /// Fail-closed descriptor used when `AppConfig.core.kernel` references an
+    /// unregistered or unknown kernel ID so capability surfaces never fall back
+    /// to Zero's baseline permissions.
+    pub fn unregistered(id: impl Into<String>) -> Self {
+        let id = id.into();
+        Self {
+            display_name: id.clone(),
+            id,
+            official: false,
+            control_transport: KernelControlTransport::ProcessCli,
+            config_format: "unknown".to_string(),
+            capabilities: KernelStaticCapabilities::default(),
+            artifact_policy: KernelArtifactPolicy {
+                immutable_artifacts: true,
+                version_scheme: "unknown".to_string(),
+                supports_managed_download: false,
+                supports_local_binary_switch: false,
+                supports_release_manifest_verification: false,
+            },
+        }
+    }
+}
+
 /// Explicit 7-state capability availability semantics used across services and UI.
 ///
 /// Prevents conflating an unsupported capability on a non-Zero kernel with a

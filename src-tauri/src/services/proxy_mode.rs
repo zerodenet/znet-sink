@@ -77,20 +77,51 @@ pub async fn set(
     })?;
     state.sync_memory_from_db()?;
 
-    let outcome =
-        runtime_apply::apply_active_locked(state.inner(), ApplyTrigger::RouteEdited).await?;
-    if core_was_running {
-        if let Err(err) = outcome.require_success() {
-            if outcome.status == crate::configuration::runtime_apply::ApplyStatus::Failed {
-                let _ = state.db().update_proxy_config_tx(&previous.id, |cfg| {
-                    cfg.proxy_mode = previous_pref.clone();
-                    cfg.updated_at_unix_ms = common::now_unix_ms();
-                    Ok(true)
-                });
-                let _ = state.sync_memory_from_db();
-            }
-            return Err(err);
+    let adapter = state.active_kernel()?;
+    let descriptor = adapter.descriptor();
+    let mode_apply_result = if core_was_running && !descriptor.capabilities.config_hot_reload {
+        let mode_str = match input.mode {
+            GuiProxyMode::Rule => "rule",
+            GuiProxyMode::Direct => "direct",
+            GuiProxyMode::Global => "global",
+        };
+        let options = crate::services::core_config::ipc_options_from_app_config(&app.core);
+        match adapter
+            .set_mode(
+                mode_str.to_string(),
+                next_pref.global_outbound.clone(),
+                options,
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(err) => Err((err, true)),
         }
+    } else {
+        let outcome =
+            runtime_apply::apply_active_locked(state.inner(), ApplyTrigger::RouteEdited).await?;
+        if core_was_running {
+            match outcome.require_success() {
+                Ok(()) => Ok(()),
+                Err(err) => Err((
+                    err,
+                    outcome.status == crate::configuration::runtime_apply::ApplyStatus::Failed,
+                )),
+            }
+        } else {
+            Ok(())
+        }
+    };
+    if let Err((err, rollback)) = mode_apply_result {
+        if rollback {
+            let _ = state.db().update_proxy_config_tx(&previous.id, |cfg| {
+                cfg.proxy_mode = previous_pref.clone();
+                cfg.updated_at_unix_ms = common::now_unix_ms();
+                Ok(true)
+            });
+            let _ = state.sync_memory_from_db();
+        }
+        return Err(err);
     }
     let restart = core_was_running && input.restart_core.unwrap_or(false);
     if restart {

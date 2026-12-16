@@ -1,16 +1,17 @@
 use std::process::Child;
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::json;
 
 use crate::errors::{AppError, AppResult};
-use crate::kernel::{
-    connection::{MultiplexedConnection, ScopedConnection},
-    transport,
-};
-use crate::models::core::CoreEndpoint;
+use crate::kernel::KernelAdapter;
+use crate::models::core::{CoreEndpoint, CoreIpcOptions};
 
-pub(super) fn wait_for_ready(child: &mut Child, endpoint: &CoreEndpoint) -> AppResult<()> {
+pub(super) fn wait_for_ready(
+    child: &mut Child,
+    endpoint: &CoreEndpoint,
+    adapter: &dyn KernelAdapter,
+) -> AppResult<()> {
     let pid = child.id();
     wait(
         || {
@@ -21,51 +22,24 @@ pub(super) fn wait_for_ready(child: &mut Child, endpoint: &CoreEndpoint) -> AppR
                     AppError::internal(format!("failed to inspect core startup: {error}"))
                 })
         },
-        |timeout| probe(endpoint, pid, timeout),
+        |timeout| probe_with_adapter(adapter, endpoint, pid, timeout),
         Duration::from_secs(15),
         Duration::from_millis(100),
         Duration::from_millis(300),
     )
 }
 
-fn probe(endpoint: &CoreEndpoint, pid: u32, timeout: Duration) -> AppResult<()> {
-    let deadline = Instant::now() + timeout;
-    // Released Windows kernels may close a one-shot pipe before the response
-    // is consumed. Use the acknowledged subscription handshake already used
-    // by normal client control, and check both facts over that same peer.
-    let scoped = ScopedConnection::connect(endpoint.clone(), timeout)?;
-    let connection = scoped.connection();
-    let health = query(connection, "health", deadline)?;
-    if health.get("healthy").and_then(Value::as_bool) != Some(true) {
-        return Err(AppError::internal("core IPC has not reported healthy"));
-    }
-    let runtime = query(connection, "runtime", deadline)?;
-    if runtime.get("pid").and_then(Value::as_u64) != Some(u64::from(pid)) {
-        return Err(AppError::internal(
-            "core IPC belongs to a different process",
-        ));
-    }
-    Ok(())
-}
-
-fn query(connection: &MultiplexedConnection, variant: &str, deadline: Instant) -> AppResult<Value> {
-    let timeout = deadline.saturating_duration_since(Instant::now());
-    if timeout.is_zero() {
-        return Err(AppError::internal("core readiness probe timed out"));
-    }
-    let id = format!("znet-readiness-{variant}");
-    let frame = transport::serialize_frame(
-        &json!({"type": "query", "id": id, "request": {(variant): {}}}),
-    )?;
-    let response = tauri::async_runtime::block_on(connection.request(frame, id, timeout))?;
-    if response.get("ok").and_then(Value::as_bool) != Some(true) {
-        return Err(AppError::core_response(response));
-    }
-    response
-        .get("result")
-        .and_then(|result| result.get(variant))
-        .cloned()
-        .ok_or_else(|| AppError::internal(format!("core readiness response omitted {variant}")))
+fn probe_with_adapter(
+    adapter: &dyn KernelAdapter,
+    endpoint: &CoreEndpoint,
+    pid: u32,
+    timeout: Duration,
+) -> AppResult<()> {
+    let options = CoreIpcOptions {
+        socket: Some(endpoint.path.clone()),
+        timeout_ms: Some(timeout.as_millis().clamp(1, u64::MAX as u128) as u64),
+    };
+    tauri::async_runtime::block_on(adapter.probe_managed_readiness(pid, options))
 }
 
 fn wait(

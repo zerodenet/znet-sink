@@ -1,5 +1,6 @@
 //! Opt-in contract tests against a released kernel; isolated loopback sockets only.
 use super::*;
+use serde_json::json;
 use std::net::TcpListener;
 use std::process::{Command, Stdio};
 
@@ -90,7 +91,10 @@ fn real_kernel_ready_and_lifetime_pipe_shutdown_release_listener() {
     let port = listener.local_addr().unwrap().port();
     drop(listener);
     let (mut child, endpoint) = spawn(dir.path());
-    if let Err(error) = wait_for_ready(&mut child.0, &endpoint) {
+    let adapter = crate::kernel::KernelRegistry::with_builtin_defaults()
+        .resolve(crate::kernel::DEFAULT_KERNEL_ID)
+        .unwrap();
+    if let Err(error) = wait_for_ready(&mut child.0, &endpoint, adapter.as_ref()) {
         panic!(
             "readiness failed at {} for pid {}: {error:?}\nkernel stderr:\n{}",
             endpoint.path,
@@ -127,7 +131,11 @@ fn real_kernel_bind_failure_is_never_reported_ready() {
     let dir = tempfile::tempdir().unwrap();
     let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
     let (mut child, endpoint) = spawn(dir.path());
-    wait_for_ready(&mut child.0, &endpoint).expect("IPC-only bootstrap must become controllable");
+    let adapter = crate::kernel::KernelRegistry::with_builtin_defaults()
+        .resolve(crate::kernel::DEFAULT_KERNEL_ID)
+        .unwrap();
+    wait_for_ready(&mut child.0, &endpoint, adapter.as_ref())
+        .expect("IPC-only bootstrap must become controllable");
     // Handshake failure must fail this test as well. Exercise the actual apply
     // and require it to fail rather than accepting a pre-command failure.
     let result = apply_listener(&endpoint, occupied.local_addr().unwrap().port(), dir.path());

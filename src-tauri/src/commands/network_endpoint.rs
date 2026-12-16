@@ -19,7 +19,7 @@ fn options(state: &AppState) -> AppResult<CoreIpcOptions> {
 
 fn require_endpoints_capability(state: &AppState) -> AppResult<()> {
     let descriptor = state.active_kernel_descriptor()?;
-    if !descriptor.capabilities.network_endpoints {
+    if !descriptor.capabilities.network_endpoints || !descriptor.capabilities.raw_ipc {
         return Err(crate::errors::AppError::unsupported(format!(
             "当前内核「{}」不支持原生网络端点运行态管理",
             descriptor.display_name

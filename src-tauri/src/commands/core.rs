@@ -10,8 +10,8 @@ use crate::state::app_state::AppState;
 
 #[tauri::command]
 pub fn core_ipc_default_endpoint(state: State<'_, AppState>) -> AppResult<CoreEndpoint> {
-    let config = state.get_app_config()?.core;
-    Ok(core_config::snapshot_from_config(&config)?.endpoint)
+    require_raw_ipc(&state)?;
+    Ok(core_config::snapshot_for_state(state.inner())?.endpoint)
 }
 
 #[tauri::command]

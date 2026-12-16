@@ -44,7 +44,7 @@ fn target_profile(state: &AppState, target: &PacketTarget) -> AppResult<()> {
 }
 fn require_packet_routes_capability(state: &AppState) -> AppResult<()> {
     let descriptor = state.active_kernel_descriptor()?;
-    if !descriptor.capabilities.packet_routes {
+    if !descriptor.capabilities.packet_routes || !descriptor.capabilities.raw_ipc {
         return Err(AppError::unsupported(format!(
             "当前内核「{}」不支持 Packet 路径管理",
             descriptor.display_name

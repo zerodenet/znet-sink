@@ -849,8 +849,9 @@ impl AppState {
         Ok(active_ref)
     }
 
-    /// Clear per-kernel cached capabilities, traffic baselines, and confirmed
-    /// runtime apply snapshots so switching kernels can never leak stale state.
+    /// Clear per-kernel cached capabilities, traffic baselines, confirmed
+    /// runtime apply snapshots, active observation streams, and host runtime
+    /// projections so switching kernels can never leak stale state.
     pub(crate) fn clear_kernel_runtime_caches(&self) {
         if let Ok(mut cache) = self.kernel_features_cache.lock() {
             *cache = None;
@@ -861,6 +862,11 @@ impl AppState {
         if let Ok(mut applied) = self.last_applied.lock() {
             *applied = None;
         }
+        self.observations().stop();
+        self.core_event_generation.fetch_add(1, Ordering::AcqRel);
+        self.client_core_instance_lost();
+        crate::services::traffic_sampler::reset_baseline();
+        crate::services::runtime_state::invalidate_for_kernel_switch();
     }
 
     pub fn sync_memory_from_db(&self) -> AppResult<()> {

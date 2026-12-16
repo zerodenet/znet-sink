@@ -194,6 +194,13 @@ pub(crate) async fn apply_bundle(
     tun_params: &Value,
     options: CoreIpcOptions,
 ) -> AppResult<KernelRuntimeIdentity> {
+    let descriptor = state.active_kernel_descriptor()?;
+    if !descriptor.capabilities.raw_ipc {
+        return Err(AppError::unsupported(format!(
+            "当前内核「{}」不支持 Zero BoundControl 事务配置应用",
+            descriptor.display_name
+        )));
+    }
     let control = BoundControl::connect(options).await?;
     let identity = control.identity().await?;
     let previous = crate::services::common::lock(&state.last_applied, "last_applied")?

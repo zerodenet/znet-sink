@@ -4,16 +4,20 @@
 //! arguments behind the object-safe [`KernelAdapter`] boundary.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use crate::errors::AppResult;
+use crate::errors::{AppError, AppResult};
 use crate::kernel::adapter::{core_overview_for, CoreOverviewResult, KernelAdapter, KernelFuture};
+use crate::kernel::connection::{MultiplexedConnection, ScopedConnection};
 use crate::kernel::descriptor::{
     KernelArtifactPolicy, KernelControlTransport, KernelDescriptor, KernelStaticCapabilities,
     DEFAULT_KERNEL_ID,
 };
+use crate::kernel::{protocol, transport};
+use crate::models::app_config::AppConfig;
 use crate::models::core::CoreIpcOptions;
 #[cfg(feature = "tool-dns")]
 use crate::models::gui_core::GuiFakeIpClearResult;
@@ -25,6 +29,7 @@ use crate::models::gui_core::{
     GuiDnsQueryRecord, GuiFeatureStatus, GuiPolicyGroup, GuiPolicySelectionResult, GuiTrafficStats,
     GuiZeroCapabilities,
 };
+use crate::models::proxy_config::ProxyConfig;
 use crate::models::zero_runtime::GuiTunStatus;
 
 use super::{commands, config, queries, runtime};
@@ -117,6 +122,111 @@ impl KernelAdapter for ZeroAdapter {
             args.push(config_path.to_string_lossy().to_string());
         }
         args
+    }
+
+    fn default_executable_names(&self) -> &'static [&'static str] {
+        if cfg!(windows) {
+            &["zero.exe"]
+        } else {
+            &["zero"]
+        }
+    }
+
+    fn discover_executable(&self, data_dir: &Path) -> Option<PathBuf> {
+        let executable_name = if cfg!(windows) { "zero.exe" } else { "zero" };
+        let mut candidates = vec![data_dir.join("core").join(executable_name)];
+
+        if let Ok(gui_executable) = std::env::current_exe() {
+            if let Some(dir) = gui_executable.parent() {
+                candidates.push(dir.join(executable_name));
+            }
+        }
+
+        #[cfg(debug_assertions)]
+        {
+            let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            if let Some(rust_dir) = manifest_dir.parent().and_then(Path::parent) {
+                let zero_target = rust_dir.join("zero").join("target");
+                candidates.push(zero_target.join("debug").join(executable_name));
+                candidates.push(zero_target.join("release").join(executable_name));
+            }
+        }
+
+        candidates.into_iter().find(|path| path.is_file())
+    }
+
+    fn requires_stdin_lifetime_pipe(&self) -> bool {
+        true
+    }
+
+    fn bootstrap_config_path(&self, data_dir: &Path) -> Option<PathBuf> {
+        Some(data_dir.join(crate::services::core_config::ZERO_BOOTSTRAP_FILE))
+    }
+
+    fn prepare_bootstrap_config(
+        &self,
+        data_dir: &Path,
+        log_path: Option<&Path>,
+    ) -> AppResult<Option<PathBuf>> {
+        crate::services::core_config::write_zero_bootstrap_config(data_dir, log_path).map(Some)
+    }
+
+    fn render_runtime_config(
+        &self,
+        app: &AppConfig,
+        active: &ProxyConfig,
+        data_dir: &Path,
+        log_path: Option<&Path>,
+    ) -> AppResult<Value> {
+        let bundle =
+            crate::configuration::compose::build_runtime_config(app, active, data_dir, log_path)?;
+        Ok(bundle.kernel_config)
+    }
+
+    fn probe_managed_readiness<'a>(
+        &'a self,
+        pid: u32,
+        options: CoreIpcOptions,
+    ) -> KernelFuture<'a, ()> {
+        Box::pin(async move {
+            let endpoint = protocol::endpoint_from_options(Some(&options))?;
+            let timeout = protocol::timeout_from_options(Some(&options))?;
+            let deadline = Instant::now() + timeout;
+            let scoped =
+                tokio::task::spawn_blocking(move || ScopedConnection::connect(endpoint, timeout))
+                    .await
+                    .map_err(|error| {
+                        AppError::internal(format!("readiness probe join error: {error}"))
+                    })??;
+            let connection = scoped.connection();
+            let health = zero_readiness_query(connection, "health", deadline).await?;
+            if health.get("healthy").and_then(Value::as_bool) != Some(true) {
+                return Err(AppError::internal("core IPC has not reported healthy"));
+            }
+            let runtime = zero_readiness_query(connection, "runtime", deadline).await?;
+            if runtime.get("pid").and_then(Value::as_u64) != Some(u64::from(pid)) {
+                return Err(AppError::internal(
+                    "core IPC belongs to a different process",
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    fn probe_watchdog_liveness<'a>(&'a self, options: CoreIpcOptions) -> KernelFuture<'a, ()> {
+        Box::pin(async move {
+            let call = protocol::ping(Some(options)).await?;
+            if let Some(error) = call.error {
+                return Err(error);
+            }
+            let response = call
+                .response
+                .ok_or_else(|| AppError::internal("kernel IPC ping returned no response"))?;
+            if response.get("ok").and_then(Value::as_bool) != Some(true) {
+                return Err(AppError::core_response(response));
+            }
+            Ok(())
+        })
     }
 
     fn health<'a>(&'a self, options: CoreIpcOptions) -> KernelFuture<'a, GuiCoreHealth> {
@@ -389,4 +499,28 @@ impl KernelAdapter for ZeroAdapter {
     fn outbound_kind_map(&self, config_content: &Value) -> HashMap<String, String> {
         config::outbound_kind_map(config_content)
     }
+}
+
+async fn zero_readiness_query(
+    connection: &MultiplexedConnection,
+    variant: &str,
+    deadline: Instant,
+) -> AppResult<Value> {
+    let timeout = deadline.saturating_duration_since(Instant::now());
+    if timeout.is_zero() {
+        return Err(AppError::internal("core readiness probe timed out"));
+    }
+    let id = format!("znet-readiness-{variant}");
+    let frame = transport::serialize_frame(
+        &json!({"type": "query", "id": id, "request": {(variant): {}}}),
+    )?;
+    let response = connection.request(frame, id, timeout).await?;
+    if response.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(AppError::core_response(response));
+    }
+    response
+        .get("result")
+        .and_then(|result| result.get(variant))
+        .cloned()
+        .ok_or_else(|| AppError::internal(format!("core readiness response omitted {variant}")))
 }

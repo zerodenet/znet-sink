@@ -256,6 +256,10 @@ pub(crate) fn spawn(app: tauri::AppHandle) {
                 break;
             }
             let owned = state.runtime_host().owned_endpoint();
+            let supports_zero_tun_dns = state
+                .active_kernel_descriptor()
+                .is_ok_and(|d| d.capabilities.tun_management && d.capabilities.raw_ipc);
+            let owned = if supports_zero_tun_dns { owned } else { None };
             OWNED.store(owned.is_some(), std::sync::atomic::Ordering::Relaxed);
             let result = if let Some((pid, socket)) = owned {
                 let options = CoreIpcOptions {

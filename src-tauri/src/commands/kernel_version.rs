@@ -1,6 +1,7 @@
 use tauri::State;
 
-use crate::errors::AppResult;
+use crate::errors::{AppError, AppResult};
+use crate::kernel::{KernelDescriptor, DEFAULT_KERNEL_ID};
 use crate::models::app_config::AppCoreConfig;
 use crate::models::kernel_version::{
     KernelInstallResult, KernelLocalSwitchResult, KernelUpgradeRecoveryResult,
@@ -11,15 +12,38 @@ use crate::state::app_state::AppState;
 
 mod upgrade;
 
+pub(crate) fn require_managed_download_support(state: &AppState) -> AppResult<KernelDescriptor> {
+    let descriptor = state.active_kernel_descriptor()?;
+    if !descriptor.artifact_policy.supports_managed_download {
+        return Err(AppError::unsupported(format!(
+            "当前内核「{}」暂不支持托管下载与在线版本列表，请手动配置本地可执行文件路径",
+            descriptor.display_name
+        )));
+    }
+    Ok(descriptor)
+}
+
+pub(crate) fn require_local_switch_support(state: &AppState) -> AppResult<KernelDescriptor> {
+    let descriptor = state.active_kernel_descriptor()?;
+    if !descriptor.artifact_policy.supports_local_binary_switch {
+        return Err(AppError::unsupported(format!(
+            "当前内核「{}」不支持本地可执行文件切换",
+            descriptor.display_name
+        )));
+    }
+    Ok(descriptor)
+}
+
 #[tauri::command]
 pub async fn kernel_list_versions(state: State<'_, AppState>) -> AppResult<KernelVersionList> {
+    let _descriptor = require_managed_download_support(state.inner())?;
     // Read-only — available in both lite and pro mode
     let capabilities = state.capabilities().clone();
     tauri::async_runtime::spawn_blocking(move || {
         kernel_manager::list_available_versions(&capabilities)
     })
     .await
-    .map_err(|e| crate::errors::AppError::internal(format!("version list thread panicked: {e}")))?
+    .map_err(|e| AppError::internal(format!("version list thread panicked: {e}")))?
 }
 
 #[tauri::command]
@@ -31,6 +55,7 @@ pub async fn kernel_install_version(
     install_dir: Option<String>,
     app: tauri::AppHandle,
 ) -> AppResult<KernelInstallResult> {
+    let _descriptor = require_managed_download_support(state.inner())?;
     kernel_manager::report_install_stage(
         &app,
         &version,
@@ -50,7 +75,7 @@ pub async fn kernel_install_version(
         )
     })
     .await
-    .map_err(|e| crate::errors::AppError::internal(format!("install thread panicked: {e}")))??;
+    .map_err(|e| AppError::internal(format!("install thread panicked: {e}")))??;
 
     // Only serialize the actual binary swap and runtime restart; never hold the
     // global operation lock across the multi-minute HTTP download and extract.
@@ -64,14 +89,18 @@ pub async fn kernel_switch_executable(
     executable_path: String,
     app: tauri::AppHandle,
 ) -> AppResult<KernelLocalSwitchResult> {
+    let descriptor = require_local_switch_support(state.inner())?;
+    let is_zero = descriptor.id == DEFAULT_KERNEL_ID;
     let raw_path = executable_path;
     let (resolved_path, detected_version) = tauri::async_runtime::spawn_blocking(move || {
-        kernel_manager::validate_local_executable(&raw_path)
+        if is_zero {
+            kernel_manager::validate_local_executable(&raw_path)
+        } else {
+            kernel_manager::validate_generic_local_executable(&raw_path)
+        }
     })
     .await
-    .map_err(|e| {
-        crate::errors::AppError::internal(format!("kernel validation thread panicked: {e}"))
-    })??;
+    .map_err(|e| AppError::internal(format!("kernel validation thread panicked: {e}")))??;
 
     let _operation = state.proxy_config_operation().lock().await;
     upgrade::switch_local(app, state.inner(), resolved_path, detected_version).await
@@ -79,14 +108,16 @@ pub async fn kernel_switch_executable(
 
 #[tauri::command]
 pub async fn kernel_detect_version(state: State<'_, AppState>) -> AppResult<KernelVersionDetect> {
+    let _descriptor = state.active_kernel_descriptor()?;
     // Read-only — available in both lite and pro mode
     let config: AppCoreConfig = state.get_app_config()?.core;
+    let registry = state.kernel_registry().clone();
     // Process spawn — must run on blocking thread to avoid freezing UI
-    tauri::async_runtime::spawn_blocking(move || kernel_manager::detect_installed_version(&config))
-        .await
-        .map_err(|e| {
-            crate::errors::AppError::internal(format!("version detect thread panicked: {e}"))
-        })?
+    tauri::async_runtime::spawn_blocking(move || {
+        kernel_manager::detect_installed_version_with_registry(&config, &registry)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("version detect thread panicked: {e}")))?
 }
 
 #[tauri::command]

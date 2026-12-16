@@ -81,6 +81,7 @@ fn process_exit_during_successful_probe_is_rejected() {
 #[cfg(unix)]
 #[test]
 fn healthy_ipc_for_another_pid_is_rejected() {
+    use serde_json::{json, Value};
     use std::io::{BufReader, Write};
     use std::os::unix::net::UnixListener;
     let dir = tempfile::tempdir().unwrap();
@@ -129,7 +130,11 @@ fn healthy_ipc_for_another_pid_is_rejected() {
         transport: "unix-socket".into(),
         path: path.to_string_lossy().into_owned(),
     };
-    let error = probe(&endpoint, 123, Duration::from_secs(10)).unwrap_err();
+    let adapter = crate::kernel::KernelRegistry::with_builtin_defaults()
+        .resolve(crate::kernel::DEFAULT_KERNEL_ID)
+        .unwrap();
+    let error =
+        probe_with_adapter(adapter.as_ref(), &endpoint, 123, Duration::from_secs(10)).unwrap_err();
     assert!(error.message.contains("different process"), "{error:?}");
     worker.join().unwrap();
 }

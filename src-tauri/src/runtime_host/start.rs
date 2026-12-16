@@ -28,12 +28,18 @@ fn start_inner(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<C
     if let Some(cleanup) = cleanup {
         cleanup.run(state.inner());
     }
-    // Every managed source uses the same non-secret bootstrap. The selected
-    // configuration is applied over the bound control connection after readiness.
-    core_config::prepare_bootstrap(state.inner())?;
+    // Fail closed if the configured kernel is unregistered/unsupported instead
+    // of silently falling back to Zero.
+    let _adapter = state.active_kernel()?;
+
+    // Every managed source uses the kernel's non-secret bootstrap (if any).
+    // The selected configuration is applied over the control channel after readiness.
+    let bootstrap_path = core_config::prepare_bootstrap(state.inner())?;
 
     let snapshot = core_config::snapshot_for_state(state.inner())?;
-    if snapshot.config_path.is_none() || snapshot.config_exists != Some(true) {
+    if bootstrap_path.is_some()
+        && (snapshot.config_path.is_none() || snapshot.config_exists != Some(true))
+    {
         return Err(AppError {
             code: "core_config_required",
             message: "内核启动准备失败，请重试并查看诊断信息".to_string(),

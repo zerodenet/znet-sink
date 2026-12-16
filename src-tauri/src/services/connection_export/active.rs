@@ -220,7 +220,7 @@ pub(super) fn runtime_available(native: bool) -> AppResult<()> {
 }
 pub(super) fn options(state: &AppState) -> AppResult<(CoreIpcOptions, String)> {
     let core = state.get_app_config()?.core;
-    if core.kernel != "zero" {
+    if crate::kernel::normalize_kernel_id(&core.kernel) != crate::kernel::DEFAULT_KERNEL_ID {
         return Err(AppError {
             code: "unsupported",
             message: "当前内核没有活动连接导出适配器".into(),

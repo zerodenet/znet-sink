@@ -255,16 +255,96 @@ async fn submit(
     if active_cfg.content.is_none() {
         return Err(AppError::invalid_argument("选中的代理配置暂无内容"));
     }
+    let adapter = state.active_kernel()?;
+    let descriptor = adapter.descriptor();
     let log_path = core_config::managed_core_log_path().ok();
+
+    // Non-Zero kernels render, validate, and apply through their own adapter
+    // without being forced through Zero's JSON composer or BoundControl IPC.
+    if !descriptor.capabilities.raw_ipc {
+        let rendered_config = adapter.render_runtime_config(
+            &app,
+            &active_cfg,
+            state.db().data_dir(),
+            log_path.as_deref(),
+        )?;
+
+        if descriptor.capabilities.config_validate {
+            if let Err(error) = adapter
+                .validate_config(rendered_config.clone(), options.clone())
+                .await
+            {
+                return Ok(ApplyOutcome::from_error(
+                    trigger,
+                    Some(active_cfg.id),
+                    &error,
+                ));
+            }
+        }
+
+        if !descriptor.capabilities.config_hot_reload {
+            let error = AppError::unsupported(format!(
+                "当前内核「{}」不支持运行时配置热重载，请重启内核以生效",
+                descriptor.display_name
+            ));
+            return Ok(ApplyOutcome::from_error(
+                trigger,
+                Some(active_cfg.id),
+                &error,
+            ));
+        }
+
+        let receipt = match adapter.apply_runtime_config(rendered_config, options).await {
+            Ok(receipt) => KernelRuntimeIdentity {
+                core_instance_id: receipt.core_instance_id,
+            },
+            Err(error) => {
+                return Ok(ApplyOutcome::from_error(
+                    trigger,
+                    Some(active_cfg.id),
+                    &error,
+                ));
+            }
+        };
+        let finalize = commit()
+            .and_then(|_| {
+                state.record_applied_scope(
+                    Some(active_cfg.id.clone()),
+                    &receipt.core_instance_id,
+                    &active_cfg.revision.to_string(),
+                )
+            })
+            .and_then(|_| {
+                crate::capture::system_proxy::retarget_if_enabled_with_bypass(
+                    &app.system_proxy.local_proxy.host,
+                    app.system_proxy.local_proxy.port,
+                    &app.system_proxy.bypass_rules,
+                )
+            });
+        if let Err(error) = finalize {
+            return Err(AppError {
+                code: "config_apply_uncertain",
+                message: format!(
+                    "内核已应用配置，但本地状态或系统代理未确认：{}",
+                    error.message
+                ),
+                details: None,
+            });
+        }
+        return Ok(ApplyOutcome::succeeded(
+            trigger,
+            Some(active_cfg.id),
+            Some(active_cfg.revision),
+            &receipt,
+        ));
+    }
+
     let bundle = compose::build_runtime_config(
         &app,
         &active_cfg,
         state.db().data_dir(),
         log_path.as_deref(),
     )?;
-
-    let adapter = state.active_kernel()?;
-    let descriptor = adapter.descriptor();
 
     // Validate candidate with the active kernel before disrupting live TUN/capture.
     if descriptor.capabilities.config_validate {
@@ -289,57 +369,6 @@ async fn submit(
             trigger,
             Some(active_cfg.id),
             &error,
-        ));
-    }
-
-    // Non-Zero kernels apply through their own adapter control channel instead
-    // of speaking Zero's BoundControl IPC protocol.
-    if !descriptor.capabilities.raw_ipc {
-        let receipt = match adapter
-            .apply_runtime_config(bundle.kernel_config.clone(), options)
-            .await
-        {
-            Ok(receipt) => KernelRuntimeIdentity {
-                core_instance_id: receipt.core_instance_id,
-            },
-            Err(error) => {
-                return Ok(ApplyOutcome::from_error(
-                    trigger,
-                    Some(active_cfg.id),
-                    &error,
-                ));
-            }
-        };
-        let finalize = commit()
-            .and_then(|_| {
-                state.record_applied_scope(
-                    Some(active_cfg.id.clone()),
-                    &receipt.core_instance_id,
-                    &active_cfg.revision.to_string(),
-                )
-            })
-            .and_then(|_| {
-                crate::capture::system_proxy::retarget_if_enabled_with_bypass(
-                    &bundle.system_proxy.host,
-                    bundle.system_proxy.port,
-                    &bundle.system_proxy.bypass,
-                )
-            });
-        if let Err(error) = finalize {
-            return Err(AppError {
-                code: "config_apply_uncertain",
-                message: format!(
-                    "内核已应用配置，但本地状态或系统代理未确认：{}",
-                    error.message
-                ),
-                details: None,
-            });
-        }
-        return Ok(ApplyOutcome::succeeded(
-            trigger,
-            Some(active_cfg.id),
-            Some(active_cfg.revision),
-            &receipt,
         ));
     }
 

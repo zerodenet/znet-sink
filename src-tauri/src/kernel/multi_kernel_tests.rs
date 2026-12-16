@@ -390,6 +390,10 @@ impl KernelAdapter for LoopbackHttpKernelAdapter {
         }
     }
 
+    fn bootstrap_config_path(&self, data_dir: &Path) -> Option<std::path::PathBuf> {
+        Some(data_dir.join("http-lite-config.yaml"))
+    }
+
     fn build_launch_args(&self, config_path: Option<&Path>, _socket: Option<&Path>) -> Vec<String> {
         let mut args = Vec::new();
         if let Some(config_path) = config_path {
@@ -924,7 +928,37 @@ async fn non_zero_runtime_apply_preserves_working_state_on_rejection_and_respect
     state.db().save_app_config(&app).unwrap();
     state.sync_memory_from_db().unwrap();
 
-    // Valid config applies over http-lite REST PUT /configs without touching Zero BoundControl.
+    // Valid non-Zero native config format applies over http-lite REST PUT /configs
+    // without being forced through Zero's JSON composer or BoundControl IPC.
+    let mut native_profile = sample_profile(
+        "p-native",
+        json!({
+            "mode": "rule",
+            "proxies": [{ "name": "HK-01", "type": "ss" }],
+            "proxy-groups": [{ "name": "Proxy", "type": "select", "proxies": ["HK-01"] }],
+            "rules": ["MATCH,Proxy"]
+        }),
+    );
+    state
+        .db()
+        .upsert_proxy_config(&mut native_profile, None, true)
+        .unwrap();
+    state.sync_memory_from_db().unwrap();
+    let native_outcome = runtime_apply::submit_active_for_test(&state, ApplyTrigger::ConfigEdited)
+        .await
+        .unwrap();
+    assert_eq!(native_outcome.status, ApplyStatus::Succeeded);
+    assert_eq!(
+        server.active_config().unwrap()["proxy-groups"][0]["name"],
+        "Proxy"
+    );
+
+    // Switch back to p1 and confirm regular profile also applies over HTTP.
+    state
+        .db()
+        .commit_selection(Some("p-native"), "p1", 1, None)
+        .unwrap();
+    state.sync_memory_from_db().unwrap();
     let ok_outcome = runtime_apply::submit_active_for_test(&state, ApplyTrigger::ConfigEdited)
         .await
         .unwrap();
@@ -1097,4 +1131,202 @@ fn capability_surface_and_actions_reflect_second_kernel_descriptor() {
     assert!(!by_key("dns").operable);
     assert!(!by_key("rawIpc").operable);
     assert!(!by_key("diagnostics").operable);
+}
+
+#[tokio::test]
+async fn second_http_kernel_lifecycle_readiness_watchdog_and_no_zero_discovery() {
+    let server = LoopbackHttpServer::start();
+    let mut app = AppConfig::default();
+    app.core.kernel = "http-lite".to_string();
+    app.core.executable_path = None;
+
+    let state = AppState::new(app.clone());
+    state.register_kernel(Arc::new(LoopbackHttpKernelAdapter::new(
+        server.base_url.clone(),
+    )));
+    state.db().save_app_config(&app).unwrap();
+    state.sync_memory_from_db().unwrap();
+
+    let adapter = state.active_kernel().unwrap();
+    assert!(!adapter.requires_stdin_lifetime_pipe());
+    assert!(adapter.default_executable_names().is_empty());
+
+    // Readiness and watchdog probes run over real loopback HTTP instead of Zero IPC.
+    adapter
+        .probe_managed_readiness(4242, CoreIpcOptions::default())
+        .await
+        .expect("http-lite readiness probe should pass over HTTP");
+    adapter
+        .probe_watchdog_liveness(CoreIpcOptions::default())
+        .await
+        .expect("http-lite watchdog liveness should pass over HTTP");
+    assert!(server.request_count() >= 2);
+
+    // Non-Zero kernel must NOT silently discover zero.exe or materialize zero-temp-stub.json.
+    let resolved_exec =
+        crate::services::core_config::resolve_executable_path_for_state(&state).unwrap();
+    assert!(
+        resolved_exec.is_none(),
+        "non-Zero kernel without explicit executable_path must not silently discover Zero"
+    );
+    let bootstrap = crate::services::core_config::prepare_bootstrap(&state).unwrap();
+    assert!(bootstrap.is_none());
+
+    // Native TUN check degrades cleanly without touching Zero IPC.
+    let tun_enabled = crate::capture::tun::app_tun_runtime_enabled(&state)
+        .await
+        .unwrap();
+    assert!(!tun_enabled);
+}
+
+#[test]
+fn kernel_manager_guards_managed_download_and_scopes_interrupted_upgrade_by_kernel() {
+    let mut app = AppConfig::default();
+    app.core.kernel = "http-lite".to_string();
+    let state = AppState::new(app.clone());
+    state.register_kernel(Arc::new(LoopbackHttpKernelAdapter::new(
+        "http://127.0.0.1:1".to_string(),
+    )));
+    state.db().save_app_config(&app).unwrap();
+    state.sync_memory_from_db().unwrap();
+
+    // Managed Zero GitHub download/list must fail closed with unsupported for http-lite.
+    let expected_name = state.active_kernel_descriptor().unwrap().display_name;
+    let err =
+        crate::commands::kernel_version::require_managed_download_support(&state).unwrap_err();
+    assert_eq!(err.code, "unsupported");
+    assert!(err.message.contains(&expected_name));
+
+    // Local binary switch remains allowed for http-lite without Zero's --parent-lifetime-stdin.
+    let desc = crate::commands::kernel_version::require_local_switch_support(&state).unwrap();
+    assert_eq!(desc.id, "http-lite");
+
+    let dir = tempfile::tempdir().unwrap();
+    let dummy_bin = dir.path().join("http-lite-bin");
+    std::fs::write(&dummy_bin, b"dummy").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dummy_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (resolved, version) = crate::services::kernel_manager::validate_generic_local_executable(
+        dummy_bin.to_str().unwrap(),
+    )
+    .unwrap();
+    assert!(resolved.ends_with("http-lite-bin"));
+    assert!(!version.is_empty());
+
+    // A pending Zero rollback receipt blocks Zero startup but does not block http-lite.
+    let rollback_root = dir.path().join("kernel-rollback");
+    let pending_dir = rollback_root.join("upgrade-test-zero");
+    std::fs::create_dir_all(&pending_dir).unwrap();
+    std::fs::write(
+        pending_dir.join("receipt.json"),
+        serde_json::to_vec(&json!({
+            "kernel_id": "zero",
+            "target": dir.path(),
+            "state": "pending",
+            "owner_pid": 999999,
+            "entries": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let zero_block =
+        crate::services::kernel_manager::transaction::ensure_no_interrupted_upgrade_for(
+            &rollback_root,
+            Some("zero"),
+        )
+        .unwrap_err();
+    assert_eq!(zero_block.code, "kernel_upgrade_recovery_required");
+    crate::services::kernel_manager::transaction::ensure_no_interrupted_upgrade_for(
+        &rollback_root,
+        Some("http-lite"),
+    )
+    .expect("pending Zero upgrade must not block unrelated kernel");
+}
+
+#[test]
+fn unknown_kernel_fails_closed_across_capability_surface_and_app_config_replace_clears_caches() {
+    let mut app = AppConfig::default();
+    app.core.kernel = "unregistered-singbox".to_string();
+    let state = AppState::new(app.clone());
+    state.db().save_app_config(&app).unwrap();
+    state.sync_memory_from_db().unwrap();
+
+    // Snapshot warns about unknown kernel and never falls back to Zero launch args or binary.
+    let snap = crate::services::core_config::snapshot_for_state(&state).unwrap();
+    assert!(snap.launch_args.is_empty());
+    assert!(snap.executable_path.is_none());
+    assert!(snap
+        .warnings
+        .iter()
+        .any(|w| w.contains("unregistered-singbox")));
+
+    // Unregistered descriptor fails closed for all kernel-backed capabilities.
+    let unregistered = crate::kernel::KernelDescriptor::unregistered("unregistered-singbox");
+    let actions = crate::services::capability::action_items_for_kernel(
+        true,
+        &["query".to_string(), "flow_snapshot".to_string()],
+        Some(&unregistered),
+    );
+    assert!(
+        !actions
+            .iter()
+            .find(|a| a.key == "policies.select")
+            .unwrap()
+            .operable
+    );
+    assert!(
+        !actions
+            .iter()
+            .find(|a| a.key == "core.ipc.query")
+            .unwrap()
+            .operable
+    );
+    assert!(
+        !actions
+            .iter()
+            .find(|a| a.key == "tun.status")
+            .unwrap()
+            .operable
+    );
+
+    let surfaces = crate::services::capability::feature_surface_items_for_kernel(
+        true,
+        &["query".to_string(), "flow_snapshot".to_string()],
+        Some(&unregistered),
+    );
+    assert!(
+        !surfaces
+            .iter()
+            .find(|s| s.key == "traffic")
+            .unwrap()
+            .operable
+    );
+    assert!(!surfaces.iter().find(|s| s.key == "tun").unwrap().operable);
+    assert!(
+        !surfaces
+            .iter()
+            .find(|s| s.key == "rawIpc")
+            .unwrap()
+            .operable
+    );
+
+    // Switching kernels via `app_config::replace` must also clear caches and rotate scope.
+    *state.kernel_features_cache().lock().unwrap() = Some(KernelFeaturesCache {
+        kernel_id: "unregistered-singbox".to_string(),
+        features: vec!["stale".to_string()],
+        cached_at_unix_ms: 123_456,
+    });
+    let before_generation = state.client_core_snapshot().scope_generation.0;
+    let mut next_app = state.get_app_config().unwrap();
+    next_app.core.kernel = "zero".to_string();
+    crate::services::app_config::replace(&state, next_app).unwrap();
+
+    assert!(state.kernel_features_cache().lock().unwrap().is_none());
+    assert!(state.traffic_sample().lock().unwrap().is_none());
+    assert!(state.last_applied.lock().unwrap().is_none());
+    assert!(state.client_core_snapshot().scope_generation.0 > before_generation);
 }

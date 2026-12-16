@@ -154,9 +154,12 @@ async fn real_kernel_startup_switch_and_rejected_replacement() {
                 .unwrap(),
         );
         // The real host probes synchronously on a blocking worker.
+        let adapter = state.active_kernel().unwrap();
         std::thread::scope(|scope| {
             scope
-                .spawn(|| readiness::wait_for_ready(&mut child.0, &snapshot.endpoint))
+                .spawn(|| {
+                    readiness::wait_for_ready(&mut child.0, &snapshot.endpoint, adapter.as_ref())
+                })
                 .join()
                 .unwrap()
                 .unwrap();

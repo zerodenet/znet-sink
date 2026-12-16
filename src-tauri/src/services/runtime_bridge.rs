@@ -56,7 +56,7 @@ pub(crate) async fn inspect(
         return Err(failure("尚未取得运行实例，控制通道暂不支持核对。"));
     }
     let core = state.get_app_config()?.core;
-    if core.kernel != "zero" {
+    if crate::kernel::normalize_kernel_id(&core.kernel) != crate::kernel::DEFAULT_KERNEL_ID {
         return Err(failure("当前内核没有此控制通道适配器。"));
     }
     let discovery = znet_client_capabilities::host::operation(

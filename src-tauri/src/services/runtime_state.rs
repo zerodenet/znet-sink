@@ -72,6 +72,7 @@ struct HubInner {
     next_seq: u64,
     event_stream_status: String,
     latest: Option<GuiRuntimeStateSnapshot>,
+    latest_kernel_id: Option<String>,
     capabilities_cache: Option<(String, Option<u64>, GuiZeroCapabilities)>,
     pending_scope: Option<RefreshScope>,
     last_policies_digest: Option<u64>,
@@ -84,6 +85,7 @@ impl HubInner {
             next_seq: 0,
             event_stream_status: "idle".to_string(),
             latest: None,
+            latest_kernel_id: None,
             capabilities_cache: None,
             pending_scope: None,
             last_policies_digest: None,
@@ -237,6 +239,20 @@ pub(crate) fn schedule_refresh(app: &AppHandle, scope: RefreshScope) {
     hub().notify.notify_one();
 }
 
+/// Clear cached hub snapshots and capability cache when switching kernels so
+/// stale state from the previous kernel can never leak into a new kernel.
+pub(crate) fn invalidate_for_kernel_switch() {
+    let mut guard = hub()
+        .inner
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    guard.latest = None;
+    guard.latest_kernel_id = None;
+    guard.capabilities_cache = None;
+    guard.last_policies_digest = None;
+    guard.last_config_digest = None;
+}
+
 /// Return the cached projection if available and not forced, or perform a
 /// serialized coalesced refresh and broadcast the resulting snapshot.
 pub async fn get_or_refresh(
@@ -244,15 +260,16 @@ pub async fn get_or_refresh(
     state: &AppState,
     force: bool,
 ) -> AppResult<GuiRuntimeStateSnapshot> {
+    let active_kernel_id = state.active_kernel_id();
     if !force {
-        let cached = hub()
+        let guard = hub()
             .inner
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .latest
-            .clone();
-        if let Some(snapshot) = cached {
-            return Ok(snapshot);
+            .unwrap_or_else(|error| error.into_inner());
+        if guard.latest_kernel_id.as_deref() == Some(active_kernel_id.as_str()) {
+            if let Some(snapshot) = guard.latest.clone() {
+                return Ok(snapshot);
+            }
         }
     }
     refresh_and_emit_inner(app, state, RefreshScope::Full, force).await
@@ -291,12 +308,21 @@ async fn refresh_and_emit_inner(
         }
     };
 
+    let active_kernel_id = state.active_kernel_id();
     let (previous, stream_status) = {
         let guard = hub()
             .inner
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        (guard.latest.clone(), guard.event_stream_status.clone())
+        let same_kernel = guard.latest_kernel_id.as_deref() == Some(active_kernel_id.as_str());
+        (
+            if same_kernel {
+                guard.latest.clone()
+            } else {
+                None
+            },
+            guard.event_stream_status.clone(),
+        )
     };
 
     let now_ms = common::now_unix_ms();
@@ -548,6 +574,7 @@ async fn refresh_and_emit_inner(
             push_snapshot.config_policy_groups = None;
         }
         guard.latest = Some(full_snapshot.clone());
+        guard.latest_kernel_id = Some(active_kernel_id);
         (full_snapshot, push_snapshot)
     };
 

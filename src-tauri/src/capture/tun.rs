@@ -23,9 +23,14 @@ pub(crate) fn restoration_timeout(options: &CoreIpcOptions) -> AppResult<Duratio
 }
 
 pub(crate) async fn app_tun_runtime_enabled(state: &AppState) -> AppResult<bool> {
+    let adapter = state.active_kernel()?;
+    if !adapter.descriptor().capabilities.tun_management {
+        return Ok(false);
+    }
     let app_config = state.get_app_config()?;
     let options = core_config::ipc_options_from_app_config(&app_config.core);
-    zero::runtime::tun_status(Some(options))
+    adapter
+        .tun_runtime_status(options)
         .await
         .map(|status| status.enabled)
 }
@@ -50,6 +55,16 @@ pub(crate) async fn restore_app_tun(
     options: CoreIpcOptions,
 ) -> AppResult<()> {
     if !desired {
+        return Ok(());
+    }
+    let descriptor = state.active_kernel_descriptor()?;
+    if !descriptor.capabilities.tun_management {
+        return Ok(());
+    }
+    if !descriptor.capabilities.raw_ipc {
+        let adapter = state.active_kernel()?;
+        adapter.enable_tun(options).await?;
+        state.runtime_host().remember_tun_state(true);
         return Ok(());
     }
 

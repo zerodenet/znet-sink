@@ -13,7 +13,7 @@ pub fn gui_events_start(
     options: Option<CoreIpcOptions>,
 ) -> AppResult<GuiEventSubscription> {
     let descriptor = state.active_kernel_descriptor()?;
-    if !descriptor.capabilities.live_event_stream {
+    if !descriptor.capabilities.live_event_stream || !descriptor.capabilities.raw_ipc {
         return Err(crate::errors::AppError::unsupported(format!(
             "当前内核「{}」不支持实时事件流订阅",
             descriptor.display_name

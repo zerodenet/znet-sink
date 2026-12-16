@@ -146,7 +146,11 @@ pub(super) fn spawn_monitor(
                 process.child = None;
                 process.status.pid = None;
                 if let Some(endpoint) = process.endpoint.take() {
-                    crate::kernel::connection::reset_endpoint(&endpoint);
+                    if state.active_kernel_descriptor().is_ok_and(|d| {
+                        d.control_transport == crate::kernel::KernelControlTransport::LocalIpc
+                    }) {
+                        crate::kernel::connection::reset_endpoint(&endpoint);
+                    }
                 }
                 let stderr_handle = process.stderr_handle.take();
                 let legacy_tun_enabled = process.legacy_tun_enabled;
@@ -248,10 +252,16 @@ pub(super) fn spawn_monitor(
                     restart_budget = restart_budget.saturating_sub(1);
                     continue;
                 };
-                let launch_snapshot = state
-                    .get_app_config()
-                    .and_then(|cfg| crate::services::core_config::snapshot_from_config(&cfg.core))
-                    .unwrap_or_else(|_| snapshot.clone());
+                let launch_snapshot =
+                    crate::services::core_config::snapshot_for_state(state.inner())
+                        .unwrap_or_else(|_| snapshot.clone());
+                if crate::kernel::normalize_kernel_id(&launch_snapshot.kernel)
+                    != crate::kernel::normalize_kernel_id(&snapshot.kernel)
+                {
+                    let status = state.runtime_host().process_status();
+                    operation.finish(&status);
+                    return;
+                }
                 let result = crate::services::core_config::prepare_bootstrap(state.inner())
                     .and_then(|_| spawn_core_child(state.inner(), &launch_snapshot, &app_handle));
                 operation.finish(&result);
@@ -320,6 +330,12 @@ fn remember_legacy_tun(
     endpoint: &crate::models::core::CoreEndpoint,
     timeout: Duration,
 ) {
+    if !state
+        .active_kernel_descriptor()
+        .is_ok_and(|d| d.capabilities.tun_management && d.capabilities.raw_ipc)
+    {
+        return;
+    }
     if !state
         .get_app_config()
         .is_ok_and(|config| !config.system_proxy.tun.enabled)
