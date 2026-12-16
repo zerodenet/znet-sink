@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 
 use crate::errors::{AppError, AppResult};
 use crate::models::proxy_config::{
-    ClassicalKind, MainFailure, ParsedFormat, ParsedSource, SubscriptionDiagnostic,
+    ClassicalKind, MainFailure, ParsedFormat, ParsedSource, RuleOptionKind, SubscriptionDiagnostic,
 };
 use crate::models::proxy_config::{ProxyConfigCapabilities, SubscriptionFormat};
 
@@ -1098,8 +1098,12 @@ fn compose_clash(
             if !preserve_rules && !is_final {
                 continue;
             }
-            let fail = |reason| {
-                let reason = if rule.is_string() { reason } else { "rule_arity_non_string" };
+            let fail_with = |reason, option| {
+                let reason = if rule.is_string() {
+                    reason
+                } else {
+                    "rule_arity_non_string"
+                };
                 let mut error = import.error_at(reason, Some(index + 1));
                 error.details = Some(json!(SubscriptionDiagnostic::Rule {
                     kind: ClashImport::kind(reason),
@@ -1109,10 +1113,16 @@ fn compose_clash(
                     } else {
                         ClassicalKind::NonString
                     },
-                    fields: if rule.is_string() { raw.matches(',').count() + 1 } else { 0 },
+                    fields: if rule.is_string() {
+                        raw.matches(',').count() + 1
+                    } else {
+                        0
+                    },
+                    option,
                 }));
                 error
             };
+            let fail = |reason| fail_with(reason, None);
             let target = |tag: &str| {
                 normalize_outbound_ref(tag, &known_tags).ok_or_else(|| {
                     fail(if declared_groups.contains(tag) {
@@ -1135,10 +1145,16 @@ fn compose_clash(
             }
             let tag = parts.next().ok_or_else(|| fail("rule_arity"))?;
             let kind = kind.to_ascii_uppercase();
-            let no_resolve = match (kind.as_str(), parts.next(), parts.next()) {
+            let option = parts.next();
+            let extra = parts.next();
+            let no_resolve = match (kind.as_str(), option, extra) {
                 (_, None, None) => false,
-                ("IP-CIDR" | "IP-CIDR6" | "GEOIP", Some("no-resolve"), None) => true,
+                ("IP-CIDR" | "IP-CIDR6" | "GEOIP" | "RULE-SET", Some("no-resolve"), None) => true,
                 (_, _, Some(_)) => return Err(fail("rule_arity")),
+                (_, Some(value), None) => {
+                    let option = (kind == "RULE-SET").then(|| RuleOptionKind::classify(value));
+                    return Err(fail_with("rule_option", option));
+                }
                 _ => return Err(fail("rule_option")),
             };
             let converted = convert_clash_rule(&kind, value, target(tag)?, no_resolve)
@@ -2146,7 +2162,8 @@ mod remote_clash_tests {
             ("PROCESS-NAME, ,A", "rule_kind"),
             ("PROCESS-NAME,PRIVATE,A,no-resolve", "rule_option"),
             ("PROCESS-NAME,PRIVATE,A,src,extra", "rule_arity"),
-            ("RULE-SET,PRIVATE,A,no-resolve", "rule_option"),
+            ("RULE-SET,PRIVATE,A,src", "rule_option"),
+            ("RULE-SET,PRIVATE,A,no-resolve,extra", "rule_arity"),
             ("DOMAIN,PRIVATE,A,src", "rule_option"),
             ("DOMAIN,PRIVATE,A,src,extra", "rule_arity"),
             ("PRIVATE,x,A", "rule_kind"),
@@ -2353,6 +2370,91 @@ mod remote_clash_tests {
             );
             safe(resolve("proxies: [PRIVATE").unwrap_err(), "proxy_provider");
         }
+    }
+
+    #[test]
+    fn rule_set_option_error_adds_only_closed_classification() {
+        for (value, expected) in [
+            ("src", "src"),
+            ("", "empty"),
+            ("PRIVATE-option", "other"),
+            ("NO-RESOLVE", "other"),
+        ] {
+            let plain =
+                format!("{NODE}\n{GROUPS}\nrules: ['RULE-SET,PRIVATE,A,{value}', 'MATCH,B']");
+            let error = parse_remote_content(&plain, Auto).unwrap_err();
+            let detail = error.details.clone().unwrap();
+            assert_eq!(detail["source"], "rule");
+            assert_eq!(detail["kind"], "rule_option");
+            assert_eq!(detail["index"], 1);
+            assert_eq!(detail["category"], "rule_set");
+            assert_eq!(detail["fields"], 4);
+            assert_eq!(detail["option"], expected);
+            assert!(!detail.to_string().contains("PRIVATE"));
+            safe(error, "rule_option");
+        }
+        let plain = format!("{NODE}\n{GROUPS}\nrules: ['DOMAIN,x,A,no-resolve', 'MATCH,B']");
+        let error = parse_remote_content(&plain, Auto).unwrap_err();
+        let detail = error.details.clone().unwrap();
+        assert_eq!(detail["kind"], "rule_option");
+        assert!(detail.get("option").is_none());
+        safe(error, "rule_option");
+        let old = json!({
+            "source": "rule", "kind": "rule_option", "index": 5,
+            "category": "rule_set", "fields": 4
+        });
+        let parsed: SubscriptionDiagnostic = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(json!(parsed), old);
+        for (option, expected) in [
+            (RuleOptionKind::NoResolve, "no_resolve"),
+            (RuleOptionKind::Src, "src"),
+            (RuleOptionKind::Empty, "empty"),
+            (RuleOptionKind::Other, "other"),
+        ] {
+            assert_eq!(serde_json::to_value(option).unwrap(), json!(expected));
+        }
+    }
+
+    #[test]
+    fn rule_set_no_resolve_preserves_rule_reference_and_mapping() {
+        let providers = "rule-providers: {R: {type: http, url: 'https://example.invalid/rules'}}";
+        let rules = "rules:
+  - DOMAIN-SUFFIX,keep.example,A
+  - RULE-SET,R,B,no-resolve
+  - IP-CIDR,192.0.2.0/24,A,no-resolve
+  - MATCH,B";
+        let plain = format!("{NODE}\n{GROUPS}\n{providers}\n{rules}");
+        let provider = format!(
+            "proxy-providers: {{P: {{type: http, url: 'https://example.invalid/sub'}}}}\nproxy-groups: [{{name: A, type: select, use: [P]}}, {{name: B, type: select, proxies: [A]}}]\n{providers}\n{rules}"
+        );
+        let plan = parse_provider_source(&provider, Auto).unwrap().unwrap();
+        let expected_rules = json!([
+            {"condition": {"type":"domain", "values":["keep.example"]}, "action":{"type":"route", "outbound":"A"}},
+            {"condition": {"type":"rule_set", "tag":"R", "no_resolve":true}, "action":{"type":"route", "outbound":"B"}},
+            {"condition": {"type":"ip", "values":["192.0.2.0/24"], "no_resolve":true}, "action":{"type":"route", "outbound":"A"}}
+        ]);
+        for parsed in [
+            parse_subscription_content(&plain, ClashYaml).unwrap(),
+            parse_remote_content(&plain, Auto).unwrap(),
+            parse_remote_content(&general_purpose::STANDARD.encode(&plain), Auto).unwrap(),
+            plan.resolve(vec![("P".into(), NODE.into())], true).unwrap(),
+        ] {
+            assert_eq!(parsed.content["route"]["rules"], expected_rules);
+            assert_eq!(parsed.content["route"]["final"]["outbound"], "B");
+            assert_eq!(parsed.remote_rule_sets.len(), 1);
+            assert_eq!(parsed.remote_rule_sets[0].tag, "R");
+            assert_eq!(parsed.content["route"]["rule_sets"], json!([]));
+        }
+        let unmarked = plain.replace("RULE-SET,R,B,no-resolve", "RULE-SET,R,B");
+        let parsed = parse_remote_content(&unmarked, Auto).unwrap();
+        assert_eq!(
+            parsed.content["route"]["rules"][1]["condition"],
+            json!({"type":"rule_set", "tag":"R"})
+        );
+        let skipped = parse_remote_content_with_options(&plain, Auto, false).unwrap();
+        assert_eq!(skipped.content["route"]["rules"], json!([]));
+        assert_eq!(skipped.content["route"]["final"]["outbound"], "B");
+        assert!(skipped.remote_rule_sets.is_empty());
     }
 
     #[test]

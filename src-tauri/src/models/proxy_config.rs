@@ -163,12 +163,35 @@ pub enum SubscriptionDiagnostic {
         index: usize,
         category: ClassicalKind,
         fields: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        option: Option<RuleOptionKind>,
     },
     Rules {
         index: usize,
         total: usize,
         failure: RuleFailure,
     },
+}
+
+/// Closed classification for a rejected RULE-SET option. Never store raw text.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleOptionKind {
+    NoResolve,
+    Src,
+    Empty,
+    Other,
+}
+
+impl RuleOptionKind {
+    pub fn classify(value: &str) -> Self {
+        match value {
+            "no-resolve" => Self::NoResolve,
+            "src" => Self::Src,
+            "" => Self::Empty,
+            _ => Self::Other,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]

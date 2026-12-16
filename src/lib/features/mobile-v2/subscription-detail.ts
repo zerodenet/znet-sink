@@ -81,6 +81,9 @@ const entries = {
   non_string: '条目不是文本', missing_value: '缺少条件值', unsupported_kind: '类型不支持',
   unsupported_option: '选项不支持', unsupported_no_resolve: '不支持禁用解析选项', extra_arguments: '参数过多',
 };
+const ruleOptions = {
+  no_resolve: '禁用解析', src: '源地址', empty: '空选项', other: '其他选项',
+};
 const categories = {
   final: '最终规则', rule_set: '规则集引用', non_string: '非文本',
   domain: '域名', domain_suffix: '域名后缀', domain_keyword: '域名关键词', ip_cidr: 'IP 网段', ip_cidr6: 'IPv6 网段',
@@ -115,13 +118,16 @@ export function nodeWarningLabel(detail: unknown) {
 
 export function subscriptionDetail(reason: unknown, detail: unknown, ruleFailure: boolean): string | undefined {
   const data = detail as {
-    source?: unknown; kind?: unknown; index?: unknown; total?: unknown; failure?: unknown; category?: unknown; fields?: unknown;
+    source?: unknown; kind?: unknown; index?: unknown; total?: unknown; failure?: unknown;
+    category?: unknown; fields?: unknown; option?: unknown;
   } | null;
   if (data?.source === 'rule' && reason === 'subscription_parse' && position(data.index)) {
     const cause = label(main, data.kind);
     const category = label(categories, data.category);
     const fields = position(data.fields) ? '，字段数：' + data.fields : '';
-    if (cause) return '主订阅第 ' + data.index + ' 条规则：' + cause + (category ? '（' + category + '）' : '') + fields + '。';
+    const option = label(ruleOptions, data.option);
+    const optionText = option ? '，选项分类：' + option : '';
+    if (cause) return '主订阅第 ' + data.index + ' 条规则：' + cause + (category ? '（' + category + '）' : '') + fields + optionText + '。';
   }
   if (data?.source === 'main' && !ruleFailure) {
     if (data.kind === 'validate') {

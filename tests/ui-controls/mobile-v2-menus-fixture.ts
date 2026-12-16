@@ -17,6 +17,8 @@ export interface MobileMenusFixtureOptions {
   holdRuleReads?: boolean;
   /** Restrict held rule reads to one profile id (defaults to all proxy_config_get reads). */
   holdRuleReadsFor?: string;
+  /** Make the active profile a subscription, as in the real device cold-start path. */
+  activeProfileSubscription?: boolean;
   /** Mobile v2 page to push on top of the shell. */
   route?: string;
   routeParams?: Record<string, string>;
@@ -51,7 +53,7 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
   const opts = { theme: 'light' as MobileMenuTheme, desktopDark: false, width: 390, height: 800, ...options };
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: opts.width, height: opts.height });
-  await page.addInitScript(({ longName, theme, ruleSets, app, detailSubscriptionId, holdRuleReads, holdRuleReadsFor }) => {
+  await page.addInitScript(({ longName, theme, ruleSets, app, detailSubscriptionId, holdRuleReads, holdRuleReadsFor, activeProfileSubscription }) => {
     const routes = ruleSets.flatMap(({ id, commonBinding }) => commonBinding ? [{
       enabled: true, id, placement: 'before_profile',
       rule: { condition: { type: 'rule_set', tag: id }, action: { type: commonBinding.action } },
@@ -66,7 +68,7 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
     const subscription = { url: 'https://example.test/sub', enabled: true, format: 'auto', updateIntervalSecs: 3600 };
     const managedSource = { pluginId: 'fixture', providerId: 'fixture', remoteSubscriptionId: 'managed', sealed: false };
     const profiles = [
-      { id: 'prof-1', name: '日常订阅', format: 'zero', active: true, updatedAtUnixMs: now, createdAtUnixMs: now, content: { outbounds: [], route: { rules: routes.map(row => row.rule) } } },
+      { id: 'prof-1', name: '日常订阅', format: 'zero', active: true, updatedAtUnixMs: now, createdAtUnixMs: now, content: { outbounds: [], route: { rules: routes.map(row => row.rule) } }, ...(activeProfileSubscription ? { subscription } : {}) },
       { id: 'prof-2', name: longName, format: 'zero', active: false, updatedAtUnixMs: now, createdAtUnixMs: now, content: { outbounds: [] } },
       { id: 'prof-3', name: '备用本地配置', format: 'zero', active: false, updatedAtUnixMs: now, createdAtUnixMs: now, content: { outbounds: [] } },
       { id: 'pending', name: '未同步订阅', content: null, subscription },
@@ -182,7 +184,7 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
         }
       },
     };
-  }, { app: mobileAppConfig, longName: LONG_PROFILE_NAME, theme: opts.theme, ruleSets: opts.ruleSets ?? [], detailSubscriptionId: opts.detailSubscriptionId, holdRuleReads: opts.holdRuleReads ?? false, holdRuleReadsFor: opts.holdRuleReadsFor ?? null });
+  }, { app: mobileAppConfig, longName: LONG_PROFILE_NAME, theme: opts.theme, ruleSets: opts.ruleSets ?? [], detailSubscriptionId: opts.detailSubscriptionId, holdRuleReads: opts.holdRuleReads ?? false, holdRuleReadsFor: opts.holdRuleReadsFor ?? null, activeProfileSubscription: opts.activeProfileSubscription ?? false });
 
   await page.goto('/mobile-v2-ui-polish.html?view=shell-toast' + (opts.coldStart ? '&cold-start' : ''));
   await expect(page.locator('[data-fixture-ready="true"]')).toBeVisible();

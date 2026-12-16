@@ -50,6 +50,32 @@ test('cold-start autoload does not duplicate reads when the rules page opens whi
   expect(await ruleReadCount(page)).toBe(1);
 });
 
+test('cold-start autoload survives subscription revision hydration while rules are pending', async ({ page }) => {
+  await openMobileMenusFixture(page, {
+    coldStart: true,
+    activeProfileSubscription: true,
+    holdRuleReads: true,
+    ruleSets: [{ id: 'rs-direct', name: '直连规则', commonBinding: { action: 'direct' } }],
+  });
+  await expect(rulesCard(page)).toContainText('—');
+  await expect.poll(() => ruleReadCount(page)).toBe(1);
+  await page.evaluate(async () => {
+    const url = performance.getEntriesByType('resource').find(r => r.name.includes('/mobile-v2/state.svelte.ts'))!.name;
+    const { mobileApp } = await import(url);
+    const deadline = Date.now() + 1000;
+    while (mobileApp.profiles.find((profile: { id: string }) => profile.id === 'prof-1')?.revision !== 2) {
+      if (Date.now() > deadline) throw new Error('subscription hydration did not hydrate the active revision');
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  });
+  await expect(rulesCard(page)).toContainText('—');
+
+  await releaseRuleReads(page);
+  await expect(rulesCard(page)).toContainText('1');
+  await expect(rulesCard(page)).toContainText('自动 0 · 直连 1');
+  expect(await ruleReadCount(page)).toBe(1);
+});
+
 test('legitimate empty rules auto-hydrate to zero without entering the rules page', async ({ page }) => {
   await openMobileMenusFixture(page, { coldStart: true, holdRuleReads: true });
   await expect(rulesCard(page)).toContainText('—');

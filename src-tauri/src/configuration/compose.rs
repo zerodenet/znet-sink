@@ -912,6 +912,77 @@ mod tests {
     }
 
     #[test]
+    fn build_runtime_config_preserves_rule_set_no_resolve_and_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+        let zrs = rule_artifact::compile_rule_payload(
+            b"payload:\n  - DOMAIN-SUFFIX,example.org\n",
+            "clash-classical-yaml",
+            "custom",
+        )
+        .unwrap();
+        let meta = rule_artifact::store_verified_zrs(&db, &Default::default(), &zrs).unwrap();
+
+        let mut cfg = sample_proxy_config();
+        cfg.content.as_mut().unwrap()["route"]["rules"] = json!([
+            {
+                "condition": { "type": "rule_set", "tag": "custom", "no_resolve": true },
+                "action": { "type": "route", "outbound": "Proxy" }
+            },
+            {
+                "condition": { "type": "rule_set", "tag": "custom" },
+                "action": { "type": "route", "outbound": "direct" }
+            }
+        ]);
+        cfg.rule_sets.push(ProxyRuleSet {
+            tag: "custom".into(),
+            name: "custom".into(),
+            source: ProxyRuleSetSource::Remote {
+                url: "https://example.invalid/custom.yaml".into(),
+                format: "clash-classical-yaml".into(),
+                update_interval_secs: None,
+                user_agent: None,
+            },
+            read_only: true,
+            etag: None,
+            last_modified: None,
+            raw_sha256: None,
+            clash_conversion_verified: true,
+            artifact_sha256: Some(meta.sha256.clone()),
+            entry_count: Some(meta.entry_count),
+            last_checked_at_unix_ms: None,
+            last_updated_at_unix_ms: None,
+            last_error: None,
+        });
+        let before = serde_json::to_string(&cfg).unwrap();
+        let bundle = build_runtime_config(&AppConfig::default(), &cfg, dir.path(), None).unwrap();
+        validate_kernel_candidate(&bundle).unwrap();
+        assert_eq!(serde_json::to_string(&cfg).unwrap(), before);
+        assert_eq!(
+            bundle.kernel_config.pointer("/route/rules/0/condition"),
+            Some(&json!({"type":"rule_set", "tag":"custom", "no_resolve":true}))
+        );
+        assert_eq!(
+            bundle.kernel_config.pointer("/route/rules/1/condition"),
+            Some(&json!({"type":"rule_set", "tag":"custom"}))
+        );
+        assert_eq!(
+            bundle
+                .kernel_config
+                .pointer("/route/rules/0/action/outbound")
+                .and_then(Value::as_str),
+            Some("Proxy")
+        );
+        assert_eq!(
+            bundle
+                .kernel_config
+                .pointer("/route/rules/1/action/outbound")
+                .and_then(Value::as_str),
+            Some("direct")
+        );
+    }
+
+    #[test]
     fn disabled_client_dns_respects_profile_preference_and_suppresses_fallback() {
         use crate::models::proxy_config::ProxyDnsPreference;
 

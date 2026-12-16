@@ -66,7 +66,7 @@ checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 [[package]]
 name = "anytls"
 version = "0.0.13"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "zero-core",
  "zero-traits",
@@ -2022,7 +2022,7 @@ dependencies = [
 [[package]]
 name = "http"
 version = "0.0.1"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "zero-core",
  "zero-traits",
@@ -2140,7 +2140,7 @@ dependencies = [
 [[package]]
 name = "hysteria2"
 version = "2.12.2"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "async-trait",
  "url",
@@ -2692,7 +2692,7 @@ dependencies = [
 [[package]]
 name = "masque"
 version = "0.1.0"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "zero-core",
  "zero-traits",
@@ -2737,7 +2737,7 @@ dependencies = [
 [[package]]
 name = "mieru-config"
 version = "3.33.0"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "serde",
 ]
@@ -4394,7 +4394,7 @@ dependencies = [
 [[package]]
 name = "shadowsocks"
 version = "1.21.2"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -4406,7 +4406,7 @@ dependencies = [
 [[package]]
 name = "shadowtls"
 version = "0.2.25"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "zero-core",
  "zero-traits",
@@ -4490,7 +4490,7 @@ dependencies = [
 [[package]]
 name = "socks5"
 version = "0.0.1"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "zero-core",
  "zero-traits",
@@ -4696,7 +4696,7 @@ dependencies = [
 [[package]]
 name = "tailscale"
 version = "1.106.4"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "zero-traits",
 ]
@@ -5594,7 +5594,7 @@ dependencies = [
 [[package]]
 name = "trojan"
 version = "0.10.6"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "async-trait",
  "zero-core",
@@ -5610,7 +5610,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 [[package]]
 name = "tuic"
 version = "1.0.0"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "zero-core",
  "zero-traits",
@@ -5790,7 +5790,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vless"
 version = "26.3.27"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5805,7 +5805,7 @@ dependencies = [
 [[package]]
 name = "vmess"
 version = "26.3.27"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "zero-core",
  "zero-traits",
@@ -6677,7 +6677,7 @@ dependencies = [
 [[package]]
 name = "wireguard"
 version = "0.9.2"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "base64 0.22.1",
  "zero-traits",
@@ -6992,7 +6992,7 @@ dependencies = [
 [[package]]
 name = "zero-api"
 version = "0.0.3-dev.202612121159"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "serde",
  "serde_json",
@@ -7002,7 +7002,7 @@ dependencies = [
 [[package]]
 name = "zero-config"
 version = "0.0.3-dev.202612121159"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "anytls",
  "http 0.0.1",
@@ -7033,7 +7033,7 @@ dependencies = [
 [[package]]
 name = "zero-core"
 version = "0.0.3-dev.202612121159"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "async-trait",
  "zero-traits",
@@ -7042,7 +7042,7 @@ dependencies = [
 [[package]]
 name = "zero-router"
 version = "0.0.3-dev.202612121159"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "ipnet",
  "maxminddb",
@@ -7054,7 +7054,7 @@ dependencies = [
 [[package]]
 name = "zero-rule"
 version = "0.0.3-dev.202612121159"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "crc32fast",
  "fst",
@@ -7069,7 +7069,7 @@ dependencies = [
 [[package]]
 name = "zero-traits"
 version = "0.0.3-dev.202612121159"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "bytes",
 ]
@@ -7254,7 +7254,7 @@ dependencies = [
 [[package]]
 name = "ztls"
 version = "0.0.3-dev.202612121159"
-source = "git+https://github.com/zerodenet/core.git?rev=034143ec89e44ad0bc268480cad5afc539a7ddd9#034143ec89e44ad0bc268480cad5afc539a7ddd9"
+source = "git+https://github.com/zerodenet/core.git?rev=ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc#ee18b12fbf9a33aa05dd4bab7f2bb5788568eabc"
 dependencies = [
  "base64 0.22.1",
  "url",

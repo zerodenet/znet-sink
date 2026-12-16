@@ -55,4 +55,15 @@ test('mobile main policy: current host identity, explicit settings and closed di
   assert.equal(subscriptionDetail('subscription_download', { source: 'main', kind: 'deadline' }, false),
     '主订阅下载：已到请求截止时间。');
   assert.equal(subscriptionDetail('subscription_download', { source: 'main', kind: 'private-marker' }, false), undefined);
+  const ruleDetail = { source: 'rule', kind: 'rule_option', index: 5, category: 'rule_set', fields: 4 };
+  assert.equal(subscriptionDetail('subscription_parse', ruleDetail, false),
+    '主订阅第 5 条规则：规则选项不支持（规则集引用），字段数：4。');
+  for (const [option, text] of [
+    ['no_resolve', '禁用解析'], ['src', '源地址'], ['empty', '空选项'], ['other', '其他选项'],
+  ]) {
+    assert.equal(subscriptionDetail('subscription_parse', { ...ruleDetail, option }, false),
+      '主订阅第 5 条规则：规则选项不支持（规则集引用），字段数：4，选项分类：' + text + '。');
+  }
+  assert.equal(subscriptionDetail('subscription_parse', { ...ruleDetail, option: 'private-marker' }, false),
+    '主订阅第 5 条规则：规则选项不支持（规则集引用），字段数：4。');
 });

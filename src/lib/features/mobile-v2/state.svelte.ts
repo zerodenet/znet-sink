@@ -4179,7 +4179,8 @@ class MobileV2AppStore {
     }
     const profileCurrent = () => {
       const current = this.explicitActiveProfile ?? null;
-      return (current?.id ?? null) === activeProfileId && (current?.revision ?? null) === activeProfileRevision;
+      if ((current?.id ?? null) !== activeProfileId) return false;
+      return activeProfileRevision == null || (current?.revision ?? null) === activeProfileRevision;
     };
     try {
       const [activeCfgRes, ruleRes, appRes] = await Promise.allSettled([
@@ -4190,17 +4191,25 @@ class MobileV2AppStore {
       if (rulesReqSeq !== this.rulesRefreshSeq || epoch !== this.liveSessionEpoch || !profileCurrent()) return;
       if (activeCfgRes.status === 'fulfilled' && appRes.status === 'fulfilled') {
         const activeCfg = activeCfgRes.value;
+        const currentRevision = this.explicitActiveProfile?.revision ?? null;
         if (activeProfileId !== appRes.value.activeProxyConfigId) {
           this.rulesLoadState = 'error';
           this.rulesLoadError = '当前配置已切换，请刷新后再查看规则';
           return;
         }
         if (activeCfg && activeProfile && activeProfileId !== activeCfg.id) return;
-        if (activeCfg && activeProfileRevision != null && activeCfg.revision !== activeProfileRevision) {
+        if (activeCfg && currentRevision != null && activeCfg.revision !== currentRevision) {
           this.rulesLoadState = 'error';
           this.rulesLoadError = '当前配置已变更，请刷新后再查看规则';
           return;
         }
+        if (activeCfg && activeProfile && currentRevision == null && typeof activeCfg.revision === 'number') {
+          this.profiles = this.profiles.map(profile =>
+            profile.id === activeProfileId && profile.revision == null
+              ? { ...profile, revision: activeCfg.revision }
+              : profile);
+        }
+        const resolvedRevision = activeCfg?.revision ?? currentRevision;
         const metadata = ruleRes.status === 'fulfilled'
           ? projectRuleSetMetadata(ruleRes.value.user.ruleSets, ruleRes.value.builtins, appRes.value.userRouteRules ?? [])
           : [];
@@ -4212,7 +4221,7 @@ class MobileV2AppStore {
         });
         this.rulesProjection = projection;
         this.rules = projection.rules;
-        this.rulesProjectionOwner = { profileId: activeProfileId, revision: activeProfileRevision };
+        this.rulesProjectionOwner = { profileId: activeProfileId, revision: resolvedRevision };
         this.rulesLoadState = 'ready';
         this.rulesLoadError = null;
         this.rulesLoadWarning =
