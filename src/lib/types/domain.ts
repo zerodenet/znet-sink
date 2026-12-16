@@ -4,6 +4,12 @@ export type SubscriptionFormat = 'auto' | 'zero-base64-json' | 'clash-yaml' | 'u
 
 export type ProxyDnsPreference = 'auto' | 'use-client' | 'use-profile';
 
+type RuleProviderDeclaration = { stage: 'declaration' } & (
+  | { format_class: 'declared_mrs' | 'unknown_token' | 'non_string';
+      behavior_class: 'omitted_or_empty' | 'domain' | 'ipcidr' | 'classical' }
+  | { format_class: 'declared_domain_set'; behavior_class: 'ipcidr' | 'classical' }
+);
+
 export interface SubscriptionOptions {
   url: string;
   enabled: boolean;
@@ -41,9 +47,10 @@ export interface SubscriptionOptions {
   routingState?: 'pending' | 'blocked' | null;
   nodeWarning?: SubscriptionOptions['lastErrorDetail'];
   lastErrorDetail?:
+    | { source: 'main'; kind: 'rule_provider_format'; index: number; declaration: RuleProviderDeclaration }
     | { source: 'main'; kind: string | { http: { status: number } } | {
         nodes: { unsupported: number; invalid: number; duplicate: number };
-      }; index?: number }
+      }; index?: number; declaration?: never }
     | { source: 'rule'; kind: string; index: number; category: string; fields: number }
     | { source: 'rules'; index: number; total: number; failure: string | {
         classical: { kind: string; rule: string; index: number; arguments: number };

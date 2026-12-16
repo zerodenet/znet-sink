@@ -954,6 +954,16 @@ internal object NativeVpnPolicy {
         return if (trimmed in ALLOWED_SNAPSHOT_LAST_ERRORS) trimmed else "runtime_error"
     }
 
+    /** Closed-set failure-stage tokens only; never returns arbitrary native text. */
+    internal val FAILURE_STAGES: Set<String> = setOf(
+        "executor_unavailable", "system_dns_disallowed", "proxy_new", "protector",
+        "wait_ready_timeout", "wait_ready_failed", "tun_attach", "runtime_panicked",
+        "start_verified", "start_verified_proxy", "start_verified_tun", "bridge_timeout",
+        "native_start_exception", "invalid_start_receipt",
+    )
+
+    fun sanitizeFailureStage(raw: String?): String? = raw?.trim()?.takeIf { FAILURE_STAGES.contains(it) }
+
     fun sanitizeVpnStartReason(raw: String?, fallback: String): String {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return fallback
         return if (trimmed in ALLOWED_VPN_START_REASONS) trimmed else fallback
@@ -1243,6 +1253,8 @@ internal object NativeVpnPolicy {
         val dnsHijack: Boolean,
         val dnsConfirmed: Boolean,
         val networkGeneration: Long,
+        val failureStage: String? = null,
+        val failureStageMs: Long? = null,
     )
 
     data class StopReceipt(
@@ -1531,6 +1543,8 @@ internal object NativeVpnPolicy {
             dnsHijack = obj.boolean("dnsHijack") ?: false,
             dnsConfirmed = obj.boolean("dnsConfirmed") ?: false,
             networkGeneration = obj.long("networkGeneration") ?: 0L,
+            failureStage = obj.string("failureStage"),
+            failureStageMs = obj.long("failureStageMs"),
         )
     }
 

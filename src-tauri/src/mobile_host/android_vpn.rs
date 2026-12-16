@@ -72,6 +72,20 @@ const CONNECT_RUNTIME_REASONS: &[&str] = &[
     "api_error",
     "core_start_failed",
     "other_native_exception",
+    // Closed-set native startup failure stages (diagnostic-only).
+    "executor_unavailable",
+    "system_dns_disallowed",
+    "proxy_new",
+    "protector",
+    "wait_ready_timeout",
+    "wait_ready_failed",
+    "tun_attach",
+    "start_verified",
+    "start_verified_proxy",
+    "start_verified_tun",
+    "bridge_timeout",
+    "native_start_exception",
+    "invalid_start_receipt",
 ];
 
 #[cfg(any(target_os = "android", test))]
@@ -141,6 +155,22 @@ const CONNECT_PREPARE_REASONS: &[&str] = &[
     "client_core_error",
     "prepare_failed",
     "admission_failed",
+    // Closed-set native startup failure stages (diagnostic-only).
+    "runtime_failure_stage",
+    "executor_unavailable",
+    "system_dns_disallowed",
+    "proxy_new",
+    "protector",
+    "wait_ready_timeout",
+    "wait_ready_failed",
+    "tun_attach",
+    "runtime_panicked",
+    "start_verified",
+    "start_verified_proxy",
+    "start_verified_tun",
+    "bridge_timeout",
+    "native_start_exception",
+    "invalid_start_receipt",
 ];
 
 #[cfg(any(target_os = "android", test))]
@@ -162,6 +192,14 @@ fn connect_failure_classification(
         "service" => {
             let reason = detail_reason.unwrap_or("service_error");
             if reason == "core-start-failed" {
+                if let Some(stage) = details
+                    .and_then(|value| value.get("failureStage"))
+                    .and_then(Value::as_str)
+                    .and_then(|raw| fixed_connect_reason(raw, CONNECT_RUNTIME_REASONS))
+                    .filter(|stage| !matches!(*stage, "runtime_start_failed" | "runtime_tun_failed"))
+                {
+                    return ("runtime", stage);
+                }
                 if let Some(runtime) = details
                     .and_then(|value| value.get("runtimeReason"))
                     .and_then(Value::as_str)
@@ -211,6 +249,7 @@ struct ConnectStageDurations {
     start_call_ms: Option<u64>,
     status_ms: Option<u64>,
     total_ms: u64,
+    failure_stage_ms: Option<u64>,
 }
 
 #[cfg(any(target_os = "android", test))]
@@ -222,6 +261,7 @@ impl ConnectStageDurations {
             ("prepareMs", self.prepare_ms),
             ("startCallMs", self.start_call_ms),
             ("statusMs", self.status_ms),
+            ("failureStageMs", self.failure_stage_ms),
         ] {
             if let Some(value) = value {
                 map.insert(key.to_string(), Value::from(value));
@@ -273,6 +313,14 @@ fn tag_connect_failure(error: AppError, stage: &'static str) -> AppError {
 #[cfg(any(target_os = "android", test))]
 fn map_start_receipt_error(receipt: VpnStartReceipt, fallback_prefix: &str) -> AppError {
     let reason = receipt.reason.as_deref().unwrap_or("vpn-start-failed");
+    let failure_stage = receipt
+        .failure_stage
+        .as_deref()
+        .and_then(|raw| fixed_connect_reason(raw, CONNECT_RUNTIME_REASONS))
+        .map(ToOwned::to_owned);
+    let failure_stage_ms = receipt
+        .failure_stage_ms
+        .filter(|ms| *ms <= 86_400_000);
     let message = receipt.message.or(receipt.error);
     let runtime_reason = message
         .as_deref()
@@ -318,10 +366,18 @@ fn map_start_receipt_error(receipt: VpnStartReceipt, fallback_prefix: &str) -> A
     } else {
         "internal"
     };
+    // A closed-set native failure stage is more specific than the coarse
+    // runtimeReason code; keep both for compatibility but prefer the stage.
+    let runtime_reason = failure_stage.clone().or(runtime_reason);
     AppError {
         code,
         message,
-        details: Some(json!({ "reason": reason, "runtimeReason": runtime_reason })),
+        details: Some(json!({
+            "reason": reason,
+            "runtimeReason": runtime_reason,
+            "failureStage": failure_stage,
+            "failureStageMs": failure_stage_ms,
+        })),
     }
 }
 
@@ -1301,6 +1357,7 @@ mod platform {
         let start_call_ms = super::elapsed_ms(start_call_started);
 
         if !receipt.ok {
+            let failure_stage_ms = receipt.failure_stage_ms.filter(|ms| *ms <= 86_400_000);
             return Err(super::tag_connect_failure_with_timings(
                 map_start_receipt_error(receipt, "启动 Android 代理内核失败"),
                 "service",
@@ -1308,8 +1365,9 @@ mod platform {
                     admission_ms: Some(admission_ms),
                     prepare_ms: Some(prepare_ms),
                     start_call_ms: Some(start_call_ms),
+                    status_ms: None,
                     total_ms: super::elapsed_ms(connect_started),
-                    ..Default::default()
+                    failure_stage_ms,
                 }),
             ));
         }
@@ -1329,6 +1387,7 @@ mod platform {
                     start_call_ms: Some(start_call_ms),
                     status_ms: Some(super::elapsed_ms(status_started)),
                     total_ms: super::elapsed_ms(connect_started),
+                    failure_stage_ms: None,
                 }),
             )
         })?;
@@ -4968,9 +5027,55 @@ mod tests {
             dns_hijack: false,
             dns_confirmed: false,
             network_generation: 0,
+            failure_stage: None,
+            failure_stage_ms: None,
             system_proxy_attached: false,
             http_proxy_port: None,
         }
+    }
+
+    #[test]
+    fn failure_stage_is_preferred_and_never_leaks_raw_native_text() {
+        let sentinel = "private-node.example/secret-token";
+        // Positive control: closed-set failureStage from native receipt wins.
+        let receipt = start_receipt(
+            Some("core-start-failed"),
+            Some("runtime_start_failed"),
+            None,
+        );
+        let mut receipt = receipt;
+        receipt.failure_stage = Some("wait_ready_timeout".to_owned());
+        receipt.failure_stage_ms = Some(12849);
+        let error = tag_connect_failure_with_timings(
+            map_start_receipt_error(receipt, "启动 Android 代理内核失败"),
+            "service",
+            Some(ConnectStageDurations {
+                admission_ms: Some(48),
+                prepare_ms: Some(846),
+                start_call_ms: Some(12849),
+                total_ms: 13744,
+                failure_stage_ms: Some(12849),
+                ..Default::default()
+            }),
+        );
+        let details = error.details.as_ref().unwrap();
+        assert_eq!(details["connectStage"], json!("runtime"));
+        assert_eq!(details["connectReason"], json!("wait_ready_timeout"));
+        assert_eq!(details["connectTimings"]["failureStageMs"], json!(12849));
+        assert!(!details.to_string().contains(sentinel));
+
+        // Negative control: arbitrary native text is not accepted as a stage.
+        let mut receipt = start_receipt(
+            Some("core-start-failed"),
+            Some(sentinel),
+            None,
+        );
+        receipt.failure_stage = Some(sentinel.to_owned());
+        receipt.failure_stage_ms = Some(1);
+        let error = tag_connect_failure(map_start_receipt_error(receipt, "启动 Android 代理内核失败"), "service");
+        let details = error.details.as_ref().unwrap();
+        assert_ne!(details["connectReason"], json!(sentinel));
+        assert!(!details.to_string().contains(sentinel));
     }
 
     #[test]
@@ -5084,6 +5189,7 @@ mod tests {
                 start_call_ms: Some(30002),
                 status_ms: Some(7),
                 total_ms: 30022,
+                failure_stage_ms: Some(12849),
             }),
         );
         assert_eq!(
@@ -5093,7 +5199,8 @@ mod tests {
                 "prepareMs": 12,
                 "startCallMs": 30002,
                 "statusMs": 7,
-                "totalMs": 30022
+                "totalMs": 30022,
+                "failureStageMs": 12849
             })
         );
         assert!(!timed

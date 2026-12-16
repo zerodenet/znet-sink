@@ -23,6 +23,43 @@ const methods = between('private reconcilePreview(', 'async previewProfile(')
 
 const syncedOutbounds = [{ tag: 'one', type: 'vless' }];
 
+test('blocked profile shows only complete, compatible declaration classes in the ordinary failure detail', () => {
+  const summary = (declaration, overrides = {}, lastErrorReason = 'subscription_parse') => projection({
+    id: 'pending', content: {}, subscription: {
+      routingState: 'blocked', lastError: 'private-marker', lastErrorReason,
+      lastErrorDetail: { source: 'main', kind: 'rule_provider_format', index: 3,
+        ...(declaration === undefined ? {} : { declaration }), ...overrides },
+    },
+  }, 'other').syncFailure;
+  const legacy = '主订阅解析第 3 条规则：规则集声明格式不支持。';
+  assert.equal(summary(), legacy);
+  const formats = { declared_mrs: 'MRS', unknown_token: '未识别', non_string: '非文本', declared_domain_set: 'domain-set' };
+  const behaviors = { omitted_or_empty: '未填写或为空', domain: '域名', ipcidr: 'IP 网段', classical: '经典规则' };
+  for (const [format_class, format] of Object.entries(formats)) {
+    for (const [behavior_class, behavior] of Object.entries(behaviors)) {
+      const invalid = format_class === 'declared_domain_set' && ['domain', 'omitted_or_empty'].includes(behavior_class);
+      assert.equal(summary({ stage: 'declaration', format_class, behavior_class }),
+        invalid ? legacy : legacy + `声明格式：${format}，行为：${behavior}。`);
+    }
+  }
+  const valid = { stage: 'declaration', format_class: 'declared_mrs', behavior_class: 'domain' };
+  for (const value of [null, [], {}, 'private-marker', { ...valid, stage: 'download' },
+    { ...valid, stage: undefined }, { ...valid, format_class: undefined }, { ...valid, behavior_class: null },
+    { ...valid, format_class: 'constructor' }, { ...valid, behavior_class: '__proto__' },
+    { ...valid, behavior_class: ['domain'] }, { ...valid, format_class: 'private-marker' },
+    { ...valid, raw: 'private-marker' }, { stage: 'declaration', formatClass: 'declared_mrs', behaviorClass: 'domain' },
+  ]) assert.equal(summary(value), legacy);
+  for (const index of [undefined, 0, -1, 1.5, '1', Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(summary(valid, { index }), summary(undefined, { index }));
+  }
+  for (const overrides of [{ source: 'rule' }, { source: 'rules' }, { kind: 'rule_provider_behavior' }]) {
+    assert.equal(summary(valid, overrides), summary(undefined, overrides));
+  }
+  for (const reason of ['subscription_candidate', 'subscription_download', 'subscription_rules']) {
+    assert.equal(summary(valid, {}, reason), summary(undefined, {}, reason));
+  }
+});
+
 function importSubject({ stale, sheet = true, initial, active = 'other', select, diagnostic } = {}) {
   const url = 'https://example.invalid/sub';
   const saved = { id: 'pending', revision: 3, subscription: { url, nodeCount: 0, lastError: 'failed', lastErrorReason: 'subscription_http' } };

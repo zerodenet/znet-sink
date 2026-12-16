@@ -17,7 +17,7 @@ export interface MobileNodeItem {
 
 export interface MobilePolicyGroup {
   name: string;
-  kind: 'URLTEST' | 'SELECTOR' | 'FALLBACK' | 'LOADBALANCE';
+  kind: 'URLTEST' | 'SELECTOR' | 'FALLBACK' | 'LOADBALANCE' | 'RELAY';
   selected: string;
   lastProbeAtMs: number;
   members: string[];

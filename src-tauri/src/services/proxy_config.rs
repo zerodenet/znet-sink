@@ -1466,6 +1466,7 @@ async fn fetch_subscription_providers(
                         "diagnostic": SubscriptionDiagnostic::Main {
                             kind: MainFailure::Http { status: response.status },
                             index: Some(offset + 1),
+                            declaration: None,
                         },
                     }));
                     return Err(error);
@@ -2911,7 +2912,11 @@ fn capability_failure(
 }
 
 pub(super) fn main_failure(mut error: AppError, kind: MainFailure) -> AppError {
-    error.details = Some(serde_json::json!(SubscriptionDiagnostic::Main { kind, index: None }));
+    error.details = Some(serde_json::json!(SubscriptionDiagnostic::Main {
+        kind,
+        index: None,
+        declaration: None
+    }));
     error
 }
 
@@ -3388,6 +3393,116 @@ mod tests {
         assert!(serde_json::from_value::<MainDownload>(json!({"source":{
             "parsedFormat":"auto", "base64Wrapped":false}}))
         .is_err());
+    }
+
+    #[test]
+    fn declaration_diagnostic_preserves_legacy_and_drops_invalid_extensions() {
+        let base = json!({"source":"main","kind":"rule_provider_format","index":4});
+        let roundtrip = |v| json!(serde_json::from_value::<SubscriptionDiagnostic>(v).unwrap());
+        assert_eq!(roundtrip(base.clone()), base);
+        let valid = json!({"stage":"declaration","format_class":"declared_domain_set","behavior_class":"ipcidr"});
+        for field in ["stage", "format_class", "behavior_class"] {
+            let mut bad = valid.clone();
+            bad[field] = json!("PRIVATE");
+            let mut incomplete = valid.clone();
+            incomplete.as_object_mut().unwrap().remove(field);
+            for value in [bad, incomplete] {
+                let mut payload = base.clone();
+                payload["declaration"] = value;
+                assert_eq!(roundtrip(payload), base);
+            }
+        }
+        for class in ["domain", "omitted_or_empty"] {
+            let mut payload = base.clone();
+            payload["declaration"] = valid.clone();
+            payload["declaration"]["behavior_class"] = json!(class);
+            assert_eq!(roundtrip(payload), base);
+        }
+        let mut payload = base.clone();
+        payload["declaration"] = valid.clone();
+        payload["declaration"]["extra"] = json!("PRIVATE");
+        assert_eq!(roundtrip(payload), base);
+        for mut old in [
+            json!({"source":"main","kind":"rule_provider_behavior","index":4}),
+            json!({"source":"main","kind":"rule_provider_format","index":0}),
+            json!({"source":"main","kind":"rule_provider_format"}),
+        ] {
+            let expected = old.clone();
+            old["declaration"] = valid.clone();
+            assert_eq!(roundtrip(old), expected);
+        }
+    }
+
+    #[test]
+    fn declaration_diagnostic_survives_blocked_save_and_failure_receipt() {
+        let input = "proxies: [{name: N, type: socks5, server: example.invalid, port: 443}]
+proxy-groups: [{name: G, proxies: [N]}]
+rule-providers: {R: {behavior: domain, format: PRIVATE}}
+rules: ['DOMAIN,a.invalid,G','DOMAIN,b.invalid,G','DOMAIN,c.invalid,G','RULE-SET,R,G','MATCH,G']";
+        let expected = json!({"source":"main", "kind":"rule_provider_format", "index":4,
+            "declaration":{"stage":"declaration", "format_class":"unknown_token", "behavior_class":"domain"}});
+        let check = |config: &Value| {
+            let sub = &config["subscription"];
+            assert_eq!(sub["lastErrorReason"], "subscription_parse");
+            assert_eq!(sub["lastErrorDetail"], expected);
+            assert!(!config.to_string().contains("PRIVATE"));
+            assert!(config["content"].get("_blocked_source").is_none());
+        };
+        for blocked in [true, false] {
+            let mut cfg: ProxyConfig = serde_json::from_value(json!({
+                "id":"sample", "name":"sample", "position":0, "revision":1,
+                "createdAtUnixMs":1, "updatedAtUnixMs":1,
+                "subscription":{"url":"https://example.invalid/fixture"}
+            }))
+            .unwrap();
+            if blocked {
+                let (parsed, issue) = subscription_parser::parse_remote_inventory(
+                    input,
+                    SubscriptionFormat::Auto,
+                    true,
+                    vec![],
+                )
+                .unwrap();
+                cfg.content = Some(parsed.content);
+                inventory::record_warning(
+                    cfg.subscription.as_mut().unwrap(),
+                    issue.unwrap(),
+                    Reason::SubscriptionParse,
+                );
+                assert!(require_routing_ready(&cfg).is_err());
+            }
+            let state = AppState::with_test_configs(Default::default(), vec![cfg], None);
+            if !blocked {
+                let failure =
+                    subscription_parser::parse_remote_content(input, SubscriptionFormat::Auto)
+                        .unwrap_err();
+                let snapshot = state.get_proxy_config("sample").unwrap().unwrap();
+                let token = state.sync_registry().try_begin("sample").unwrap();
+                let receipt = sync_failure(
+                    &state,
+                    &token,
+                    &snapshot,
+                    failure,
+                    true,
+                    None,
+                    0,
+                    Reason::SubscriptionParse,
+                    None,
+                )
+                .unwrap();
+                assert!(!receipt.content_updated);
+                check(&json!(receipt)["config"]);
+            }
+            let reopened = AppState::open_in_dir(state.db().data_dir()).unwrap();
+            let config = get(&reopened, "sample").unwrap();
+            check(&json!(config));
+            if blocked {
+                assert!(require_routing_ready(&config).is_err());
+                let content = config.content.unwrap();
+                assert_eq!(content["outbound_groups"].as_array().unwrap().len(), 1);
+                assert!(content.get("route").is_none());
+            }
+        }
     }
 
     #[tokio::test]

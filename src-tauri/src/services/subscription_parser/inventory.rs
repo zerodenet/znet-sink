@@ -319,10 +319,11 @@ fn clash_inventory(
         .and_then(Value::as_str)
         .and_then(|s| s.split_once(','))
         .is_some_and(|(kind, _)| kind.trim().eq_ignore_ascii_case("MATCH"));
-    let (mut content, remote_rule_sets) = match compose_clash(&root, &resolved, import) {
+    let composed = compose_clash_inner(&root, &resolved, import, Some(&mut warning));
+    let (mut content, remote_rule_sets) = match composed {
         Ok((content, sets)) => {
-            if let Some(error) = group_issue(&root, &content, &resolved) {
-                warning.get_or_insert(error);
+            if warning.is_none() {
+                warning = group_issue(&root, &content, &resolved);
             }
             if count_proxy_nodes(&content) as usize != nodes.tags.len() {
                 warning.get_or_insert_with(|| diagnostic(MainFailure::Relay));
@@ -698,6 +699,42 @@ mod tests {
         parse_remote_inventory(text, Auto, true, vec![])
     }
 
+    fn check_saved_projection(content: &Value, routing: Option<&str>, count: usize) {
+        use crate::configuration::user_endpoints;
+        use crate::kernel::zero::config::policy_groups_from_config;
+        use crate::models::proxy_config::ProxyConfig;
+        use crate::services::proxy_config::{get, require_routing_ready};
+        use crate::state::app_state::AppState;
+
+        let profile: ProxyConfig = serde_json::from_value(json!({
+            "id":"fixture", "name":"fixture", "position":0, "revision":1,
+            "createdAtUnixMs":1, "updatedAtUnixMs":1, "content":content,
+            "subscription":{"url":"https://example.invalid/fixture", "routingState":routing}
+        }))
+        .unwrap();
+        let active = routing.is_none().then_some("fixture");
+        let state = AppState::with_test_configs(Default::default(), vec![profile], active);
+        let db = AppState::open_in_dir(state.db().data_dir()).unwrap();
+        let saved = db.get_proxy_config("fixture").unwrap().unwrap();
+        assert_eq!(saved.content.as_ref(), Some(content));
+        assert_eq!(require_routing_ready(&saved).is_ok(), routing.is_none());
+        let visible = get(&db, "fixture").unwrap().content.unwrap();
+        assert!(visible.get("_blocked_source").is_none());
+        assert_eq!(visible["outbound_groups"], content["outbound_groups"]);
+        let source = user_endpoints::active_source(&db).unwrap();
+        assert_eq!(source.is_some(), routing.is_none());
+        let projected = policy_groups_from_config(source.as_ref().unwrap_or(&visible));
+        assert_eq!(projected.len(), count);
+        let groups = content["outbound_groups"].as_array().unwrap();
+        assert_eq!(groups.len(), count);
+        for (group, row) in groups.iter().zip(projected) {
+            assert_eq!(group["tag"], row.name);
+            assert_eq!(group["type"], row.kind);
+            let members: Vec<_> = row.outbounds.into_iter().map(|m| m.tag).collect();
+            assert_eq!(group["outbounds"], json!(members));
+        }
+    }
+
     #[test]
     fn discovered_inline_tree_matches_fresh_inventory() {
         let snapshot = |result: AppResult<Inventory>| {
@@ -755,6 +792,91 @@ mod tests {
     }
 
     #[test]
+    fn failed_rule_provider_keeps_nested_graph_without_a_route() {
+        let input = format!(
+            "{NODE}\nproxy-groups:
+  - {{name: T, type: select, proxies: [F,A]}}
+  - {{name: F, type: fallback, proxies: [U,A]}}
+  - {{name: U, type: url-test, proxies: [A]}}
+  - {{name: L, type: load-balance, proxies: [A]}}
+rule-providers: {{r: {{type: http, format: unsupported}}}}
+rules: ['DOMAIN,a.invalid,T','DOMAIN,b.invalid,F','DOMAIN,c.invalid,U','RULE-SET,r,T','MATCH,L']"
+        );
+        let (blocked, issue) = inventory(&input).unwrap();
+        assert!(parse_remote_content(&input, Auto).is_err());
+        let detail = issue.unwrap().details.unwrap();
+        assert_eq!(detail["kind"], "rule_provider_format");
+        assert_eq!(detail["index"], 4);
+        let saved = &blocked.content;
+        check_saved_projection(saved, Some("blocked"), 4);
+        assert!(saved.get("_blocked_source").is_some());
+        assert!(saved.get("route").is_none());
+        assert!(blocked.remote_rule_sets.is_empty());
+        assert_eq!(
+            saved["outbound_groups"],
+            json!([
+                {"tag":"T","type":"selector","outbounds":["F","A"]},
+                {"tag":"F","type":"fallback","outbounds":["U","A"]},
+                {"tag":"U","type":"url_test","outbounds":["A"]},
+                {"tag":"L","type":"load_balance","outbounds":["A"]}
+            ])
+        );
+        let fixed = input.replace(
+            "format: unsupported",
+            "format: yaml, url: 'https://example.invalid/r'",
+        );
+        let (full, issue) = inventory(&fixed).unwrap();
+        assert!(issue.is_none());
+        assert_eq!(full.content["outbound_groups"], saved["outbound_groups"]);
+        assert_eq!(full.content["outbounds"], saved["outbounds"]);
+        assert_eq!(full.content["route"]["final"]["outbound"], "L");
+    }
+
+    #[test]
+    fn hydration_preserves_independent_groups_and_resolves_use_in_source_order() {
+        let input = format!(
+            "{NODE}\n{PLAN}\nproxy-groups:
+  - {{name: S, proxies: [A]}}
+  - {{name: P, use: [two,one], filter: '^B'}}
+  - {{name: X, use: [two,one]}}
+  - {{name: Y, include-all-providers: true, use: [two]}}
+  - {{name: Z, include-all: true, exclude-filter: '^C'}}
+rules: ['MATCH,P']"
+        );
+        let mut bodies = vec![("two".into(), NODE.replace("name: A", "name: C"))];
+        let (partial, issue) = parse_remote_inventory(&input, Auto, true, bodies.clone()).unwrap();
+        assert!(issue.is_some());
+        assert!(partial.content.get("_blocked_source").is_some());
+        assert!(partial.content.get("route").is_none());
+        assert_eq!(partial.content["outbound_groups"][0]["tag"], "S");
+        assert_eq!(partial.content["outbound_groups"][1]["tag"], "X");
+        assert_eq!(partial.node_count, 2);
+        check_saved_projection(&partial.content, Some("pending"), 4);
+        bodies.push(("one".into(), NODE.replace("name: A", "name: B")));
+        let (full, issue) = parse_remote_inventory(&input, Auto, true, bodies).unwrap();
+        assert!(issue.is_none());
+        assert!(full.content.get("_blocked_source").is_none());
+        assert_eq!(full.content["route"]["final"]["outbound"], "P");
+        assert_eq!(full.node_count, 3);
+        check_saved_projection(&full.content, None, 5);
+        for leaf in partial.content["outbounds"].as_array().unwrap() {
+            assert!(full.content["outbounds"].as_array().unwrap().contains(leaf));
+        }
+        let groups = full.content["outbound_groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 5);
+        for (group, (tag, members)) in groups.iter().zip([
+            ("S", json!(["A"])),
+            ("P", json!(["B"])),
+            ("X", json!(["C", "B"])),
+            ("Y", json!(["B", "C"])),
+            ("Z", json!(["A", "B"])),
+        ]) {
+            assert_eq!(group["tag"], tag);
+            assert_eq!(group["outbounds"], members);
+        }
+    }
+
+    #[test]
     fn inline_and_first_provider_batch_do_not_wait_for_remaining_bodies() {
         let input = format!("{NODE}\n{PLAN}\nrules: ['MATCH,A']");
         let (parsed, issue) = inventory(&input).unwrap();
@@ -763,7 +885,8 @@ mod tests {
             issue.unwrap().details,
             Some(json!(SubscriptionDiagnostic::Main {
                 kind: MainFailure::ProviderMissing,
-                index: Some(1)
+                index: Some(1),
+                declaration: None,
             }))
         );
         assert!(parsed.content.get("_blocked_source").is_some());

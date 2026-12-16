@@ -149,14 +149,81 @@ pub struct ProfileOperationGuard {
     pub recover_empty: bool,
 }
 
-/// Saved diagnostics contain only closed categories and one-based positions.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DeclarationStage {
+    Declaration,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DeclarationFormat {
+    DeclaredMrs,
+    UnknownToken,
+    NonString,
+    DeclaredDomainSet,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DeclarationBehavior {
+    #[serde(rename = "omitted_or_empty")]
+    Auto,
+    Domain,
+    #[serde(rename = "ipcidr")]
+    IpCidr,
+    Classical,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DeclarationDiagnostic {
+    pub stage: DeclarationStage,
+    pub format_class: DeclarationFormat,
+    pub behavior_class: DeclarationBehavior,
+}
+
+// A malformed optional extension must neither erase the original reason nor
+// make the containing profile unreadable. Keep the outer schema strict.
+fn read_main_diagnostic<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<(MainFailure, Option<usize>, Option<DeclarationDiagnostic>), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fields {
+        kind: MainFailure,
+        index: Option<usize>,
+        declaration: Option<Value>,
+    }
+    let Fields {
+        kind,
+        index,
+        declaration,
+    } = Fields::deserialize(deserializer)?;
+    let declaration = declaration
+        .filter(|_| kind == MainFailure::RuleProviderFormat && index.is_some_and(|i| i > 0))
+        .and_then(|v| serde_json::from_value::<DeclarationDiagnostic>(v).ok())
+        .filter(|d| {
+            d.format_class != DeclarationFormat::DeclaredDomainSet
+                || matches!(
+                    d.behavior_class,
+                    DeclarationBehavior::Classical | DeclarationBehavior::IpCidr
+                )
+        });
+    Ok((kind, index, declaration))
+}
+
+/// Saved diagnostics contain only closed categories and one-based positions.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SubscriptionDiagnostic {
+    #[serde(deserialize_with = "read_main_diagnostic")]
     Main {
         kind: MainFailure,
         #[serde(skip_serializing_if = "Option::is_none")]
         index: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        declaration: Option<DeclarationDiagnostic>,
     },
     Rule {
         kind: MainFailure,
@@ -165,6 +232,12 @@ pub enum SubscriptionDiagnostic {
         fields: usize,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         option: Option<RuleOptionKind>,
+        /// One-based path through nested logic operands, excluding the outer rule.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<Vec<usize>>,
+        /// Closed classification of the unsupported nested condition.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        condition: Option<ClassicalKind>,
     },
     Rules {
         index: usize,
@@ -335,6 +408,8 @@ pub enum EntryFailure {
     UnsupportedOption,
     UnsupportedNoResolve,
     ExtraArguments,
+    InvalidValue,
+    UnsupportedPattern,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -353,15 +428,31 @@ pub enum ClassicalKind {
     DomainRegex,
     DomainWildcard,
     IpAsn,
+    SrcIpAsn,
     IpSuffix,
+    SrcIpSuffix,
     Geoip,
+    SrcGeoip,
     Geosite,
     SrcIpCidr,
     DstPort,
     SrcPort,
+    InPort,
+    Dscp,
     Network,
+    Uid,
+    InType,
+    InUser,
+    InName,
+    RematchName,
+    ProcessNameRegex,
+    ProcessPathRegex,
+    ProcessNameWildcard,
+    ProcessPathWildcard,
     UserAgent,
     UrlRegex,
+    Script,
+    SubRule,
     Logical,
     Other,
 }

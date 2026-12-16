@@ -62,10 +62,10 @@
 		}
 	});
 
-	const nodesByTag = $derived(new Map(mobileApp.visibleNodes.map((node) => [node.tag, node])));
-	const groupsByName = $derived(new Map(mobileApp.groups.map((group) => [group.name, group])));
-
 	const preview = $derived(mobileApp.nodePreview);
+	const groups = $derived(preview ? preview.groups : mobileApp.groups);
+	const nodesByTag = $derived(new Map((preview ? preview.nodes : mobileApp.visibleNodes).map(node => [node.tag, node])));
+	const groupsByName = $derived(new Map(groups.map(group => [group.name, group])));
 	const activeProfile = $derived(
 		mobileApp.profiles.find((profile) => preview ? profile.id === preview.id : profile.active) ?? null,
 	);
@@ -87,22 +87,27 @@
 		return () => mobileApp.closeNodePreview();
 	});
 
+	function groupKey(name: string) {
+		return JSON.stringify([activeProfile?.id, preview?.revision, name]);
+	}
+
 	function isGroupExpanded(name: string, index: number): boolean {
-		return expandedGroups[name] ?? (targetGroup ? name === targetGroup.name : index === 0);
+		const targetName = !preview && target?.profileId === activeProfile?.id ? targetGroup?.name : undefined;
+		return expandedGroups[groupKey(name)] ?? (targetName ? name === targetName : index === 0);
 	}
 
 	function toggleGroup(name: string, index: number) {
 		const current = isGroupExpanded(name, index);
-		expandedGroups = { ...expandedGroups, [name]: !current };
+		expandedGroups = { ...expandedGroups, [groupKey(name)]: !current };
 	}
 
 	// Ensure active profile card & first policy group are expanded during onboarding step 4/7 (node-select)
 	$effect(() => {
 		if (mobileOnboarding.activeTarget !== 'node-select') return;
 		activeTreeCollapsed = false;
-		const firstGroup = mobileApp.groups[0];
-		if (firstGroup && expandedGroups[firstGroup.name] === false) {
-			expandedGroups = { ...expandedGroups, [firstGroup.name]: true };
+		const firstGroup = groups[0];
+		if (firstGroup && expandedGroups[groupKey(firstGroup.name)] === false) {
+			expandedGroups = { ...expandedGroups, [groupKey(firstGroup.name)]: true };
 		}
 	});
 
@@ -161,6 +166,15 @@
 	}
 
 	function getLevel3Members(group: MobilePolicyGroup): Level3Member[] {
+		if (preview) {
+			// Preserve saved order, including interleaved subgroup references and relay hops.
+			return group.members.map((tag): Level3Member => {
+				const subGroup = groupsByName.get(tag);
+				if (subGroup) return { kind: 'subgroup', tag, subGroup };
+				const node = nodesByTag.get(tag);
+				return node ? { kind: 'node', tag, node } : { kind: 'builtin', tag };
+			});
+		}
 		const leafNodes: MobileNodeItem[] = [];
 		const nonLeafMembers: Level3Member[] = [];
 		const seen = new Set<string>();
@@ -245,7 +259,7 @@
 		await mobileApp.updateProfileSubscription(profile.id);
 	}
 
-	const fallbackNodes = $derived(sortNodes(preview?.nodes ?? mobileApp.visibleNodes, mobileApp.nodeSort));
+	const fallbackNodes = $derived(sortNodes(preview ? preview.ungrouped : groups.length ? [] : mobileApp.visibleNodes, mobileApp.nodeSort));
 	const sortSubtitleLabel = $derived(
 		mobileApp.nodeSort === 'name'
 			? '按名称排序'
@@ -269,7 +283,7 @@
 		data-node-tile=""
 		data-node-target={!scope && target?.tag === member.tag && (!targetGroup || groupName === targetGroup.name) ? '' : undefined}
 		type="button"
-		disabled={mobileApp.isSelectingNode}
+		disabled={mobileApp.isSelectingNode || (!!scope && member.kind !== 'node')}
 		aria-pressed={selected}
 		title={name}
 		onclick={() => scope ? mobileApp.preselectNode(scope.id, scope.revision, member.tag) : void mobileApp.selectNodeInGroup(groupName, member.tag)}
@@ -492,14 +506,14 @@
 							<!-- Seamless Body Inside Same Card -->
 							<NodeDisclosure id={treeId} expanded={!activeTreeCollapsed} {instant} duration={280}>
 								<div class="border-t-[0.5px] border-m-line"></div>
-								{#if !preview && mobileApp.groups.length > 0}
+								{#if groups.length > 0}
 									<!-- Level 2: Policy Groups (Max 3 Levels Hard Cap) -->
 									<div class="m-divider-list m-divider-inset-text">
-										{#each mobileApp.groups as group, index (group.name)}
+										{#each groups as group, index (groupKey(group.name))}
 											{@const expanded = isGroupExpanded(group.name, index)}
 											{@const selectedNode = resolveGroupSelectedNode(group)}
-											{@const groupProbing = mobileApp.groupProbeProgress(group.name)}
-											{@const groupMemberCount = mobileApp.visibleGroupMemberTags(group).length}
+											{@const groupProbing = !preview && mobileApp.groupProbeProgress(group.name)}
+											{@const groupMemberCount = preview ? group.members.length : mobileApp.visibleGroupMemberTags(group).length}
 											{@const panelId = treeId + '-group-' + index}
 											<div
 												class="m-divider-row"
@@ -538,7 +552,7 @@
 															</span>
 															<span class="mt-0.5 flex items-center gap-1.5 text-[12px] leading-[17px] font-normal text-m-muted">
 																<span class="truncate">
-																	{formatGroupKindLabel(group.kind)} · {group.selected
+																	{formatGroupKindLabel(group.kind)} · {preview ? '预选' : group.selected
 																		? `当前 ${cleanNodeDisplayName(group.selected)}`
 																		: '点按展开选择'}
 																</span>
@@ -557,17 +571,19 @@
 														</span>
 													</button>
 
-													<NodeProbeButton {group} />
+													{#if !preview}
+														<NodeProbeButton {group} />
 
-													<button
-														data-slot="surface-button"
-														type="button"
-														aria-label={`查看分组详情 ${group.name}`}
-														class="-mr-1.5 grid size-11 flex-none place-items-center rounded-full text-m-muted active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-														onclick={() => mobileNav.open('group-detail', { group: group.name })}
-													>
-														<ChevronRight size={18} strokeWidth={2} aria-hidden="true" />
-													</button>
+														<button
+															data-slot="surface-button"
+															type="button"
+															aria-label={`查看分组详情 ${group.name}`}
+															class="-mr-1.5 grid size-11 flex-none place-items-center rounded-full text-m-muted active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+															onclick={() => mobileNav.open('group-detail', { group: group.name })}
+														>
+															<ChevronRight size={18} strokeWidth={2} aria-hidden="true" />
+														</button>
+													{/if}
 												</div>
 												{#if groupProbing}
 													<div role="progressbar" aria-label={group.name + ' 测速进度'}
@@ -586,8 +602,8 @@
 															</p>
 														{:else}
 															<div class="grid gap-2 {gridClass}">
-																{#each allMembers as member (member.tag)}
-																	{@render nodeTile(member, group.name, group.selected === member.tag)}
+																{#each allMembers as member, i (preview ? i : member.tag)}
+																	{@render nodeTile(member, group.name, preview ? preview.selected === member.tag : group.selected === member.tag, preview ?? undefined)}
 																{/each}
 															</div>
 														{/if}
@@ -596,20 +612,21 @@
 											</div>
 										{/each}
 									</div>
-								{:else if fallbackNodes.length > 0}
-									<div class="px-2 py-2" data-tour-target="node-select">
+								{/if}
+								{#if fallbackNodes.length > 0}
+									<div class="px-2 py-2" data-tour-target={groups.length ? undefined : 'node-select'}>
 										<div class="grid gap-2 {gridClass}">
 											{#each fallbackNodes as node (node.tag)}
 												{@render nodeTile(
 													{ kind: 'node', tag: node.tag, node },
-													node.groups[0] ?? mobileApp.activeGroupName,
+													preview ? '' : node.groups[0] ?? mobileApp.activeGroupName,
 													preview ? preview.selected === node.tag : mobileApp.demoMode && mobileApp.currentNode?.tag === node.tag,
 													preview ?? undefined,
 												)}
 											{/each}
 										</div>
 									</div>
-								{:else}
+								{:else if !groups.length}
 									<p class="px-4 py-4 text-center text-[13px] leading-[18px] font-normal text-m-muted">
 										当前配置暂无可用节点，可刷新订阅或添加新配置。
 									</p>

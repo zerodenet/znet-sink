@@ -912,6 +912,113 @@ mod tests {
     }
 
     #[test]
+    fn build_runtime_config_materializes_domain_and_ipcidr_rule_sets_without_reordering_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+        let domain_zrs = rule_artifact::compile_rule_payload(
+            b"payload:\n  - example.org\n  - +.example.net\n",
+            "clash-domain-yaml",
+            "domain",
+        )
+        .unwrap();
+        let ip_zrs = rule_artifact::compile_rule_payload(
+            b"10.0.0.0/8\n2001:db8::/32\n",
+            "clash-ipcidr-text",
+            "ip",
+        )
+        .unwrap();
+        let domain_meta =
+            rule_artifact::store_verified_zrs(&db, &Default::default(), &domain_zrs).unwrap();
+        let ip_meta =
+            rule_artifact::store_verified_zrs(&db, &Default::default(), &ip_zrs).unwrap();
+        let rule_set = |tag: &str, format: &str, meta: &crate::models::rule_set::RuleArtifactMeta| {
+            ProxyRuleSet {
+                tag: tag.into(),
+                name: tag.into(),
+                source: ProxyRuleSetSource::Remote {
+                    url: format!("https://example.invalid/{tag}").into(),
+                    format: format.into(),
+                    update_interval_secs: None,
+                    user_agent: None,
+                },
+                read_only: true,
+                etag: None,
+                last_modified: None,
+                raw_sha256: None,
+                clash_conversion_verified: true,
+                artifact_sha256: Some(meta.sha256.clone()),
+                entry_count: Some(meta.entry_count),
+                last_checked_at_unix_ms: None,
+                last_updated_at_unix_ms: None,
+                last_error: None,
+            }
+        };
+        let mut cfg = sample_proxy_config();
+        cfg.content.as_mut().unwrap()["route"]["rules"] = json!([
+            {
+                "condition": { "type": "rule_set", "tag": "domain" },
+                "action": { "type": "route", "outbound": "Proxy" }
+            },
+            {
+                "condition": { "type": "rule_set", "tag": "ip", "no_resolve": true },
+                "action": { "type": "route", "outbound": "direct" }
+            },
+            {
+                "condition": { "type": "domain", "values": ["keep.example"] },
+                "action": { "type": "route", "outbound": "jp-1" }
+            }
+        ]);
+        cfg.content.as_mut().unwrap()["route"]["final"] =
+            json!({"type": "route", "outbound": "hk-1"});
+        cfg.rule_sets = vec![
+            rule_set("domain", "clash-domain-yaml", &domain_meta),
+            rule_set("ip", "clash-ipcidr-text", &ip_meta),
+        ];
+        let bundle = build_runtime_config(&AppConfig::default(), &cfg, dir.path(), None).unwrap();
+        validate_kernel_candidate(&bundle).unwrap();
+        assert_eq!(
+            bundle.kernel_config.pointer("/route/rules"),
+            Some(&json!([
+                {
+                    "condition": { "type": "rule_set", "tag": "domain" },
+                    "action": { "type": "route", "outbound": "Proxy" }
+                },
+                {
+                    "condition": { "type": "rule_set", "tag": "ip", "no_resolve": true },
+                    "action": { "type": "route", "outbound": "direct" }
+                },
+                {
+                    "condition": { "type": "domain", "values": ["keep.example"] },
+                    "action": { "type": "route", "outbound": "jp-1" }
+                }
+            ]))
+        );
+        assert_eq!(
+            bundle
+                .kernel_config
+                .pointer("/route/final/outbound")
+                .and_then(Value::as_str),
+            Some("hk-1")
+        );
+        let rule_sets = bundle
+            .kernel_config
+            .pointer("/route/rule_sets")
+            .and_then(Value::as_array)
+            .unwrap();
+        assert_eq!(rule_sets.len(), 2);
+        assert_eq!(rule_sets[0]["tag"], "domain");
+        assert_eq!(rule_sets[1]["tag"], "ip");
+        assert!(rule_sets[0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("{}.zrs", domain_meta.sha256)));
+        assert!(rule_sets[1]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("{}.zrs", ip_meta.sha256)));
+    }
+
+    #[test]
     fn build_runtime_config_preserves_rule_set_no_resolve_and_reads_back() {
         let dir = tempfile::tempdir().unwrap();
         let db = AppDatabase::open_in(dir.path()).unwrap();

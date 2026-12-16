@@ -57,7 +57,11 @@ pub(super) fn convert_entry_counted(
 
 pub(super) fn provider_error(kind: MainFailure, index: Option<usize>) -> AppError {
     let mut error = super::ClashImport::Provider.error("proxy_provider");
-    error.details = Some(json!(SubscriptionDiagnostic::Main { kind, index }));
+    error.details = Some(json!(SubscriptionDiagnostic::Main {
+        kind,
+        index,
+        declaration: None
+    }));
     error
 }
 
@@ -264,7 +268,8 @@ proxy-providers: {{Z: *d, PRIVATE: {entry}}}"
             error.details,
             Some(json!(SubscriptionDiagnostic::Main {
                 kind,
-                index: Some(2)
+                index: Some(2),
+                declaration: None,
             }))
         );
     }
@@ -586,7 +591,6 @@ pub(super) fn convert_clash_proxy_group(
     known_tags: &std::collections::BTreeSet<String>,
     provider_tags: &std::collections::BTreeMap<String, Vec<String>>,
     inline_proxy_tags: &[String],
-    all_provider_proxy_tags: &[String],
     total_regex_steps: &mut usize,
     total_group_expansions: &mut usize,
 ) -> AppResult<Option<Value>> {
@@ -673,7 +677,22 @@ pub(super) fn convert_clash_proxy_group(
         Ok(())
     };
 
-    if let Some(use_list) = source.get("use").and_then(Value::as_array) {
+    // All providers replaces use, rather than giving explicitly named
+    // providers priority. The tag map iterates in provider-name order.
+    let flag = |key: &str, alias: &str| {
+        source
+            .get(key)
+            .or_else(|| source.get(alias))
+            .and_then(Value::as_bool)
+            == Some(true)
+    };
+    let include_all = flag("include-all", "include_all");
+    let all_providers = include_all || flag("include-all-providers", "include_all_providers");
+    if let Some(use_list) = source
+        .get("use")
+        .and_then(Value::as_array)
+        .filter(|_| !all_providers)
+    {
         let mut seen_providers = std::collections::BTreeSet::new();
         for provider_name in use_list.iter().filter_map(Value::as_str) {
             let trimmed = provider_name.trim();
@@ -688,31 +707,13 @@ pub(super) fn convert_clash_proxy_group(
         }
     }
 
-    let include_all = source
-        .get("include-all")
-        .or_else(|| source.get("include_all"))
-        .and_then(Value::as_bool)
-        == Some(true);
-    let include_all_proxies = include_all
-        || source
-            .get("include-all-proxies")
-            .or_else(|| source.get("include_all_proxies"))
-            .and_then(Value::as_bool)
-            == Some(true);
-    let include_all_providers = include_all
-        || source
-            .get("include-all-providers")
-            .or_else(|| source.get("include_all_providers"))
-            .and_then(Value::as_bool)
-            == Some(true);
-
-    if include_all_proxies {
+    if include_all || flag("include-all-proxies", "include_all_proxies") {
         for node_tag in inline_proxy_tags {
             consider_candidate(node_tag)?;
         }
     }
-    if include_all_providers {
-        for node_tag in all_provider_proxy_tags {
+    if all_providers {
+        for node_tag in provider_tags.values().flatten() {
             consider_candidate(node_tag)?;
         }
     }

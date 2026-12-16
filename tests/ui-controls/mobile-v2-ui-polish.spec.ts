@@ -179,6 +179,15 @@ async function openUiPolishFixture(
       subscription: { url: `https://example.test/${id}`, enabled: true, nodeCount: orderNodes.length },
       content: { outbounds: orderNodes.map(({ tag, type }) => ({ tag, protocol: { type } })) },
     }));
+    if (opts.profileOrderFixture) {
+      // A blocked receipt can still carry saved groups, but has no usable route.
+      Object.assign(orderProfiles[0].subscription, { routingState: 'blocked', lastErrorReason: 'rule_provider_format' });
+      Object.assign(orderProfiles[0].content, { outbound_groups: [
+        { tag: 'p2', type: 'selector', outbounds: [orderNodes[2].tag, 'p1', orderNodes[0].tag] },
+        { tag: 'p1', type: 'url_test', outbounds: [orderNodes[1].tag, orderNodes[3].tag, orderNodes[4].tag] },
+        { tag: 'p3', type: 'selector', outbounds: [] },
+      ] });
+    }
     if (opts.profileOrderFixture) opts.app.activeProxyConfigId = orderActiveId;
     else if (!opts.probeFixture && !opts.gridFixture && !opts.subscriptionAvatars) opts.app.activeProxyConfigId = null;
     const probeScope = { profileId: opts.app.activeProxyConfigId, configRevision: '1', coreInstanceId: 1 };
@@ -1709,6 +1718,41 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await first.click();
     await expect(tiles).toHaveCount(20);
     expect(await first.evaluate(el => document.getElementById(el.getAttribute('aria-controls')!)!.getAnimations().length)).toBe(0);
+  });
+
+  test('Inactive profile uses saved group order and keeps ungrouped nodes selectable without activation', async ({ page }) => {
+    await openUiPolishFixture(page, 'shell-toast', { profileOrderFixture: true });
+    await page.getByRole('button', { name: '节点', exact: true }).click();
+    const cards = page.locator('[data-profile-card]');
+    const current = cards.nth(1);
+    const activeChoice = current.locator('[data-node-tile][aria-pressed="true"]');
+    const before = await activeChoice.getAttribute('title');
+    await page.getByRole('button', { name: '预选节点：测试订阅甲' }).click();
+    const preview = cards.first();
+    await expect(preview).toHaveAttribute('data-profile-card', 'order-1');
+    await expect(preview).toContainText('路由未就绪');
+    await expect(preview.getByRole('button', { name: '切换到此配置' })).toHaveCount(0);
+    await expect(current).toContainText('当前 ·');
+    const headers = preview.locator('button[aria-label*="分组 "]');
+    await expect(headers).toHaveCount(3);
+    await expect(headers.nth(0)).toHaveAttribute('aria-label', '收起分组 p2');
+    await expect(headers.nth(1)).toHaveAttribute('aria-label', '展开分组 p1');
+    const tiles = preview.locator('[data-node-tile]');
+    await expect(tiles).toHaveCount(4);
+    expect(await tiles.evaluateAll(rows => rows.map(row => row.getAttribute('title')))).toEqual([
+      'GAMMA-03', 'p1', 'ALPHA-01', 'ZETA-06',
+    ]);
+    await expect(tiles.nth(1)).toBeDisabled();
+    await tiles.last().click();
+    await expect(tiles.last()).toHaveAttribute('aria-pressed', 'true');
+    await headers.nth(1).click();
+    await expect(tiles).toHaveCount(7);
+    await tiles.nth(3).click();
+    await expect(tiles.nth(3)).toHaveAttribute('aria-pressed', 'true');
+    await expect(current).toContainText('当前 ·');
+    await current.getByRole('button', { name: '返回当前配置：测试订阅乙' }).click();
+    await expect(current).toHaveAttribute('aria-label', '当前配置 测试订阅乙');
+    expect(await activeChoice.getAttribute('title')).toBe(before);
   });
 
   test('Node profile cards keep persisted order through activation, expansion, refresh and re-entry', async ({ page }) => {

@@ -10,7 +10,7 @@ use std::{
         Arc, Mutex,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use zero_api::{CommandService, QueryService};
@@ -148,6 +148,46 @@ pub struct RuntimeEvidenceSnapshot {
     pub dns_confirmed: bool,
     pub network_generation: u64,
     pub last_error: Option<String>,
+    /// Closed-set startup failure stage token. Never carries raw error text.
+    pub failure_stage: Option<&'static str>,
+    /// Milliseconds from RuntimeOwner creation to the recorded failure stage.
+    pub failure_stage_ms: Option<u64>,
+}
+
+/// Only these fixed tokens may cross the native/host boundary as a failure stage.
+pub const RUNTIME_FAILURE_STAGES: &[&str] = &[
+    "executor_unavailable",
+    "system_dns_disallowed",
+    "proxy_new",
+    "protector",
+    "wait_ready_timeout",
+    "wait_ready_failed",
+    "tun_attach",
+    "runtime_panicked",
+    "start_verified",
+    "start_verified_proxy",
+    "start_verified_tun",
+    "bridge_timeout",
+    "native_start_exception",
+    "invalid_start_receipt",
+];
+
+/// Closed-set failure evidence carried alongside an Android start error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RuntimeFailureEvidence {
+    pub stage: Option<&'static str>,
+    pub stage_ms: Option<u64>,
+}
+
+#[cfg(target_os = "android")]
+impl RuntimeFailureEvidence {
+    pub(crate) fn from_shared(shared: Arc<Shared>) -> Self {
+        let recorded = shared.failure_stage.lock().ok().and_then(|guard| *guard);
+        Self {
+            stage: recorded.map(|(stage, _)| stage),
+            stage_ms: recorded.map(|(_, ms)| ms),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -169,6 +209,8 @@ pub(crate) struct Shared {
     network_generation: AtomicU64,
     fetch_port: std::sync::atomic::AtomicU16,
     last_error: Mutex<Option<String>>,
+    started: Instant,
+    failure_stage: Mutex<Option<(&'static str, u64)>>,
 }
 
 impl Shared {
@@ -190,12 +232,34 @@ impl Shared {
             dns_confirmed: proxy_running && self.dns_confirmed.load(Ordering::Acquire),
             network_generation: self.network_generation.load(Ordering::Acquire),
             last_error: self.last_error.lock().ok().and_then(|guard| guard.clone()),
+            failure_stage: self
+                .failure_stage
+                .lock()
+                .ok()
+                .and_then(|guard| guard.map(|(stage, _)| stage)),
+            failure_stage_ms: self
+                .failure_stage
+                .lock()
+                .ok()
+                .and_then(|guard| guard.map(|(_, ms)| ms)),
         }
     }
 
     fn set_last_error(&self, detail: Option<String>) {
         if let Ok(mut guard) = self.last_error.lock() {
             *guard = detail;
+        }
+    }
+
+    fn mark_failure_stage(&self, stage: &'static str) {
+        debug_assert!(RUNTIME_FAILURE_STAGES.contains(&stage));
+        if let Ok(mut guard) = self.failure_stage.lock() {
+            if guard.is_none() {
+                *guard = Some((
+                    stage,
+                    u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                ));
+            }
         }
     }
 }
@@ -229,6 +293,20 @@ impl RuntimeOwner {
         options: StartOptions,
         detached_protector: Arc<dyn SocketProtector>,
     ) -> Result<Self, Error> {
+        Self::start_android_with_stage(config, options, detached_protector)
+            .await
+            .map_err(|(error, _)| error)
+    }
+
+    /// Android start that preserves the closed-set failure stage on error so a
+    /// receipt can distinguish wait_ready timeout, explicit startup failure and
+    /// post-start verification failure without exposing core error text.
+    #[cfg(target_os = "android")]
+    pub(crate) async fn start_android_with_stage(
+        config: RuntimeConfig,
+        options: StartOptions,
+        detached_protector: Arc<dyn SocketProtector>,
+    ) -> Result<Self, (Error, Option<RuntimeFailureEvidence>)> {
         Self::start_with_options_with_executor(
             config,
             options,
@@ -236,7 +314,7 @@ impl RuntimeOwner {
             build_owner_executor,
         )
         .await
-        .map_err(|(error, _)| error)
+        .map_err(|(error, shared)| (error, shared.map(RuntimeFailureEvidence::from_shared)))
     }
 
     async fn start_with_options_with_executor<F>(
@@ -281,6 +359,8 @@ impl RuntimeOwner {
             network_generation: AtomicU64::new(0),
             fetch_port: std::sync::atomic::AtomicU16::new(0),
             last_error: Mutex::new(None),
+            started: Instant::now(),
+            failure_stage: Mutex::new(None),
         });
         let (requests, receive) = mpsc::channel(64);
         let (startup, started) = oneshot::channel();
@@ -298,6 +378,7 @@ impl RuntimeOwner {
                         drop(detached_protector);
                         drop(config);
                         background.set_last_error(Some(ERR_RUNTIME_EXECUTOR_UNAVAILABLE.into()));
+                        background.mark_failure_stage("executor_unavailable");
                         publish(
                             &background,
                             Phase::Failed,
@@ -345,6 +426,7 @@ impl RuntimeOwner {
                     }
                     Err(_) => {
                         background.set_last_error(Some(ERR_RUNTIME_PANICKED.into()));
+                        background.mark_failure_stage("runtime_panicked");
                         let identity = background.status.borrow().identity.clone();
                         publish(
                             &background,
@@ -709,6 +791,7 @@ async fn run(
         #[cfg(any(target_os = "linux", target_os = "android"))]
         drop(external_tun);
         shared.set_last_error(Some(ERR_RUNTIME_SYSTEM_DNS_DISALLOWED.into()));
+        shared.mark_failure_stage("system_dns_disallowed");
         return Err(Error::SystemDnsDisallowed);
     }
 
@@ -731,6 +814,7 @@ async fn run(
                 (Error::InvalidConfiguration, ERR_RUNTIME_CONFIG_INVALID)
             };
             shared.set_last_error(Some(redacted.into()));
+            shared.mark_failure_stage("proxy_new");
             return Err(issue);
         }
     };
@@ -749,6 +833,7 @@ async fn run(
             drop(handle);
             drop(proxy);
             shared.set_last_error(Some(ERR_RUNTIME_PROTECTOR_FAILED.into()));
+            shared.mark_failure_stage("protector");
             return Err(Error::CoreFailure);
         }
         shared.protected_egress.store(true, Ordering::Release);
@@ -767,7 +852,19 @@ async fn run(
 
     if need_ready {
         let deadline = tokio::time::Instant::now() + READY_WAIT_TIMEOUT;
-        if running.wait_ready(deadline).await.is_err() {
+        let ready_result = running.wait_ready(deadline).await;
+        if let Err(ref ready_error) = ready_result {
+            let timed_out = matches!(
+                ready_error,
+                zero_engine::EngineError::Io(io) if io.kind() == std::io::ErrorKind::TimedOut
+            );
+            shared.mark_failure_stage(if timed_out {
+                "wait_ready_timeout"
+            } else {
+                "wait_ready_failed"
+            });
+        }
+        if ready_result.is_err() {
             #[cfg(any(target_os = "linux", target_os = "android"))]
             drop(external_tun);
             let _ = running.shutdown().await;
@@ -817,6 +914,7 @@ async fn run(
             drop(handle);
             drop(proxy);
             shared.set_last_error(Some(ERR_RUNTIME_TUN_FAILED.into()));
+            shared.mark_failure_stage("tun_attach");
             return Err(Error::CoreFailure);
         }
         shared

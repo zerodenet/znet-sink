@@ -80,6 +80,7 @@ const sets = {
 const entries = {
   non_string: '条目不是文本', missing_value: '缺少条件值', unsupported_kind: '类型不支持',
   unsupported_option: '选项不支持', unsupported_no_resolve: '不支持禁用解析选项', extra_arguments: '参数过多',
+  invalid_value: '条目值无效', unsupported_pattern: '条目模式不支持',
 };
 const ruleOptions = {
   no_resolve: '禁用解析', src: '源地址', empty: '空选项', other: '其他选项',
@@ -88,8 +89,13 @@ const categories = {
   final: '最终规则', rule_set: '规则集引用', non_string: '非文本',
   domain: '域名', domain_suffix: '域名后缀', domain_keyword: '域名关键词', ip_cidr: 'IP 网段', ip_cidr6: 'IPv6 网段',
   process_name: '进程名', process_path: '进程路径', domain_regex: '域名正则', domain_wildcard: '域名通配符',
-  ip_asn: '自治系统', ip_suffix: 'IP 后缀', geoip: '地理地址', geosite: '站点分类', src_ip_cidr: '源网段',
-  dst_port: '目标端口', src_port: '源端口', network: '网络类型', user_agent: '客户端标识', url_regex: '地址正则',
+  ip_asn: '自治系统', src_ip_asn: '来源自治系统', ip_suffix: 'IP 后缀', src_ip_suffix: '来源 IP 后缀',
+  geoip: '地理地址', src_geoip: '来源地理地址', geosite: '站点分类', src_ip_cidr: '源网段',
+  dst_port: '目标端口', src_port: '源端口', in_port: '入站端口', dscp: 'DSCP',
+  network: '网络类型', uid: 'UID', in_type: '入站类型', in_user: '入站用户', in_name: '入站名称',
+  rematch_name: '重匹配名称', process_name_regex: '进程名正则', process_path_regex: '进程路径正则',
+  process_name_wildcard: '进程名通配符', process_path_wildcard: '进程路径通配符',
+  user_agent: '客户端标识', url_regex: '地址正则', script: '脚本', sub_rule: '子规则',
   logical: '逻辑组合', other: '其他类型',
 };
 
@@ -98,6 +104,25 @@ function label(labels: Record<string, string>, key: unknown) {
 }
 function position(n: unknown): n is number {
   return typeof n === 'number' && Number.isSafeInteger(n) && n > 0;
+}
+
+const declarationFormats = {
+  declared_mrs: 'MRS', unknown_token: '未识别', non_string: '非文本', declared_domain_set: 'domain-set',
+};
+const declarationBehaviors = {
+  omitted_or_empty: '未填写或为空', domain: '域名', ipcidr: 'IP 网段', classical: '经典规则',
+};
+
+function declarationLabel(value: unknown): string {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return '';
+  const keys = Object.keys(value);
+  if (keys.length !== 3 || !['stage', 'format_class', 'behavior_class'].every(key => keys.includes(key))) return '';
+  const { stage, format_class, behavior_class } = value as Record<string, unknown>;
+  if (stage !== 'declaration') return '';
+  if (format_class === 'declared_domain_set' && behavior_class !== 'ipcidr' && behavior_class !== 'classical') return '';
+  const format = label(declarationFormats, format_class);
+  const behavior = label(declarationBehaviors, behavior_class);
+  return format && behavior ? `声明格式：${format}，行为：${behavior}。` : '';
 }
 
 function nodeCounts(kind: unknown) {
@@ -118,8 +143,8 @@ export function nodeWarningLabel(detail: unknown) {
 
 export function subscriptionDetail(reason: unknown, detail: unknown, ruleFailure: boolean): string | undefined {
   const data = detail as {
-    source?: unknown; kind?: unknown; index?: unknown; total?: unknown; failure?: unknown;
-    category?: unknown; fields?: unknown; option?: unknown;
+    source?: unknown; kind?: unknown; index?: unknown; total?: unknown; failure?: unknown; declaration?: unknown;
+    category?: unknown; fields?: unknown; option?: unknown; condition?: unknown; path?: unknown;
   } | null;
   if (data?.source === 'rule' && reason === 'subscription_parse' && position(data.index)) {
     const cause = label(main, data.kind);
@@ -127,7 +152,13 @@ export function subscriptionDetail(reason: unknown, detail: unknown, ruleFailure
     const fields = position(data.fields) ? '，字段数：' + data.fields : '';
     const option = label(ruleOptions, data.option);
     const optionText = option ? '，选项分类：' + option : '';
-    if (cause) return '主订阅第 ' + data.index + ' 条规则：' + cause + (category ? '（' + category + '）' : '') + fields + optionText + '。';
+    const condition = label(categories, data.condition);
+    const conditionText = condition ? '，子类型：' + condition : '';
+    const pathParts = Array.isArray(data.path) ? data.path : [];
+    const path = pathParts.length > 0 && pathParts.length <= 32 && pathParts.every(position)
+      ? pathParts.join('/') : undefined;
+    const pathText = path ? '，子条件路径：' + path + '，层级：' + pathParts.length : '';
+    if (cause) return '主订阅第 ' + data.index + ' 条规则：' + cause + (category ? '（' + category + '）' : '') + fields + optionText + conditionText + pathText + '。';
   }
   if (data?.source === 'main' && !ruleFailure) {
     if (data.kind === 'validate') {
@@ -150,7 +181,9 @@ export function subscriptionDetail(reason: unknown, detail: unknown, ruleFailure
     const cause = position(status) && status >= 100 && status <= 599 ? '服务器响应状态 ' + status : label(main, data.kind);
     const unit = provider ? ' 个' : data.kind === 'group_filter' ? ' 个分组' : ' 条规则';
     const where = position(data.index) ? '第 ' + data.index + unit : '';
-    if (cause) return stage + where + '：' + cause + '。';
+    const declaration = reason === 'subscription_parse' && data.kind === 'rule_provider_format' && position(data.index)
+      ? declarationLabel(data.declaration) : '';
+    if (cause) return stage + where + '：' + cause + '。' + declaration;
   }
   if (data?.source !== 'rules' || !ruleFailure || !position(data.index) || !position(data.total) || data.index > data.total) return;
   const prefix = '必要规则集（' + data.index + '/' + data.total + '）';

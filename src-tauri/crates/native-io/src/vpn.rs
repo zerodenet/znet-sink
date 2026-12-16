@@ -197,6 +197,11 @@ pub struct VpnStartReceipt {
     pub dns_confirmed: bool,
     #[serde(default)]
     pub network_generation: u64,
+    /// Closed-set native startup failure stage; never carries raw error text.
+    #[serde(default)]
+    pub failure_stage: Option<String>,
+    #[serde(default)]
+    pub failure_stage_ms: Option<u64>,
     #[serde(default)]
     pub system_proxy_attached: bool,
     #[serde(default)]

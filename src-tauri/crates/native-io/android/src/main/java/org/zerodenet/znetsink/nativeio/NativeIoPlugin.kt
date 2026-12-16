@@ -465,6 +465,12 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
                     put("ok", outcome.ok)
                     if (outcome.reason != null) put("reason", outcome.reason)
                     if (outcome.message != null) put("message", outcome.message)
+                    if (outcome.failureStage != null) {
+                        put("failureStage", NativeVpnPolicy.sanitizeFailureStage(outcome.failureStage))
+                    }
+                    if (outcome.failureStageMs != null && outcome.failureStageMs in 0..86_400_000L) {
+                        put("failureStageMs", outcome.failureStageMs)
+                    }
                     if (outcome.rawReceipt != null) {
                         try {
                             val parsed = org.json.JSONObject(outcome.rawReceipt)
@@ -797,6 +803,12 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
                     put("ok", outcome.ok)
                     if (outcome.reason != null) put("reason", outcome.reason)
                     if (outcome.message != null) put("message", outcome.message)
+                    if (outcome.failureStage != null) {
+                        put("failureStage", NativeVpnPolicy.sanitizeFailureStage(outcome.failureStage))
+                    }
+                    if (outcome.failureStageMs != null && outcome.failureStageMs in 0..86_400_000L) {
+                        put("failureStageMs", outcome.failureStageMs)
+                    }
                     if (outcome.rawReceipt != null) {
                         try {
                             val parsed = org.json.JSONObject(outcome.rawReceipt)
@@ -831,6 +843,12 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
                     put("ok", outcome.ok)
                     if (outcome.reason != null) put("reason", outcome.reason)
                     if (outcome.message != null) put("message", outcome.message)
+                    if (outcome.failureStage != null) {
+                        put("failureStage", NativeVpnPolicy.sanitizeFailureStage(outcome.failureStage))
+                    }
+                    if (outcome.failureStageMs != null && outcome.failureStageMs in 0..86_400_000L) {
+                        put("failureStageMs", outcome.failureStageMs)
+                    }
                     if (outcome.rawReceipt != null) {
                         try {
                             val parsed = org.json.JSONObject(outcome.rawReceipt)

@@ -4,7 +4,7 @@ import { mainDownloadLabel, nodeWarningLabel, subscriptionDetail } from './subsc
 import { mobileConnectFailureDetail, mobileConnectStatusDetail } from './connect-diagnostic';
 import { listenConfigurationSources } from '$lib/services/configuration-catalog-events';
 import { invoke } from '@tauri-apps/api/core';
-import type { UnlistenFn } from '@tauri-apps/api/event';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import bypassDefaults from '$lib/constants/bypass-defaults.json';
 import { guiState } from '$lib/services/gui-state.svelte';
 import { samePolicyScope, scopedPolicyGroups } from '$lib/features/policies/state.svelte';
@@ -1748,14 +1748,40 @@ function countProfileProxyNodes(content: unknown): number | undefined {
   return profileProxyNodes(content)?.size;
 }
 
-function previewInventory(id: string, revision: number, tags: Map<string, string> | undefined, preferred?: string) {
+function mobileGroupKind(type: string): MobilePolicyGroup['kind'] {
+  const k = type.toLowerCase();
+  if (k.includes('url')) return 'URLTEST';
+  if (k.includes('fallback')) return 'FALLBACK';
+  if (k.includes('balance')) return 'LOADBALANCE';
+  if (k === 'relay') return 'RELAY';
+  return 'SELECTOR';
+}
+
+// Only the saved Zero skeleton. No runtime selection, probe history or active-profile fallback.
+function previewGroups(content: unknown): MobilePolicyGroup[] {
+  const rows = (content as { outbound_groups?: unknown } | null)?.outbound_groups;
+  if (!Array.isArray(rows)) return [];
+  const groups: MobilePolicyGroup[] = [];
+  for (const row of rows) {
+    if (typeof row?.tag !== 'string' || !row.tag.trim()) continue;
+    const kind = mobileGroupKind(typeof row.type === 'string' ? row.type : '');
+    const items = kind === 'RELAY' ? row.proxies : row.outbounds;
+    const members = Array.isArray(items) ? items.filter((tag): tag is string => typeof tag === 'string' && !!tag.trim()) : [];
+    groups.push({ name: row.tag, kind, members, selected: '', lastProbeAtMs: 0 });
+  }
+  return groups;
+}
+
+function previewInventory(id: string, revision: number, tags: Map<string, string> | undefined, preferred?: string, content?: unknown) {
   if (!tags?.size) return null;
   const nodes = Array.from(tags, ([tag, protocol]): MobileNodeItem => ({
     tag, id: tag, protocol, transport: '', security: '', delayMs: null, alive: true,
     groups: [], latencyHistory: [], sessionUploadBytes: 0, sessionDownloadBytes: 0,
     todayUploadBytes: 0, todayDownloadBytes: 0,
   }));
-  return { id, revision, nodes,
+  const groups = previewGroups(content);
+  const grouped = new Set(groups.flatMap(group => group.members));
+  return { id, revision, nodes, groups, ungrouped: nodes.filter(node => !grouped.has(node.tag)),
     selected: preferred && tags.has(preferred) ? preferred : null };
 }
 
@@ -3003,13 +3029,13 @@ class MobileV2AppStore {
   private bindNodePreview(config: ProxyConfig) {
     const count = config.subscription?.nodeCount;
     const tags = Number.isSafeInteger(count) && (count ?? 0) > 0 ? profileProxyNodes(config.content) : undefined;
-    this.matchNodePreview(config.id, config.revision, tags);
+    this.matchNodePreview(config.id, config.revision, tags, config.content);
   }
 
-  private matchNodePreview(id: string, revision: number, tags: Map<string, string> | undefined) {
+  private matchNodePreview(id: string, revision: number, tags: Map<string, string> | undefined, content?: unknown) {
     const choice = this.nodePreferences.get(id);
     if (choice && choice.revision > revision) return;
-    const view = previewInventory(id, revision, tags, choice?.tag);
+    const view = previewInventory(id, revision, tags, choice?.tag, content);
     this.preview = view;
     if (view?.selected) this.nodePreferences.set(id, { revision, tag: view.selected });
     else this.nodePreferences.delete(id);
@@ -3157,6 +3183,7 @@ class MobileV2AppStore {
   private toastSeq = 0;
   private probeTimer: VisibilityIntervalController | null = null;
   private probeVisibilityCleanup: (() => void) | null = null;
+  private probeTerminalEventCleanup: (() => void) | null = null;
   private probeRunSeq = 0;
   private probeAdmissionPending = $state(false);
   private updatingProfileIds = $state<Record<string, boolean>>({});
@@ -3983,6 +4010,10 @@ class MobileV2AppStore {
       if (this.probeVisibilityCleanup != null) {
         this.probeVisibilityCleanup();
         this.probeVisibilityCleanup = null;
+      }
+      if (this.probeTerminalEventCleanup != null) {
+        this.probeTerminalEventCleanup();
+        this.probeTerminalEventCleanup = null;
       }
       if (this.probeTimer != null) {
         this.probeTimer.stop();
@@ -5151,15 +5182,7 @@ class MobileV2AppStore {
     }
 
     this.groups = rawGroups.map((g) => {
-      const k = (g.kind ?? '').toLowerCase();
-      const kind: MobilePolicyGroup['kind'] =
-        k.includes('url')
-          ? 'URLTEST'
-          : k.includes('fallback')
-            ? 'FALLBACK'
-            : k.includes('balance')
-              ? 'LOADBALANCE'
-              : 'SELECTOR';
+      const kind = mobileGroupKind(g.kind ?? '');
       const members: string[] = [];
       for (const m of g.outbounds) {
         members.push(m.tag);
@@ -7619,6 +7642,10 @@ class MobileV2AppStore {
       this.probeVisibilityCleanup();
       this.probeVisibilityCleanup = null;
     }
+    if (this.probeTerminalEventCleanup != null) {
+      this.probeTerminalEventCleanup();
+      this.probeTerminalEventCleanup = null;
+    }
     if (this.probeTimer != null) {
       this.probeTimer.stop();
       this.probeTimer = null;
@@ -7758,8 +7785,11 @@ class MobileV2AppStore {
               if (snapshot === job) void cancelProbeJob(job.id).catch(() => {});
               return;
             }
-            since += snapshot.results.length;
-            for (const result of snapshot.results) {
+            // The terminal event carries a full snapshot while cursor polls
+            // carry deltas. Count each target once so both paths share one cursor.
+            const freshResults = snapshot.results.filter((result) => !completedTags.has(result.targetTag));
+            since += freshResults.length;
+            for (const result of freshResults) {
               completedTags.add(result.targetTag);
               hasNetworkFailure ||= !result.reachable && classifyProbeFailure(result.message) !== 'failed';
             }
@@ -7767,6 +7797,19 @@ class MobileV2AppStore {
           };
           apply(job);
           if (job.state !== 'running' || this.probeRunSeq !== runSeq) return;
+
+          // The host emits one terminal snapshot per job on every platform.
+          // Use it as a fast path so the result is visible without waiting for
+          // the next 500ms cursor poll; the poll remains the recovery path.
+          void listen<ProbeJobSnapshot>('client-core:probe-job-updated', (event) => {
+            if (this.probeRunSeq !== runSeq || !this.probe.running) return;
+            const snapshot = event.payload;
+            if (snapshot.id !== job.id || snapshot.state === 'running') return;
+            apply(snapshot);
+          }).then((off) => {
+            if (this.probeRunSeq !== runSeq) { off(); return; }
+            this.probeTerminalEventCleanup = () => { off(); this.probeTerminalEventCleanup = null; };
+          }).catch(() => {});
 
           let inFlight = false;
           let consecutiveErrors = 0;
@@ -7782,6 +7825,7 @@ class MobileV2AppStore {
             void getProbeJob(job.id, since)
               .then((snapshot) => {
                 consecutiveErrors = 0;
+                if (!this.probe.running) return;
                 if (snapshot.results.length > 0 || snapshot.state !== 'running') apply(snapshot);
               })
               .catch(() => {
@@ -7885,6 +7929,10 @@ class MobileV2AppStore {
     if (this.probeVisibilityCleanup != null) {
       this.probeVisibilityCleanup();
       this.probeVisibilityCleanup = null;
+    }
+    if (this.probeTerminalEventCleanup != null) {
+      this.probeTerminalEventCleanup();
+      this.probeTerminalEventCleanup = null;
     }
     if (this.probeTimer != null) {
       this.probeTimer.stop();

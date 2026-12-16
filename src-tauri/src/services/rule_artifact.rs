@@ -54,15 +54,31 @@ impl ClassicalKind {
             "DOMAIN-REGEX" => K::DomainRegex,
             "DOMAIN-WILDCARD" => K::DomainWildcard,
             "IP-ASN" => K::IpAsn,
+            "SRC-IP-ASN" => K::SrcIpAsn,
             "IP-SUFFIX" => K::IpSuffix,
+            "SRC-IP-SUFFIX" => K::SrcIpSuffix,
             "GEOIP" => K::Geoip,
+            "SRC-GEOIP" => K::SrcGeoip,
             "GEOSITE" => K::Geosite,
             "SRC-IP-CIDR" | "SRC-IP-CIDR6" => K::SrcIpCidr,
             "DST-PORT" => K::DstPort,
             "SRC-PORT" => K::SrcPort,
+            "IN-PORT" => K::InPort,
+            "DSCP" => K::Dscp,
             "NETWORK" => K::Network,
+            "UID" => K::Uid,
+            "IN-TYPE" => K::InType,
+            "IN-USER" => K::InUser,
+            "IN-NAME" => K::InName,
+            "REMATCH-NAME" => K::RematchName,
+            "PROCESS-NAME-REGEX" => K::ProcessNameRegex,
+            "PROCESS-PATH-REGEX" => K::ProcessPathRegex,
+            "PROCESS-NAME-WILDCARD" => K::ProcessNameWildcard,
+            "PROCESS-PATH-WILDCARD" => K::ProcessPathWildcard,
             "USER-AGENT" => K::UserAgent,
             "URL-REGEX" => K::UrlRegex,
+            "SCRIPT" => K::Script,
+            "SUB-RULE" => K::SubRule,
             "AND" | "OR" | "NOT" => K::Logical,
             "MATCH" => K::Final,
             "RULE-SET" => K::RuleSet,
@@ -371,11 +387,13 @@ fn compile_classified(semantic_ir: &Value) -> Result<Vec<u8>, RuleFailure> {
 }
 
 pub fn convert_rule_text(content: &str, format: &str, display_name: &str) -> AppResult<Value> {
-    match format {
+    let fmt = format.trim().to_ascii_lowercase();
+    if let Some((behavior, provider_format)) = parse_clash_provider_format(&fmt) {
+        return convert_clash_provider(content.as_bytes(), behavior, provider_format, display_name)
+            .map_err(|_| AppError::invalid_argument("规则集转换失败"));
+    }
+    match fmt.as_str() {
         "zero-rule-ir-v1" | "json" => raw_ir(content.as_bytes(), display_name),
-        "clash-classical-yaml" | "clash" | "yaml" => convert_clash_classical(content, display_name),
-        "clash-classical-text" => classical_text(content, display_name)
-            .map_err(|_| AppError::invalid_argument("规则集转换失败")),
         "" | "auto" => raw_ir(content.as_bytes(), display_name)
             .or_else(|_| convert_clash_classical(content, display_name)),
         other => Err(AppError::invalid_argument(format!(
@@ -410,41 +428,476 @@ fn convert_clash_classical(content: &str, display_name: &str) -> AppResult<Value
     classical(content, display_name).map_err(|_| AppError::invalid_argument("规则集转换失败"))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClashProviderBehavior {
+    Auto,
+    Domain,
+    IpCidr,
+    Classical,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClashProviderFormat {
+    Auto,
+    Yaml,
+    Text,
+    DomainSet,
+}
+
+fn parse_clash_provider_format(
+    format: &str,
+) -> Option<(ClashProviderBehavior, ClashProviderFormat)> {
+    use ClashProviderBehavior as B;
+    use ClashProviderFormat as F;
+    Some(match format {
+        "clash-classical-yaml" | "clash" | "yaml" => (B::Classical, F::Yaml),
+        "clash-classical-text" => (B::Classical, F::Text),
+        "clash-classical-auto" => (B::Classical, F::Auto),
+        "clash-domain-yaml" => (B::Domain, F::Yaml),
+        "clash-domain-text" => (B::Domain, F::Text),
+        "clash-domain-domain-set" => (B::Domain, F::DomainSet),
+        "clash-domain-auto" => (B::Domain, F::Auto),
+        "clash-ipcidr-yaml" => (B::IpCidr, F::Yaml),
+        "clash-ipcidr-text" => (B::IpCidr, F::Text),
+        "clash-ipcidr-auto" => (B::IpCidr, F::Auto),
+        "clash-auto-yaml" => (B::Auto, F::Yaml),
+        "clash-auto-text" => (B::Auto, F::Text),
+        "clash-auto-auto" => (B::Auto, F::Auto),
+        _ => return None,
+    })
+}
+
 fn classical(content: &str, display_name: &str) -> Result<Value, RuleFailure> {
+    convert_clash_provider(
+        content.as_bytes(),
+        ClashProviderBehavior::Classical,
+        ClashProviderFormat::Yaml,
+        display_name,
+    )
+}
+
+fn classical_text(content: &str, name: &str) -> Result<Value, RuleFailure> {
+    convert_clash_provider(
+        content.as_bytes(),
+        ClashProviderBehavior::Classical,
+        ClashProviderFormat::Text,
+        name,
+    )
+}
+
+fn provider_mrs_magic(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0x28, 0xB5, 0x2F, 0xFD])
+        || (bytes.len() >= 4
+            && (0x50..=0x5F).contains(&bytes[0])
+            && bytes[1] == 0x2A
+            && bytes[2] == 0x4D
+            && bytes[3] == 0x18)
+}
+
+fn provider_yaml_head(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.strip_prefix('\u{feff}').unwrap_or(line);
+        let trimmed = line.trim_start();
+        if !matches!(
+            trimmed.chars().next(),
+            Some('p' | 'r' | '"' | '\'' | '\u{feff}')
+        ) {
+            return false;
+        }
+        let trimmed = trimmed.trim();
+        let Some((key, after)) = trimmed.split_once(':') else {
+            return false;
+        };
+        let key = key.trim().trim_matches(['"', '\'']);
+        if key != "payload" && key != "rules" {
+            return false;
+        }
+        let after = after.trim();
+        after.is_empty() || after.starts_with('#')
+    })
+}
+
+fn detect_provider_format(text: &str) -> Result<ClashProviderFormat, RuleFailure> {
+    if provider_yaml_head(text) {
+        return Ok(ClashProviderFormat::Yaml);
+    }
+    let first = text
+        .lines()
+        .map(|line| line.strip_prefix('\u{feff}').unwrap_or(line).trim())
+        .find(|line| {
+            !line.is_empty()
+                && !line.starts_with('#')
+                && !line.starts_with("//")
+                && !line.starts_with("---")
+        });
+    let Some(first) = first else {
+        return Ok(ClashProviderFormat::Text);
+    };
+    if first.starts_with('<') {
+        return Err(RuleFailure::UnsupportedFormat);
+    }
+    let looks_mapping = first.starts_with('{')
+        || first.contains(": ")
+        || (first.ends_with(':') && !first.contains("::"));
+    if !looks_mapping {
+        return Ok(ClashProviderFormat::Text);
+    }
+    let yaml: serde_yaml::Value =
+        serde_yaml::from_str(text).map_err(|_| RuleFailure::Yaml)?;
+    if yaml.as_mapping().is_some() {
+        if yaml.get("payload").is_some() || yaml.get("rules").is_some() {
+            Ok(ClashProviderFormat::Yaml)
+        } else {
+            Err(RuleFailure::Shape)
+        }
+    } else {
+        Ok(ClashProviderFormat::Text)
+    }
+}
+
+fn resolve_provider_content(
+    body: &[u8],
+    format: ClashProviderFormat,
+) -> Result<(ClashProviderFormat, String), RuleFailure> {
+    if format == ClashProviderFormat::Auto {
+        if provider_mrs_magic(body) {
+            return Err(RuleFailure::UnsupportedFormat);
+        }
+        let text = std::str::from_utf8(body).map_err(|_| RuleFailure::Utf8)?;
+        let detected = detect_provider_format(text)?;
+        return Ok((detected, text.to_owned()));
+    }
+    let text = std::str::from_utf8(body).map_err(|_| RuleFailure::Utf8)?;
+    Ok((format, text.to_owned()))
+}
+
+fn provider_yaml_entries(content: &str) -> Result<Vec<Option<String>>, RuleFailure> {
     // serde_yaml's mapping visitor rejects duplicate keys before projection.
     let yaml: serde_yaml::Value = serde_yaml::from_str(content).map_err(|_| RuleFailure::Yaml)?;
-    if yaml.get("rules").is_some() {
+    if yaml.get("payload").is_some() && yaml.get("rules").is_some() {
         return Err(RuleFailure::Shape);
     }
     let payload = yaml
         .get("payload")
+        .or_else(|| yaml.get("rules"))
         .unwrap_or(&yaml)
         .as_sequence()
         .ok_or(RuleFailure::Shape)?;
-    // Only a declared empty sequence is empty by intent. A blank response,
-    // filtered text or an invalid item must never manufacture an empty set.
-    if payload.is_empty() {
-        return canonical_ir(json!({"version":1,"rules":[]}), display_name)
-            .map_err(|_| RuleFailure::Ir);
-    }
-    classical_entries(payload.iter().map(serde_yaml::Value::as_str), display_name)
+    Ok(payload
+        .iter()
+        .map(|item| item.as_str().map(str::to_owned))
+        .collect())
 }
 
-fn classical_text(content: &str, name: &str) -> Result<Value, RuleFailure> {
-    let entries = content
-        .strip_prefix('\u{feff}')
-        .unwrap_or(content)
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(Some);
-    classical_entries(entries, name)
+fn provider_text_entries(content: &str, domain_set: bool) -> Vec<Option<String>> {
+    content
+        .split('\n')
+        .map(|line| line.strip_prefix('\u{feff}').unwrap_or(line).trim())
+        .filter(|line| {
+            !line.is_empty() && !line.starts_with('#') && !line.starts_with("//")
+        })
+        .map(|line| {
+            if domain_set {
+                match line.strip_prefix('.') {
+                    Some(rest) => Some(format!("+.{rest}")),
+                    None => Some(line.to_owned()),
+                }
+            } else {
+                Some(line.to_owned())
+            }
+        })
+        .collect()
+}
+
+fn parse_provider_cidr(raw: &str) -> Option<&str> {
+    if raw.is_empty() || raw.trim() != raw {
+        return None;
+    }
+    let (addr, bits) = raw.split_once('/')?;
+    if bits.is_empty() || bits.contains('/') || !bits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if bits.len() > 1 && bits.starts_with('0') {
+        return None;
+    }
+    let prefix: u32 = bits.parse().ok()?;
+    let ip: std::net::IpAddr = addr.parse().ok()?;
+    let max = if ip.is_ipv4() { 32 } else { 128 };
+    (prefix <= max).then_some(raw)
+}
+
+fn provider_entry_failure(
+    kind: EntryFailure,
+    rule: ClassicalKind,
+    index: usize,
+    arguments: usize,
+) -> RuleFailure {
+    RuleFailure::Classical {
+        kind,
+        rule,
+        index,
+        arguments,
+    }
+}
+
+fn provider_domain_rule(raw: &str, index: usize) -> Result<Value, RuleFailure> {
+    let fail = |kind| provider_entry_failure(kind, ClassicalKind::Domain, index, 0);
+    if raw.is_empty() || raw.trim() != raw || raw.ends_with('.') {
+        return Err(fail(EntryFailure::InvalidValue));
+    }
+    if raw.contains('*') {
+        return Err(fail(EntryFailure::UnsupportedPattern));
+    }
+    let (rule_type, value) = if let Some(rest) = raw.strip_prefix("+.") {
+        if rest.is_empty() || rest.starts_with('.') || rest.ends_with('.') {
+            return Err(fail(EntryFailure::InvalidValue));
+        }
+        if rest.contains(['+', '*']) {
+            return Err(fail(EntryFailure::UnsupportedPattern));
+        }
+        ("domain_suffix", rest)
+    } else if raw.starts_with('.') {
+        return Err(fail(EntryFailure::UnsupportedPattern));
+    } else if raw.contains('+') {
+        return Err(fail(EntryFailure::UnsupportedPattern));
+    } else {
+        ("domain_exact", raw)
+    };
+    if value.is_empty()
+        || value.starts_with('.')
+        || value.ends_with('.')
+        || value.split('.').any(str::is_empty)
+        || value.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, ',' | '/' | '\\' | ':')
+        })
+    {
+        return Err(fail(EntryFailure::InvalidValue));
+    }
+    Ok(json!({ "type": rule_type, "value": value }))
+}
+
+fn provider_ip_rule(raw: &str, index: usize) -> Result<Value, RuleFailure> {
+    let value = parse_provider_cidr(raw).ok_or_else(|| {
+        provider_entry_failure(
+            EntryFailure::InvalidValue,
+            ClassicalKind::IpCidr,
+            index,
+            0,
+        )
+    })?;
+    let rule_type = if value.contains(':') {
+        "ipv6_cidr"
+    } else {
+        "ipv4_cidr"
+    };
+    Ok(json!({ "type": rule_type, "value": value }))
+}
+
+fn provider_bare_ip(raw: &str) -> Option<String> {
+    if let Some(cidr) = parse_provider_cidr(raw) {
+        return Some(cidr.to_owned());
+    }
+    raw.parse::<std::net::IpAddr>()
+        .ok()
+        .map(|ip| format!("{ip}/{}", if ip.is_ipv4() { 32 } else { 128 }))
+}
+
+fn provider_domain_entries(
+    entries: &[Option<String>],
+) -> Result<Vec<Value>, RuleFailure> {
+    let mut rules = Vec::with_capacity(entries.len());
+    for (offset, entry) in entries.iter().enumerate() {
+        let index = offset + 1;
+        let raw = entry.as_deref().ok_or_else(|| {
+            provider_entry_failure(
+                EntryFailure::NonString,
+                ClassicalKind::NonString,
+                index,
+                0,
+            )
+        })?;
+        rules.push(provider_domain_rule(raw, index)?);
+    }
+    Ok(rules)
+}
+
+fn provider_ip_entries(entries: &[Option<String>]) -> Result<Vec<Value>, RuleFailure> {
+    let mut rules = Vec::with_capacity(entries.len());
+    for (offset, entry) in entries.iter().enumerate() {
+        let index = offset + 1;
+        let raw = entry.as_deref().ok_or_else(|| {
+            provider_entry_failure(
+                EntryFailure::NonString,
+                ClassicalKind::NonString,
+                index,
+                0,
+            )
+        })?;
+        rules.push(provider_ip_rule(raw, index)?);
+    }
+    Ok(rules)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NarrowProviderBehavior {
+    Domain,
+    IpCidr,
+}
+
+fn narrow_provider_rule(raw: &str) -> Option<(NarrowProviderBehavior, String)> {
+    let (kind, value) = raw.split_once(',')?;
+    if value.contains(',') {
+        return None;
+    }
+    let (kind, value) = (kind.trim(), value.trim());
+    let is = |name: &str| kind.eq_ignore_ascii_case(name);
+    if (is("DOMAIN") || is("DOMAIN-SUFFIX"))
+        && !value.is_empty()
+        && !value.starts_with('.')
+        && !value.contains(['+', '*', '/'])
+    {
+        Some((
+            NarrowProviderBehavior::Domain,
+            if is("DOMAIN-SUFFIX") {
+                format!("+.{value}")
+            } else {
+                value.to_owned()
+            },
+        ))
+    } else if (is("IP-CIDR") || is("IP-CIDR6")) && parse_provider_cidr(value).is_some() {
+        Some((NarrowProviderBehavior::IpCidr, value.to_owned()))
+    } else {
+        None
+    }
+}
+
+fn provider_inferred_rules(entries: &[Option<String>]) -> Result<Vec<Value>, RuleFailure> {
+    let mut all_bare = true;
+    for (offset, entry) in entries.iter().enumerate() {
+        let index = offset + 1;
+        let raw = entry.as_deref().ok_or_else(|| {
+            provider_entry_failure(
+                EntryFailure::NonString,
+                ClassicalKind::NonString,
+                index,
+                0,
+            )
+        })?;
+        if raw.contains(',') {
+            all_bare = false;
+            break;
+        }
+    }
+    if all_bare {
+        let mut rules = Vec::with_capacity(entries.len());
+        for (offset, entry) in entries.iter().enumerate() {
+            let index = offset + 1;
+            let raw = entry.as_deref().ok_or_else(|| {
+                provider_entry_failure(
+                    EntryFailure::NonString,
+                    ClassicalKind::NonString,
+                    index,
+                    0,
+                )
+            })?;
+            if let Some(cidr) = provider_bare_ip(raw) {
+                rules.push(provider_ip_rule(&cidr, index)?);
+            } else {
+                rules.push(provider_domain_rule(raw, index)?);
+            }
+        }
+        return Ok(rules);
+    }
+    let mut narrow_behavior = None;
+    let mut narrowed = Vec::with_capacity(entries.len());
+    let mut all_narrow = true;
+    for (offset, entry) in entries.iter().enumerate() {
+        let index = offset + 1;
+        let raw = entry.as_deref().ok_or_else(|| {
+            provider_entry_failure(
+                EntryFailure::NonString,
+                ClassicalKind::NonString,
+                index,
+                0,
+            )
+        })?;
+        let Some((behavior, value)) = narrow_provider_rule(raw) else {
+            all_narrow = false;
+            break;
+        };
+        if narrow_behavior.is_some_and(|old| old != behavior) {
+            all_narrow = false;
+            break;
+        }
+        narrow_behavior = Some(behavior);
+        narrowed.push(value);
+    }
+    if all_narrow {
+        let entries = narrowed.into_iter().map(Some).collect::<Vec<_>>();
+        return match narrow_behavior {
+            Some(NarrowProviderBehavior::Domain) => provider_domain_entries(&entries),
+            Some(NarrowProviderBehavior::IpCidr) => provider_ip_entries(&entries),
+            None => Err(RuleFailure::EmptySet),
+        };
+    }
+    classical_rule_values(entries.iter().map(|entry| entry.as_deref()))
+}
+
+fn convert_clash_provider(
+    body: &[u8],
+    behavior: ClashProviderBehavior,
+    format: ClashProviderFormat,
+    display_name: &str,
+) -> Result<Value, RuleFailure> {
+    let (resolved_format, text) = resolve_provider_content(body, format)?;
+    let entries = match resolved_format {
+        ClashProviderFormat::Yaml => provider_yaml_entries(&text)?,
+        ClashProviderFormat::Text => provider_text_entries(&text, false),
+        ClashProviderFormat::DomainSet => provider_text_entries(&text, true),
+        ClashProviderFormat::Auto => return Err(RuleFailure::UnsupportedFormat),
+    };
+    if entries.is_empty() {
+        if resolved_format == ClashProviderFormat::Yaml {
+            return canonical_ir(json!({"version":1,"rules":[]}), display_name)
+                .map_err(|_| RuleFailure::Ir);
+        }
+        return Err(RuleFailure::EmptySet);
+    }
+    let rules = match behavior {
+        ClashProviderBehavior::Classical => {
+            return classical_entries(entries.iter().map(|entry| entry.as_deref()), display_name);
+        }
+        ClashProviderBehavior::Domain => provider_domain_entries(&entries)?,
+        ClashProviderBehavior::IpCidr => provider_ip_entries(&entries)?,
+        ClashProviderBehavior::Auto => provider_inferred_rules(&entries)?,
+    };
+    canonical_ir(
+        json!({ "version": 1, "name": display_name, "rules": rules }),
+        display_name,
+    )
+    .map_err(|_| RuleFailure::Ir)
 }
 
 fn classical_entries<'a>(
     entries: impl Iterator<Item = Option<&'a str>>,
     display_name: &str,
 ) -> Result<Value, RuleFailure> {
+    let rules = classical_rule_values(entries)?;
+    if rules.is_empty() {
+        return Err(RuleFailure::EmptySet);
+    }
+    canonical_ir(
+        json!({ "version": 1, "name": display_name, "rules": rules }),
+        display_name,
+    )
+    .map_err(|_| RuleFailure::Ir)
+}
+
+fn classical_rule_values<'a>(
+    entries: impl Iterator<Item = Option<&'a str>>,
+) -> Result<Vec<Value>, RuleFailure> {
     let mut rules = Vec::with_capacity(entries.size_hint().0.min(zero_rule::protocol::MAX_RULES));
     for (offset, entry) in entries.enumerate() {
         use ClassicalKind as K;
@@ -477,9 +930,15 @@ fn classical_entries<'a>(
             K::DomainSuffix => "domain_suffix",
             K::DomainKeyword => "domain_keyword",
             // IP-CIDR can carry an IPv6 prefix. The IR decoder still validates the CIDR.
-            K::IpCidr if value.contains(':') => "ipv6_cidr",
-            K::IpCidr => "ipv4_cidr",
-            K::IpCidr6 => "ipv6_cidr",
+            K::IpCidr | K::IpCidr6 => {
+                let cidr = parse_provider_cidr(value)
+                    .ok_or_else(|| failure(EntryFailure::InvalidValue))?;
+                if cidr.contains(':') {
+                    "ipv6_cidr"
+                } else {
+                    "ipv4_cidr"
+                }
+            }
             K::ProcessName => "clash_process_name",
             _ => return Err(failure(EntryFailure::UnsupportedKind)),
         };
@@ -495,14 +954,7 @@ fn classical_entries<'a>(
         }
         rules.push(json!({ "type": rule_type, "value": value }));
     }
-    if rules.is_empty() {
-        return Err(RuleFailure::EmptySet);
-    }
-    canonical_ir(
-        json!({ "version": 1, "name": display_name, "rules": rules }),
-        display_name,
-    )
-    .map_err(|_| RuleFailure::Ir)
+    Ok(rules)
 }
 
 fn compile_remote(body: &[u8], format: &str, name: &str) -> Result<Vec<u8>, RuleFailure> {
@@ -511,10 +963,12 @@ fn compile_remote(body: &[u8], format: &str, name: &str) -> Result<Vec<u8>, Rule
         verify(body, VerifyMode::FullChecksum).map_err(|_| RuleFailure::Checksum)?;
         return Ok(body.to_vec());
     }
+    if let Some((behavior, provider_format)) = parse_clash_provider_format(&fmt) {
+        let ir = convert_clash_provider(body, behavior, provider_format, name)?;
+        return compile_classified(&ir);
+    }
     let text = std::str::from_utf8(body).map_err(|_| RuleFailure::Utf8)?;
     let ir = match fmt.as_str() {
-        "clash-classical-yaml" | "clash" | "yaml" => classical(text, name)?,
-        "clash-classical-text" => classical_text(text, name)?,
         "zero-rule-ir-v1" | "json" => raw_ir(body, name).map_err(|_| RuleFailure::Ir)?,
         "" | "auto" => raw_ir(body, name).or_else(|_| classical(text, name))?,
         _ => return Err(RuleFailure::UnsupportedFormat),
@@ -921,6 +1375,180 @@ mod tests {
             );
         }
         assert!(classical_text("DOMAIN,example.org\nPROCESS-NAME, ", "test").is_err());
+    }
+
+    fn provider_zrs_matches(bytes: &[u8], domain: Option<&str>, ip: Option<&str>) -> bool {
+        use zero_rule::RuleMatcher;
+        let set = zero_rule::zrs::VerifiedRuleSet::from_bytes(bytes, VerifyMode::FullChecksum)
+            .unwrap();
+        let ip = ip.map(|value| value.parse::<std::net::IpAddr>().unwrap());
+        set.matches(&zero_rule::PreparedRuleQuery::new(domain, ip).unwrap())
+    }
+
+    #[test]
+    fn clash_provider_domain_and_ipcidr_behaviors_convert_losslessly() {
+        let domain_yaml = compile_remote(
+            b"payload:\n  - example.com\n  - +.example.org\n",
+            "clash-domain-yaml",
+            "d",
+        )
+        .unwrap();
+        assert!(provider_zrs_matches(&domain_yaml, Some("example.com"), None));
+        assert!(!provider_zrs_matches(&domain_yaml, Some("www.example.com"), None));
+        assert!(provider_zrs_matches(&domain_yaml, Some("example.org"), None));
+        assert!(provider_zrs_matches(&domain_yaml, Some("sub.example.org"), None));
+
+        let domain_text = compile_remote(
+            b"// comment\n# comment\nexample.com\n+.example.org\n",
+            "clash-domain-text",
+            "d",
+        )
+        .unwrap();
+        assert!(provider_zrs_matches(&domain_text, Some("example.com"), None));
+        assert!(provider_zrs_matches(&domain_text, Some("sub.example.org"), None));
+
+        let domain_set = compile_remote(
+            b".example.org\nexample.com\n",
+            "clash-domain-domain-set",
+            "d",
+        )
+        .unwrap();
+        assert!(provider_zrs_matches(&domain_set, Some("example.org"), None));
+        assert!(provider_zrs_matches(&domain_set, Some("sub.example.org"), None));
+        assert!(provider_zrs_matches(&domain_set, Some("example.com"), None));
+        assert!(!provider_zrs_matches(&domain_set, Some("sub.example.com"), None));
+
+        let domain_auto_text = compile_remote(b"example.com\n", "clash-domain-auto", "d").unwrap();
+        assert!(provider_zrs_matches(&domain_auto_text, Some("example.com"), None));
+        let domain_auto_yaml = compile_remote(
+            b"payload:\n  - +.example.org\n",
+            "clash-domain-auto",
+            "d",
+        )
+        .unwrap();
+        assert!(provider_zrs_matches(&domain_auto_yaml, Some("sub.example.org"), None));
+
+        let ipcidr_yaml = compile_remote(
+            b"payload: ['10.0.0.0/8', '2001:db8::/32']",
+            "clash-ipcidr-yaml",
+            "i",
+        )
+        .unwrap();
+        assert!(provider_zrs_matches(&ipcidr_yaml, None, Some("10.1.2.3")));
+        assert!(!provider_zrs_matches(&ipcidr_yaml, None, Some("11.0.0.1")));
+        assert!(provider_zrs_matches(&ipcidr_yaml, None, Some("2001:db8::1")));
+        assert!(!provider_zrs_matches(&ipcidr_yaml, None, Some("2001:db9::1")));
+
+        for format in ["clash-ipcidr-text", "clash-ipcidr-auto"] {
+            let bytes = compile_remote(b"10.0.0.0/8\n", format, "i").unwrap();
+            assert!(provider_zrs_matches(&bytes, None, Some("10.1.2.3")));
+        }
+        let ipcidr_auto_yaml = compile_remote(
+            b"payload: ['10.0.0.0/8']",
+            "clash-ipcidr-auto",
+            "i",
+        )
+        .unwrap();
+        assert!(provider_zrs_matches(&ipcidr_auto_yaml, None, Some("10.1.2.3")));
+
+        let mixed = compile_remote(
+            b"example.com\n10.0.0.0/8\n",
+            "clash-auto-auto",
+            "a",
+        )
+        .unwrap();
+        assert!(provider_zrs_matches(&mixed, Some("example.com"), None));
+        assert!(provider_zrs_matches(&mixed, None, Some("10.1.2.3")));
+        assert!(!provider_zrs_matches(&mixed, Some("www.example.com"), None));
+
+        let auto_text_rules = compile_remote(
+            b"DOMAIN,example.com\nIP-CIDR,10.0.0.0/8\n",
+            "clash-auto-text",
+            "a",
+        )
+        .unwrap();
+        assert!(provider_zrs_matches(&auto_text_rules, Some("example.com"), None));
+        assert!(provider_zrs_matches(&auto_text_rules, None, Some("10.1.2.3")));
+
+        let auto_yaml_rules = compile_remote(
+            b"payload: ['DOMAIN,example.com', 'IP-CIDR,10.0.0.0/8']",
+            "clash-auto-yaml",
+            "a",
+        )
+        .unwrap();
+        assert!(provider_zrs_matches(&auto_yaml_rules, Some("example.com"), None));
+        assert!(provider_zrs_matches(&auto_yaml_rules, None, Some("10.1.2.3")));
+
+        let bare_ip = compile_remote(b"192.0.2.1\n", "clash-auto-text", "a").unwrap();
+        assert!(provider_zrs_matches(&bare_ip, None, Some("192.0.2.1")));
+        assert!(!provider_zrs_matches(&bare_ip, None, Some("192.0.2.2")));
+    }
+
+    #[test]
+    fn clash_provider_rejects_unsupported_patterns_and_values_closed() {
+        for (body, format, kind, rule, index) in [
+            (
+                b"payload: ['.example.com']".as_slice(),
+                "clash-domain-yaml",
+                "unsupported_pattern",
+                "domain",
+                1,
+            ),
+            (
+                b"payload: ['*.example.com']".as_slice(),
+                "clash-domain-yaml",
+                "unsupported_pattern",
+                "domain",
+                1,
+            ),
+            (
+                b"payload: ['10.0.0.0']".as_slice(),
+                "clash-ipcidr-yaml",
+                "invalid_value",
+                "ip_cidr",
+                1,
+            ),
+            (
+                b"payload: ['10.0.0.0/08']".as_slice(),
+                "clash-ipcidr-yaml",
+                "invalid_value",
+                "ip_cidr",
+                1,
+            ),
+            (
+                b"payload: [null]".as_slice(),
+                "clash-domain-yaml",
+                "non_string",
+                "non_string",
+                1,
+            ),
+            (
+                b"DOMAIN,example.com\nIP-CIDR,10.0.0.0/8,no-resolve\n".as_slice(),
+                "clash-auto-text",
+                "unsupported_no_resolve",
+                "ip_cidr",
+                2,
+            ),
+        ] {
+            let failure = compile_remote(body, format, "private-marker").unwrap_err();
+            let diagnostic = failure.diagnostic();
+            assert_eq!(diagnostic["kind"], kind, "{format}");
+            assert_eq!(diagnostic["rule_kind"], rule, "{format}");
+            assert_eq!(diagnostic["entry_index"], index, "{format}");
+            assert!(!diagnostic.to_string().contains("private-marker"));
+        }
+        let failure = compile_remote(
+            b"payload: ['.private-marker']",
+            "clash-domain-yaml",
+            "private-marker",
+        )
+        .unwrap_err();
+        assert_eq!(failure.diagnostic()["kind"], "unsupported_pattern");
+        assert!(!failure.diagnostic().to_string().contains("private-marker"));
+        assert!(matches!(
+            compile_remote(&[0x28, 0xB5, 0x2F, 0xFD, 0, 0, 0, 0], "clash-auto-auto", "m"),
+            Err(RuleFailure::UnsupportedFormat)
+        ));
     }
 
     #[test]

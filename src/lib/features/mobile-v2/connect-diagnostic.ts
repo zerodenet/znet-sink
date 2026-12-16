@@ -43,6 +43,20 @@ const reasons: Record<string, string> = {
   runtime_feature_disabled: '当前内核未启用所需协议或功能',
   runtime_system_dns_disallowed: '安全模式不允许使用系统 DNS',
   runtime_protector_failed: '初始化出站套接字保护失败',
+  // Closed-set native startup failure stages (diagnostic-only).
+  executor_unavailable: '内核执行环境未就绪',
+  system_dns_disallowed: '安全模式禁止系统 DNS',
+  proxy_new: '内核实例构造失败',
+  protector: '出站套接字保护失败',
+  wait_ready_timeout: '内核就绪超时',
+  wait_ready_failed: '内核就绪前启动失败',
+  tun_attach: '外部 TUN 挂载失败',
+  start_verified: '启动后状态未确认',
+  start_verified_proxy: '启动后本地代理未确认',
+  start_verified_tun: '启动后 TUN 与保护未确认',
+  bridge_timeout: '原生调用超时',
+  native_start_exception: '原生启动异常',
+  invalid_start_receipt: '原生启动回执无效',
   runtime_start_failed: '代理内核启动失败',
   runtime_tun_failed: '创建或挂载 TUN 通道失败',
   runtime_tun_stop_failed: '关闭 TUN 通道失败',
@@ -122,6 +136,7 @@ const timingFields: Array<[key: string, label: string]> = [
   ['prepareMs', '准备'],
   ['startCallMs', '调用'],
   ['statusMs', '状态'],
+  ['failureStageMs', '失败阶段耗时'],
   ['totalMs', '总计'],
 ];
 

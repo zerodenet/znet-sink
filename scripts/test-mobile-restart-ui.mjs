@@ -106,6 +106,24 @@ test('runtime read failure or empty runtime keeps only the scoped config skeleto
   assert.deepEqual(staticOnly.groups.map((g) => g.name), ['Pool']);
 });
 
+test('active skeleton order survives partial, duplicated and reordered runtime groups', () => {
+  const activeScope = scope('b', '2');
+  const config = [group('g2', 'selector', ['g1', 'x'], activeScope), group('g1', 'urltest', ['y'], activeScope)];
+  const project = (livePolicyGroups, configPolicyGroups = config) => resolveMobilePolicyGroupProjection({
+    activeProfileId: 'b', activeScope, runtimeGroupsError: false, livePolicyGroups, configPolicyGroups,
+  });
+  const live = { ...config[0], selected: 'x' };
+  for (const rows of [[live], [live, live]]) {
+    const result = project(rows);
+    assert.deepEqual(result.groups, config);
+    assert.equal(result.scope, null);
+  }
+  assert.deepEqual(project([config[1], live]).groups, [live, config[1]]);
+  assert.deepEqual(project([live], []).groups, []);
+  assert.deepEqual(project([], [group('g1', 'selector', ['x'], scope('a', '1'))]).groups, []);
+  assert.deepEqual(project([], [group('g1', 'selector', ['x'], scope('b', '1'))]).groups, []);
+});
+
 test('unscoped or mismatched config skeleton cannot authorize selection', () => {
   const activeScope = scope('prof-b', '22');
   for (const config of [

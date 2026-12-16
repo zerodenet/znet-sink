@@ -74,4 +74,20 @@ test('mobile main policy: current host identity, explicit settings and closed di
   }
   assert.equal(subscriptionDetail('subscription_parse', { ...ruleDetail, option: 'private-marker' }, false),
     '主订阅第 5 条规则：规则选项不支持（规则集引用），字段数：4。');
+  const logicDetail = { ...ruleDetail, kind: 'rule_kind', category: 'logical', fields: 6, condition: 'dst_port', path: [2, 2] };
+  assert.equal(subscriptionDetail('subscription_parse', logicDetail, false),
+    '主订阅第 5 条规则：规则类型或条件无法转换（逻辑组合），字段数：6，子类型：目标端口，子条件路径：2/2，层级：2。');
+  assert.equal(subscriptionDetail('subscription_parse', { ...logicDetail, condition: 'private-marker', path: ['private', 0] }, false),
+    '主订阅第 5 条规则：规则类型或条件无法转换（逻辑组合），字段数：6。');
+  for (const [kind, text] of [
+    ['invalid_value', '条目值无效'], ['unsupported_pattern', '条目模式不支持'],
+  ]) {
+    const detail = { source: 'rules', index: 1, total: 1,
+      failure: { classical: { index: 1, kind, rule: 'ip_cidr', arguments: 0 } } };
+    assert.equal(subscriptionDetail('subscription_parse', detail, true),
+      '必要规则集（1/1）第 1 条：' + text + '（IP 网段）。');
+    assert.equal(subscriptionDetail('subscription_parse', {
+      ...detail, failure: { classical: { ...detail.failure.classical, kind: 'private-marker' } },
+    }, true), undefined);
+  }
 });

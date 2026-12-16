@@ -490,6 +490,7 @@ export function formatGroupKindLabel(kind: 'URLTEST' | 'SELECTOR' | 'FALLBACK' |
   const upper = (kind || '').trim().toUpperCase();
   if (upper === 'URLTEST' || upper === 'URL-TEST' || upper === 'URL_TEST') return '自动测速';
   if (upper === 'FALLBACK') return '故障转移';
+  if (upper === 'RELAY') return '链式代理';
   if (upper === 'LOADBALANCE' || upper === 'LOAD-BALANCE' || upper === 'LOAD_BALANCE') return '负载均衡';
   return '手动选择';
 }
@@ -768,19 +769,27 @@ export function resolveMobilePolicyGroupProjection(input: {
   const activeScope = input.activeProfileId && input.activeScope?.profileId === input.activeProfileId
     ? input.activeScope
     : null;
-  const configByName = new Map(config.map((group) => [group.name, group]));
+  // Never display a known foreign skeleton during a profile switch.
+  if (!input.activeProfileId || config.some(({ scope }) => scope?.profileId && (
+    scope.profileId !== input.activeProfileId ||
+    (activeScope && String(scope.configRevision) !== String(activeScope.configRevision))
+  ))) {
+    return { groups: [], scope: null, runtimeConfirmed: false };
+  }
+  const liveByName = new Map(live.map(group => [group.name, group]));
   const runtimeConfirmed = live.length > 0
     && live.length === config.length
+    && liveByName.size === live.length
+    && new Set(config.map(group => group.name)).size === config.length
     && !input.runtimeGroupsError
     && activeScope != null
-    && live.every((group) => {
-      if (!sameClientScope(group.scope, activeScope)) return false;
-      const skeleton = configByName.get(group.name);
-      return Boolean(skeleton && samePolicyGroupSkeleton(group, skeleton));
+    && config.every((skeleton) => {
+      const group = liveByName.get(skeleton.name);
+      return !!group && sameClientScope(group.scope, activeScope) && samePolicyGroupSkeleton(group, skeleton);
     });
 
   if (runtimeConfirmed) {
-    return { groups: live, scope: { ...activeScope! }, runtimeConfirmed: true };
+    return { groups: config.map(group => liveByName.get(group.name)!), scope: { ...activeScope! }, runtimeConfirmed: true };
   }
 
   if (live.length > 0) {
