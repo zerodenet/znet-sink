@@ -886,6 +886,7 @@ rules: ['MATCH,P']"
             Some(json!(SubscriptionDiagnostic::Main {
                 kind: MainFailure::ProviderMissing,
                 index: Some(1),
+                connect_stage: None,
                 declaration: None,
             }))
         );

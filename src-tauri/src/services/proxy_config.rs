@@ -164,6 +164,7 @@ pub fn redact_for_ui(mut config: ProxyConfig) -> ProxyConfig {
 /// exact host constants survive; never infer a diagnostic from a substring.
 pub(crate) fn safe_history(config: &mut ProxyConfig) {
     if let Some(sub) = &mut config.subscription {
+        sub.restrict_connect_stage();
         sub.last_error = sub
             .last_error
             .as_deref()
@@ -1466,6 +1467,7 @@ async fn fetch_subscription_providers(
                         "diagnostic": SubscriptionDiagnostic::Main {
                             kind: MainFailure::Http { status: response.status },
                             index: Some(offset + 1),
+                            connect_stage: None,
                             declaration: None,
                         },
                     }));
@@ -2878,9 +2880,26 @@ fn request_failure(
             AppError::invalid_argument("订阅响应超过大小上限，请精简订阅后重试"),
             MainFailure::BudgetExceeded,
         ),
-        RouteResolveError::Capability(kind) => main_failure(
-            AppError::internal("订阅下载失败，未应用新配置"), capability_failure(kind, transport),
-        ),
+        RouteResolveError::Capability(kind) => {
+            use crate::models::proxy_config::ConnectStage;
+            use znet_client_capabilities::network::{ConnectStage as Stage, TransportFailure};
+            let failure = capability_failure(kind, transport);
+            let connect_stage = match (failure, transport) {
+                (MainFailure::TransportConnect, Some(TransportFailure::ConnectAt(stage))) => {
+                    Some(match stage {
+                        Stage::Refused => ConnectStage::Refused,
+                        Stage::Unreachable => ConnectStage::Unreachable,
+                        Stage::Tls => ConnectStage::Tls,
+                    })
+                }
+                _ => None,
+            };
+            main_failure_with_stage(
+                AppError::internal("订阅下载失败，未应用新配置"),
+                failure,
+                connect_stage,
+            )
+        }
     }
 }
 
@@ -2903,7 +2922,7 @@ fn capability_failure(
         E::InvalidRequest => MainFailure::InvalidRequest,
         E::Transport => match transport {
             Some(T::Timeout) => MainFailure::TransportTimeout,
-            Some(T::Connect) => MainFailure::TransportConnect,
+            Some(T::Connect | T::ConnectAt(_)) => MainFailure::TransportConnect,
             Some(T::ResponseBody) => MainFailure::TransportResponseBody,
             Some(T::Other) => MainFailure::TransportOther,
             None => MainFailure::Transport,
@@ -2911,11 +2930,20 @@ fn capability_failure(
     }
 }
 
-pub(super) fn main_failure(mut error: AppError, kind: MainFailure) -> AppError {
+pub(super) fn main_failure(error: AppError, kind: MainFailure) -> AppError {
+    main_failure_with_stage(error, kind, None)
+}
+
+fn main_failure_with_stage(
+    mut error: AppError,
+    kind: MainFailure,
+    connect_stage: Option<crate::models::proxy_config::ConnectStage>,
+) -> AppError {
     error.details = Some(serde_json::json!(SubscriptionDiagnostic::Main {
         kind,
         index: None,
-        declaration: None
+        declaration: None,
+        connect_stage,
     }));
     error
 }
@@ -2964,6 +2992,7 @@ fn sync_failure(
                 sub.last_error = Some(error.message.clone());
                 sub.last_error_reason = Some(reason);
                 sub.last_error_detail = detail;
+                sub.restrict_connect_stage();
                 sub.last_main_download = download;
             }
             cfg.updated_at_unix_ms = now;
@@ -3393,6 +3422,117 @@ mod tests {
         assert!(serde_json::from_value::<MainDownload>(json!({"source":{
             "parsedFormat":"auto", "base64Wrapped":false}}))
         .is_err());
+    }
+
+    #[test]
+    fn connect_stage_is_optional_and_restricted_to_main_downloads() {
+        let legacy = json!({"source":"main","kind":"transport_connect"});
+        let roundtrip =
+            |value| json!(serde_json::from_value::<SubscriptionDiagnostic>(value).unwrap());
+        assert_eq!(roundtrip(legacy.clone()), legacy);
+        for value in [
+            json!(null),
+            json!(true),
+            json!(1),
+            json!(["tls"]),
+            json!({"tls":null}),
+            json!("dns"),
+            json!("PRIVATE"),
+        ] {
+            let mut bad = legacy.clone();
+            bad["connect_stage"] = value;
+            assert_eq!(roundtrip(bad), legacy);
+        }
+        for base in [
+            json!({"source":"main","kind":"transport_timeout"}),
+            json!({"source":"main","kind":"transport_connect","index":1}),
+        ] {
+            let mut bad = base.clone();
+            bad["connect_stage"] = json!("tls");
+            assert_eq!(roundtrip(bad), base);
+        }
+        let mut staged = legacy.clone();
+        staged["connect_stage"] = json!("refused");
+        let config: ProxyConfig = serde_json::from_value(json!({
+            "id":"fixture", "name":"fixture", "revision":1,
+            "createdAtUnixMs":1, "updatedAtUnixMs":1,
+            "subscription":{"url":"", "lastErrorReason":"provider_download",
+                "lastErrorDetail":staged, "nodeWarning":staged}
+        }))
+        .unwrap();
+        let sub = &json!(config)["subscription"];
+        assert_eq!(sub["lastErrorDetail"], legacy);
+        assert_eq!(sub["nodeWarning"], legacy);
+        let rule = json!({"source":"rules","index":1,"total":1,"failure":"transport"});
+        let mut row = json!(config);
+        row["subscription"]["lastErrorDetail"] = rule.clone();
+        row["subscription"]["lastErrorDetail"]["connect_stage"] = json!("PRIVATE");
+        let restored: ProxyConfig = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(json!(restored)["subscription"]["lastErrorDetail"], rule);
+        row["subscription"]["lastErrorDetail"]["unexpected"] = json!(true);
+        assert!(serde_json::from_value::<ProxyConfig>(row).is_err());
+    }
+
+    #[test]
+    fn connect_stage_survives_failure_receipt_and_sqlite_reopen() {
+        use znet_client_capabilities::network::{
+            ConnectStage, RouteResolveError, TransportFailure,
+        };
+        use znet_client_core::capability::Error as E;
+        for (stage, name) in [
+            (ConnectStage::Refused, "refused"),
+            (ConnectStage::Unreachable, "unreachable"),
+            (ConnectStage::Tls, "tls"),
+        ] {
+            let transport = Some(TransportFailure::ConnectAt(stage));
+            let deadline = request_failure(RouteResolveError::Capability(E::Deadline), transport);
+            assert_eq!(
+                deadline.details,
+                Some(json!({"source":"main","kind":"deadline"}))
+            );
+            let mut failure =
+                request_failure(RouteResolveError::Capability(E::Transport), transport);
+            failure.message = "PRIVATE".into();
+            let cfg: ProxyConfig = serde_json::from_value(json!({
+                "id":"fixture", "name":"fixture", "revision":1,
+                "createdAtUnixMs":1, "updatedAtUnixMs":1, "subscription":{"url":"https://fixture.invalid/"}
+            })).unwrap();
+            let state = AppState::with_test_configs(Default::default(), vec![cfg], None);
+            let snapshot = state.get_proxy_config("fixture").unwrap().unwrap();
+            let token = state.sync_registry().try_begin("fixture").unwrap();
+            let receipt = sync_failure(
+                &state,
+                &token,
+                &snapshot,
+                failure,
+                true,
+                None,
+                0,
+                Reason::SubscriptionDownload,
+                None,
+            )
+            .unwrap();
+            assert!(!receipt.content_updated);
+            let reopened = AppState::open_in_dir(state.db().data_dir()).unwrap();
+            for row in [
+                receipt.config,
+                get(&reopened, "fixture").unwrap(),
+                list(&reopened).unwrap().remove(0),
+            ] {
+                let data = json!(row);
+                assert!(!data.to_string().contains("PRIVATE"));
+                assert_eq!(
+                    data["subscription"]["lastErrorReason"],
+                    "subscription_download"
+                );
+                assert_eq!(
+                    data["subscription"]["lastErrorDetail"],
+                    json!({
+                        "source":"main", "kind":"transport_connect", "connect_stage":name
+                    })
+                );
+            }
+        }
     }
 
     #[test]

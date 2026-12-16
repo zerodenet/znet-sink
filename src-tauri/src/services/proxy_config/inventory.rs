@@ -66,6 +66,7 @@ pub(super) fn record_warning(sub: &mut SubscriptionOptions, error: AppError, rea
         }
         serde_json::from_value(value).ok()
     });
+    sub.restrict_connect_stage();
 }
 
 pub(super) fn retains_nodes(snapshot: &ProxyConfig, next: &Value) -> bool {

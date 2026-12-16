@@ -24,6 +24,7 @@ const main = {
   deadline: '已到请求截止时间', cancelled: '请求已取消', budget_exceeded: '请求超出限制',
   invalid_request: '请求无效', decode_cancelled: '解码时同步已失效', worker: '下载任务中断',
 };
+const connectStages = { refused: '连接被拒绝', unreachable: '网络或主机不可达', tls: 'TLS 握手失败' };
 const formats = {
   zero_base64_json: 'Zero JSON', clash_yaml: 'Clash YAML', uri: '节点 URI', sing_box: 'sing-box', surge: 'Surge',
 };
@@ -144,7 +145,7 @@ export function nodeWarningLabel(detail: unknown) {
 export function subscriptionDetail(reason: unknown, detail: unknown, ruleFailure: boolean): string | undefined {
   const data = detail as {
     source?: unknown; kind?: unknown; index?: unknown; total?: unknown; failure?: unknown; declaration?: unknown;
-    category?: unknown; fields?: unknown; option?: unknown; condition?: unknown; path?: unknown;
+    category?: unknown; fields?: unknown; option?: unknown; condition?: unknown; path?: unknown; connect_stage?: unknown;
   } | null;
   if (data?.source === 'rule' && reason === 'subscription_parse' && position(data.index)) {
     const cause = label(main, data.kind);
@@ -161,6 +162,11 @@ export function subscriptionDetail(reason: unknown, detail: unknown, ruleFailure
     if (cause) return '主订阅第 ' + data.index + ' 条规则：' + cause + (category ? '（' + category + '）' : '') + fields + optionText + conditionText + pathText + '。';
   }
   if (data?.source === 'main' && !ruleFailure) {
+    if (reason === 'subscription_download' && data.kind === 'transport_connect') {
+      const stage = data.index == null && Object.prototype.hasOwnProperty.call(data, 'connect_stage')
+        ? label(connectStages, data.connect_stage) : undefined;
+      return `主订阅下载：${stage ?? main.transport_connect}。`;
+    }
     if (data.kind === 'validate') {
       if (reason === 'kernel_config_schema') return '候选配置结构未通过内核校验。';
       if (reason === 'kernel_dns_validation') return '候选配置的 DNS 设置未通过内核校验。';

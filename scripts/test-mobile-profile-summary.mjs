@@ -23,6 +23,30 @@ const methods = between('private reconcilePreview(', 'async previewProfile(')
 
 const syncedOutbounds = [{ tag: 'one', type: 'vless' }];
 
+test('only a main subscription connect failure displays a closed connection stage', () => {
+  const summary = (connect_stage, overrides = {}, lastErrorReason = 'subscription_download') => projection({
+    id: 'pending', content: null, subscription: {
+      lastError: 'PRIVATE', lastErrorReason,
+      lastErrorDetail: { source: 'main', kind: 'transport_connect', ...overrides,
+        ...(connect_stage === undefined ? {} : { connect_stage }) },
+    },
+  }, null).syncFailure;
+  const legacy = '主订阅下载：建立连接失败。';
+  for (const [stage, text] of Object.entries({ refused: '连接被拒绝', unreachable: '网络或主机不可达', tls: 'TLS 握手失败' })) {
+    assert.equal(summary(stage), `主订阅下载：${text}。`);
+  }
+  for (const value of [undefined, null, false, 1, 'dns', 'TLS', 'PRIVATE', '__proto__', 'constructor', ['tls'], { tls: null }]) {
+    assert.equal(summary(value), legacy);
+  }
+  assert.equal(summary('tls', { index: 1 }), legacy);
+  for (const reason of ['provider_download', 'subscription_http', 'subscription_parse', 'subscription_candidate']) {
+    assert.equal(summary('tls', {}, reason), summary(undefined, {}, reason));
+  }
+  for (const change of [{ source: 'rule' }, { source: 'rules' }, { kind: 'deadline' }, { kind: 'transport_timeout' }]) {
+    assert.equal(summary('tls', change), summary(undefined, change));
+  }
+});
+
 test('blocked profile shows only complete, compatible declaration classes in the ordinary failure detail', () => {
   const summary = (declaration, overrides = {}, lastErrorReason = 'subscription_parse') => projection({
     id: 'pending', content: {}, subscription: {

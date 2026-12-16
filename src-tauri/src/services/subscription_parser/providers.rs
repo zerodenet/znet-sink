@@ -60,6 +60,7 @@ pub(super) fn provider_error(kind: MainFailure, index: Option<usize>) -> AppErro
     error.details = Some(json!(SubscriptionDiagnostic::Main {
         kind,
         index,
+        connect_stage: None,
         declaration: None
     }));
     error
@@ -269,6 +270,7 @@ proxy-providers: {{Z: *d, PRIVATE: {entry}}}"
             Some(json!(SubscriptionDiagnostic::Main {
                 kind,
                 index: Some(2),
+                connect_stage: None,
                 declaration: None,
             }))
         );

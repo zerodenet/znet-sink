@@ -26,7 +26,11 @@ pub struct ProxyConfig {
     pub content: Option<Value>,
     /// Optional subscription attribute: present for subscription-backed configs,
     /// `None` for ordinary/manual configs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "read_subscription",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub subscription: Option<SubscriptionOptions>,
     /// Authoritative selector choices (`group_tag -> member_tag`).
     #[serde(default)]
@@ -183,23 +187,43 @@ pub struct DeclarationDiagnostic {
     pub behavior_class: DeclarationBehavior,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectStage {
+    Refused,
+    Unreachable,
+    Tls,
+}
+
+type MainDiagnosticFields = (
+    MainFailure,
+    Option<usize>,
+    Option<DeclarationDiagnostic>,
+    Option<ConnectStage>,
+);
+
 // A malformed optional extension must neither erase the original reason nor
 // make the containing profile unreadable. Keep the outer schema strict.
 fn read_main_diagnostic<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<(MainFailure, Option<usize>, Option<DeclarationDiagnostic>), D::Error> {
+) -> Result<MainDiagnosticFields, D::Error> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Fields {
         kind: MainFailure,
         index: Option<usize>,
         declaration: Option<Value>,
+        connect_stage: Option<Value>,
     }
     let Fields {
         kind,
         index,
         declaration,
+        connect_stage,
     } = Fields::deserialize(deserializer)?;
+    let connect_stage = connect_stage
+        .filter(|v| v.is_string() && kind == MainFailure::TransportConnect && index.is_none())
+        .and_then(|v| serde_json::from_value(v).ok());
     let declaration = declaration
         .filter(|_| kind == MainFailure::RuleProviderFormat && index.is_some_and(|i| i > 0))
         .and_then(|v| serde_json::from_value::<DeclarationDiagnostic>(v).ok())
@@ -210,7 +234,7 @@ fn read_main_diagnostic<'de, D: serde::Deserializer<'de>>(
                     DeclarationBehavior::Classical | DeclarationBehavior::IpCidr
                 )
         });
-    Ok((kind, index, declaration))
+    Ok((kind, index, declaration, connect_stage))
 }
 
 /// Saved diagnostics contain only closed categories and one-based positions.
@@ -224,6 +248,8 @@ pub enum SubscriptionDiagnostic {
         index: Option<usize>,
         #[serde(skip_serializing_if = "Option::is_none")]
         declaration: Option<DeclarationDiagnostic>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        connect_stage: Option<ConnectStage>,
     },
     Rule {
         kind: MainFailure,
@@ -540,7 +566,11 @@ pub struct SubscriptionOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing_state: Option<RoutingState>,
     /// Nonblocking node conversion warning, independent of routing failures.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "read_saved_detail",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub node_warning: Option<SubscriptionDiagnostic>,
     pub url: String,
     /// Whether scheduled automatic refresh is enabled.
@@ -603,7 +633,11 @@ pub struct SubscriptionOptions {
     pub last_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error_reason: Option<SubscriptionFailureReason>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "read_saved_detail",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub last_error_detail: Option<SubscriptionDiagnostic>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -618,6 +652,51 @@ pub struct SubscriptionOptions {
     pub total_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expire_at_unix_ms: Option<u64>,
+}
+
+// A misplaced optional key must not make a saved rule diagnostic unreadable.
+// Keep all other fields subject to the original strict schema.
+fn read_saved_detail<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SubscriptionDiagnostic>, D::Error> {
+    let Some(mut value) = Option::<Value>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    if let Some(fields) = value.as_object_mut() {
+        if fields.get("source").and_then(Value::as_str) != Some("main") {
+            fields.remove("connect_stage");
+        }
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
+// The reason lives beside the diagnostic, not inside it. Check both when
+// accepting a saved profile as well as when recording a new failure.
+fn read_subscription<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SubscriptionOptions>, D::Error> {
+    let mut sub = Option::<SubscriptionOptions>::deserialize(deserializer)?;
+    if let Some(sub) = &mut sub {
+        sub.restrict_connect_stage();
+    }
+    Ok(sub)
+}
+
+impl SubscriptionOptions {
+    pub(crate) fn restrict_connect_stage(&mut self) {
+        if self.last_error_reason != Some(SubscriptionFailureReason::SubscriptionDownload) {
+            if let Some(SubscriptionDiagnostic::Main { connect_stage, .. }) =
+                &mut self.last_error_detail
+            {
+                *connect_stage = None;
+            }
+        }
+        if let Some(SubscriptionDiagnostic::Main { connect_stage, .. }) = &mut self.node_warning {
+            *connect_stage = None;
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

@@ -650,6 +650,7 @@ pub(crate) fn parse_failure(mut error: AppError, fallback: MainFailure) -> AppEr
         error.details = Some(json!(SubscriptionDiagnostic::Main {
             kind,
             index: None,
+            connect_stage: None,
             declaration: None
         }));
     }
@@ -951,6 +952,7 @@ impl ClashImport {
         error.details = Some(json!(SubscriptionDiagnostic::Main {
             kind,
             index,
+            connect_stage: None,
             declaration
         }));
         error
@@ -1049,6 +1051,7 @@ fn compose_clash_inner(
                     duplicate,
                 },
                 index: None,
+                connect_stage: None,
                 declaration: None,
             }));
         }

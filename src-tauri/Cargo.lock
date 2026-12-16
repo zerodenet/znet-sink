@@ -7199,6 +7199,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "reqwest 0.12.28",
+ "rustls",
  "tempfile",
  "znet-client-core",
 ]
