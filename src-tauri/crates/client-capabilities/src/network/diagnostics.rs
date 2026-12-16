@@ -17,6 +17,7 @@ pub enum ConnectStage {
     Refused,
     Unreachable,
     Tls,
+    UnexpectedEof,
 }
 
 // Only refine an already classified connector failure. Resolver and connector
@@ -28,11 +29,17 @@ pub(super) fn refine_connect(
     if failure != TransportFailure::Connect {
         return failure;
     }
+    // An EOF can wrap a more specific cause. Only use it at a verified end
+    // of the chain, never when traversal stops at the depth limit.
+    let mut fallback = failure;
     for _ in 0..16 {
         if cause.is::<rustls::Error>() {
             return TransportFailure::ConnectAt(ConnectStage::Tls);
         }
         if let Some(error) = cause.downcast_ref::<io::Error>() {
+            if error.kind() == io::ErrorKind::UnexpectedEof {
+                fallback = TransportFailure::ConnectAt(ConnectStage::UnexpectedEof);
+            }
             // tokio-rustls wraps its typed error inside io::Error. source()
             // alone can skip this payload. Never infer TLS from InvalidData.
             if let Some(inner) = error.get_ref() {
@@ -46,10 +53,12 @@ pub(super) fn refine_connect(
                 io::ErrorKind::HostUnreachable | io::ErrorKind::NetworkUnreachable => {
                     TransportFailure::ConnectAt(ConnectStage::Unreachable)
                 }
-                _ => failure,
+                _ => fallback,
             };
         }
-        let Some(next) = cause.source() else { break };
+        let Some(next) = cause.source() else {
+            return fallback;
+        };
         cause = next;
     }
     failure
@@ -180,16 +189,56 @@ mod connect_stage_tests {
     }
 
     #[test]
+    fn connect_stage_eof_is_a_bounded_fallback_only() {
+        let eof = |cause| io::Error::new(ErrorKind::UnexpectedEof, cause);
+        let closed = io::Error::new(ErrorKind::UnexpectedEof, "PRIVATE");
+        assert_eq!(
+            refine_connect(Connect, &closed),
+            ConnectAt(ConnectStage::UnexpectedEof)
+        );
+        assert_eq!(reading(&closed), TransportFailure::ResponseBody);
+        for prior in [
+            TransportFailure::Timeout,
+            TransportFailure::ResponseBody,
+            TransportFailure::Other,
+        ] {
+            assert_eq!(refine_connect(prior, &closed), prior);
+        }
+        for (kind, stage) in [
+            (ErrorKind::ConnectionRefused, ConnectStage::Refused),
+            (ErrorKind::HostUnreachable, ConnectStage::Unreachable),
+        ] {
+            assert_eq!(
+                refine_connect(Connect, &eof(io::Error::from(kind))),
+                ConnectAt(stage)
+            );
+        }
+        let tls = rustls::Error::General("PRIVATE".into());
+        assert_eq!(
+            refine_connect(Connect, &eof(io::Error::other(tls))),
+            ConnectAt(ConnectStage::Tls)
+        );
+        let mut chain = io::Error::from(ErrorKind::UnexpectedEof);
+        for _ in 0..15 {
+            chain = io::Error::other(chain);
+        }
+        assert_eq!(
+            refine_connect(Connect, &chain),
+            ConnectAt(ConnectStage::UnexpectedEof)
+        );
+        assert_eq!(refine_connect(Connect, &eof(chain)), Connect);
+    }
+
+    #[test]
     fn connect_stage_never_parses_messages_or_reports_private_causes() {
         for kind in [
             ErrorKind::Other,
             ErrorKind::NotConnected,
             ErrorKind::InvalidData,
             ErrorKind::ConnectionReset,
-            ErrorKind::UnexpectedEof,
             ErrorKind::NotFound,
         ] {
-            let cause = io::Error::new(kind, "dns tls refused unreachable PRIVATE");
+            let cause = io::Error::new(kind, "unexpected eof dns tls refused unreachable PRIVATE");
             assert_eq!(refine_connect(Connect, &cause), Connect);
         }
         let tls = io::Error::other(rustls::Error::General("PRIVATE".into()));

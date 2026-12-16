@@ -32,14 +32,20 @@ test('only a main subscription connect failure displays a closed connection stag
     },
   }, null).syncFailure;
   const legacy = '主订阅下载：建立连接失败。';
-  for (const [stage, text] of Object.entries({ refused: '连接被拒绝', unreachable: '网络或主机不可达', tls: 'TLS 握手失败' })) {
+  for (const [stage, text] of Object.entries({
+    refused: '连接被拒绝', unreachable: '网络或主机不可达', tls: 'TLS 握手失败', unexpected_eof: '连接提前关闭',
+  })) {
     assert.equal(summary(stage), `主订阅下载：${text}。`);
   }
   for (const value of [undefined, null, false, 1, 'dns', 'TLS', 'PRIVATE', '__proto__', 'constructor', ['tls'], { tls: null }]) {
     assert.equal(summary(value), legacy);
   }
   assert.equal(summary('tls', { index: 1 }), legacy);
+  assert.equal(summary('unexpected_eof', { index: 1 }), legacy);
+  assert.equal(summary('unexpected_eof', { kind: 'transport_response_body' }), '主订阅下载：响应正文读取失败。');
+  assert.equal(summary('unexpected_eof PRIVATE'), legacy);
   for (const reason of ['provider_download', 'subscription_http', 'subscription_parse', 'subscription_candidate']) {
+    assert.equal(summary('unexpected_eof', {}, reason), summary(undefined, {}, reason));
     assert.equal(summary('tls', {}, reason), summary(undefined, {}, reason));
   }
   for (const change of [{ source: 'rule' }, { source: 'rules' }, { kind: 'deadline' }, { kind: 'transport_timeout' }]) {

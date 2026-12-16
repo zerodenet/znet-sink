@@ -2890,6 +2890,7 @@ fn request_failure(
                         Stage::Refused => ConnectStage::Refused,
                         Stage::Unreachable => ConnectStage::Unreachable,
                         Stage::Tls => ConnectStage::Tls,
+                        Stage::UnexpectedEof => ConnectStage::UnexpectedEof,
                     })
                 }
                 _ => None,
@@ -3483,6 +3484,7 @@ mod tests {
             (ConnectStage::Refused, "refused"),
             (ConnectStage::Unreachable, "unreachable"),
             (ConnectStage::Tls, "tls"),
+            (ConnectStage::UnexpectedEof, "unexpected_eof"),
         ] {
             let transport = Some(TransportFailure::ConnectAt(stage));
             let deadline = request_failure(RouteResolveError::Capability(E::Deadline), transport);

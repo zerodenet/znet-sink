@@ -24,7 +24,9 @@ const main = {
   deadline: '已到请求截止时间', cancelled: '请求已取消', budget_exceeded: '请求超出限制',
   invalid_request: '请求无效', decode_cancelled: '解码时同步已失效', worker: '下载任务中断',
 };
-const connectStages = { refused: '连接被拒绝', unreachable: '网络或主机不可达', tls: 'TLS 握手失败' };
+const connectStages = {
+  refused: '连接被拒绝', unreachable: '网络或主机不可达', tls: 'TLS 握手失败', unexpected_eof: '连接提前关闭',
+};
 const formats = {
   zero_base64_json: 'Zero JSON', clash_yaml: 'Clash YAML', uri: '节点 URI', sing_box: 'sing-box', surge: 'Surge',
 };

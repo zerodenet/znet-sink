@@ -193,6 +193,7 @@ pub enum ConnectStage {
     Refused,
     Unreachable,
     Tls,
+    UnexpectedEof,
 }
 
 type MainDiagnosticFields = (

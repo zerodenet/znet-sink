@@ -47,7 +47,7 @@ export interface SubscriptionOptions {
   routingState?: 'pending' | 'blocked' | null;
   nodeWarning?: SubscriptionOptions['lastErrorDetail'];
   lastErrorDetail?:
-    | { source: 'main'; kind: 'transport_connect'; connect_stage?: 'refused' | 'unreachable' | 'tls'; index?: never; declaration?: never }
+    | { source: 'main'; kind: 'transport_connect'; connect_stage?: 'refused' | 'unreachable' | 'tls' | 'unexpected_eof'; index?: never; declaration?: never }
     | { source: 'main'; kind: 'rule_provider_format'; index: number; declaration: RuleProviderDeclaration }
     | { source: 'main'; kind: string | { http: { status: number } } | {
         nodes: { unsupported: number; invalid: number; duplicate: number };
