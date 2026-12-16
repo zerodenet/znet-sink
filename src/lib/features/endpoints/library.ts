@@ -14,6 +14,7 @@ export interface WireGuardPeer {
   allowed_ips: string[];
   pre_shared_key?: string;
   keepalive_secs?: number;
+  reserved?: number[];
 }
 
 export interface WireGuardProtocol {
@@ -38,6 +39,7 @@ export interface TailscaleProtocol {
   advertise_routes?: string[];
   advertise_exit_node?: boolean;
   accept_dns?: boolean;
+  enable_portmap?: boolean;
   mtu?: number;
   udp_port?: number;
 }
@@ -166,6 +168,40 @@ export function parseCommaList(text: string): string[] {
     .filter(Boolean);
 }
 
+/**
+ * Parse WireGuard non-zero reserved header bytes (3 bytes, e.g. `1, 2, 3`, `[1,2,3]`,
+ * or 4-character Base64 decoding to 3 bytes such as Cloudflare WARP reserved tags).
+ * Returns `undefined` when empty, `[b0, b1, b2]` when valid, or `null` when malformed.
+ */
+export function parseWireGuardReserved(text: string): number[] | undefined | null {
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+  const unwrapped = trimmed.replace(/^\[/, '').replace(/\]$/, '').trim();
+  const parts = unwrapped.split(/[,\s]+/).filter(Boolean);
+  if (parts.length === 3 && parts.every((part) => /^\d+$/.test(part))) {
+    const nums = parts.map((part) => Number(part));
+    if (nums.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+      return nums;
+    }
+    return null;
+  }
+  if (/^[A-Za-z0-9+/]{4}$/.test(trimmed)) {
+    try {
+      const binary = atob(trimmed);
+      if (binary.length === 3) {
+        return [binary.charCodeAt(0), binary.charCodeAt(1), binary.charCodeAt(2)];
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function formatWireGuardReserved(reserved?: number[]): string {
+  return Array.isArray(reserved) && reserved.length === 3 ? reserved.join(', ') : '';
+}
+
 export function createWireGuardEndpoint(): UserEndpoint {
   return {
     tag: '',
@@ -223,6 +259,13 @@ export function cleanUserEndpointForSave(endpoint: UserEndpoint): UserEndpoint {
       if (peer.keepalive_secs != null && Number.isFinite(peer.keepalive_secs) && peer.keepalive_secs > 0) {
         cleaned.keepalive_secs = Math.trunc(peer.keepalive_secs);
       }
+      if (
+        Array.isArray(peer.reserved) &&
+        peer.reserved.length === 3 &&
+        peer.reserved.every((b) => Number.isInteger(b) && b >= 0 && b <= 255)
+      ) {
+        cleaned.reserved = [...peer.reserved];
+      }
       return cleaned;
     });
     if (!next.directions.inbound && !next.listen?.address?.trim()) {
@@ -240,6 +283,9 @@ export function cleanUserEndpointForSave(endpoint: UserEndpoint): UserEndpoint {
     if (ts.exit_node?.trim()) ts.exit_node = ts.exit_node.trim();
     else delete ts.exit_node;
     ts.advertise_routes = (ts.advertise_routes ?? []).map((v) => v.trim()).filter(Boolean);
+    // Keep default (`true`) omitted so older Zero kernels with deny_unknown_fields stay compatible.
+    if (ts.enable_portmap === false) ts.enable_portmap = false;
+    else delete ts.enable_portmap;
     if (ts.mtu == null || !Number.isFinite(ts.mtu)) ts.mtu = 1280;
     else ts.mtu = Math.trunc(ts.mtu);
     if (ts.udp_port == null || !Number.isFinite(ts.udp_port)) ts.udp_port = 0;

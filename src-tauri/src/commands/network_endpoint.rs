@@ -102,6 +102,13 @@ fn validate_tailscale_endpoints_identity(
                 )));
             }
             TailscaleIdentityState::Unreadable
+                if identity.reason_code.as_deref() == Some("symlink") =>
+            {
+                return Err(AppError::invalid_argument(format!(
+                    "Tailscale 端点「{tag}」的状态路径不能为符号链接，请改用常规 JSON 文件路径"
+                )));
+            }
+            TailscaleIdentityState::Unreadable
                 if identity.reason_code.as_deref() == Some("not_a_file") =>
             {
                 return Err(AppError::invalid_argument(format!(

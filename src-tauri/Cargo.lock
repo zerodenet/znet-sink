@@ -64,6 +64,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 
 [[package]]
+name = "anytls"
+version = "0.0.13"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
+dependencies = [
+ "zero-core",
+ "zero-traits",
+]
+
+[[package]]
 name = "arbitrary"
 version = "1.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2011,6 +2020,15 @@ dependencies = [
 
 [[package]]
 name = "http"
+version = "0.0.1"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
+dependencies = [
+ "zero-core",
+ "zero-traits",
+]
+
+[[package]]
+name = "http"
 version = "1.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3ba2a386d7f85a81f119ad7498ebe444d2e22c2af0b86b069416ace48b3311a"
@@ -2026,7 +2044,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1efedce1fb8e6913f23e0c92de8e62cd5b772a67e7b3946df930a62566c93184"
 dependencies = [
  "bytes",
- "http",
+ "http 1.4.0",
 ]
 
 [[package]]
@@ -2037,7 +2055,7 @@ checksum = "b021d93e26becf5dc7e1b75b1bed1fd93124b374ceb73f43d4d4eafec896a64a"
 dependencies = [
  "bytes",
  "futures-core",
- "http",
+ "http 1.4.0",
  "http-body",
  "pin-project-lite",
 ]
@@ -2067,7 +2085,7 @@ dependencies = [
  "bytes",
  "futures-channel",
  "futures-core",
- "http",
+ "http 1.4.0",
  "http-body",
  "httparse",
  "itoa",
@@ -2083,7 +2101,7 @@ version = "0.27.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33ca68d021ef39cf6463ab54c1d0f5daf03377b70561305bb89a8f83aab66e0f"
 dependencies = [
- "http",
+ "http 1.4.0",
  "hyper",
  "hyper-util",
  "rustls",
@@ -2103,7 +2121,7 @@ dependencies = [
  "bytes",
  "futures-channel",
  "futures-util",
- "http",
+ "http 1.4.0",
  "http-body",
  "hyper",
  "ipnet",
@@ -2121,7 +2139,7 @@ dependencies = [
 [[package]]
 name = "hysteria2"
 version = "2.12.2"
-source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
 dependencies = [
  "async-trait",
  "url",
@@ -2671,6 +2689,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "masque"
+version = "0.1.0"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
+dependencies = [
+ "zero-core",
+ "zero-traits",
+]
+
+[[package]]
 name = "maxminddb"
 version = "0.24.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2709,7 +2736,7 @@ dependencies = [
 [[package]]
 name = "mieru-config"
 version = "3.33.0"
-source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
 dependencies = [
  "serde",
 ]
@@ -3734,7 +3761,7 @@ dependencies = [
  "futures-channel",
  "futures-core",
  "futures-util",
- "http",
+ "http 1.4.0",
  "http-body",
  "http-body-util",
  "hyper",
@@ -3775,7 +3802,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-util",
- "http",
+ "http 1.4.0",
  "http-body",
  "http-body-util",
  "hyper",
@@ -4366,11 +4393,20 @@ dependencies = [
 [[package]]
 name = "shadowsocks"
 version = "1.21.2"
-source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
 dependencies = [
  "base64 0.22.1",
  "blake3",
  "serde",
+ "zero-core",
+ "zero-traits",
+]
+
+[[package]]
+name = "shadowtls"
+version = "0.2.25"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
+dependencies = [
  "zero-core",
  "zero-traits",
 ]
@@ -4453,7 +4489,7 @@ dependencies = [
 [[package]]
 name = "socks5"
 version = "0.0.1"
-source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
 dependencies = [
  "zero-core",
  "zero-traits",
@@ -4659,7 +4695,7 @@ dependencies = [
 [[package]]
 name = "tailscale"
 version = "1.106.4"
-source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
 dependencies = [
  "zero-traits",
 ]
@@ -4748,7 +4784,7 @@ dependencies = [
  "glob",
  "gtk",
  "heck 0.5.0",
- "http",
+ "http 1.4.0",
  "image",
  "jni 0.21.1",
  "libc",
@@ -4996,7 +5032,7 @@ dependencies = [
  "dirs",
  "flate2",
  "futures-util",
- "http",
+ "http 1.4.0",
  "infer",
  "log",
  "minisign-verify",
@@ -5041,7 +5077,7 @@ dependencies = [
  "cookie",
  "dpi",
  "gtk",
- "http",
+ "http 1.4.0",
  "jni 0.21.1",
  "objc2",
  "objc2-ui-kit",
@@ -5064,7 +5100,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b83849ee63ecb27a8e8d0fe51915ca215076914aca43f96db1179f0f415f6cd9"
 dependencies = [
  "gtk",
- "http",
+ "http 1.4.0",
  "jni 0.21.1",
  "log",
  "objc2",
@@ -5096,7 +5132,7 @@ dependencies = [
  "dom_query",
  "dunce",
  "glob",
- "http",
+ "http 1.4.0",
  "infer",
  "json-patch",
  "log",
@@ -5469,7 +5505,7 @@ dependencies = [
  "bitflags 2.11.1",
  "bytes",
  "futures-util",
- "http",
+ "http 1.4.0",
  "http-body",
  "pin-project-lite",
  "tower",
@@ -5557,7 +5593,7 @@ dependencies = [
 [[package]]
 name = "trojan"
 version = "0.10.6"
-source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
 dependencies = [
  "async-trait",
  "zero-core",
@@ -5569,6 +5605,15 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+
+[[package]]
+name = "tuic"
+version = "1.0.0"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
+dependencies = [
+ "zero-core",
+ "zero-traits",
+]
 
 [[package]]
 name = "typeid"
@@ -5744,7 +5789,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vless"
 version = "26.3.27"
-source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5759,7 +5804,7 @@ dependencies = [
 [[package]]
 name = "vmess"
 version = "26.3.27"
-source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
 dependencies = [
  "zero-core",
  "zero-traits",
@@ -6631,7 +6676,7 @@ dependencies = [
 [[package]]
 name = "wireguard"
 version = "0.9.2"
-source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
 dependencies = [
  "base64 0.22.1",
  "zero-traits",
@@ -6772,7 +6817,7 @@ dependencies = [
  "dunce",
  "gdkx11",
  "gtk",
- "http",
+ "http 1.4.0",
  "javascriptcore-rs",
  "jni 0.21.1",
  "libc",
@@ -6945,8 +6990,8 @@ dependencies = [
 
 [[package]]
 name = "zero-api"
-version = "0.0.3-dev.202612070823"
-source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
+version = "0.0.3-dev.202612121159"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
 dependencies = [
  "serde",
  "serde_json",
@@ -6955,19 +7000,24 @@ dependencies = [
 
 [[package]]
 name = "zero-config"
-version = "0.0.3-dev.202612070823"
-source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
+version = "0.0.3-dev.202612121159"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
 dependencies = [
+ "anytls",
+ "http 0.0.1",
  "hysteria2",
  "ipnet",
+ "masque",
  "mieru-config",
  "serde",
  "serde_json",
  "shadowsocks",
+ "shadowtls",
  "socks5",
  "tailscale",
  "thiserror 1.0.69",
  "trojan",
+ "tuic",
  "vless",
  "vmess",
  "wireguard",
@@ -6981,8 +7031,8 @@ dependencies = [
 
 [[package]]
 name = "zero-core"
-version = "0.0.3-dev.202612070823"
-source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
+version = "0.0.3-dev.202612121159"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
 dependencies = [
  "async-trait",
  "zero-traits",
@@ -6990,8 +7040,8 @@ dependencies = [
 
 [[package]]
 name = "zero-router"
-version = "0.0.3-dev.202612070823"
-source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
+version = "0.0.3-dev.202612121159"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
 dependencies = [
  "ipnet",
  "maxminddb",
@@ -7002,8 +7052,8 @@ dependencies = [
 
 [[package]]
 name = "zero-rule"
-version = "0.0.3-dev.202612070823"
-source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
+version = "0.0.3-dev.202612121159"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
 dependencies = [
  "crc32fast",
  "fst",
@@ -7017,8 +7067,8 @@ dependencies = [
 
 [[package]]
 name = "zero-traits"
-version = "0.0.3-dev.202612070823"
-source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
+version = "0.0.3-dev.202612121159"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
 dependencies = [
  "bytes",
 ]
@@ -7202,8 +7252,8 @@ dependencies = [
 
 [[package]]
 name = "ztls"
-version = "0.0.3-dev.202612070823"
-source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
+version = "0.0.3-dev.202612121159"
+source = "git+https://github.com/zerodenet/core.git?rev=7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1#7dbf6f543fa04cce8e7c5e920b2fba6b75d8f3f1"
 dependencies = [
  "base64 0.22.1",
  "url",

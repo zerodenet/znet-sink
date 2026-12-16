@@ -239,6 +239,7 @@ pub(super) fn validate(row: &Value) -> AppResult<()> {
         "accept_routes",
         "advertise_exit_node",
         "accept_dns",
+        "enable_portmap",
     ] {
         if protocol
             .get(field)
@@ -359,6 +360,14 @@ mod tests {
         let mut dup_routes = sample();
         dup_routes["protocol"]["advertise_routes"] = json!(["192.168.1.5/24", "192.168.1.0/24"]);
         assert!(super::super::validate(&[dup_routes]).is_err());
+
+        let mut portmap_off = sample();
+        portmap_off["protocol"]["enable_portmap"] = json!(false);
+        assert!(super::super::validate(&[portmap_off]).is_ok());
+
+        let mut bad_portmap = sample();
+        bad_portmap["protocol"]["enable_portmap"] = json!("yes");
+        assert!(super::super::validate(&[bad_portmap]).is_err());
     }
 
     #[test]

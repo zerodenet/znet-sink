@@ -4,7 +4,13 @@
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import { Textarea } from '$lib/components/ui/textarea';
-  import { parseCommaList, type UserEndpoint, type WireGuardProtocol } from '$lib/features/endpoints/library';
+  import {
+    formatWireGuardReserved,
+    parseCommaList,
+    parseWireGuardReserved,
+    type UserEndpoint,
+    type WireGuardProtocol,
+  } from '$lib/features/endpoints/library';
   import type { NetworkEndpoint } from '$lib/features/endpoints/types';
   import {
     deriveWireGuardPublicKey,
@@ -43,6 +49,10 @@
   let peerKeepaliveText = $state<string[]>(
     untrack(() => protocol.peers.map((peer) => (peer.keepalive_secs != null ? String(peer.keepalive_secs) : ''))),
   );
+  let peerReservedText = $state<string[]>(
+    untrack(() => protocol.peers.map((peer) => formatWireGuardReserved(peer.reserved))),
+  );
+  let peerReservedError = $state<Record<number, string>>({});
   let importOpen = $state(false);
   let importText = $state('');
   let importError = $state('');
@@ -56,6 +66,8 @@
       peerKeepaliveText = protocol.peers.map((peer) =>
         peer.keepalive_secs != null ? String(peer.keepalive_secs) : '',
       );
+      peerReservedText = protocol.peers.map((peer) => formatWireGuardReserved(peer.reserved));
+      peerReservedError = {};
     }
   });
 
@@ -112,6 +124,8 @@
       peerKeepaliveText = importedWg.peers.map((peer) =>
         peer.keepalive_secs != null ? String(peer.keepalive_secs) : '',
       );
+      peerReservedText = importedWg.peers.map((peer) => formatWireGuardReserved(peer.reserved));
+      peerReservedError = {};
       importWarnings = result.warnings;
       importOpen = false;
       importText = '';
@@ -126,12 +140,15 @@
     protocol.peers.push({ public_key: '', allowed_ips: [] });
     peerAllowedText = [...peerAllowedText, ''];
     peerKeepaliveText = [...peerKeepaliveText, ''];
+    peerReservedText = [...peerReservedText, ''];
   }
 
   function removePeer(index: number) {
     protocol.peers = protocol.peers.filter((_, i) => i !== index);
     peerAllowedText = peerAllowedText.filter((_, i) => i !== index);
     peerKeepaliveText = peerKeepaliveText.filter((_, i) => i !== index);
+    peerReservedText = peerReservedText.filter((_, i) => i !== index);
+    peerReservedError = {};
   }
 </script>
 
@@ -372,6 +389,37 @@
           </Button>
         </div>
       </div>
+      <label class="field">
+        <span>保留字节（Reserved，可选，如 1, 2, 3 或 3 字节 Base64）</span>
+        <Input
+          value={peerReservedText[index] ?? ''}
+          oninput={(e) => {
+            const raw = e.currentTarget.value;
+            peerReservedText[index] = raw;
+            const parsed = parseWireGuardReserved(raw);
+            if (parsed === undefined) {
+              delete peer.reserved;
+              const nextErrors = { ...peerReservedError };
+              delete nextErrors[index];
+              peerReservedError = nextErrors;
+            } else if (parsed === null) {
+              peerReservedError = { ...peerReservedError, [index]: '须填写 3 个 0～255 字节或 4 位 Base64' };
+            } else {
+              peer.reserved = parsed;
+              const nextErrors = { ...peerReservedError };
+              delete nextErrors[index];
+              peerReservedError = nextErrors;
+            }
+          }}
+          {disabled}
+          spellcheck={false}
+          class="font-mono"
+          placeholder="留空默认 [0, 0, 0]"
+        />
+        {#if peerReservedError[index]}
+          <span class="import-error" role="alert">{peerReservedError[index]}</span>
+        {/if}
+      </label>
     </div>
   {/each}
 </div>

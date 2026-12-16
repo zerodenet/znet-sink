@@ -9,6 +9,13 @@ import {
   formatWireGuardConf,
   parseWireGuardConf,
 } from '../src/lib/features/endpoints/wireguard-conf.ts';
+import {
+  cleanUserEndpointForSave,
+  createTailscaleEndpoint,
+  createWireGuardEndpoint,
+  formatWireGuardReserved,
+  parseWireGuardReserved,
+} from '../src/lib/features/endpoints/library.ts';
 
 function hexToBytes(hex) {
   const bytes = new Uint8Array(hex.length / 2);
@@ -154,6 +161,37 @@ AllowedIPs = 0.0.0.0/0, ::/0
 {
   assert.throws(() => parseWireGuardConf('[Peer]\nPublicKey = abc'), /\[Interface\]/);
   assert.throws(() => parseWireGuardConf('[Interface]\nAddress = 10.0.0.2/32'), /PrivateKey/);
+}
+
+// WireGuard reserved bytes parsing + Tailscale enable_portmap backward-compatible omission
+{
+  assert.equal(parseWireGuardReserved(''), undefined);
+  assert.deepEqual(parseWireGuardReserved('1, 2, 3'), [1, 2, 3]);
+  assert.deepEqual(parseWireGuardReserved('[10, 20, 255]'), [10, 20, 255]);
+  assert.deepEqual(parseWireGuardReserved('AQID'), [1, 2, 3]);
+  assert.equal(parseWireGuardReserved('1, 2'), null);
+  assert.equal(parseWireGuardReserved('1, 2, 256'), null);
+  assert.equal(parseWireGuardReserved('not-b64!'), null);
+  assert.equal(formatWireGuardReserved([1, 2, 3]), '1, 2, 3');
+  assert.equal(formatWireGuardReserved(undefined), '');
+
+  const wg = createWireGuardEndpoint();
+  wg.tag = 'wg-warp';
+  wg.protocol.peers[0].reserved = [1, 2, 3];
+  const cleanedWg = cleanUserEndpointForSave(wg);
+  assert.deepEqual(cleanedWg.protocol.peers[0].reserved, [1, 2, 3]);
+
+  const tsDefault = createTailscaleEndpoint();
+  tsDefault.tag = 'ts-default';
+  tsDefault.protocol.enable_portmap = true;
+  const cleanedTsDefault = cleanUserEndpointForSave(tsDefault);
+  assert.equal('enable_portmap' in cleanedTsDefault.protocol, false);
+
+  const tsOff = createTailscaleEndpoint();
+  tsOff.tag = 'ts-off';
+  tsOff.protocol.enable_portmap = false;
+  const cleanedTsOff = cleanUserEndpointForSave(tsOff);
+  assert.equal(cleanedTsOff.protocol.enable_portmap, false);
 }
 
 console.log('wireguard-tools: ok');

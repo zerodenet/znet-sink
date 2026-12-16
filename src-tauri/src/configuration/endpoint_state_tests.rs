@@ -286,7 +286,7 @@ fn inspect_tailscale_identity_handles_version_keys_oversized_and_unreadable_case
         Some("invalid_backend_log_id")
     );
 
-    // Oversized file -> corrupt without reading unbounded data.
+    // Oversized file (> 64 KiB, matching Zero MAX_STATE_FILE_BYTES) -> corrupt without reading unbounded data.
     std::fs::write(
         &custom,
         vec![b' '; (MAX_TAILSCALE_STATE_BYTES as usize) + 8],
@@ -295,6 +295,19 @@ fn inspect_tailscale_identity_handles_version_keys_oversized_and_unreadable_case
     let huge = inspect_tailscale_identity(custom.to_str(), dir.path());
     assert_eq!(huge.status, TailscaleIdentityState::Corrupt);
     assert_eq!(huge.reason_code.as_deref(), Some("oversized_file"));
+
+    // Symlink state path -> unreadable (symlink), matching Zero NodeState::load_or_create.
+    #[cfg(unix)]
+    {
+        let target = dir.path().join("real-state.json");
+        std::fs::write(&target, valid_zero_node_state_json(Some(1))).unwrap();
+        let link = dir.path().join("link-state.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let sym = inspect_tailscale_identity(link.to_str(), dir.path());
+        assert_eq!(sym.status, TailscaleIdentityState::Unreadable);
+        assert!(!sym.local_identity_valid);
+        assert_eq!(sym.reason_code.as_deref(), Some("symlink"));
+    }
 
     // Directory path -> unreadable (not_a_file).
     let subdir = dir.path().join("as-dir");

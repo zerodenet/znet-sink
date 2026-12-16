@@ -71,3 +71,26 @@ fn tunnel_address_error_explains_the_expected_field_instead_of_echoing_a_key() {
     assert!(error.message.contains("10.66.0.2/32"));
     assert!(!error.message.contains(&STANDARD.encode([9; 32])));
 }
+
+#[test]
+fn wireguard_peer_reserved_bytes_accept_empty_or_three_u8_values_only() {
+    let mut valid = endpoint();
+    valid["protocol"]["peers"][0]["reserved"] = json!([1, 2, 255]);
+    assert!(validate(&[valid]).is_ok());
+
+    let mut empty = endpoint();
+    empty["protocol"]["peers"][0]["reserved"] = json!([]);
+    assert!(validate(&[empty]).is_ok());
+
+    for bad in [
+        json!([1, 2]),
+        json!([1, 2, 3, 4]),
+        json!([1, 2, 256]),
+        json!([-1, 0, 0]),
+        json!("AQID"),
+    ] {
+        let mut row = endpoint();
+        row["protocol"]["peers"][0]["reserved"] = bad;
+        assert!(validate(&[row]).is_err());
+    }
+}

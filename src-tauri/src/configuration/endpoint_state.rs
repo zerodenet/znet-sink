@@ -8,8 +8,21 @@ use std::path::Path;
 use zeroize::{Zeroize, Zeroizing};
 
 /// Upper bound when inspecting a Tailscale `NodeState` JSON file (~300 bytes in practice).
-const MAX_TAILSCALE_STATE_BYTES: u64 = 256 * 1024;
+/// Matches Zero's `MAX_STATE_FILE_BYTES` (64 KiB) in `protocols/tailscale/src/state.rs`.
+const MAX_TAILSCALE_STATE_BYTES: u64 = 64 * 1024;
 const SUPPORTED_STATE_FORMAT_VERSION: u32 = 1;
+
+#[cfg(windows)]
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+}
+
+#[cfg(not(windows))]
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
 
 /// Materialize defaults without touching disk or rewriting explicit paths.
 /// Returning these paths in the editor preserves the identity when a tag is renamed.
@@ -382,7 +395,7 @@ pub(crate) fn inspect_tailscale_identity(
         );
     }
     let managed = is_within_managed_tailscale_root(path, data_dir);
-    let metadata = match std::fs::metadata(path) {
+    let metadata = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return TailscaleIdentityStatus::absent(managed, path_str);
@@ -408,6 +421,16 @@ pub(crate) fn inspect_tailscale_identity(
             );
         }
     };
+    if is_symlink_or_reparse(&metadata) {
+        return TailscaleIdentityStatus::build(
+            TailscaleIdentityState::Unreadable,
+            true,
+            managed,
+            path_str,
+            None,
+            Some("symlink"),
+        );
+    }
     if !metadata.is_file() {
         return TailscaleIdentityStatus::build(
             TailscaleIdentityState::Unreadable,
@@ -514,6 +537,20 @@ pub(crate) fn reset_managed_state_file(state_path: &str, data_dir: &Path) -> App
         return Err(AppError::invalid_argument(
             "仅允许重置客户端自动管理的 Tailscale 状态文件",
         ));
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if is_symlink_or_reparse(&meta) => {
+            return Err(AppError::invalid_argument(
+                "拒绝重置符号链接类型的 Tailscale 状态路径",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(AppError::internal(format!(
+                "检查 Tailscale 状态文件失败：{error}"
+            )));
+        }
     }
     match std::fs::remove_file(path) {
         Ok(()) => Ok(true),

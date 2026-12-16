@@ -107,6 +107,19 @@ pub(super) fn validate(row: &Value) -> AppResult<()> {
         {
             return Err(invalid("Peer 保活间隔必须为 0～65535 秒的整数"));
         }
+        if let Some(reserved) = peer.get("reserved").filter(|value| !value.is_null()) {
+            let valid = reserved.as_array().is_some_and(|items| {
+                (items.is_empty() || items.len() == 3)
+                    && items
+                        .iter()
+                        .all(|item| item.as_u64().is_some_and(|byte| byte <= 255))
+            });
+            if !valid {
+                return Err(invalid(
+                    "Peer reserved 必须为空或 3 个 0～255 的字节整数（如 [1, 2, 3]）",
+                ));
+            }
+        }
         if !peer["allowed_ips"]
             .as_array()
             .is_some_and(|v| !v.is_empty() && v.iter().all(cidr))

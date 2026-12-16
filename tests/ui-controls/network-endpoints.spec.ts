@@ -670,6 +670,19 @@ test('tailscale identity form checks real on-disk state for nonexistent path, pe
         },
       }),
     );
+    window.dispatchEvent(
+      new CustomEvent('fixture-tailscale-identity', {
+        detail: {
+          key: '/custom/symlink.json',
+          status: 'unreadable',
+          fileExists: true,
+          localIdentityValid: false,
+          managed: false,
+          statePath: '/custom/symlink.json',
+          reasonCode: 'symlink',
+        },
+      }),
+    );
   });
   await localCard.locator('summary').click();
   await localCard.getByRole('button', { name: '编辑端点' }).click();
@@ -680,6 +693,9 @@ test('tailscale identity form checks real on-disk state for nonexistent path, pe
   await expect(editor.getByRole('button', { name: '清除已保存密钥' })).toHaveCount(0);
   await editor.getByLabel('状态文件路径（State Path，一般保持默认）').fill('/custom/unreadable.json');
   await expect(editor).toContainText('身份文件无读取权限');
+  await expect(editor.getByRole('button', { name: '清除已保存密钥' })).toHaveCount(0);
+  await editor.getByLabel('状态文件路径（State Path，一般保持默认）').fill('/custom/symlink.json');
+  await expect(editor).toContainText('状态路径不能为符号链接');
   await expect(editor.getByRole('button', { name: '清除已保存密钥' })).toHaveCount(0);
   await editor.getByRole('button', { name: '取消', exact: true }).click();
 });

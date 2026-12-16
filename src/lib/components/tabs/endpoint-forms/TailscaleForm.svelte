@@ -129,6 +129,7 @@
           ? `身份文件版本不兼容（v${identityStatus.formatVersion}）`
           : '身份文件版本不兼容';
       case 'unreadable':
+        if (identityStatus.reasonCode === 'symlink') return '状态路径不能为符号链接';
         if (identityStatus.reasonCode === 'not_a_file') return '状态路径指向目录（无效）';
         if (identityStatus.reasonCode === 'permission_denied') return '身份文件无读取权限';
         return '无法读取身份文件';
@@ -153,6 +154,9 @@
       return `检测到身份文件格式版本${ver}，当前客户端无法校验其密钥结构。请确认内核版本匹配，或重置身份后使用 Auth Key 重新注册。`;
     }
     if (identityStatus.status === 'unreadable') {
+      if (identityStatus.reasonCode === 'symlink') {
+        return '出于密钥安全限制，Zero 内核拒绝使用符号链接或重解析点作为状态路径，请改用常规 JSON 文件路径。';
+      }
       if (identityStatus.reasonCode === 'not_a_file') {
         return '当前状态路径指向目录或非常规文件，请改为具体的 JSON 文件路径。';
       }
@@ -450,6 +454,22 @@
             {disabled}
           />
         </label>
+      </div>
+
+      <div class="toggle-row">
+        <div>
+          <span class="toggle-label">NAT 端口映射（UPnP / NAT-PMP / PCP）</span>
+          <span class="hint">协助直连打洞（enable_portmap，默认开启）</span>
+        </div>
+        <Switch
+          checked={protocol.enable_portmap !== false}
+          onCheckedChange={(checked) => {
+            if (checked) delete protocol.enable_portmap;
+            else protocol.enable_portmap = false;
+          }}
+          {disabled}
+          aria-label="NAT 端口映射"
+        />
       </div>
 
       <label class="field">
