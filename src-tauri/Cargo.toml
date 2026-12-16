@@ -40,6 +40,7 @@ serde_yaml = "0.9"
 semver = "1"
 base64 = "0.22"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+zstd = { version = "=0.13.6", default-features = false }
 minisign-verify = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "stream", "system-proxy"] }
 rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled", "cache", "hooks", "limits"] }
@@ -76,6 +77,8 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+zero-core = { git = "https://github.com/zerodenet/core.git", rev = "4ad122d5e776768afbbeb9d32aa5795323671087" }
+zero-router = { git = "https://github.com/zerodenet/core.git", rev = "4ad122d5e776768afbbeb9d32aa5795323671087" }
 tokio = { version = "1", features = ["rt", "test-util", "macros"] }
 
 [workspace]

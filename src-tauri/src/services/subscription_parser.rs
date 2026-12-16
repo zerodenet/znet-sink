@@ -1294,6 +1294,7 @@ enum ClashRuleProviderFormat {
     Yaml,
     Text,
     DomainSet,
+    Mrs,
 }
 
 fn clash_rule_provider_declaration(
@@ -1336,7 +1337,10 @@ fn clash_rule_provider_format_token(
         (ClashRuleProviderBehavior::Auto, ClashRuleProviderFormat::Yaml) => "clash-auto-yaml",
         (ClashRuleProviderBehavior::Auto, ClashRuleProviderFormat::Text) => "clash-auto-text",
         (ClashRuleProviderBehavior::Auto, ClashRuleProviderFormat::Auto) => "clash-auto-auto",
-        (_, ClashRuleProviderFormat::DomainSet) => unreachable!("domain-set requires domain behavior"),
+        (ClashRuleProviderBehavior::Domain, ClashRuleProviderFormat::Mrs) => "clash-domain-mrs",
+        (_, ClashRuleProviderFormat::DomainSet | ClashRuleProviderFormat::Mrs) => {
+            unreachable!("domain-only provider format")
+        }
     }
 }
 
@@ -1382,6 +1386,9 @@ fn convert_clash_rule_providers(
             Ok(Some(value)) if value == "yaml" => ClashRuleProviderFormat::Yaml,
             Ok(Some(value)) if value == "text" => ClashRuleProviderFormat::Text,
             Ok(Some(value)) if value == "domain-set" => ClashRuleProviderFormat::DomainSet,
+            Ok(Some(value)) if value == "mrs" && behavior == ClashRuleProviderBehavior::Domain => {
+                ClashRuleProviderFormat::Mrs
+            }
             Ok(Some(value)) if value == "mrs" => {
                 return Err(format_error(DeclarationFormat::DeclaredMrs))
             }
@@ -3103,6 +3110,11 @@ mod remote_clash_tests {
             ] {
                 let input = format!("{NODE}\n{GROUPS}\nrule-providers: {{R: {{{behavior} format: {format}, url: 'https://example.invalid/PRIVATE'}}}}\nrules: ['DOMAIN,a.invalid,A','RULE-SET,R,B','RULE-SET,R,A','MATCH,B']");
                 let result = parse_remote_content(&input, ClashYaml);
+                if category == "declared_mrs" && class == "domain" {
+                    let parsed = result.unwrap();
+                    assert_eq!(parsed.remote_rule_sets[0].format, "clash-domain-mrs");
+                    continue;
+                }
                 if format == "domain-set" && matches!(class, "domain" | "omitted_or_empty") {
                     assert!(result.is_ok());
                     continue;

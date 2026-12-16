@@ -14,6 +14,8 @@
 //! - Download, parse, compile, or checksum verification failures preserve the
 //!   previous valid `artifact_sha256`.
 
+mod mrs;
+
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -202,7 +204,16 @@ pub(crate) fn verify_profile_artifact(data_dir: &Path, entry: &ProxyRuleSet) -> 
             entry.tag
         ))
     })?;
-    verify_cached_artifact(data_dir, sha)
+    let (path, meta) = verified_cache(data_dir, sha)?;
+    if matches!(&entry.source, ProxyRuleSetSource::Remote { format, .. }
+        if format.trim().eq_ignore_ascii_case(mrs::FORMAT))
+        && (meta.counts.is_empty()
+            || meta.entry_count() != meta.counts.domain_exact + meta.counts.domain_suffix
+            || entry.entry_count != Some(meta.entry_count()))
+    {
+        return Err(AppError::invalid_argument("规则集需要重新同步"));
+    }
+    Ok(path)
 }
 
 pub(crate) fn verify_user_artifact(data_dir: &Path, entry: &UserRuleSet) -> AppResult<PathBuf> {
@@ -249,6 +260,10 @@ pub fn is_valid_sha256(value: &str) -> bool {
 
 /// Verify an existing content-addressed `.zrs` artifact on disk.
 pub fn verify_cached_artifact(data_dir: &Path, sha256: &str) -> AppResult<PathBuf> {
+    verified_cache(data_dir, sha256).map(|(path, _)| path)
+}
+
+fn verified_cache(data_dir: &Path, sha256: &str) -> AppResult<(PathBuf, RuleSetMetadata)> {
     if !is_valid_sha256(sha256) {
         return Err(AppError::invalid_argument(format!(
             "invalid rule artifact sha256 '{sha256}'"
@@ -265,12 +280,12 @@ pub fn verify_cached_artifact(data_dir: &Path, sha256: &str) -> AppResult<PathBu
             "rule artifact '{sha256}' failed content digest verification"
         )));
     }
-    verify(&bytes, VerifyMode::FullChecksum).map_err(|error| {
+    let metadata = verify(&bytes, VerifyMode::FullChecksum).map_err(|error| {
         AppError::internal(format!(
             "rule artifact '{sha256}' failed ZRS checksum verification: {error}"
         ))
     })?;
-    Ok(path)
+    Ok((path, metadata))
 }
 
 /// Atomically store verified ZRS bytes under `<data_dir>/rule-artifacts/<sha256>.zrs`
@@ -358,6 +373,9 @@ pub fn compile_rule_payload(
         return Err(AppError::invalid_argument("rule source exceeds 64 MiB"));
     }
     let fmt = format.trim().to_ascii_lowercase();
+    if fmt == mrs::FORMAT {
+        return compile_remote(raw_bytes, &fmt, display_name).map_err(RuleFailure::error);
+    }
     if fmt == "zrs" {
         verify(raw_bytes, VerifyMode::FullChecksum).map_err(|e| {
             AppError::invalid_argument(format!("invalid precompiled ZRS rule set: {e}"))
@@ -378,6 +396,10 @@ pub fn compile_ir_to_zrs(semantic_ir: &Value) -> AppResult<Vec<u8>> {
 fn compile_classified(semantic_ir: &Value) -> Result<Vec<u8>, RuleFailure> {
     let ir_bytes = serde_json::to_vec(semantic_ir).map_err(|_| RuleFailure::Ir)?;
     let source = decode_json(&ir_bytes).map_err(|_| RuleFailure::Ir)?;
+    compile_source(source)
+}
+
+fn compile_source(source: zero_rule::RuleSet) -> Result<Vec<u8>, RuleFailure> {
     let (compiled, _) = RuleSetCompiler
         .compile(source)
         .map_err(|_| RuleFailure::Compile)?;
@@ -959,6 +981,9 @@ fn classical_rule_values<'a>(
 
 fn compile_remote(body: &[u8], format: &str, name: &str) -> Result<Vec<u8>, RuleFailure> {
     let fmt = format.trim().to_ascii_lowercase();
+    if fmt == mrs::FORMAT {
+        return compile_source(mrs::decode(body)?.with_display_name(name));
+    }
     if fmt == "zrs" {
         verify(body, VerifyMode::FullChecksum).map_err(|_| RuleFailure::Checksum)?;
         return Ok(body.to_vec());
@@ -1033,11 +1058,16 @@ async fn refresh_remote_rule_set_routed(
         .unwrap_or(DEFAULT_USER_AGENT)
         .to_string();
     let publisher = capabilities.clone();
+    let limit = if format.trim().eq_ignore_ascii_case(mrs::FORMAT) {
+        mrs::MAX_DOWNLOAD
+    } else {
+        MAX_RULE_INPUT_BYTES
+    };
     let response = tokio::task::spawn_blocking(move || {
         let lease = znet_client_capabilities::subscription::web_read(
             &capabilities,
             "builtin.rules",
-            MAX_RULE_INPUT_BYTES,
+            limit,
         )
         .map_err(|_| RuleFailure::Lease)?;
         use znet_client_capabilities::network;
@@ -1046,7 +1076,7 @@ async fn refresh_remote_rule_set_routed(
                 &lease,
                 &url,
                 &ua,
-                MAX_RULE_INPUT_BYTES,
+                limit,
                 &["etag", "last-modified", "content-encoding"],
                 &validator,
                 &Default::default(),
@@ -1063,7 +1093,7 @@ async fn refresh_remote_rule_set_routed(
                 &lease,
                 &url,
                 &ua,
-                MAX_RULE_INPUT_BYTES,
+                limit,
                 &["etag", "last-modified", "content-encoding"],
                 &validator,
             )
