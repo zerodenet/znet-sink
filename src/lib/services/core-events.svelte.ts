@@ -221,6 +221,23 @@ class CoreEventsService {
       this._starting = null;
       for (const incoming of pending ?? []) this._receive(incoming);
     } catch (e) {
+      if (isUnsupportedStreamError(e)) {
+        // Active kernel statically does not support Zero's live event stream.
+        // Keep host runtime:state / process / network push listeners intact
+        // and stop retrying instead of entering an error loop.
+        this._starting = null;
+        this._activeGeneration = null;
+        this.isSubscribed = false;
+        this._retryAttempts = 0;
+        this.status = 'idle';
+        this.lastError = null;
+        guiState.setEventStreamLive(false);
+        this._unlistenEvent?.();
+        this._unlistenStatus?.();
+        this._unlistenEvent = null;
+        this._unlistenStatus = null;
+        return;
+      }
       const overflow = this._startOverflow;
       await this._stop();
       this.status = 'error';
@@ -804,6 +821,14 @@ class CoreEventsService {
     await guiState.refreshNodeStateAfterConfigChange();
     if (!this._stopped && scope === this._scope) await this._fetchInitialState();
   }
+}
+
+function isUnsupportedStreamError(error: unknown): boolean {
+  if (error && typeof error === 'object' && 'code' in error) {
+    if ((error as { code?: unknown }).code === 'unsupported') return true;
+  }
+  const text = String(error ?? '');
+  return text.includes('"code":"unsupported"') || text.includes('code: "unsupported"');
 }
 
 function awaitIgnore(promise: Promise<unknown>) {

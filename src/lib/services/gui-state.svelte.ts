@@ -29,6 +29,7 @@ import {
 } from './core';
 import { getAppConfig } from './core';
 import { getGuiTunStatus, enableGuiTun, disableGuiTun, recoverGuiTun } from './tun';
+import { store } from './store.svelte';
 import { error as toastError, success as toastSuccess, warning as toastWarning } from './toast.svelte';
 import { tracedOperation } from './telemetry';
 import type {
@@ -271,8 +272,10 @@ class GuiStateStore {
 
   private applyCapabilitiesSnapshot(caps: GuiZeroCapabilities) {
     const features = caps?.features ?? [];
+    const surfaceTrafficOperable = store.interactionSurface.features.get('traffic')?.operable === true;
     this.supportsTrafficStats =
-      caps.available && (features.includes('query') || features.includes('runtime_snapshot'));
+      caps.available
+      && (features.includes('query') || features.includes('runtime_snapshot') || surfaceTrafficOperable);
     this.supportsDeviceLoad = caps.available && features.includes('device_load_v1');
     this.supportsRecentDnsQueries = caps.available && features.includes('dns_query_events_v1');
     this.supportsOutboundDeviceDiagnostics =
@@ -671,15 +674,16 @@ class GuiStateStore {
         if (!systemProxyStarted) throw new Error('系统代理未进入已开启状态');
       }
 
-      if (!this.isTunEnabled) {
+      const requireTun = this.supportsTunManagement;
+      if (requireTun && !this.isTunEnabled) {
         this.tunStatus = this.confirmTunCommand(await tracedOperation('proxy', 'tun.enable', () => enableGuiTun()));
         tunStarted = this.tunStatus.enabled;
-        if (!tunStarted) throw new Error('Zero 未确认 TUN 已启动');
+        if (!tunStarted) throw new Error('内核未确认 TUN 已启动');
       }
 
       await this.refreshRuntimeState();
-      if (this.connection?.systemProxyEnabled !== true || !this.isTunEnabled) {
-        throw new Error('简约模式要求系统代理与 TUN 同时开启');
+      if (this.connection?.systemProxyEnabled !== true || (requireTun && !this.isTunEnabled)) {
+        throw new Error(requireTun ? '简约模式要求系统代理与 TUN 同时开启' : '系统代理未进入已开启状态');
       }
       this.syncTrayStatus();
       toastSuccess('代理已开启');
@@ -997,8 +1001,20 @@ class GuiStateStore {
     return this.isTunEnabled || this.isSystemProxyEnabled;
   }
 
-  /** Lite power is fully on only when both client capture layers are active. */
+  /** Whether the active kernel statically supports native TUN management. */
+  get supportsTunManagement(): boolean {
+    const tunFeature = store.interactionSurface.features.get('tun');
+    if (tunFeature && !tunFeature.operable && tunFeature.reason?.includes('does not support')) {
+      return false;
+    }
+    return true;
+  }
+
+  /** Lite power is fully on when required capture layers are active. */
   get isConnected(): boolean {
+    if (!this.supportsTunManagement) {
+      return this.connection?.systemProxyEnabled === true;
+    }
     return this.isTunEnabled && this.connection?.systemProxyEnabled === true;
   }
 
@@ -1036,7 +1052,7 @@ class GuiStateStore {
 
   get canConnect(): boolean {
     if (!this.connection || !this.selfTest) return false;
-    if (this.isProcessRunning && !this.tunStatus) return false;
+    if (this.supportsTunManagement && this.isProcessRunning && !this.tunStatus) return false;
     const selfTestBlocking = this.selfTest !== null && !this.selfTest.ready;
     const missingProxyConfig = this.selfTest !== null && !this.selfTest.activeProxyConfigId;
     return (!selfTestBlocking || this.isProcessRunning)

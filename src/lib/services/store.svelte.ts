@@ -278,11 +278,24 @@ class AppStateStore {
     return item?.operable ?? true;
   }
 
+  actionReason(key: string): string | null {
+    return this.interactionSurface.actions.get(key)?.reason ?? null;
+  }
+
   isFeatureVisible(key: string): boolean {
     const item = this.interactionSurface.features.get(key);
     if (item) return item.visible;
     const liteModeFeatures = ['connections'];
     return liteModeFeatures.includes(key);
+  }
+
+  isFeatureOperable(key: string): boolean {
+    const item = this.interactionSurface.features.get(key);
+    return item?.operable ?? true;
+  }
+
+  featureReason(key: string): string | null {
+    return this.interactionSurface.features.get(key)?.reason ?? null;
   }
 
   private persistUiMode(mode: UIMode) {

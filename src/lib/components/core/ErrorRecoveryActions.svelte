@@ -20,7 +20,7 @@
 
   let busy = $state(false);
   const coreRecovery = $derived(['core_unavailable', 'connection_closed', 'timeout', 'internal'].includes(code ?? ''));
-  const kernelRecovery = $derived(['feature_disabled', 'unsupported', 'tun_dns_system_auto_unsupported'].includes(code ?? ''));
+  const kernelRecovery = $derived(['feature_disabled', 'tun_dns_system_auto_unsupported'].includes(code ?? ''));
   const dnsRecovery = $derived(context === 'tun' || code === 'tun_dns_hijack_requires_dns');
 
   async function restartCore() {
