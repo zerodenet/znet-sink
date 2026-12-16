@@ -18,9 +18,7 @@ use znet_client_core::capability::Lease;
 
 use crate::configuration::{apply, capture_apply, compose};
 use crate::errors::{AppError, AppResult};
-use crate::kernel::zero::adapter::ZeroAdapter;
 use crate::kernel::zero::queries::KernelRuntimeIdentity;
-use crate::kernel::KernelAdapter;
 use crate::models::{
     app_config::AppConfig, core::CoreIpcOptions, core_process::CoreProcessState,
     proxy_config::ProxyConfig,
@@ -166,6 +164,23 @@ pub(crate) async fn apply_active_locked(
     submit(state, trigger, app, target, options, || Ok(())).await
 }
 
+#[cfg(test)]
+pub(crate) async fn submit_active_for_test(
+    state: &AppState,
+    trigger: ApplyTrigger,
+) -> AppResult<ApplyOutcome> {
+    let (app, active) = state.snapshot_app_and_active()?;
+    let Some(target) = active else {
+        return Ok(ApplyOutcome::not_submitted(
+            trigger,
+            None,
+            "no active proxy config selected",
+        ));
+    };
+    let options = core_config::ipc_options_from_app_config(&app.core);
+    submit(state, trigger, app, target, options, || Ok(())).await
+}
+
 /// Only the child that passed PID-bound readiness can enter here. The host
 /// deliberately does not publish Running until this application succeeds.
 pub(crate) async fn apply_ready_child(state: &AppState, options: CoreIpcOptions) -> AppResult<()> {
@@ -248,15 +263,83 @@ async fn submit(
         log_path.as_deref(),
     )?;
 
-    // Validate candidate with Zero before disrupting live TUN/capture.
-    if let Err(error) = ZeroAdapter::new()
-        .validate_config(bundle.kernel_config.clone(), options.clone())
-        .await
-    {
+    let adapter = state.active_kernel()?;
+    let descriptor = adapter.descriptor();
+
+    // Validate candidate with the active kernel before disrupting live TUN/capture.
+    if descriptor.capabilities.config_validate {
+        if let Err(error) = adapter
+            .validate_config(bundle.kernel_config.clone(), options.clone())
+            .await
+        {
+            return Ok(ApplyOutcome::from_error(
+                trigger,
+                Some(active_cfg.id),
+                &error,
+            ));
+        }
+    }
+
+    if !descriptor.capabilities.config_hot_reload {
+        let error = AppError::unsupported(format!(
+            "当前内核「{}」不支持运行时配置热重载，请重启内核以生效",
+            descriptor.display_name
+        ));
         return Ok(ApplyOutcome::from_error(
             trigger,
             Some(active_cfg.id),
             &error,
+        ));
+    }
+
+    // Non-Zero kernels apply through their own adapter control channel instead
+    // of speaking Zero's BoundControl IPC protocol.
+    if !descriptor.capabilities.raw_ipc {
+        let receipt = match adapter
+            .apply_runtime_config(bundle.kernel_config.clone(), options)
+            .await
+        {
+            Ok(receipt) => KernelRuntimeIdentity {
+                core_instance_id: receipt.core_instance_id,
+            },
+            Err(error) => {
+                return Ok(ApplyOutcome::from_error(
+                    trigger,
+                    Some(active_cfg.id),
+                    &error,
+                ));
+            }
+        };
+        let finalize = commit()
+            .and_then(|_| {
+                state.record_applied_scope(
+                    Some(active_cfg.id.clone()),
+                    &receipt.core_instance_id,
+                    &active_cfg.revision.to_string(),
+                )
+            })
+            .and_then(|_| {
+                crate::capture::system_proxy::retarget_if_enabled_with_bypass(
+                    &bundle.system_proxy.host,
+                    bundle.system_proxy.port,
+                    &bundle.system_proxy.bypass,
+                )
+            });
+        if let Err(error) = finalize {
+            return Err(AppError {
+                code: "config_apply_uncertain",
+                message: format!(
+                    "内核已应用配置，但本地状态或系统代理未确认：{}",
+                    error.message
+                ),
+                details: None,
+            });
+        }
+        return Ok(ApplyOutcome::succeeded(
+            trigger,
+            Some(active_cfg.id),
+            Some(active_cfg.revision),
+            &receipt,
         ));
     }
 
@@ -348,7 +431,16 @@ pub async fn apply_protected(
     )?;
     let options = core_config::ipc_options_from_app_config(&app.core);
 
-    ZeroAdapter::new()
+    let adapter = state.active_kernel()?;
+    let descriptor = adapter.descriptor();
+    if !descriptor.capabilities.raw_ipc {
+        return Err(AppError::unsupported(format!(
+            "当前内核「{}」不支持受保护运行态加载",
+            descriptor.display_name
+        )));
+    }
+
+    adapter
         .validate_config(bundle.kernel_config.clone(), options.clone())
         .await?;
 

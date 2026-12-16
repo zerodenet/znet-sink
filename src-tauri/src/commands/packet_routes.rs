@@ -42,11 +42,23 @@ fn target_profile(state: &AppState, target: &PacketTarget) -> AppResult<()> {
     }
     Ok(())
 }
+fn require_packet_routes_capability(state: &AppState) -> AppResult<()> {
+    let descriptor = state.active_kernel_descriptor()?;
+    if !descriptor.capabilities.packet_routes {
+        return Err(AppError::unsupported(format!(
+            "当前内核「{}」不支持 Packet 路径管理",
+            descriptor.display_name
+        )));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn gui_packet_routes_snapshot(
     state: State<'_, AppState>,
     query: Option<PacketPageQuery>,
 ) -> AppResult<PacketSnapshot> {
+    require_packet_routes_capability(state.inner())?;
     let _guard = state.proxy_config_operation().lock().await;
     let host_session = state.host_session_id()?;
     let original = state.client_core_snapshot();
@@ -74,6 +86,7 @@ pub async fn gui_packet_route_detail(
     state: State<'_, AppState>,
     target: PacketTarget,
 ) -> AppResult<PacketRoute> {
+    require_packet_routes_capability(state.inner())?;
     let _guard = state.proxy_config_operation().lock().await;
     ensure_host_session(state.host_session_id()?, &target.host_session_id)?;
     valid_generation(target.client_scope_generation)?;
@@ -89,6 +102,7 @@ pub async fn gui_close_packet_route(
     state: State<'_, AppState>,
     target: PacketTarget,
 ) -> AppResult<PacketCloseResult> {
+    require_packet_routes_capability(state.inner())?;
     let _guard = state.proxy_config_operation().lock().await;
     ensure_host_session(state.host_session_id()?, &target.host_session_id)?;
     valid_generation(target.client_scope_generation)?;

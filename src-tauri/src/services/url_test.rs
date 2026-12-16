@@ -19,11 +19,13 @@ pub fn supports_tolerance(state: &AppState) -> bool {
         .ok()
         .and_then(|process| process.started_at_unix_ms);
 
-    if let Ok(cache) = common::lock(state.zero_features_cache(), "zero_features_cache") {
+    let active_kernel_id = state.active_kernel_id();
+    if let Ok(cache) = common::lock(state.kernel_features_cache(), "kernel_features_cache") {
         if let Some(cached) = cache.as_ref() {
-            let belongs_to_current_process = started_at
-                .map(|started_at| cached.cached_at_unix_ms >= started_at)
-                .unwrap_or(false);
+            let belongs_to_current_process = cached.kernel_id == active_kernel_id
+                && started_at
+                    .map(|started_at| cached.cached_at_unix_ms >= started_at)
+                    .unwrap_or(false);
             if belongs_to_current_process {
                 return cached
                     .features
@@ -31,6 +33,10 @@ pub fn supports_tolerance(state: &AppState) -> bool {
                     .any(|feature| feature == URLTEST_TOLERANCE_FEATURE);
             }
         }
+    }
+
+    if active_kernel_id != crate::kernel::DEFAULT_KERNEL_ID {
+        return false;
     }
 
     let core = match state.get_app_config() {

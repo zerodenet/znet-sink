@@ -5,22 +5,22 @@ use std::collections::{HashMap, HashSet};
 
 use crate::client_core::{ClientScope, ProbeObservation};
 use crate::errors::AppResult;
-use crate::kernel::{adapter::KernelAdapter, zero::ZeroAdapter};
 use crate::models::gui_core::GuiPolicyGroup;
 use crate::state::app_state::AppState;
 
 pub(crate) async fn snapshot(state: &AppState) -> AppResult<Vec<GuiPolicyGroup>> {
     let client = state.client_core_snapshot();
     let scope = client.scope;
+    let adapter = state.active_kernel()?;
     let content = state.get_active_proxy_config()?.and_then(|p| p.content);
     let kinds = content
         .as_ref()
-        .map(crate::kernel::zero::config::outbound_kind_map)
+        .map(|content| adapter.outbound_kind_map(content))
         .unwrap_or_default();
     let options = super::core_config::ipc_options_from_app_config(&state.get_app_config()?.core);
     // A static configuration is not a successful runtime observation. Let the
-    // caller retain its last snapshot with an error if Zero cannot be read.
-    let mut groups = ZeroAdapter::new().policy_groups(options).await?;
+    // caller retain its last snapshot with an error if the active kernel cannot be read.
+    let mut groups = adapter.policy_groups(options).await?;
     state.ensure_client_scope_generation(&scope, client.scope_generation.0)?;
     for group in &mut groups {
         for member in &mut group.outbounds {

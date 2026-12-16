@@ -12,8 +12,8 @@ use crate::client_core::{ClientCoreSnapshot, ClientScope, NodeScreenSnapshot};
 #[cfg(feature = "tool-node-probe")]
 use crate::client_core::{ProbeJobId, ProbeJobKind, ProbeJobSnapshot, StartProbeRequest};
 use crate::errors::{AppError, AppResult};
-use crate::kernel::adapter::KernelAdapter;
-use crate::kernel::zero::{self, build_traffic_snapshot, TrafficSample, ZeroAdapter};
+use crate::kernel::traffic::{build_traffic_snapshot_for_source, TrafficSample};
+use crate::kernel::{core_overview_for, zero, KernelDescriptor};
 use crate::models::core_process::CoreProcessState;
 use crate::models::dns_config::ClientDnsConfig;
 use crate::models::gui_core::{
@@ -127,14 +127,23 @@ fn default_opts(state: &AppState) -> crate::models::core::CoreIpcOptions {
     )
 }
 
+/// Return the active kernel's read-only identity and static capability profile.
+#[tauri::command]
+pub fn gui_active_kernel_descriptor(state: State<'_, AppState>) -> AppResult<KernelDescriptor> {
+    state.active_kernel_descriptor()
+}
+
 #[tauri::command]
 pub async fn gui_core_overview(state: State<'_, AppState>) -> AppResult<GuiCoreOverview> {
     let process = core_process::refresh_status(state.inner())?;
-    let adapter = ZeroAdapter::new();
+    let adapter = state.active_kernel()?;
     let opts = default_opts(state.inner());
-    let result = adapter
-        .core_overview(process.state == CoreProcessState::Running, opts)
-        .await;
+    let result = core_overview_for(
+        adapter.as_ref(),
+        process.state == CoreProcessState::Running,
+        opts,
+    )
+    .await;
 
     let health = result.health;
     let config = result.config;
@@ -159,19 +168,19 @@ pub async fn gui_core_overview(state: State<'_, AppState>) -> AppResult<GuiCoreO
 #[tauri::command]
 pub async fn gui_core_health(state: State<'_, AppState>) -> AppResult<GuiCoreHealth> {
     let opts = default_opts(state.inner());
-    ZeroAdapter::new().health(opts).await
+    state.active_kernel()?.health(opts).await
 }
 
 #[tauri::command]
 pub async fn gui_zero_capabilities(state: State<'_, AppState>) -> AppResult<GuiZeroCapabilities> {
     let opts = default_opts(state.inner());
-    ZeroAdapter::new().capabilities(opts).await
+    state.active_kernel()?.capabilities(opts).await
 }
 
 #[tauri::command]
 pub async fn gui_traffic_stats(state: State<'_, AppState>) -> AppResult<GuiTrafficStats> {
     let opts = default_opts(state.inner());
-    ZeroAdapter::new().traffic_stats(opts).await
+    state.active_kernel()?.traffic_stats(opts).await
 }
 
 #[tauri::command]
@@ -179,7 +188,7 @@ pub async fn gui_device_load(
     state: State<'_, AppState>,
 ) -> AppResult<Option<GuiDeviceLoadSnapshot>> {
     let opts = default_opts(state.inner());
-    zero::queries::device_load(Some(opts)).await
+    state.active_kernel()?.device_load(opts).await
 }
 
 #[tauri::command]
@@ -189,7 +198,10 @@ pub async fn gui_recent_dns_queries(
     filter: Option<GuiDnsQueryFilter>,
 ) -> AppResult<Vec<GuiDnsQueryRecord>> {
     let opts = default_opts(state.inner());
-    let records = zero::queries::recent_dns_queries(filter, Some(opts)).await?;
+    let records = state
+        .active_kernel()?
+        .recent_dns_queries(filter, opts)
+        .await?;
     crate::services::overview_aggregator::seed_dns_queries(0, &records);
     crate::services::overview_aggregator::flush_if_due(&app, 0, std::time::Instant::now(), true);
     Ok(records)
@@ -227,7 +239,8 @@ pub async fn gui_traffic_snapshot(
         return Ok(cached);
     }
 
-    let adapter = ZeroAdapter::new();
+    let adapter = state.active_kernel()?;
+    let kernel_id = adapter.descriptor().id;
     let opts = default_opts(state.inner());
     let totals = adapter.traffic_stats(opts).await?;
     let sampled_at_unix_ms = common::now_unix_ms();
@@ -236,13 +249,17 @@ pub async fn gui_traffic_snapshot(
         .traffic_sample()
         .lock()
         .ok()
-        .and_then(|guard| guard.clone());
-    let snapshot = build_traffic_snapshot(totals.clone(), previous.as_ref(), sampled_at_unix_ms);
+        .and_then(|guard| guard.clone())
+        .filter(|sample| sample.kernel_id == kernel_id);
+    let source = format!("{kernel_id}-stats");
+    let snapshot = build_traffic_snapshot_for_source(
+        totals.clone(),
+        previous.as_ref(),
+        sampled_at_unix_ms,
+        &source,
+    );
     if let Ok(mut sample) = state.traffic_sample().lock() {
-        *sample = Some(TrafficSample {
-            stats: totals,
-            sampled_at_unix_ms,
-        });
+        *sample = Some(TrafficSample::new(kernel_id, totals, sampled_at_unix_ms));
     }
 
     Ok(snapshot)
@@ -271,7 +288,8 @@ pub async fn gui_select_policy(
     let _operation = state.runtime_apply_lock().lock().await;
     state.ensure_client_scope(expected_scope.as_ref())?;
     let opts = default_opts(state.inner());
-    let result = ZeroAdapter::new()
+    let result = state
+        .active_kernel()?
         .select_policy(policy_tag.clone(), target_tag.clone(), opts)
         .await?;
     if result.accepted {
@@ -292,6 +310,13 @@ pub async fn gui_select_policy(
 
 #[tauri::command]
 pub async fn gui_observation_snapshot(state: State<'_, AppState>) -> AppResult<serde_json::Value> {
+    let adapter = state.active_kernel()?;
+    if !adapter.descriptor().capabilities.raw_ipc {
+        return Err(AppError::unsupported(format!(
+            "当前内核「{}」不支持统一观测快照",
+            adapter.descriptor().display_name
+        )));
+    }
     crate::services::flow_observation::connect(state.inner())
         .await?
         .snapshot()
@@ -303,6 +328,12 @@ pub async fn gui_connections(
     state: State<'_, AppState>,
     options: Option<GuiConnectionListOptions>,
 ) -> AppResult<GuiConnectionList> {
+    let adapter = state.active_kernel()?;
+    if !adapter.descriptor().capabilities.raw_ipc {
+        return adapter
+            .connections(options, default_opts(state.inner()))
+            .await;
+    }
     crate::services::flow_observation::connect(state.inner())
         .await?
         .active(options)
@@ -314,6 +345,12 @@ pub async fn gui_connection_detail(
     state: State<'_, AppState>,
     flow_id: String,
 ) -> AppResult<GuiConnection> {
+    let adapter = state.active_kernel()?;
+    if !adapter.descriptor().capabilities.raw_ipc {
+        return adapter
+            .connection_detail(flow_id, default_opts(state.inner()))
+            .await;
+    }
     crate::services::flow_observation::connect(state.inner())
         .await?
         .detail(&flow_id)
@@ -336,13 +373,13 @@ pub async fn gui_close_connection(
 #[tauri::command]
 pub async fn gui_dns_status(state: State<'_, AppState>) -> AppResult<GuiFeatureStatus> {
     let opts = default_opts(state.inner());
-    ZeroAdapter::new().dns_status(opts).await
+    state.active_kernel()?.dns_status(opts).await
 }
 
 #[tauri::command]
 pub async fn gui_tun_status(state: State<'_, AppState>) -> AppResult<GuiTunStatus> {
     let opts = default_opts(state.inner());
-    zero::runtime::tun_status(Some(opts)).await
+    state.active_kernel()?.tun_runtime_status(opts).await
 }
 
 #[tauri::command]
@@ -350,6 +387,13 @@ pub async fn gui_tun_enable(
     app_handle: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<GuiTunStatus> {
+    let descriptor = state.active_kernel_descriptor()?;
+    if !descriptor.capabilities.tun_management {
+        return Err(AppError::unsupported(format!(
+            "当前内核「{}」不支持原生 TUN 管理",
+            descriptor.display_name
+        )));
+    }
     let _operation = state.proxy_config_operation().lock().await;
     let status = crate::services::native_operation::execute_async(
         state.inner(),
@@ -385,6 +429,13 @@ pub async fn gui_tun_recover(
     app_handle: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<GuiTunStatus> {
+    let descriptor = state.active_kernel_descriptor()?;
+    if !descriptor.capabilities.tun_management {
+        return Err(AppError::unsupported(format!(
+            "当前内核「{}」不支持原生 TUN 恢复",
+            descriptor.display_name
+        )));
+    }
     let _operation = state.proxy_config_operation().lock().await;
     let result = crate::services::native_operation::execute_async(
         state.inner(),
@@ -410,6 +461,13 @@ pub async fn gui_tun_disable(
     app_handle: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<GuiTunStatus> {
+    let descriptor = state.active_kernel_descriptor()?;
+    if !descriptor.capabilities.tun_management {
+        return Err(AppError::unsupported(format!(
+            "当前内核「{}」不支持原生 TUN 管理",
+            descriptor.display_name
+        )));
+    }
     let _operation = state.proxy_config_operation().lock().await;
     state.runtime_host().cancel_tun_restore();
     let opts = default_opts(state.inner());
@@ -435,13 +493,13 @@ pub async fn gui_tun_disable(
 #[tauri::command]
 pub async fn gui_stack_status(state: State<'_, AppState>) -> AppResult<GuiFeatureStatus> {
     let opts = default_opts(state.inner());
-    ZeroAdapter::new().stack_status(opts).await
+    state.active_kernel()?.stack_status(opts).await
 }
 
 #[tauri::command]
 pub async fn gui_rule_status(state: State<'_, AppState>) -> AppResult<GuiFeatureStatus> {
     let opts = default_opts(state.inner());
-    ZeroAdapter::new().rule_status(opts).await
+    state.active_kernel()?.rule_status(opts).await
 }
 
 /// Return the node list directly from the active proxy config file.
@@ -452,7 +510,7 @@ pub fn gui_proxy_nodes(state: State<'_, AppState>) -> AppResult<Vec<ConfigProxyN
         return Ok(Vec::new());
     };
 
-    let adapter = ZeroAdapter::new();
+    let adapter = state.active_kernel()?;
     adapter.proxy_nodes_from_config(&content)
 }
 
@@ -466,7 +524,7 @@ pub fn gui_config_policy_groups(state: State<'_, AppState>) -> AppResult<Vec<Gui
         return Ok(Vec::new());
     };
 
-    let adapter = ZeroAdapter::new();
+    let adapter = state.active_kernel()?;
     adapter.policy_groups_from_config(&content)
 }
 
@@ -808,7 +866,10 @@ pub async fn gui_validate_config(
     crate::configuration::native_validation::validate_composed_runtime_config(
         &effective, &data_dir,
     )?;
-    ZeroAdapter::new().validate_config(effective, opts).await
+    state
+        .active_kernel()?
+        .validate_config(effective, opts)
+        .await
 }
 
 #[tauri::command]
@@ -868,7 +929,8 @@ pub async fn gui_validate_dns_config(
     let effective =
         crate::configuration::compose::build_runtime_config(&app, &active, &data_dir, None)?
             .kernel_config;
-    ZeroAdapter::new()
+    state
+        .active_kernel()?
         .validate_config(effective, default_opts(state.inner()))
         .await
 }
@@ -1105,13 +1167,14 @@ pub async fn gui_set_mode(
     mode: String,
     outbound: Option<String>,
 ) -> AppResult<serde_json::Value> {
+    let adapter = state.active_kernel()?;
     let opts = default_opts(state.inner());
     let result = crate::services::native_operation::execute_async(
         state.inner(),
         "runtime.mode",
         &mode,
         Duration::from_secs(30),
-        ZeroAdapter::new().set_mode(mode.clone(), outbound, opts),
+        adapter.set_mode(mode.clone(), outbound, opts),
     )
     .await;
     if result.is_ok() {
@@ -1129,7 +1192,10 @@ pub async fn gui_dns_lookup(
     record_type: Option<String>,
 ) -> AppResult<serde_json::Value> {
     let opts = default_opts(state.inner());
-    zero::commands::dns_lookup_with_record_type(hostname, record_type, Some(opts)).await
+    state
+        .active_kernel()?
+        .dns_lookup_with_record_type(hostname, record_type, opts)
+        .await
 }
 
 #[cfg(feature = "tool-dns")]
@@ -1139,7 +1205,8 @@ pub async fn gui_dns_cache(
     domain: Option<String>,
     limit: Option<usize>,
 ) -> AppResult<serde_json::Value> {
-    ZeroAdapter::new()
+    state
+        .active_kernel()?
         .dns_cache(domain, limit, default_opts(state.inner()))
         .await
 }
@@ -1151,7 +1218,8 @@ pub async fn gui_fakeip_lookup(
     domain: Option<String>,
     ip: Option<String>,
 ) -> AppResult<serde_json::Value> {
-    ZeroAdapter::new()
+    state
+        .active_kernel()?
         .fakeip_lookup(domain, ip, default_opts(state.inner()))
         .await
 }
@@ -1165,7 +1233,8 @@ pub async fn gui_clear_fake_ip(
 ) -> AppResult<GuiFakeIpClearResult> {
     let input = input.unwrap_or_default();
     let opts = default_opts(state.inner());
-    ZeroAdapter::new()
+    state
+        .active_kernel()?
         .clear_fake_ip(input.domain, input.ip, opts)
         .await
 }
@@ -1182,7 +1251,8 @@ pub async fn gui_trace_route(
     context: Option<crate::models::gui_core::TraceRouteContext>,
 ) -> AppResult<serde_json::Value> {
     let opts = default_opts(state.inner());
-    ZeroAdapter::new()
+    state
+        .active_kernel()?
         .trace_route(
             target,
             port.unwrap_or(80),
@@ -1200,6 +1270,12 @@ pub async fn gui_recent_connections(
     state: State<'_, AppState>,
     options: Option<GuiConnectionListOptions>,
 ) -> AppResult<GuiConnectionList> {
+    let adapter = state.active_kernel()?;
+    if !adapter.descriptor().capabilities.raw_ipc {
+        return adapter
+            .recent_connections(options, default_opts(state.inner()))
+            .await;
+    }
     crate::services::flow_observation::connect(state.inner())
         .await?
         .recent(options)
@@ -1210,18 +1286,18 @@ pub async fn gui_recent_connections(
 #[tauri::command]
 pub async fn gui_sinks(state: State<'_, AppState>) -> AppResult<serde_json::Value> {
     let opts = default_opts(state.inner());
-    ZeroAdapter::new().sinks(opts).await
+    state.active_kernel()?.sinks(opts).await
 }
 
 /// Query diagnostics overview.
 #[tauri::command]
 pub async fn gui_diagnostics(state: State<'_, AppState>) -> AppResult<serde_json::Value> {
     let opts = default_opts(state.inner());
-    ZeroAdapter::new().diagnostics(opts).await
+    state.active_kernel()?.diagnostics(opts).await
 }
 
 async fn ensure_core_ready(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
-    let adapter = ZeroAdapter::new();
+    let adapter = state.active_kernel()?;
     let opts = default_opts(state.inner());
     if matches!(adapter.readiness_health(opts).await, Ok(health) if health.healthy) {
         return Ok(());
@@ -1247,7 +1323,7 @@ async fn ensure_core_ready(app_handle: AppHandle, state: State<'_, AppState>) ->
 async fn wait_for_core_ready(state: &AppState) -> AppResult<()> {
     let started = Instant::now();
     let mut last_error = None;
-    let adapter = ZeroAdapter::new();
+    let adapter = state.active_kernel()?;
 
     while started.elapsed() < CORE_READY_WAIT_TIMEOUT {
         let opts = default_opts(state);

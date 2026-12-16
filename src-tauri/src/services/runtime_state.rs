@@ -20,8 +20,6 @@ use tauri::{AppHandle, Emitter, Listener, Manager};
 use tokio::sync::Notify;
 
 use crate::errors::{AppError, AppResult};
-use crate::kernel::adapter::KernelAdapter;
-use crate::kernel::zero::{self, ZeroAdapter};
 use crate::models::core_process::CoreProcessState;
 use crate::models::gui_core::{
     ConfigProxyNode, GuiConnectionStatus, GuiCoreOverview, GuiPolicyGroup, GuiProxyModeStatus,
@@ -74,7 +72,7 @@ struct HubInner {
     next_seq: u64,
     event_stream_status: String,
     latest: Option<GuiRuntimeStateSnapshot>,
-    capabilities_cache: Option<(Option<u64>, GuiZeroCapabilities)>,
+    capabilities_cache: Option<(String, Option<u64>, GuiZeroCapabilities)>,
     pending_scope: Option<RefreshScope>,
     last_policies_digest: Option<u64>,
     last_config_digest: Option<u64>,
@@ -177,7 +175,9 @@ fn read_static_config_skeleton(
     let Some(content) = content else {
         return (Vec::new(), Vec::new(), saved_tun_enabled);
     };
-    let adapter = ZeroAdapter::new();
+    let Ok(adapter) = state.active_kernel() else {
+        return (Vec::new(), Vec::new(), saved_tun_enabled);
+    };
     let nodes = adapter
         .proxy_nodes_from_config(&content)
         .unwrap_or_default();
@@ -189,13 +189,16 @@ fn read_static_config_skeleton(
 
 fn cached_capabilities_for(
     inner: &HubInner,
+    kernel_id: &str,
     started_at: Option<u64>,
 ) -> Option<GuiZeroCapabilities> {
     inner
         .capabilities_cache
         .as_ref()
-        .filter(|(cached_started_at, caps)| caps.available && *cached_started_at == started_at)
-        .map(|(_, caps)| caps.clone())
+        .filter(|(cached_kernel_id, cached_started_at, caps)| {
+            caps.available && cached_kernel_id == kernel_id && *cached_started_at == started_at
+        })
+        .map(|(_, _, caps)| caps.clone())
 }
 
 /// Record the latest GUI event stream status (`subscribed`, `reconnecting`,
@@ -404,6 +407,8 @@ async fn refresh_and_emit_inner(
             None,
         )
     } else {
+        let adapter = state.active_kernel();
+        let kernel_id = state.active_kernel_id();
         let opts = state
             .get_app_config()
             .map(|cfg| core_config::ipc_options_from_app_config(&cfg.core))
@@ -413,23 +418,37 @@ async fn refresh_and_emit_inner(
                 .inner
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            cached_capabilities_for(&guard, current_started_at)
+            cached_capabilities_for(&guard, &kernel_id, current_started_at)
         };
 
-        let tun_fut = zero::runtime::tun_status(Some(opts.clone()));
+        let tun_supported = adapter
+            .as_ref()
+            .is_ok_and(|kernel| kernel.descriptor().capabilities.tun_management);
+        let tun_fut = async {
+            if !tun_supported {
+                return Ok(None);
+            }
+            match &adapter {
+                Ok(kernel) => kernel.tun_runtime_status(opts.clone()).await.map(Some),
+                Err(error) => Err(error.clone()),
+            }
+        };
         let policies_fut = policy_screen::snapshot(state);
         let caps_fut = async {
             if let Some(cached) = cached_caps {
                 Ok(cached)
             } else {
-                ZeroAdapter::new().capabilities(opts).await
+                match &adapter {
+                    Ok(kernel) => kernel.capabilities(opts.clone()).await,
+                    Err(error) => Err(error.clone()),
+                }
             }
         };
 
         let (tun_res, policies_res, caps_res) = tokio::join!(tun_fut, policies_fut, caps_fut);
 
         let (tun, tun_error) = match tun_res {
-            Ok(status) => (Some(status), None),
+            Ok(status) => (status, None),
             Err(error) => (
                 previous.as_ref().and_then(|p| p.tun.clone()),
                 Some(error.message),
@@ -459,7 +478,7 @@ async fn refresh_and_emit_inner(
                         .inner
                         .lock()
                         .unwrap_or_else(|error| error.into_inner());
-                    guard.capabilities_cache = Some((current_started_at, caps.clone()));
+                    guard.capabilities_cache = Some((kernel_id, current_started_at, caps.clone()));
                 }
                 Some(caps)
             }
@@ -711,13 +730,14 @@ mod tests {
             features: vec!["query".to_string(), "device_load_v1".to_string()],
             ..GuiZeroCapabilities::default()
         };
-        inner.capabilities_cache = Some((Some(1000), caps.clone()));
+        inner.capabilities_cache = Some(("zero".to_string(), Some(1000), caps.clone()));
         assert_eq!(
-            cached_capabilities_for(&inner, Some(1000)).map(|c| c.features),
+            cached_capabilities_for(&inner, "zero", Some(1000)).map(|c| c.features),
             Some(caps.features)
         );
-        assert!(cached_capabilities_for(&inner, Some(2000)).is_none());
-        assert!(cached_capabilities_for(&inner, None).is_none());
+        assert!(cached_capabilities_for(&inner, "http-lite", Some(1000)).is_none());
+        assert!(cached_capabilities_for(&inner, "zero", Some(2000)).is_none());
+        assert!(cached_capabilities_for(&inner, "zero", None).is_none());
     }
 
     #[test]

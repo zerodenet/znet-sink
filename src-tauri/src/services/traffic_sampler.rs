@@ -24,7 +24,7 @@ use std::sync::{
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Listener, Manager};
 
-use crate::kernel::zero::{build_traffic_snapshot, TrafficSample};
+use crate::kernel::traffic::{build_traffic_snapshot_for_source, TrafficSample};
 use crate::models::gui_core::GuiTrafficStats;
 use crate::state::app_state::AppState;
 
@@ -112,10 +112,9 @@ pub(crate) fn handle_stats_sample(
     sampled_at_unix_ms: u64,
     generation: u64,
 ) {
-    let current = TrafficSample {
-        stats: totals.clone(),
-        sampled_at_unix_ms,
-    };
+    let state = app.state::<AppState>();
+    let kernel_id = state.active_kernel_id();
+    let current = TrafficSample::new(kernel_id.clone(), totals.clone(), sampled_at_unix_ms);
 
     // Tray rate uses a private baseline so one-off GUI snapshot queries cannot
     // disturb the menu-bar delta calculation.
@@ -149,7 +148,6 @@ pub(crate) fn handle_stats_sample(
     // Keep the existing one-off `gui_traffic_snapshot` seed path warm without
     // adding another kernel query loop. A newly-created ball can therefore get
     // a useful first-frame rate immediately.
-    let state = app.state::<AppState>();
     if let Ok(mut sample) = state.traffic_sample().lock() {
         *sample = Some(current);
     }
@@ -213,11 +211,17 @@ fn rate_sample(
     {
         *baseline = None;
     }
-    let snapshot = build_traffic_snapshot(totals.clone(), baseline.as_ref(), sampled_at_unix_ms);
-    *baseline = Some(TrafficSample {
-        stats: totals.clone(),
+    let snapshot = build_traffic_snapshot_for_source(
+        totals.clone(),
+        baseline.as_ref(),
         sampled_at_unix_ms,
-    });
+        "zero-stats",
+    );
+    *baseline = Some(TrafficSample::new(
+        crate::kernel::DEFAULT_KERNEL_ID,
+        totals.clone(),
+        sampled_at_unix_ms,
+    ));
     Some(snapshot)
 }
 

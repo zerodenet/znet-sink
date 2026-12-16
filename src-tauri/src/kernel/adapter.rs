@@ -1,13 +1,26 @@
-//! Kernel adapter trait.
+//! Object-safe kernel adapter trait.
 //!
-//! Defines the interface every kernel adapter must implement.
-//! Each adapter maps the kernel's native IPC protocol into a
-//! unified set of operations consumed by the GUI service layer.
+//! Defines the runtime-dispatched interface consumed by ZNet Sink services and
+//! commands. Concrete kernels (Zero by default, plus future Mihomo / sing-box /
+//! Xray or test adapters) register an `Arc<dyn KernelAdapter>` in
+//! [`KernelRegistry`](super::registry::KernelRegistry).
 //!
-//! Future kernels (sing-box, clash, etc.) implement this trait
-//! in their own sub-module under `kernel/`.
+//! ## Capability-first design
+//! Only the core identity, health, and capability methods are required. Every
+//! optional capability (DNS diagnostics, route tracing, TUN management, policy
+//! probing, recent connections, runtime hot-reload, etc.) provides a safe
+//! default returning `AppError::unsupported(...)` so partial or third-party
+//! kernels never need to emulate Zero-only features and never silently fall
+//! back to Zero IPC.
 
-use crate::errors::AppResult;
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+
+use serde_json::Value;
+
+use crate::errors::{AppError, AppResult};
 use crate::models::core::CoreIpcOptions;
 #[cfg(feature = "tool-dns")]
 use crate::models::gui_core::GuiFakeIpClearResult;
@@ -15,205 +28,423 @@ use crate::models::gui_core::GuiFakeIpClearResult;
 use crate::models::gui_core::GuiTargetProbeResult;
 use crate::models::gui_core::{
     ConfigProxyNode, GuiConnection, GuiConnectionCloseResult, GuiConnectionList,
-    GuiConnectionListOptions, GuiCoreHealth, GuiFeatureStatus, GuiPolicyGroup,
-    GuiPolicySelectionResult, GuiTrafficStats, GuiZeroCapabilities,
+    GuiConnectionListOptions, GuiCoreHealth, GuiDeviceLoadSnapshot, GuiDnsQueryFilter,
+    GuiDnsQueryRecord, GuiFeatureStatus, GuiPolicyGroup, GuiPolicySelectionResult, GuiTrafficStats,
+    GuiZeroCapabilities,
 };
+use crate::models::zero_runtime::GuiTunStatus;
 
-use serde_json::Value;
+use super::descriptor::KernelDescriptor;
 
-/// Kernel adapter trait — the uniform interface consumed by GUI services.
-///
-/// Methods are grouped into:
-/// - **Health & capabilities** — `health`, `capabilities`, `readiness_health`
-/// - **Traffic** — `traffic_stats`
-/// - **Policies** — `policy_groups`, `select_policy`, `probe_target`, `probe_policy`
-/// - **Connections** — `connections`, `recent_connections`, `connection_detail`, `close_connection`
-/// - **Config inspection** — `validate_config`, `set_mode`; full application is client-owned
-/// - **Diagnostics** — `dns_lookup`, `trace_route`
-/// - **Features** — `tun_status`, `enable_tun`, `disable_tun`, etc.
-/// - **Static** — `proxy_nodes_from_config`, `policy_groups_from_config`
-///
-/// The adapter receives `CoreIpcOptions` (resolved externally from `AppState`)
-/// so it never depends on GUI state directly.
-///
-/// **Note on `traffic_snapshot`**: Snapshot building requires reading/writing
-/// `AppState` for rate calculation, so it is NOT on this trait. The service
-/// layer calls `traffic_stats` and then uses `zero::build_traffic_snapshot`
-/// to compute rates from the previous sample in `AppState`.
-#[allow(async_fn_in_trait)]
-pub trait KernelAdapter {
-    // ── Health & capabilities ───────────────────────────────────
+/// Object-safe boxed future returned by async [`KernelAdapter`] operations.
+pub type KernelFuture<'a, T> = Pin<Box<dyn Future<Output = AppResult<T>> + Send + 'a>>;
 
-    /// Detailed health info (version, uptime, etc.).
-    async fn health(&self, options: CoreIpcOptions) -> AppResult<GuiCoreHealth>;
+/// Result of the lightweight composite overview check used by the dashboard.
+#[derive(Debug)]
+pub struct CoreOverviewResult {
+    pub process_running: bool,
+    pub available: bool,
+    pub health: Option<GuiCoreHealth>,
+    pub config: Option<Value>,
+    pub stats: GuiTrafficStats,
+    pub policy_groups: Vec<GuiPolicyGroup>,
+    pub capabilities: GuiZeroCapabilities,
+    pub last_error: Option<String>,
+}
 
-    /// Fast liveness check — ping + optional health enrichment.
-    async fn readiness_health(&self, options: CoreIpcOptions) -> AppResult<GuiCoreHealth>;
+/// Receipt returned when a non-Zero kernel adapter applies a runtime configuration
+/// through its own control channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KernelApplyReceipt {
+    pub core_instance_id: String,
+    pub persistence: String,
+}
 
-    /// Kernel capability surface (features, adapters, sinks, permissions).
-    async fn capabilities(&self, options: CoreIpcOptions) -> AppResult<GuiZeroCapabilities>;
+fn unsupported_future<'a, T: Send + 'a>(
+    kernel_name: String,
+    capability: &'static str,
+) -> KernelFuture<'a, T> {
+    Box::pin(async move {
+        Err(AppError::unsupported(format!(
+            "当前内核「{kernel_name}」不支持{capability}"
+        )))
+    })
+}
 
-    // ── Traffic ─────────────────────────────────────────────────
+/// Object-safe kernel adapter trait consumed by GUI commands and services.
+pub trait KernelAdapter: Send + Sync {
+    // ── Identity & static capability profile (required) ─────────
 
-    /// Current traffic counters.
-    async fn traffic_stats(&self, options: CoreIpcOptions) -> AppResult<GuiTrafficStats>;
+    /// Read-only descriptor of this kernel implementation's identity, transport,
+    /// static capability profile, and artifact/lifecycle policy.
+    fn descriptor(&self) -> KernelDescriptor;
 
-    // ── Policies ────────────────────────────────────────────────
+    /// Build command-line launch arguments for a managed child process.
+    /// Kernels with non-CLI or custom launch conventions override this.
+    fn build_launch_args(
+        &self,
+        _config_path: Option<&Path>,
+        _socket: Option<&Path>,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+
+    // ── Health & capabilities (required) ────────────────────────
+
+    /// Detailed health info (version, uptime, build metadata).
+    fn health<'a>(&'a self, options: CoreIpcOptions) -> KernelFuture<'a, GuiCoreHealth>;
+
+    /// Fast liveness check — defaults to [`Self::health`].
+    fn readiness_health<'a>(&'a self, options: CoreIpcOptions) -> KernelFuture<'a, GuiCoreHealth> {
+        self.health(options)
+    }
+
+    /// Kernel capability surface (features, adapters, contracts, protocols).
+    fn capabilities<'a>(&'a self, options: CoreIpcOptions)
+        -> KernelFuture<'a, GuiZeroCapabilities>;
+
+    /// Runtime feature keys declared by this kernel (used by capability surface).
+    /// Defaults to reading `capabilities().features`.
+    fn capability_feature_keys<'a>(
+        &'a self,
+        options: CoreIpcOptions,
+    ) -> KernelFuture<'a, Vec<String>> {
+        Box::pin(async move {
+            let caps = self.capabilities(options).await?;
+            Ok(caps.features)
+        })
+    }
+
+    // ── Traffic & telemetry (optional) ──────────────────────────
+
+    /// Current cumulative traffic counters.
+    fn traffic_stats<'a>(&'a self, _options: CoreIpcOptions) -> KernelFuture<'a, GuiTrafficStats> {
+        unsupported_future(self.descriptor().display_name, "实时流量统计")
+    }
+
+    /// Optional host/device load snapshot; returns `Ok(None)` when not supported.
+    fn device_load<'a>(
+        &'a self,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, Option<GuiDeviceLoadSnapshot>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Recent DNS query observations.
+    fn recent_dns_queries<'a>(
+        &'a self,
+        _filter: Option<GuiDnsQueryFilter>,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, Vec<GuiDnsQueryRecord>> {
+        unsupported_future(self.descriptor().display_name, "DNS 查询记录")
+    }
+
+    // ── Policies & probing (optional) ───────────────────────────
 
     /// All policy groups with their members and current selection.
-    async fn policy_groups(&self, options: CoreIpcOptions) -> AppResult<Vec<GuiPolicyGroup>>;
+    fn policy_groups<'a>(
+        &'a self,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, Vec<GuiPolicyGroup>> {
+        unsupported_future(self.descriptor().display_name, "策略组状态查询")
+    }
 
     /// Switch the selected outbound in a policy group.
-    async fn select_policy(
-        &self,
-        policy_tag: String,
-        target_tag: String,
-        options: CoreIpcOptions,
-    ) -> AppResult<GuiPolicySelectionResult>;
+    fn select_policy<'a>(
+        &'a self,
+        _policy_tag: String,
+        _target_tag: String,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, GuiPolicySelectionResult> {
+        unsupported_future(self.descriptor().display_name, "策略组切换")
+    }
 
     /// Probe a url_test policy group (trigger latency measurement).
     #[cfg(feature = "tool-node-probe")]
-    async fn probe_policy(&self, policy_tag: String, options: CoreIpcOptions) -> AppResult<Value>;
+    fn probe_policy<'a>(
+        &'a self,
+        _policy_tag: String,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, Value> {
+        unsupported_future(self.descriptor().display_name, "策略组测速")
+    }
+
+    /// Probe a policy group with an explicit client correlation operation ID.
+    #[cfg(feature = "tool-node-probe")]
+    fn probe_policy_with_operation_id<'a>(
+        &'a self,
+        policy_tag: String,
+        _operation_id: Option<String>,
+        options: CoreIpcOptions,
+    ) -> KernelFuture<'a, Value> {
+        self.probe_policy(policy_tag, options)
+    }
 
     /// Probe a single target for reachability and latency.
     #[cfg(feature = "tool-node-probe")]
-    async fn probe_target(
-        &self,
-        target_tag: String,
-        options: CoreIpcOptions,
-    ) -> AppResult<GuiTargetProbeResult>;
+    fn probe_target<'a>(
+        &'a self,
+        _target_tag: String,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, GuiTargetProbeResult> {
+        unsupported_future(self.descriptor().display_name, "目标连通性测速")
+    }
 
     /// Probe a single outbound through the proxy stack.
     #[cfg(feature = "tool-node-probe")]
-    async fn probe_outbound(
-        &self,
-        target_tag: String,
-        url: Option<String>,
-        options: CoreIpcOptions,
-    ) -> AppResult<GuiTargetProbeResult>;
+    fn probe_outbound<'a>(
+        &'a self,
+        _target_tag: String,
+        _url: Option<String>,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, GuiTargetProbeResult> {
+        unsupported_future(self.descriptor().display_name, "节点出站延迟测速")
+    }
 
-    // ── Connections ─────────────────────────────────────────────
+    // ── Connections (optional) ──────────────────────────────────
 
     /// Active connections / flows.
-    async fn connections(
-        &self,
-        options: Option<GuiConnectionListOptions>,
-        ipc_options: CoreIpcOptions,
-    ) -> AppResult<GuiConnectionList>;
+    fn connections<'a>(
+        &'a self,
+        _options: Option<GuiConnectionListOptions>,
+        _ipc_options: CoreIpcOptions,
+    ) -> KernelFuture<'a, GuiConnectionList> {
+        unsupported_future(self.descriptor().display_name, "活跃连接列表")
+    }
 
     /// Recently completed connections / flows.
-    async fn recent_connections(
-        &self,
-        options: Option<GuiConnectionListOptions>,
-        ipc_options: CoreIpcOptions,
-    ) -> AppResult<GuiConnectionList>;
+    fn recent_connections<'a>(
+        &'a self,
+        _options: Option<GuiConnectionListOptions>,
+        _ipc_options: CoreIpcOptions,
+    ) -> KernelFuture<'a, GuiConnectionList> {
+        unsupported_future(self.descriptor().display_name, "历史连接记录")
+    }
 
     /// Single connection detail.
-    async fn connection_detail(
-        &self,
-        flow_id: String,
-        options: CoreIpcOptions,
-    ) -> AppResult<GuiConnection>;
+    fn connection_detail<'a>(
+        &'a self,
+        _flow_id: String,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, GuiConnection> {
+        unsupported_future(self.descriptor().display_name, "连接详情查询")
+    }
 
     /// Close a connection.
-    async fn close_connection(
-        &self,
-        flow_id: String,
-        options: CoreIpcOptions,
-    ) -> AppResult<GuiConnectionCloseResult>;
+    fn close_connection<'a>(
+        &'a self,
+        _flow_id: String,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, GuiConnectionCloseResult> {
+        unsupported_future(self.descriptor().display_name, "关闭指定连接")
+    }
 
-    // ── Config ──────────────────────────────────────────────────
+    // ── Config & mode (optional) ────────────────────────────────
 
-    /// Validate a config without applying it.
-    async fn validate_config(&self, config: Value, options: CoreIpcOptions) -> AppResult<Value>;
+    /// Validate a candidate runtime configuration without applying it.
+    fn validate_config<'a>(
+        &'a self,
+        _config: Value,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, Value> {
+        unsupported_future(self.descriptor().display_name, "运行配置校验")
+    }
 
-    /// Dry-run config apply — returns impact analysis (hot-reload vs restart).
+    /// Apply a candidate runtime configuration via this kernel's control channel.
+    /// Zero's desktop path continues to use its transactional TUN/capture apply
+    /// coordinator; other kernels override this to implement hot-reload/apply.
+    fn apply_runtime_config<'a>(
+        &'a self,
+        _config: Value,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, KernelApplyReceipt> {
+        unsupported_future(self.descriptor().display_name, "运行时配置热重载")
+    }
+
     /// Set the global routing mode at runtime (hot-switch).
-    async fn set_mode(
-        &self,
-        mode: String,
-        outbound: Option<String>,
-        options: CoreIpcOptions,
-    ) -> AppResult<Value>;
+    fn set_mode<'a>(
+        &'a self,
+        _mode: String,
+        _outbound: Option<String>,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, Value> {
+        unsupported_future(self.descriptor().display_name, "代理模式切换")
+    }
 
-    // ── Diagnostics ─────────────────────────────────────────────
+    // ── Diagnostics (optional) ──────────────────────────────────
 
     /// DNS lookup diagnostic.
     #[cfg(feature = "tool-dns")]
-    async fn dns_lookup(&self, hostname: String, options: CoreIpcOptions) -> AppResult<Value>;
+    fn dns_lookup<'a>(
+        &'a self,
+        _hostname: String,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, Value> {
+        unsupported_future(self.descriptor().display_name, "DNS 解析诊断")
+    }
+
+    /// DNS lookup diagnostic with optional record type (e.g. `"A"`, `"AAAA"`).
+    #[cfg(feature = "tool-dns")]
+    fn dns_lookup_with_record_type<'a>(
+        &'a self,
+        hostname: String,
+        _record_type: Option<String>,
+        options: CoreIpcOptions,
+    ) -> KernelFuture<'a, Value> {
+        self.dns_lookup(hostname, options)
+    }
 
     /// Inspect the runtime DNS cache without mutating it.
     #[cfg(feature = "tool-dns")]
-    async fn dns_cache(
-        &self,
-        domain: Option<String>,
-        limit: Option<usize>,
-        options: CoreIpcOptions,
-    ) -> AppResult<Value>;
+    fn dns_cache<'a>(
+        &'a self,
+        _domain: Option<String>,
+        _limit: Option<usize>,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, Value> {
+        unsupported_future(self.descriptor().display_name, "DNS 缓存查询")
+    }
 
     /// Inspect a Fake-IP mapping and allocator counters without allocating.
     #[cfg(feature = "tool-dns")]
-    async fn fakeip_lookup(
-        &self,
-        domain: Option<String>,
-        ip: Option<String>,
-        options: CoreIpcOptions,
-    ) -> AppResult<Value>;
+    fn fakeip_lookup<'a>(
+        &'a self,
+        _domain: Option<String>,
+        _ip: Option<String>,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, Value> {
+        unsupported_future(self.descriptor().display_name, "Fake-IP 映射查询")
+    }
 
     /// Clear all Fake-IP mappings or one mapping selected by domain/address.
     #[cfg(feature = "tool-dns")]
-    async fn clear_fake_ip(
-        &self,
-        domain: Option<String>,
-        ip: Option<String>,
-        options: CoreIpcOptions,
-    ) -> AppResult<GuiFakeIpClearResult>;
+    fn clear_fake_ip<'a>(
+        &'a self,
+        _domain: Option<String>,
+        _ip: Option<String>,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, GuiFakeIpClearResult> {
+        unsupported_future(self.descriptor().display_name, "清理 Fake-IP 缓存")
+    }
 
     /// Route trace diagnostic.
     #[cfg(feature = "tool-route")]
-    async fn trace_route(
-        &self,
-        target: String,
-        port: u16,
-        protocol: Option<String>,
-        inbound_tag: Option<String>,
-        context: Option<crate::models::gui_core::TraceRouteContext>,
-        options: CoreIpcOptions,
-    ) -> AppResult<Value>;
+    fn trace_route<'a>(
+        &'a self,
+        _target: String,
+        _port: u16,
+        _protocol: Option<String>,
+        _inbound_tag: Option<String>,
+        _context: Option<crate::models::gui_core::TraceRouteContext>,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, Value> {
+        unsupported_future(self.descriptor().display_name, "路由追踪诊断")
+    }
 
     /// Event sink delivery status.
-    async fn sinks(&self, options: CoreIpcOptions) -> AppResult<Value>;
+    fn sinks<'a>(&'a self, _options: CoreIpcOptions) -> KernelFuture<'a, Value> {
+        unsupported_future(self.descriptor().display_name, "事件输出通道状态")
+    }
 
     /// Diagnostics overview.
-    async fn diagnostics(&self, options: CoreIpcOptions) -> AppResult<Value>;
+    fn diagnostics<'a>(&'a self, _options: CoreIpcOptions) -> KernelFuture<'a, Value> {
+        unsupported_future(self.descriptor().display_name, "内核诊断概览")
+    }
 
-    // ── Feature status ──────────────────────────────────────────
+    // ── Feature status & TUN (optional) ─────────────────────────
 
-    /// DNS subsystem status (pro-only).
-    async fn dns_status(&self, options: CoreIpcOptions) -> AppResult<GuiFeatureStatus>;
+    /// DNS subsystem status.
+    fn dns_status<'a>(&'a self, _options: CoreIpcOptions) -> KernelFuture<'a, GuiFeatureStatus> {
+        unsupported_future(self.descriptor().display_name, "DNS 运行状态查询")
+    }
 
-    /// TUN virtual network interface status.
-    async fn tun_status(&self, options: CoreIpcOptions) -> AppResult<GuiFeatureStatus>;
+    /// TUN virtual network interface feature status.
+    fn tun_status<'a>(&'a self, _options: CoreIpcOptions) -> KernelFuture<'a, GuiFeatureStatus> {
+        unsupported_future(self.descriptor().display_name, "TUN 状态查询")
+    }
+
+    /// Detailed runtime TUN snapshot (interface name, routes, host DNS).
+    fn tun_runtime_status<'a>(
+        &'a self,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, GuiTunStatus> {
+        unsupported_future(self.descriptor().display_name, "原生 TUN 管理")
+    }
 
     /// Enable TUN.
-    async fn enable_tun(&self, options: CoreIpcOptions) -> AppResult<GuiFeatureStatus>;
+    fn enable_tun<'a>(&'a self, _options: CoreIpcOptions) -> KernelFuture<'a, GuiFeatureStatus> {
+        unsupported_future(self.descriptor().display_name, "原生 TUN 启用")
+    }
 
     /// Disable TUN.
-    async fn disable_tun(&self, options: CoreIpcOptions) -> AppResult<GuiFeatureStatus>;
+    fn disable_tun<'a>(&'a self, _options: CoreIpcOptions) -> KernelFuture<'a, GuiFeatureStatus> {
+        unsupported_future(self.descriptor().display_name, "原生 TUN 停用")
+    }
 
-    /// Network stack status (pro-only).
-    async fn stack_status(&self, options: CoreIpcOptions) -> AppResult<GuiFeatureStatus>;
+    /// Network stack status.
+    fn stack_status<'a>(&'a self, _options: CoreIpcOptions) -> KernelFuture<'a, GuiFeatureStatus> {
+        unsupported_future(self.descriptor().display_name, "网络栈状态查询")
+    }
 
-    /// Rule engine status (pro-only).
-    async fn rule_status(&self, options: CoreIpcOptions) -> AppResult<GuiFeatureStatus>;
+    /// Rule engine status.
+    fn rule_status<'a>(&'a self, _options: CoreIpcOptions) -> KernelFuture<'a, GuiFeatureStatus> {
+        unsupported_future(self.descriptor().display_name, "规则引擎状态查询")
+    }
 
-    // ── Static config (no kernel running required) ──────────────
+    // ── Static config projection (no running kernel required) ───
 
-    /// Extract proxy nodes from the active config file content.
-    /// Works even when the kernel is not running.
-    fn proxy_nodes_from_config(&self, config_content: &Value) -> AppResult<Vec<ConfigProxyNode>>;
+    /// Extract proxy nodes from the active configuration content.
+    fn proxy_nodes_from_config(&self, _config_content: &Value) -> AppResult<Vec<ConfigProxyNode>> {
+        Ok(Vec::new())
+    }
 
-    /// Extract policy groups from the active config file content.
-    /// Works even when the kernel is not running.
-    fn policy_groups_from_config(&self, config_content: &Value) -> AppResult<Vec<GuiPolicyGroup>>;
+    /// Extract policy groups from the active configuration content.
+    fn policy_groups_from_config(&self, _config_content: &Value) -> AppResult<Vec<GuiPolicyGroup>> {
+        Ok(Vec::new())
+    }
+
+    /// Map outbound tag -> protocol/kind from static configuration content.
+    fn outbound_kind_map(&self, _config_content: &Value) -> HashMap<String, String> {
+        HashMap::new()
+    }
+}
+
+/// Build the lightweight dashboard overview using any registered [`KernelAdapter`].
+pub async fn core_overview_for(
+    adapter: &dyn KernelAdapter,
+    process_running: bool,
+    options: CoreIpcOptions,
+) -> CoreOverviewResult {
+    match adapter.readiness_health(options).await {
+        Ok(health) => {
+            let available = health.healthy;
+            CoreOverviewResult {
+                process_running,
+                available,
+                health: Some(health),
+                config: None,
+                stats: GuiTrafficStats::default(),
+                policy_groups: Vec::new(),
+                capabilities: GuiZeroCapabilities {
+                    available,
+                    ..GuiZeroCapabilities::default()
+                },
+                last_error: None,
+            }
+        }
+        Err(error) => CoreOverviewResult {
+            process_running,
+            available: false,
+            health: None,
+            config: None,
+            stats: GuiTrafficStats::default(),
+            policy_groups: Vec::new(),
+            capabilities: GuiZeroCapabilities {
+                available: false,
+                error: Some(error.message.clone()),
+                ..GuiZeroCapabilities::default()
+            },
+            last_error: Some(error.message),
+        },
+    }
 }

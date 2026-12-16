@@ -6,8 +6,6 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::errors::{AppError, AppResult};
-use crate::kernel::adapter::KernelAdapter;
-use crate::kernel::zero::ZeroAdapter;
 use crate::models::tool_job::{StartToolJobRequest, ToolJobId, ToolJobKind, ToolJobSnapshot};
 use crate::services::{common, core_config};
 use crate::state::app_state::AppState;
@@ -178,7 +176,7 @@ type Operation<'a> = Pin<Box<dyn Future<Output = AppResult<Value>> + Send + 'a>>
 fn execute<'a>(state: &'a AppState, kind: ToolJobKind, params: Value) -> Operation<'a> {
     Box::pin(async move {
         let options = core_config::ipc_options_from_app_config(&state.get_app_config()?.core);
-        let adapter = ZeroAdapter::new();
+        let adapter = state.active_kernel()?;
         match kind {
             #[cfg(feature = "tool-dns")]
             ToolJobKind::DnsLookup => {

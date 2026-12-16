@@ -2,8 +2,6 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, State};
 
 use crate::errors::{AppError, AppResult};
-use crate::kernel::adapter::KernelAdapter;
-use crate::kernel::zero::ZeroAdapter;
 use crate::models::core::CoreIpcOptions;
 use crate::models::core_process::CoreProcessState;
 use crate::services::core_config;
@@ -131,7 +129,7 @@ pub async fn system_proxy_reset(
 }
 
 async fn ensure_core_ready(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
-    let adapter = ZeroAdapter::new();
+    let adapter = state.active_kernel()?;
     let opts = default_ipc_opts(state.inner());
     if matches!(adapter.readiness_health(opts).await, Ok(health) if health.healthy) {
         return Ok(());
@@ -157,7 +155,7 @@ async fn ensure_core_ready(app_handle: AppHandle, state: State<'_, AppState>) ->
 async fn wait_for_core_ready(state: &AppState) -> AppResult<()> {
     let started = Instant::now();
     let mut last_error = None;
-    let adapter = ZeroAdapter::new();
+    let adapter = state.active_kernel()?;
 
     while started.elapsed() < CORE_READY_WAIT_TIMEOUT {
         let opts = default_ipc_opts(state);

@@ -32,8 +32,7 @@ fn start_inner(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<C
     // configuration is applied over the bound control connection after readiness.
     core_config::prepare_bootstrap(state.inner())?;
 
-    let config = state.get_app_config()?.core;
-    let snapshot = core_config::snapshot_from_config(&config)?;
+    let snapshot = core_config::snapshot_for_state(state.inner())?;
     if snapshot.config_path.is_none() || snapshot.config_exists != Some(true) {
         return Err(AppError {
             code: "core_config_required",

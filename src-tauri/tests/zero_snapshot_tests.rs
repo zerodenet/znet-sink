@@ -46,14 +46,15 @@ fn first_traffic_snapshot_is_unstable_baseline() {
 
 #[test]
 fn second_traffic_snapshot_reports_rates() {
-    let previous = TrafficSample {
-        stats: GuiTrafficStats {
+    let previous = TrafficSample::new(
+        "zero",
+        GuiTrafficStats {
             bytes_up: 100,
             bytes_down: 200,
             ..GuiTrafficStats::default()
         },
-        sampled_at_unix_ms: 1_000,
-    };
+        1_000,
+    );
 
     let snapshot = build_traffic_snapshot(
         GuiTrafficStats {
@@ -73,14 +74,15 @@ fn second_traffic_snapshot_reports_rates() {
 
 #[test]
 fn snapshot_with_short_interval_is_unstable() {
-    let previous = TrafficSample {
-        stats: GuiTrafficStats {
+    let previous = TrafficSample::new(
+        "zero",
+        GuiTrafficStats {
             bytes_up: 100,
             bytes_down: 200,
             ..GuiTrafficStats::default()
         },
-        sampled_at_unix_ms: 1_000,
-    };
+        1_000,
+    );
 
     let snapshot = build_traffic_snapshot(
         GuiTrafficStats {

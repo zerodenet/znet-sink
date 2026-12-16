@@ -1,7 +1,7 @@
 use serde_json::Value;
 use tauri::{AppHandle, State};
 
-use crate::errors::AppResult;
+use crate::errors::{AppError, AppResult};
 use crate::kernel::protocol as ipc;
 use crate::kernel::zero::queries;
 use crate::models::core::{CoreCallResult, CoreEndpoint, CoreEventSubscription, CoreIpcOptions};
@@ -216,10 +216,22 @@ pub fn core_events_stop(state: State<'_, AppState>) -> u64 {
     state.next_core_event_generation()
 }
 
+fn require_raw_ipc(state: &AppState) -> AppResult<()> {
+    let descriptor = state.active_kernel_descriptor()?;
+    if !descriptor.capabilities.raw_ipc {
+        return Err(AppError::unsupported(format!(
+            "当前内核「{}」不支持原生 Zero IPC 控制通道",
+            descriptor.display_name
+        )));
+    }
+    Ok(())
+}
+
 fn resolve_options(
     state: &AppState,
     options: Option<CoreIpcOptions>,
 ) -> AppResult<Option<CoreIpcOptions>> {
+    require_raw_ipc(state)?;
     if options
         .as_ref()
         .and_then(|options| options.socket.as_deref())

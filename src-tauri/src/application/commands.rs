@@ -187,6 +187,7 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         gui_core_commands::gui_probe_job_list,
         #[cfg(feature = "tool-node-probe")]
         gui_core_commands::gui_probe_job_cancel,
+        gui_core_commands::gui_active_kernel_descriptor,
         gui_core_commands::gui_core_health,
         gui_core_commands::gui_zero_capabilities,
         gui_core_commands::gui_traffic_stats,

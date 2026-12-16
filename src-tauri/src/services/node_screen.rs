@@ -7,8 +7,6 @@ use crate::client_core::{
     ProbeObservationSource, SourceStatus,
 };
 use crate::errors::AppResult;
-use crate::kernel::adapter::KernelAdapter;
-use crate::kernel::zero::ZeroAdapter;
 use crate::models::gui_core::{ConfigProxyNode, GuiPolicyGroup, GuiPolicyMember};
 use crate::models::logs::LogLevel;
 use crate::services::{core_config, logs};
@@ -43,7 +41,7 @@ pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeS
     };
 
     let active_content = crate::configuration::user_endpoints::active_source(state)?;
-    let adapter = ZeroAdapter::new();
+    let adapter = state.active_kernel()?;
     let config_nodes = active_content
         .as_ref()
         .map(|content| adapter.proxy_nodes_from_config(content))

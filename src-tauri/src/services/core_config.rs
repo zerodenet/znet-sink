@@ -22,7 +22,12 @@ const MANAGED_CORE_LOG_FILE: &str = "core.log.jsonl";
 
 pub fn snapshot(state: State<'_, AppState>) -> AppResult<CoreConfigSnapshot> {
     let app = state.get_app_config()?;
-    snapshot_from_app(&app)
+    snapshot_from_app_with_registry(&app, state.kernel_registry())
+}
+
+pub(crate) fn snapshot_for_state(state: &AppState) -> AppResult<CoreConfigSnapshot> {
+    let app = state.get_app_config()?;
+    snapshot_from_app_with_registry(&app, state.kernel_registry())
 }
 
 pub fn inspect(state: State<'_, AppState>) -> AppResult<CoreKernelInfo> {
@@ -85,15 +90,26 @@ pub fn ipc_options_from_app_config(config: &AppCoreConfig) -> CoreIpcOptions {
 pub fn snapshot_from_app(
     app: &crate::models::app_config::AppConfig,
 ) -> AppResult<CoreConfigSnapshot> {
+    let registry = crate::kernel::KernelRegistry::with_builtin_defaults();
+    snapshot_from_app_with_registry(app, &registry)
+}
+
+fn snapshot_from_app_with_registry(
+    app: &crate::models::app_config::AppConfig,
+    registry: &crate::kernel::KernelRegistry,
+) -> AppResult<CoreConfigSnapshot> {
     let config = &app.core;
     let executable_path = resolve_executable_path(config);
     let executable_exists = executable_path.as_ref().is_some_and(|path| path.is_file());
     let working_dir = resolve_working_dir(config, executable_path.as_deref());
     let config_path = data_dir().ok().map(|dir| dir.join(BOOTSTRAP_FILE));
     let socket = resolve_socket_for_runtime(config, executable_path.as_deref());
-    let endpoint = endpoint_from_socket(socket.as_deref())?;
+    let endpoint = endpoint_from_socket_for_kernel(socket.as_deref(), &config.kernel)?;
     let launch_socket = resolve_launch_socket(config, executable_path.as_deref());
-    let launch_args = launch_args(config_path.as_deref(), launch_socket.as_deref());
+    let launch_args = match registry.resolve(&config.kernel) {
+        Ok(adapter) => adapter.build_launch_args(config_path.as_deref(), launch_socket.as_deref()),
+        Err(_) => Vec::new(),
+    };
 
     let mut warnings = Vec::new();
     if executable_path.is_none() {
@@ -222,12 +238,19 @@ fn resolve_socket_for_runtime(
 }
 
 pub fn endpoint_from_socket(socket: Option<&Path>) -> AppResult<CoreEndpoint> {
+    endpoint_from_socket_for_kernel(socket, crate::kernel::DEFAULT_KERNEL_ID)
+}
+
+fn endpoint_from_socket_for_kernel(
+    socket: Option<&Path>,
+    kernel_id: &str,
+) -> AppResult<CoreEndpoint> {
     match socket {
         Some(socket) => Ok(CoreEndpoint {
             transport: transport::transport_name(),
             path: path_to_string(socket),
         }),
-        None => transport::default_endpoint("zero"),
+        None => transport::default_endpoint(&crate::kernel::normalize_kernel_id(kernel_id)),
     }
 }
 
@@ -280,19 +303,6 @@ fn default_launch_socket_path(
             std::process::id(),
         ))
     })
-}
-
-fn launch_args(config_path: Option<&Path>, socket: Option<&Path>) -> Vec<String> {
-    let mut args = vec!["run".to_string()];
-    args.push("--parent-lifetime-stdin".to_string());
-    if let Some(socket) = socket {
-        args.push("--control-socket".to_string());
-        args.push(path_to_string(socket));
-    }
-    if let Some(config_path) = config_path {
-        args.push(path_to_string(config_path));
-    }
-    args
 }
 
 pub fn write_core_config(path: &Path, content: &serde_json::Value) -> AppResult<()> {

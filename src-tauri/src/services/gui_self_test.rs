@@ -2,8 +2,6 @@ use serde_json::json;
 use tauri::State;
 
 use crate::errors::AppResult;
-use crate::kernel::adapter::KernelAdapter;
-use crate::kernel::zero::ZeroAdapter;
 use crate::models::{
     core_process::CoreProcessState,
     gui_core::{
@@ -27,8 +25,15 @@ pub async fn snapshot(state: State<'_, AppState>) -> AppResult<GuiSelfTestSnapsh
     checks.push(check_core_config(&core_config));
     checks.push(check_local_proxy(&connection));
     let tun = if connection.core_available {
-        let options = core_config::ipc_options_from_app_config(&state.get_app_config()?.core);
-        Some(crate::kernel::zero::runtime::tun_status(Some(options)).await)
+        let adapter = state.active_kernel().ok();
+        if let Some(adapter) =
+            adapter.filter(|kernel| kernel.descriptor().capabilities.tun_management)
+        {
+            let options = core_config::ipc_options_from_app_config(&state.get_app_config()?.core);
+            Some(adapter.tun_runtime_status(options).await)
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -340,7 +345,16 @@ async fn check_core_health(state: &AppState, connection: &GuiConnectionStatus) -
     let opts = core_config::ipc_options_from_app_config(
         &state.get_app_config().map(|c| c.core).unwrap_or_default(),
     );
-    let adapter = ZeroAdapter::new();
+    let adapter = match state.active_kernel() {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            return fail(
+                "coreHealth",
+                format!("active kernel is unavailable: {}", error.message),
+                Some(json!({ "code": error.code, "details": error.details })),
+            );
+        }
+    };
 
     match adapter.health(opts).await {
         Ok(health) if health.healthy => pass(

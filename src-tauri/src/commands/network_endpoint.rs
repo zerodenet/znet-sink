@@ -17,8 +17,20 @@ fn options(state: &AppState) -> AppResult<CoreIpcOptions> {
     ))
 }
 
+fn require_endpoints_capability(state: &AppState) -> AppResult<()> {
+    let descriptor = state.active_kernel_descriptor()?;
+    if !descriptor.capabilities.network_endpoints {
+        return Err(crate::errors::AppError::unsupported(format!(
+            "当前内核「{}」不支持原生网络端点运行态管理",
+            descriptor.display_name
+        )));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn gui_endpoint_catalog(state: State<'_, AppState>) -> AppResult<ManagedCatalog> {
+    require_endpoints_capability(state.inner())?;
     let _operation = state.proxy_config_operation().lock().await;
     managed::catalog(state.inner(), options(state.inner())?).await
 }
@@ -29,6 +41,7 @@ pub async fn gui_endpoint_details(
     endpoint_id: String,
     core_instance_id: String,
 ) -> AppResult<Value> {
+    require_endpoints_capability(state.inner())?;
     network_endpoint::details(endpoint_id, core_instance_id, options(state.inner())?).await
 }
 
@@ -37,6 +50,7 @@ pub async fn gui_endpoint_control(
     state: State<'_, AppState>,
     input: ManagedInput,
 ) -> AppResult<Value> {
+    require_endpoints_capability(state.inner())?;
     let _operation = state.proxy_config_operation().lock().await;
     managed::control(state.inner(), input, options(state.inner())?).await
 }

@@ -2,8 +2,6 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, State};
 
 use crate::errors::{AppError, AppResult};
-use crate::kernel::adapter::KernelAdapter;
-use crate::kernel::zero::ZeroAdapter;
 use crate::models::{
     core_process::CoreProcessState,
     gui_core::{GuiConnectionStatus, GuiCoreHealth},
@@ -155,7 +153,8 @@ async fn build_status(
         process.pid = None;
     }
 
-    let adapter = ZeroAdapter::new();
+    let adapter = state.active_kernel()?;
+    let kernel_id = adapter.descriptor().id;
     let opts = default_ipc_opts(state);
     let health = adapter.readiness_health(opts).await.ok();
     // Reuse the latest `stats.sampled` push cached by the shared event stream
@@ -168,7 +167,10 @@ async fn build_status(
             .lock()
             .ok()
             .and_then(|guard| guard.clone())
-            .filter(|sample| now_ms.saturating_sub(sample.sampled_at_unix_ms) <= 5_000)
+            .filter(|sample| {
+                sample.kernel_id == kernel_id
+                    && now_ms.saturating_sub(sample.sampled_at_unix_ms) <= 5_000
+            })
             .map(|sample| sample.stats);
         match cached {
             Some(stats) => stats,
@@ -290,7 +292,7 @@ async fn wait_for_health(state: &AppState) -> AppResult<GuiCoreHealth> {
     let mut last_error = None;
     let mut last_unhealthy = None;
 
-    let adapter = ZeroAdapter::new();
+    let adapter = state.active_kernel()?;
     while started.elapsed() < HEALTH_WAIT_TIMEOUT {
         let opts = default_ipc_opts(state);
         match adapter.readiness_health(opts).await {

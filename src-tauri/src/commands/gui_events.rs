@@ -12,6 +12,13 @@ pub fn gui_events_start(
     events: Option<Vec<String>>,
     options: Option<CoreIpcOptions>,
 ) -> AppResult<GuiEventSubscription> {
+    let descriptor = state.active_kernel_descriptor()?;
+    if !descriptor.capabilities.live_event_stream {
+        return Err(crate::errors::AppError::unsupported(format!(
+            "当前内核「{}」不支持实时事件流订阅",
+            descriptor.display_name
+        )));
+    }
     crate::kernel::connection::event_filter::EventFilter::new(events.clone())?;
     let options = resolve_options(&state, options)?;
     let binding = znet_engine_client::Binding {

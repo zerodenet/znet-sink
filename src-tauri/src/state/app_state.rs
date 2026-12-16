@@ -13,7 +13,8 @@ use crate::client_core::{
     SourceStatus,
 };
 use crate::errors::{AppError, AppResult};
-use crate::kernel::zero::adapter::TrafficSample;
+use crate::kernel::traffic::TrafficSample;
+use crate::kernel::{normalize_kernel_id, KernelAdapter, KernelDescriptor, KernelRegistry};
 use crate::models::{
     app_config::AppConfig, logs::LogEntry, proxy_config::ProxyConfig, rule_set::BuiltinRuleSet,
 };
@@ -62,7 +63,8 @@ pub struct AppStateInner {
     logs: Mutex<Vec<LogEntry>>,
     traffic_sample: Mutex<Option<TrafficSample>>,
     runtime_host: crate::runtime_host::Host,
-    zero_features_cache: Mutex<Option<ZeroFeaturesCache>>,
+    kernel_registry: Arc<KernelRegistry>,
+    kernel_features_cache: Mutex<Option<KernelFeaturesCache>>,
     /// Set to `true` the moment shutdown begins. Long-lived background
     /// tasks (core-process watchdog, event streams) poll this to stop
     /// restarting/reconnecting instead of fighting the shutdown sequence.
@@ -70,7 +72,8 @@ pub struct AppStateInner {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ZeroFeaturesCache {
+pub(crate) struct KernelFeaturesCache {
+    pub kernel_id: String,
     pub features: Vec<String>,
     pub cached_at_unix_ms: u64,
 }
@@ -183,9 +186,35 @@ impl AppState {
             logs: Mutex::new(logs),
             traffic_sample: Mutex::new(None),
             runtime_host: crate::runtime_host::Host::default(),
-            zero_features_cache: Mutex::new(None),
+            kernel_registry: Arc::new(KernelRegistry::with_builtin_defaults()),
+            kernel_features_cache: Mutex::new(None),
             shutting_down: Arc::new(AtomicBool::new(false)),
         }))
+    }
+
+    pub(crate) fn kernel_registry(&self) -> &Arc<KernelRegistry> {
+        &self.kernel_registry
+    }
+
+    pub(crate) fn active_kernel_id(&self) -> String {
+        self.app_config
+            .read()
+            .map(|cfg| normalize_kernel_id(&cfg.core.kernel))
+            .unwrap_or_else(|_| crate::kernel::DEFAULT_KERNEL_ID.to_string())
+    }
+
+    pub(crate) fn active_kernel(&self) -> AppResult<Arc<dyn KernelAdapter>> {
+        let kernel_id = self.active_kernel_id();
+        self.kernel_registry.resolve(&kernel_id)
+    }
+
+    pub(crate) fn active_kernel_descriptor(&self) -> AppResult<KernelDescriptor> {
+        Ok(self.active_kernel()?.descriptor())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn register_kernel(&self, adapter: Arc<dyn KernelAdapter>) {
+        self.kernel_registry.register(adapter);
     }
 
     #[cfg(any(feature = "tool-dns", feature = "tool-route"))]
@@ -804,6 +833,8 @@ impl AppState {
             .as_deref()
             .and_then(|id| loaded.proxy_configs.iter().find(|p| p.id == id))
             .cloned();
+        let kernel_changed = normalize_kernel_id(&app.core.kernel)
+            != normalize_kernel_id(&loaded.app_config.core.kernel);
         let mut configs = self
             .proxy_configs
             .write()
@@ -812,7 +843,24 @@ impl AppState {
         *app = loaded.app_config;
         drop(configs);
         drop(app);
+        if kernel_changed {
+            self.clear_kernel_runtime_caches();
+        }
         Ok(active_ref)
+    }
+
+    /// Clear per-kernel cached capabilities, traffic baselines, and confirmed
+    /// runtime apply snapshots so switching kernels can never leak stale state.
+    pub(crate) fn clear_kernel_runtime_caches(&self) {
+        if let Ok(mut cache) = self.kernel_features_cache.lock() {
+            *cache = None;
+        }
+        if let Ok(mut sample) = self.traffic_sample.lock() {
+            *sample = None;
+        }
+        if let Ok(mut applied) = self.last_applied.lock() {
+            *applied = None;
+        }
     }
 
     pub fn sync_memory_from_db(&self) -> AppResult<()> {
@@ -865,8 +913,8 @@ impl AppState {
         &self.runtime_host
     }
 
-    pub(crate) fn zero_features_cache(&self) -> &Mutex<Option<ZeroFeaturesCache>> {
-        &self.zero_features_cache
+    pub(crate) fn kernel_features_cache(&self) -> &Mutex<Option<KernelFeaturesCache>> {
+        &self.kernel_features_cache
     }
 
     /// Returns `true` once shutdown has begun.

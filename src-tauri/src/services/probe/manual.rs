@@ -8,8 +8,7 @@ use crate::client_core::{
     ProbeTargetResult, StartProbeRequest,
 };
 use crate::errors::AppError;
-use crate::kernel::adapter::KernelAdapter;
-use crate::kernel::zero::{commands, ZeroAdapter};
+use crate::kernel::zero::commands;
 use crate::models::gui_core::GuiPolicyProbeCompletedEvent;
 use crate::models::logs::LogLevel;
 use crate::services::{common, core_config, logs};
@@ -46,7 +45,7 @@ pub fn normalize_start_request(
     let active_content = state
         .get_active_proxy_config()?
         .and_then(|profile| profile.content);
-    let adapter = ZeroAdapter::new();
+    let adapter = state.active_kernel()?;
     let groups = active_content
         .as_ref()
         .map(|content| adapter.policy_groups_from_config(content))
@@ -204,12 +203,35 @@ pub async fn probe_single(state: &AppState, job_id: ProbeJobId, target_tag: &str
         })
         .unwrap_or_else(|| std::time::Duration::from_secs(30));
     let operation_scope = format!("job:{}:outbound", job_id.0);
+    let adapter = match state.active_kernel() {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            let result = ProbeResult {
+                target_tag,
+                reachable: false,
+                latency_ms: None,
+                message: Some(error.message.clone()),
+                kernel_message: None,
+                client_error_code: Some(error.code.to_string()),
+            };
+            log_probe_response(
+                state,
+                job_id,
+                &result,
+                requested_at_unix_ms,
+                started.elapsed().as_millis() as u64,
+                Some(error.code),
+                error.details.as_ref(),
+            );
+            return result;
+        }
+    };
     match crate::services::native_operation::execute_async(
         state,
         "kernel.probe",
         &operation_scope,
         timeout,
-        commands::probe_outbound(target_tag.clone(), Some(url), options),
+        adapter.probe_outbound(target_tag.clone(), Some(url), options.unwrap_or_default()),
     )
     .await
     {
@@ -282,7 +304,7 @@ fn log_probe_request(
             "probeKind": "outbound",
             "affectsPolicySelection": false,
             "observer": "znet-sink",
-            "peer": "zero-core",
+            "peer": state.active_kernel_id(),
             "direction": "request",
             "probeJobId": job_id.0,
             "targetTag": target_tag,
@@ -339,7 +361,7 @@ fn log_probe_response(
             "probeKind": "outbound",
             "affectsPolicySelection": false,
             "observer": "znet-sink",
-            "peer": "zero-core",
+            "peer": state.active_kernel_id(),
             "direction": "response",
             "probeJobId": job_id.0,
             "targetTag": result.target_tag,
@@ -442,6 +464,13 @@ async fn run_policy_probe_job(app_handle: AppHandle, job: ProbeJobSnapshot) {
                 continue;
             }
         };
+        let adapter = match state.active_kernel() {
+            Ok(adapter) => adapter,
+            Err(error) => {
+                record_policy_job_failure(&app_handle, &job, policy_tag, error.message);
+                continue;
+            }
+        };
         let requested_operation_id = format!("gui-manual-policy-{}", job.id.0);
         state
             .probe_runtime()
@@ -457,10 +486,10 @@ async fn run_policy_probe_job(app_handle: AppHandle, job: ProbeJobSnapshot) {
                     .max(1),
             )
             .min(std::time::Duration::from_secs(60)),
-            commands::probe_policy_with_operation_id(
+            adapter.probe_policy_with_operation_id(
                 policy_tag.clone(),
                 Some(requested_operation_id),
-                options,
+                options.unwrap_or_default(),
             ),
         )
         .await;

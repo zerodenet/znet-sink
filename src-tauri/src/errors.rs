@@ -45,6 +45,14 @@ impl AppError {
         }
     }
 
+    pub(crate) fn unsupported(message: impl Into<String>) -> Self {
+        Self {
+            code: "unsupported",
+            message: message.into(),
+            details: None,
+        }
+    }
+
     pub(crate) fn authorization_cancelled(message: impl Into<String>) -> Self {
         Self {
             code: "authorization_cancelled",

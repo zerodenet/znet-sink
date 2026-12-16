@@ -30,13 +30,29 @@
 
 pub mod adapter;
 pub mod connection;
+pub mod descriptor;
 pub mod observation;
 pub mod protocol;
+pub mod registry;
+pub mod traffic;
 pub mod transport;
 pub mod zero;
 
-pub use adapter::KernelAdapter;
+pub use adapter::{core_overview_for, CoreOverviewResult, KernelAdapter, KernelApplyReceipt};
+pub use descriptor::{
+    normalize_kernel_id, KernelArtifactPolicy, KernelCapabilityState, KernelControlTransport,
+    KernelDescriptor, KernelStaticCapabilities, DEFAULT_KERNEL_ID,
+};
+pub use registry::KernelRegistry;
 
 pub(crate) mod configuration;
 
 pub(crate) mod redaction;
+
+#[cfg(test)]
+#[path = "multi_kernel_tests.rs"]
+mod multi_kernel_tests;
+
+#[cfg(test)]
+#[path = "architecture_tests.rs"]
+mod architecture_tests;

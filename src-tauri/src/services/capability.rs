@@ -50,7 +50,8 @@ pub async fn interaction_surface(
     let mobile_presentation = cfg!(any(target_os = "android", target_os = "ios"))
         || matches!(presentation, Some(InteractionPresentation::Mobile));
     let is_pro = full_management_presentation(&ui_mode, presentation);
-    let zero_features = cached_or_query_zero_features(state.inner()).await;
+    let active_kernel_descriptor = state.active_kernel_descriptor().ok();
+    let kernel_features = cached_or_query_kernel_features(state.inner()).await;
     let app_config = state.get_app_config()?;
     let ui = app_config.ui;
     let active = state.get_active_proxy_config()?;
@@ -67,8 +68,9 @@ pub async fn interaction_surface(
         Some(state.inner()),
         crate::models::logs::LogLevel::Debug,
         format!(
-            "interaction_surface: mode={ui_mode}, {} features, took {:?}",
-            zero_features.len(),
+            "interaction_surface: mode={ui_mode}, kernel={}, {} features, took {:?}",
+            state.active_kernel_id(),
+            kernel_features.len(),
             start.elapsed(),
         ),
     );
@@ -85,8 +87,16 @@ pub async fn interaction_surface(
             has_active_config,
             mobile_presentation || endpoints_menu_visible(&ui, has_endpoints),
         ),
-        actions: action_items(is_pro, &zero_features),
-        features: feature_surface_items(is_pro, &zero_features),
+        actions: action_items_for_kernel(
+            is_pro,
+            &kernel_features,
+            active_kernel_descriptor.as_ref(),
+        ),
+        features: feature_surface_items_for_kernel(
+            is_pro,
+            &kernel_features,
+            active_kernel_descriptor.as_ref(),
+        ),
     })
 }
 
@@ -101,73 +111,88 @@ fn full_management_presentation(
         || interaction_mode::is_pro_mode(ui_mode)
 }
 
-/// Return cached zero_features if fresh enough, otherwise query the core and update the cache.
-///
-/// Skips the core IPC entirely when the core process is not running.
-async fn cached_or_query_zero_features(state: &AppState) -> Vec<String> {
+/// Return cached kernel runtime features if fresh enough for the active kernel,
+/// otherwise query the active kernel adapter and update the cache.
+async fn cached_or_query_kernel_features(state: &AppState) -> Vec<String> {
     if cfg!(any(target_os = "android", target_os = "ios")) {
         // Until the native runtime bridge exists, client navigation remains
         // available without querying or restoring a desktop core cache.
         return Vec::new();
     }
     let now = common::now_unix_ms();
+    let kernel_id = state.active_kernel_id();
 
-    // Check cache
-    if let Ok(cache) = lock(state.zero_features_cache(), "zero_features_cache") {
+    // Check cache (strictly scoped to the active kernel_id so switching kernels
+    // never serves capabilities from the previous implementation).
+    if let Ok(cache) = lock(state.kernel_features_cache(), "kernel_features_cache") {
         if let Some(ref cached) = *cache {
-            if now.saturating_sub(cached.cached_at_unix_ms) < ZERO_FEATURES_CACHE_TTL_MS {
+            if cached.kernel_id == kernel_id
+                && now.saturating_sub(cached.cached_at_unix_ms) < ZERO_FEATURES_CACHE_TTL_MS
+            {
                 return cached.features.clone();
             }
         }
     }
 
-    // Try-lock: if the core_process lock is held (kernel starting/stopping),
-    // skip IPC immediately instead of blocking the UI thread waiting for the
-    // lock.  Fall back to cached or empty features — the interaction surface
-    // will be refreshed once the kernel is running and the cache expires.
-    let core_running = state
-        .runtime_host()
-        .try_process_status()
-        .map(|process| process.state == crate::models::core_process::CoreProcessState::Running)
-        .unwrap_or(false);
-
-    if !core_running {
-        crate::services::logs::znet_log(
-            Some(state),
-            crate::models::logs::LogLevel::Debug,
-            "zero_features: core not running (or lock held), skipping IPC query",
-        );
-        if let Ok(cache) = lock(state.zero_features_cache(), "zero_features_cache") {
-            if let Some(ref cached) = *cache {
-                return cached.features.clone();
-            }
-        }
+    let Ok(adapter) = state.active_kernel() else {
         return Vec::new();
+    };
+    let descriptor = adapter.descriptor();
+
+    // For locally spawned IPC kernels, skip IPC when the managed process isn't running.
+    // Non-IPC / externally hosted adapters (e.g. HTTP API or in-process test kernels)
+    // can be queried directly through their adapter boundary.
+    let requires_managed_process = matches!(
+        descriptor.control_transport,
+        crate::kernel::KernelControlTransport::LocalIpc
+    );
+    if requires_managed_process {
+        let core_running = state
+            .runtime_host()
+            .try_process_status()
+            .map(|process| process.state == crate::models::core_process::CoreProcessState::Running)
+            .unwrap_or(false);
+
+        if !core_running {
+            crate::services::logs::znet_log(
+                Some(state),
+                crate::models::logs::LogLevel::Debug,
+                "kernel_features: core not running (or lock held), skipping adapter query",
+            );
+            if let Ok(cache) = lock(state.kernel_features_cache(), "kernel_features_cache") {
+                if let Some(ref cached) = *cache {
+                    if cached.kernel_id == kernel_id {
+                        return cached.features.clone();
+                    }
+                }
+            }
+            return Vec::new();
+        }
     }
 
-    // Cache miss + core running — query core
+    // Cache miss — query active kernel adapter
     let query_start = std::time::Instant::now();
-    let features = {
-        let opts = crate::services::core_config::ipc_options_from_app_config(
-            &state.get_app_config().map(|c| c.core).unwrap_or_default(),
-        );
-        crate::kernel::zero::queries::capability_feature_keys(Some(opts))
-    }
-    .await
-    .unwrap_or_default();
+    let opts = crate::services::core_config::ipc_options_from_app_config(
+        &state.get_app_config().map(|c| c.core).unwrap_or_default(),
+    );
+    let features = adapter
+        .capability_feature_keys(opts)
+        .await
+        .unwrap_or_default();
     crate::services::logs::znet_log(
         Some(state),
         crate::models::logs::LogLevel::Debug,
         format!(
-            "zero_features cache miss: core query took {:?}, got {} features",
+            "kernel_features cache miss ({kernel_id}): query took {:?}, got {} features",
             query_start.elapsed(),
             features.len(),
         ),
     );
 
     // Update cache
-    if let Ok(mut cache) = lock(state.zero_features_cache(), "zero_features_cache") {
-        *cache = Some(crate::state::app_state::ZeroFeaturesCache {
+    if let Ok(mut cache) = lock(state.kernel_features_cache(), "kernel_features_cache") {
+        *cache = Some(crate::state::app_state::KernelFeaturesCache {
+            kernel_id,
             features: features.clone(),
             cached_at_unix_ms: now,
         });
@@ -292,6 +317,96 @@ fn navigation_items(
         }
     }
 
+    items
+}
+
+pub(crate) fn action_items_for_kernel(
+    is_pro: bool,
+    kernel_features: &[String],
+    descriptor: Option<&crate::kernel::KernelDescriptor>,
+) -> Vec<InteractionSurfaceItem> {
+    let mut items = action_items(is_pro, kernel_features);
+    if let Some(desc) = descriptor {
+        let caps = &desc.capabilities;
+        for item in &mut items {
+            let (static_supported, pro_only) = match item.key.as_str() {
+                "core.ipc.query" | "core.ipc.command" | "core.ipc.request" => (caps.raw_ipc, true),
+                "core.config.validate" => (caps.config_validate, true),
+                "core.policy.probe" => (caps.policy_probe, true),
+                "policies.list" => (caps.policy_groups, false),
+                "policies.select" => (caps.policy_selection, false),
+                "core.stats" | "traffic.snapshot" => (caps.traffic_stats, false),
+                "core.connections.list" | "core.connections.detail" => {
+                    (caps.active_connections, true)
+                }
+                "core.flow.close" => (caps.connection_close, true),
+                "tun.status" => (caps.tun_management, true),
+                "stack.status" => (caps.raw_ipc, true),
+                _ => (true, false),
+            };
+            if !static_supported {
+                item.operable = false;
+                item.readonly = true;
+                item.reason = Some(format!("kernel {} does not support {}", desc.id, item.key));
+            } else if !caps.raw_ipc && (!pro_only || is_pro) {
+                // Non-Zero kernels declare capabilities via KernelDescriptor rather
+                // than Zero's internal IPC feature strings (e.g. "flow_snapshot").
+                if matches!(
+                    item.key.as_str(),
+                    "core.stats"
+                        | "traffic.snapshot"
+                        | "core.connections.list"
+                        | "core.connections.detail"
+                        | "core.flow.close"
+                        | "tun.status"
+                ) {
+                    item.visible = true;
+                    item.operable = true;
+                    item.readonly = false;
+                    item.reason = None;
+                }
+            }
+        }
+    }
+    items
+}
+
+pub(crate) fn feature_surface_items_for_kernel(
+    is_pro: bool,
+    kernel_features: &[String],
+    descriptor: Option<&crate::kernel::KernelDescriptor>,
+) -> Vec<InteractionSurfaceItem> {
+    let mut items = feature_surface_items(is_pro, kernel_features);
+    if let Some(desc) = descriptor {
+        let caps = &desc.capabilities;
+        for item in &mut items {
+            let (static_supported, pro_only) = match item.key.as_str() {
+                "rawIpc" | "systemStack" => (caps.raw_ipc, true),
+                "tun" => (caps.tun_management, true),
+                "dns" => (caps.dns_diagnostics, true),
+                "diagnostics" => (caps.dns_diagnostics || caps.route_trace, true),
+                "connections" => (caps.active_connections, true),
+                "traffic" => (caps.traffic_stats, false),
+                "policySelection" => (caps.policy_selection, false),
+                _ => (true, false),
+            };
+            if !static_supported {
+                item.operable = false;
+                item.readonly = true;
+                item.reason = Some(format!("kernel {} does not support {}", desc.id, item.key));
+            } else if !caps.raw_ipc && (!pro_only || is_pro) {
+                if matches!(
+                    item.key.as_str(),
+                    "traffic" | "policySelection" | "connections" | "tun" | "dns" | "diagnostics"
+                ) {
+                    item.visible = true;
+                    item.operable = true;
+                    item.readonly = false;
+                    item.reason = None;
+                }
+            }
+        }
+    }
     items
 }
 

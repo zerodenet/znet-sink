@@ -14,20 +14,35 @@ fn options(state: &AppState) -> AppResult<CoreIpcOptions> {
         &state.get_app_config()?.core,
     ))
 }
+fn require_traffic_observation(state: &AppState) -> AppResult<()> {
+    let descriptor = state.active_kernel_descriptor()?;
+    if !descriptor.capabilities.raw_ipc {
+        return Err(crate::errors::AppError::unsupported(format!(
+            "当前内核「{}」不支持原生多维流量观测协议",
+            descriptor.display_name
+        )));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn gui_traffic_discover(state: State<'_, AppState>) -> AppResult<Value> {
+    require_traffic_observation(state.inner())?;
     traffic_observation::discover(options(state.inner())?).await
 }
 #[tauri::command]
 pub async fn gui_traffic_page(state: State<'_, AppState>, input: ListInput) -> AppResult<Value> {
+    require_traffic_observation(state.inner())?;
     traffic_observation::page(input, options(state.inner())?).await
 }
 #[tauri::command]
 pub async fn gui_traffic_get(state: State<'_, AppState>, scope: Scope) -> AppResult<Value> {
+    require_traffic_observation(state.inner())?;
     traffic_observation::get(scope, options(state.inner())?).await
 }
 #[tauri::command]
 pub async fn gui_traffic_reset(state: State<'_, AppState>, input: ResetInput) -> AppResult<Value> {
+    require_traffic_observation(state.inner())?;
     let _operation = state.proxy_config_operation().lock().await;
     traffic_observation::reset(input, options(state.inner())?).await
 }
