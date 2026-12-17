@@ -61,6 +61,7 @@ pub(super) fn provider_error(kind: MainFailure, index: Option<usize>) -> AppErro
         kind,
         index,
         connect_stage: None,
+        group: None,
         declaration: None
     }));
     error
@@ -271,6 +272,7 @@ proxy-providers: {{Z: *d, PRIVATE: {entry}}}"
                 kind,
                 index: Some(2),
                 connect_stage: None,
+                group: None,
                 declaration: None,
             }))
         );
@@ -338,9 +340,19 @@ proxy-groups:
         ("", vec![], "provider_missing"),
         ("", vec![payload(), payload()], "provider_missing"),
         ("", vec![payload()], "group_pruned"),
-        ("\nrules: ['MATCH,pool']", vec![payload()], "rule_target_group_pruned"),
+        (
+            "\nrules: ['MATCH,pool']",
+            vec![payload()],
+            "rule_target_group_pruned",
+        ),
     ] {
         let error = resolve(suffix, bodies).err().unwrap();
+        if reason == "group_pruned" {
+            assert_eq!(
+                error.details.as_ref().unwrap()["group"],
+                json!({"cause":"count","declared_groups":2,"converted_groups":1})
+            );
+        }
         assert!(error.message.contains(reason));
         assert!(!error.message.contains("private"));
     }

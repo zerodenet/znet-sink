@@ -10,6 +10,14 @@ type RuleProviderDeclaration = { stage: 'declaration' } & (
   | { format_class: 'declared_domain_set'; behavior_class: 'ipcidr' | 'classical' }
 );
 
+type GroupDiagnostic =
+  | { cause: 'list' | 'graph_group' | 'graph_outbound' | 'graph_conflict' | 'graph_target' | 'graph_schema' | 'graph_other' }
+  | { cause: 'name' | 'outbound_conflict' | 'group_conflict' | 'group_type' | 'member_list'; group_index: number }
+  | { cause: 'member_type' | 'member_empty' | 'member_reference'; group_index: number; member_index: number }
+  | { cause: 'count'; declared_groups: number; converted_groups: number }
+  | { cause: 'alignment'; group_index: number; declared_groups: number; converted_groups: number;
+      binding: 'explicit' | 'providers' | 'include' | 'mixed' | 'unspecified' };
+
 export interface SubscriptionOptions {
   url: string;
   enabled: boolean;
@@ -47,6 +55,7 @@ export interface SubscriptionOptions {
   routingState?: 'pending' | 'blocked' | null;
   nodeWarning?: SubscriptionOptions['lastErrorDetail'];
   lastErrorDetail?:
+    | { source: 'main'; kind: 'group_pruned'; group?: GroupDiagnostic; index?: never }
     | { source: 'main'; kind: 'transport_connect'; connect_stage?: 'refused' | 'unreachable' | 'tls' | 'unexpected_eof'; index?: never; declaration?: never }
     | { source: 'main'; kind: 'rule_provider_format'; index: number; declaration: RuleProviderDeclaration }
     | { source: 'main'; kind: string | { http: { status: number } } | {

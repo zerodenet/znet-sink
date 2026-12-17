@@ -196,11 +196,117 @@ pub enum ConnectStage {
     UnexpectedEof,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupBinding {
+    Explicit,
+    Providers,
+    Include,
+    Mixed,
+    Unspecified,
+}
+
+/// Only source positions, never kernel offsets or names. Converted counts
+/// include generated chains; a positional mismatch is not proof of loss.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "cause", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GroupDiagnostic {
+    List {},
+    Name {
+        group_index: usize,
+    },
+    OutboundConflict {
+        group_index: usize,
+    },
+    GroupConflict {
+        group_index: usize,
+    },
+    Alignment {
+        group_index: usize,
+        declared_groups: usize,
+        converted_groups: usize,
+        binding: GroupBinding,
+    },
+    Count {
+        declared_groups: usize,
+        converted_groups: usize,
+    },
+    GroupType {
+        group_index: usize,
+    },
+    MemberList {
+        group_index: usize,
+    },
+    MemberType {
+        group_index: usize,
+        member_index: usize,
+    },
+    MemberEmpty {
+        group_index: usize,
+        member_index: usize,
+    },
+    MemberReference {
+        group_index: usize,
+        member_index: usize,
+    },
+    GraphGroup {},
+    GraphOutbound {},
+    GraphConflict {},
+    GraphTarget {},
+    GraphSchema {},
+    GraphOther {},
+}
+
+impl GroupDiagnostic {
+    pub(crate) fn valid(&self) -> bool {
+        use GroupDiagnostic::*;
+        let bounded = |n| n <= usize::from(u16::MAX);
+        let position = |n| n > 0 && bounded(n);
+        match *self {
+            Name { group_index }
+            | OutboundConflict { group_index }
+            | GroupConflict { group_index }
+            | GroupType { group_index }
+            | MemberList { group_index } => position(group_index),
+            MemberType {
+                group_index,
+                member_index,
+            }
+            | MemberEmpty {
+                group_index,
+                member_index,
+            }
+            | MemberReference {
+                group_index,
+                member_index,
+            } => position(group_index) && position(member_index),
+            Alignment {
+                group_index,
+                declared_groups,
+                converted_groups,
+                ..
+            } => {
+                position(group_index)
+                    && group_index <= declared_groups
+                    && bounded(declared_groups)
+                    && bounded(converted_groups)
+                    && group_index <= converted_groups + 1
+            }
+            Count {
+                declared_groups,
+                converted_groups,
+            } => bounded(declared_groups) && converted_groups < declared_groups,
+            _ => true,
+        }
+    }
+}
+
 type MainDiagnosticFields = (
     MainFailure,
     Option<usize>,
     Option<DeclarationDiagnostic>,
     Option<ConnectStage>,
+    Option<GroupDiagnostic>,
 );
 
 // A malformed optional extension must neither erase the original reason nor
@@ -215,13 +321,24 @@ fn read_main_diagnostic<'de, D: serde::Deserializer<'de>>(
         index: Option<usize>,
         declaration: Option<Value>,
         connect_stage: Option<Value>,
+        group: Option<Value>,
     }
     let Fields {
         kind,
         index,
         declaration,
         connect_stage,
+        group,
     } = Fields::deserialize(deserializer)?;
+    let group = group
+        .filter(|_| {
+            kind == MainFailure::GroupPruned
+                && index.is_none()
+                && declaration.is_none()
+                && connect_stage.is_none()
+        })
+        .and_then(|v| serde_json::from_value::<GroupDiagnostic>(v).ok())
+        .filter(GroupDiagnostic::valid);
     let connect_stage = connect_stage
         .filter(|v| v.is_string() && kind == MainFailure::TransportConnect && index.is_none())
         .and_then(|v| serde_json::from_value(v).ok());
@@ -235,7 +352,7 @@ fn read_main_diagnostic<'de, D: serde::Deserializer<'de>>(
                     DeclarationBehavior::Classical | DeclarationBehavior::IpCidr
                 )
         });
-    Ok((kind, index, declaration, connect_stage))
+    Ok((kind, index, declaration, connect_stage, group))
 }
 
 /// Saved diagnostics contain only closed categories and one-based positions.
@@ -251,6 +368,8 @@ pub enum SubscriptionDiagnostic {
         declaration: Option<DeclarationDiagnostic>,
         #[serde(skip_serializing_if = "Option::is_none")]
         connect_stage: Option<ConnectStage>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        group: Option<GroupDiagnostic>,
     },
     Rule {
         kind: MainFailure,
@@ -680,13 +799,18 @@ fn read_subscription<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<SubscriptionOptions>, D::Error> {
     let mut sub = Option::<SubscriptionOptions>::deserialize(deserializer)?;
     if let Some(sub) = &mut sub {
-        sub.restrict_connect_stage();
+        sub.restrict_diagnostic_context();
     }
     Ok(sub)
 }
 
 impl SubscriptionOptions {
-    pub(crate) fn restrict_connect_stage(&mut self) {
+    pub(crate) fn restrict_diagnostic_context(&mut self) {
+        if self.last_error_reason != Some(SubscriptionFailureReason::SubscriptionParse) {
+            if let Some(SubscriptionDiagnostic::Main { group, .. }) = &mut self.last_error_detail {
+                *group = None;
+            }
+        }
         if self.last_error_reason != Some(SubscriptionFailureReason::SubscriptionDownload) {
             if let Some(SubscriptionDiagnostic::Main { connect_stage, .. }) =
                 &mut self.last_error_detail
@@ -694,7 +818,13 @@ impl SubscriptionOptions {
                 *connect_stage = None;
             }
         }
-        if let Some(SubscriptionDiagnostic::Main { connect_stage, .. }) = &mut self.node_warning {
+        if let Some(SubscriptionDiagnostic::Main {
+            connect_stage,
+            group,
+            ..
+        }) = &mut self.node_warning
+        {
+            *group = None;
             *connect_stage = None;
         }
     }

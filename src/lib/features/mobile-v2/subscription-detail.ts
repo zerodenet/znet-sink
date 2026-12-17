@@ -128,6 +128,41 @@ function declarationLabel(value: unknown): string {
   return format && behavior ? `声明格式：${format}，行为：${behavior}。` : '';
 }
 
+const graphCauses = {
+  list: '分组声明不是列表', graph_group: '分组结构或引用图校验失败', graph_outbound: '出站配置校验失败',
+  graph_conflict: '图中标识冲突', graph_target: '路由目标校验失败', graph_schema: '配置结构校验失败', graph_other: '配置图校验失败',
+};
+const groupCauses = {
+  name: '名称无效', outbound_conflict: '与出站同名', group_conflict: '与此前分组重名',
+  group_type: '类型不支持', member_list: '显式成员不是列表',
+};
+const memberCauses = { member_type: '不是文本', member_empty: '为空', member_reference: '引用无法解析' };
+const bindings = { explicit: '显式成员', providers: '提供者', include: '自动纳入', mixed: '混合声明', unspecified: '未指定成员' };
+
+function groupLabel(value: unknown): string {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return '';
+  const keys = Object.keys(value);
+  const exact = (...fields: string[]) => keys.length === fields.length && fields.every(key => keys.includes(key));
+  const { cause, group_index: g, member_index: m, declared_groups: before, converted_groups: after, binding } = value as Record<string, unknown>;
+  const valid = (n: unknown): n is number => position(n) && n <= 65535;
+  if (exact('cause')) return label(graphCauses, cause) ?? '';
+  if (valid(before) && (after === 0 || valid(after))) {
+    const counts = '声明 ' + before + ' 组，转换后 ' + after + ' 组';
+    if (cause === 'count' && exact('cause', 'declared_groups', 'converted_groups') && after < before) return counts;
+    const source = label(bindings, binding);
+    if (cause === 'alignment' && exact('cause', 'group_index', 'declared_groups', 'converted_groups', 'binding')
+        && source && valid(g) && g <= before && g <= after + 1) {
+      return counts + '；原第 ' + g + ' 组首次错位，' + source;
+    }
+  }
+  if (!valid(g)) return '';
+  const group = label(groupCauses, cause);
+  if (group && exact('cause', 'group_index')) return '原第 ' + g + ' 组' + group;
+  const member = label(memberCauses, cause);
+  return member && valid(m) && exact('cause', 'group_index', 'member_index')
+    ? '原第 ' + g + ' 组第 ' + m + ' 个显式成员' + member : '';
+}
+
 function nodeCounts(kind: unknown) {
   const nodes = (kind as { nodes?: { unsupported?: unknown; invalid?: unknown; duplicate?: unknown } } | null)?.nodes;
   if (!nodes) return '';
@@ -146,7 +181,7 @@ export function nodeWarningLabel(detail: unknown) {
 
 export function subscriptionDetail(reason: unknown, detail: unknown, ruleFailure: boolean): string | undefined {
   const data = detail as {
-    source?: unknown; kind?: unknown; index?: unknown; total?: unknown; failure?: unknown; declaration?: unknown;
+    source?: unknown; kind?: unknown; index?: unknown; total?: unknown; failure?: unknown; declaration?: unknown; group?: unknown;
     category?: unknown; fields?: unknown; option?: unknown; condition?: unknown; path?: unknown; connect_stage?: unknown;
   } | null;
   if (data?.source === 'rule' && reason === 'subscription_parse' && position(data.index)) {
@@ -164,6 +199,10 @@ export function subscriptionDetail(reason: unknown, detail: unknown, ruleFailure
     if (cause) return '主订阅第 ' + data.index + ' 条规则：' + cause + (category ? '（' + category + '）' : '') + fields + optionText + conditionText + pathText + '。';
   }
   if (data?.source === 'main' && !ruleFailure) {
+    if (reason === 'subscription_parse' && data.kind === 'group_pruned') {
+      const detail = Object.keys(data).every(key => ['source', 'kind', 'group'].includes(key)) ? groupLabel(data.group) : '';
+      return '主订阅解析：分组无法保留' + (detail ? '（' + detail + '）' : '') + '。';
+    }
     if (reason === 'subscription_download' && data.kind === 'transport_connect') {
       const stage = data.index == null && Object.prototype.hasOwnProperty.call(data, 'connect_stage')
         ? label(connectStages, data.connect_stage) : undefined;

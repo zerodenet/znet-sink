@@ -13,8 +13,8 @@ use serde_json::{json, Map, Value};
 use crate::errors::{AppError, AppResult};
 use crate::models::proxy_config::{
     ClassicalKind, DeclarationBehavior as ClashRuleProviderBehavior, DeclarationDiagnostic,
-    DeclarationFormat, DeclarationStage, MainFailure, ParsedFormat, ParsedSource, RuleOptionKind,
-    SubscriptionDiagnostic,
+    DeclarationFormat, DeclarationStage, GroupDiagnostic, MainFailure, ParsedFormat, ParsedSource,
+    RuleOptionKind, SubscriptionDiagnostic,
 };
 use crate::models::proxy_config::{ProxyConfigCapabilities, SubscriptionFormat};
 
@@ -178,7 +178,13 @@ impl ProviderSource {
                 .is_some_and(|(kind, _)| kind.trim().eq_ignore_ascii_case("MATCH"));
             let first = clash["proxy-groups"][0]["name"].as_str().map(str::trim);
             if !explicit_final && first != content["outbound_groups"][0]["tag"].as_str() {
-                return Err(ClashImport::Provider.error("group_pruned"));
+                return Err(group_failure(
+                    ClashImport::Provider.error("group_pruned"),
+                    GroupDiagnostic::Count {
+                        declared_groups,
+                        converted_groups: retained,
+                    },
+                ));
             }
         }
         let node_count = count_proxy_nodes(&content);
@@ -651,6 +657,7 @@ pub(crate) fn parse_failure(mut error: AppError, fallback: MainFailure) -> AppEr
             kind,
             index: None,
             connect_stage: None,
+            group: None,
             declaration: None
         }));
     }
@@ -889,6 +896,17 @@ enum ClashImport {
     Remote { preserve_rules: bool },
 }
 
+fn group_failure(mut error: AppError, detail: GroupDiagnostic) -> AppError {
+    error.details = Some(json!(SubscriptionDiagnostic::Main {
+        kind: MainFailure::GroupPruned,
+        index: None,
+        declaration: None,
+        connect_stage: None,
+        group: detail.valid().then_some(detail),
+    }));
+    error
+}
+
 impl ClashImport {
     fn stage(self) -> &'static str {
         match self {
@@ -953,6 +971,7 @@ impl ClashImport {
             kind,
             index,
             connect_stage: None,
+            group: None,
             declaration
         }));
         error
@@ -1052,6 +1071,7 @@ fn compose_clash_inner(
                 },
                 index: None,
                 connect_stage: None,
+                group: None,
                 declaration: None,
             }));
         }

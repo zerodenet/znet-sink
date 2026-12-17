@@ -53,6 +53,54 @@ test('only a main subscription connect failure displays a closed connection stag
   }
 });
 
+test('group preservation detail only renders bounded source positions and closed causes', () => {
+  const summary = (group, overrides = {}, lastErrorReason = 'subscription_parse') => projection({
+    id: 'pending', content: {}, subscription: {
+      routingState: 'blocked', lastError: 'private-marker', lastErrorReason,
+      lastErrorDetail: { source: 'main', kind: 'group_pruned', ...(group === undefined ? {} : { group }), ...overrides },
+    },
+  }, 'other').syncFailure;
+  const legacy = '主订阅解析：分组无法保留。';
+  assert.equal(summary(), legacy);
+  const member = { cause: 'member_reference', group_index: 61, member_index: 2 };
+  const count = { cause: 'count', declared_groups: 61, converted_groups: 60 };
+  const alignment = { ...count, cause: 'alignment', group_index: 4, binding: 'explicit' };
+  for (const cause of ['list', 'graph_group', 'graph_outbound', 'graph_conflict', 'graph_target', 'graph_schema', 'graph_other']) {
+    assert.notEqual(summary({ cause }), legacy);
+    assert.equal(summary({ cause, group_index: 1 }), legacy);
+  }
+  for (const cause of ['name', 'group_type', 'group_conflict', 'outbound_conflict', 'member_list']) {
+    assert.match(summary({ cause, group_index: 3 }), /原第 3 组/);
+  }
+  for (const cause of ['member_type', 'member_empty', 'member_reference']) {
+    assert.match(summary({ ...member, cause }), /原第 61 组第 2 个显式成员/);
+  }
+  for (const binding of ['explicit', 'providers', 'mixed', 'include', 'unspecified']) {
+    assert.match(summary({ ...alignment, binding }), /声明 61 组，转换后 60 组；原第 4 组首次错位/);
+  }
+  assert.match(summary(count), /声明 61 组，转换后 60 组/);
+  assert.match(summary({ ...count, converted_groups: 0 }), /转换后 0 组/);
+  for (const value of [null, [], {}, 'private-marker', { cause: '__proto__' }, { cause: 'constructor' },
+    { ...member, raw: 'private-marker' }, { cause: member.cause, group_index: 1 }, { ...alignment, binding: 'private-marker' },
+    { ...alignment, group_index: 62 }, { ...count, converted_groups: 61 }, { ...count, converted_groups: -1 },
+    { ...alignment, converted_groups: 0 }, { ...count, declared_groups: 65536 }]) assert.equal(summary(value), legacy);
+  for (const n of [0, -1, null, false, 1.5, '1', 65536, Infinity]) {
+    assert.equal(summary({ ...member, group_index: n }), legacy);
+    assert.equal(summary({ ...member, member_index: n }), legacy);
+  }
+  for (const extra of [{ index: 2 }, { declaration: {} }, { connect_stage: 'tls' }]) assert.equal(summary(member, extra), legacy);
+  for (const reason of ['subscription_download', 'subscription_candidate', 'subscription_rules']) {
+    assert.equal(summary(member, {}, reason), summary(undefined, {}, reason));
+  }
+  const preview = new Function(stripTypeScriptTypes(inventory) + '\nreturn previewGroups;')();
+  const groups = Array.from({ length: 61 }, (_, i) => ({ tag: 'g' + i, type: 'selector', outbounds: ['x'] }));
+  groups[0].outbounds = groups.slice(1, 17).map(g => g.tag);
+  const rows = preview({ outbound_groups: groups });
+  assert.equal(rows.length, 61);
+  assert.deepEqual(rows[0].members, groups[0].outbounds);
+  assert.ok(rows.every(row => row.selected === ''));
+});
+
 test('blocked profile shows only complete, compatible declaration classes in the ordinary failure detail', () => {
   const summary = (declaration, overrides = {}, lastErrorReason = 'subscription_parse') => projection({
     id: 'pending', content: {}, subscription: {

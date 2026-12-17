@@ -1,6 +1,7 @@
 //! Remote-only admission. A partial inventory is data for selection, never a
 //! replacement for a validated routing snapshot. No downloads or cache writes.
 use super::*;
+use crate::models::proxy_config::GroupBinding;
 use crate::services::proxy_config::subscription_options as options;
 use providers::{provider_error, ClashProxyProvider};
 use std::collections::BTreeMap;
@@ -393,6 +394,53 @@ fn clash_inventory(
     Ok((parsed, blocked.or(advisory)))
 }
 
+fn pruned(detail: GroupDiagnostic) -> AppError {
+    group_failure(AppError::invalid_argument(CLASH), detail)
+}
+
+fn group_binding(group: &Value) -> GroupBinding {
+    let include = [
+        ("include-all", "include_all"),
+        ("include-all-proxies", "include_all_proxies"),
+        ("include-all-providers", "include_all_providers"),
+    ]
+    .iter()
+    .any(|(key, alias)| {
+        group
+            .get(*key)
+            .or_else(|| group.get(*alias))
+            .and_then(Value::as_bool)
+            == Some(true)
+    });
+    match (
+        group.get("proxies").is_some(),
+        group.get("use").is_some(),
+        include,
+    ) {
+        (true, false, false) => GroupBinding::Explicit,
+        (false, true, false) => GroupBinding::Providers,
+        (false, false, true) => GroupBinding::Include,
+        (false, false, false) => GroupBinding::Unspecified,
+        _ => GroupBinding::Mixed,
+    }
+}
+
+fn graph_failure(error: zero_config::ConfigError) -> GroupDiagnostic {
+    use zero_config::ConfigError as E;
+    match error {
+        E::InvalidOutboundGroup(_) => GroupDiagnostic::GraphGroup {},
+        E::InvalidOutbound(_) => GroupDiagnostic::GraphOutbound {},
+        E::DuplicateRouteTargetTag { .. } | E::DuplicateTag { .. } => {
+            GroupDiagnostic::GraphConflict {}
+        }
+        E::UndefinedRouteTargetTag { .. } | E::InvalidRouteAction(_) => {
+            GroupDiagnostic::GraphTarget {}
+        }
+        E::ParseConfig(_) | E::UnsupportedSchemaVersion { .. } => GroupDiagnostic::GraphSchema {},
+        _ => GroupDiagnostic::GraphOther {},
+    }
+}
+
 fn group_issue(
     root: &Value,
     content: &Value,
@@ -401,7 +449,7 @@ fn group_issue(
 ) -> Option<AppError> {
     let groups = root.get("proxy-groups")?;
     let Some(groups) = groups.as_array() else {
-        return Some(diagnostic(MainFailure::GroupPruned));
+        return Some(pruned(GroupDiagnostic::List {}));
     };
     let mut tags: BTreeSet<String> = content["outbounds"]
         .as_array()?
@@ -409,19 +457,36 @@ fn group_issue(
         .filter_map(|n| n["tag"].as_str().map(str::to_owned))
         .collect();
     for (i, g) in groups.iter().enumerate() {
-        let Some(name) = g["name"].as_str().map(str::trim) else {
-            return Some(diagnostic(MainFailure::GroupPruned));
+        let group_index = i + 1;
+        let Some(name) = g["name"].as_str().map(str::trim).filter(|n| !n.is_empty()) else {
+            return Some(pruned(GroupDiagnostic::Name { group_index }));
         };
-        if !tags.insert(name.to_owned())
-            || content["outbound_groups"][i]["tag"] != name
-            || g.get("type").is_some_and(|t| {
-                !matches!(
-                    t.as_str(),
-                    Some("select" | "url-test" | "fallback" | "load-balance" | "relay")
-                )
-            })
-        {
-            return Some(diagnostic(MainFailure::GroupPruned));
+        if !tags.insert(name.to_owned()) {
+            let outbound = content["outbounds"]
+                .as_array()?
+                .iter()
+                .any(|n| n["tag"] == name);
+            return Some(pruned(if outbound {
+                GroupDiagnostic::OutboundConflict { group_index }
+            } else {
+                GroupDiagnostic::GroupConflict { group_index }
+            }));
+        }
+        if content["outbound_groups"][i]["tag"] != name {
+            return Some(pruned(GroupDiagnostic::Alignment {
+                group_index,
+                declared_groups: groups.len(),
+                converted_groups: content["outbound_groups"].as_array().map_or(0, Vec::len),
+                binding: group_binding(g),
+            }));
+        }
+        if g.get("type").is_some_and(|t| {
+            !matches!(
+                t.as_str(),
+                Some("select" | "url-test" | "fallback" | "load-balance" | "relay")
+            )
+        }) {
+            return Some(pruned(GroupDiagnostic::GroupType { group_index }));
         }
     }
     // A validated dialer chain keeps the source tag on an appended relay,
@@ -439,7 +504,7 @@ fn group_issue(
             }
         }
     }
-    for g in groups {
+    for (i, g) in groups.iter().enumerate() {
         if g.get("use").is_some_and(|v| {
             v.as_array().is_none_or(|a| {
                 a.iter().any(|p| {
@@ -451,24 +516,40 @@ fn group_issue(
         }) {
             return Some(diagnostic(MainFailure::ProviderMissing));
         }
-        if g.get("proxies").is_some_and(|v| {
-            v.as_array().is_none_or(|a| {
-                a.iter().any(|m| {
-                    m.as_str()
-                        .and_then(|s| normalize_outbound_ref(s, &tags))
-                        .is_none()
-                })
-            })
-        }) {
-            return Some(diagnostic(MainFailure::GroupPruned));
+        let group_index = i + 1;
+        if let Some(value) = g.get("proxies") {
+            let Some(members) = value.as_array() else {
+                return Some(pruned(GroupDiagnostic::MemberList { group_index }));
+            };
+            for (j, member) in members.iter().enumerate() {
+                let member_index = j + 1;
+                let problem = match member.as_str() {
+                    None => GroupDiagnostic::MemberType {
+                        group_index,
+                        member_index,
+                    },
+                    Some(s) if s.trim().is_empty() => GroupDiagnostic::MemberEmpty {
+                        group_index,
+                        member_index,
+                    },
+                    Some(s) if normalize_outbound_ref(s, &tags).is_none() => {
+                        GroupDiagnostic::MemberReference {
+                            group_index,
+                            member_index,
+                        }
+                    }
+                    _ => continue,
+                };
+                return Some(pruned(problem));
+            }
         }
     }
     // Validate references/cycles before a skipped-node diagnostic can be
     // treated as advisory. Do not load rule sets in a parser validation scope.
     let scope = json!({"outbounds":content["outbounds"],"outbound_groups":content["outbound_groups"],
         "route":{"final":content["route"]["final"]}});
-    if zero_config::RuntimeConfig::parse(&scope.to_string()).is_err() {
-        return Some(diagnostic(MainFailure::GroupPruned));
+    if let Err(error) = zero_config::RuntimeConfig::parse(&scope.to_string()) {
+        return Some(pruned(graph_failure(error)));
     }
     None
 }
@@ -552,7 +633,12 @@ fn other_inventory(
                 json!({"outbounds":leaves})
             });
             if content["outbound_groups"].as_array().map_or(0, Vec::len) < groups.len() {
-                warning.get_or_insert_with(|| diagnostic(MainFailure::GroupPruned));
+                warning.get_or_insert_with(|| {
+                    pruned(GroupDiagnostic::Count {
+                        declared_groups: groups.len(),
+                        converted_groups: content["outbound_groups"].as_array().map_or(0, Vec::len),
+                    })
+                });
             }
             source = json!({"groups":groups,"rules":routing_fields(rules),"final":value["route"]["final"].as_str()});
             converted_auto(Ok(content), SING_BOX)?
@@ -596,7 +682,12 @@ fn other_inventory(
             json!({"outbounds":leaves})
         });
         if content["outbound_groups"].as_array().map_or(0, Vec::len) < groups.len() {
-            warning.get_or_insert_with(|| diagnostic(MainFailure::GroupPruned));
+            warning.get_or_insert_with(|| {
+                pruned(GroupDiagnostic::Count {
+                    declared_groups: groups.len(),
+                    converted_groups: content["outbound_groups"].as_array().map_or(0, Vec::len),
+                })
+            });
         }
         let members: Vec<_> = groups
             .into_iter()
@@ -802,6 +893,175 @@ mod tests {
     }
 
     #[test]
+    fn group_diagnostic_distinguishes_declarations_references_and_graph() {
+        for (groups, expected) in [
+            ("{}", json!({"cause":"list"})),
+            ("[{proxies: [A]}]", json!({"cause":"name","group_index":1})),
+            (
+                "[{name: A, proxies: [A]}]",
+                json!({"cause":"outbound_conflict","group_index":1}),
+            ),
+            (
+                "[{name: G, proxies: [A]}, {name: G, proxies: [A]}]",
+                json!({"cause":"group_conflict","group_index":2}),
+            ),
+            (
+                "[{name: G, type: PRIVATE, proxies: [A]}]",
+                json!({"cause":"group_type","group_index":1}),
+            ),
+            (
+                "[{name: G, proxies: {}, include-all: true}]",
+                json!({"cause":"member_list","group_index":1}),
+            ),
+            (
+                "[{name: G, proxies: [A, 3]}]",
+                json!({"cause":"member_type","group_index":1,"member_index":2}),
+            ),
+            (
+                "[{name: G, proxies: [A, ' ']}]",
+                json!({"cause":"member_empty","group_index":1,"member_index":2}),
+            ),
+            (
+                "[{name: G, proxies: [A, PRIVATE]}]",
+                json!({"cause":"member_reference","group_index":1,"member_index":2}),
+            ),
+            (
+                "[{name: G, proxies: [H]}, {name: H, proxies: [G]}]",
+                json!({"cause":"graph_group"}),
+            ),
+        ] {
+            let (parsed, issue) = inventory(&format!("{NODE}\nproxy-groups: {groups}")).unwrap();
+            assert!(parsed.content.get("_blocked_source").is_some());
+            let issue = issue.unwrap();
+            assert!(!issue.message.contains("PRIVATE"));
+            assert_eq!(
+                issue.details,
+                Some(json!({"source":"main","kind":"group_pruned","group":expected}))
+            );
+        }
+        for (fields, binding) in [
+            ("proxies: [missing]", "explicit"),
+            ("use: [p]", "providers"),
+            ("include-all: true", "include"),
+            ("use: [p], include-all: true", "mixed"),
+            ("type: select", "unspecified"),
+        ] {
+            let input = format!("{NODE}\nproxy-providers: {{p: {{type: inline, payload: [{{name: B, type: socks5, server: example.invalid, port: 1081}}]}}}}\nproxy-groups: [{{name: X, {fields}, filter: '^none'}},{{name: G, proxies: [A]}}]");
+            let (parsed, issue) = inventory(&input).unwrap();
+            assert_eq!(
+                issue.unwrap().details.unwrap()["group"],
+                json!({"cause":"alignment","binding":binding,"group_index":1,"declared_groups":2,"converted_groups":1})
+            );
+            assert!(parsed.content["route"].get("final").is_none());
+        }
+        let sing = json!({"outbounds":[{"tag":"A","type":"socks","server":"example.invalid","server_port":1080},{"type":"selector","tag":"G","outbounds":[]}],"route":{"final":"A"}}).to_string();
+        for input in [sing.as_str(), "[Proxy]\nA = socks5, example.invalid, 1080\n[Proxy Group]\nG = select, missing\n[Rule]\nFINAL,A"] {
+            let (_, issue) = inventory(input).unwrap();
+            assert_eq!(issue.unwrap().details.unwrap()["group"], json!({"cause":"count","declared_groups":1,"converted_groups":0}));
+        }
+    }
+
+    #[test]
+    fn group_diagnostic_maps_only_typed_kernel_errors() {
+        use zero_config::ConfigError as E;
+        for (error, cause) in [
+            (E::InvalidOutboundGroup("PRIVATE".into()), "graph_group"),
+            (E::InvalidOutbound("PRIVATE".into()), "graph_outbound"),
+            (
+                E::DuplicateRouteTargetTag {
+                    tag: "PRIVATE".into(),
+                },
+                "graph_conflict",
+            ),
+            (
+                E::DuplicateTag {
+                    scope: "PRIVATE",
+                    tag: "PRIVATE".into(),
+                },
+                "graph_conflict",
+            ),
+            (
+                E::UndefinedRouteTargetTag {
+                    tag: "PRIVATE".into(),
+                },
+                "graph_target",
+            ),
+            (E::InvalidRouteAction("PRIVATE".into()), "graph_target"),
+            (
+                E::UnsupportedSchemaVersion {
+                    found: 3,
+                    supported: 1,
+                },
+                "graph_schema",
+            ),
+            (
+                E::ParseConfig(serde_json::from_str::<Value>("PRIVATE").unwrap_err()),
+                "graph_schema",
+            ),
+            (E::InvalidRuntime("PRIVATE".into()), "graph_other"),
+        ] {
+            assert_eq!(json!(graph_failure(error)), json!({"cause":cause}));
+        }
+    }
+
+    #[test]
+    fn group_diagnostic_same_visible_count_does_not_prove_validity() {
+        let payload: Vec<_> = (0..154).map(|i| json!({"name":format!("n{i}"),"type":"socks5","server":"example.invalid","port":1080+i})).collect();
+        let mut groups: Vec<_> = (0..61)
+            .map(
+                |i| json!({"name":format!("g{i}"),"type":"select","use":["p"],"filter":"^n[0-9]$"}),
+            )
+            .collect();
+        let nested: Vec<_> = (1..=16).map(|i| format!("g{i}")).collect();
+        groups[0] = json!({"name":"g0","type":"select","proxies":nested});
+        groups[1]["type"] = json!("url-test");
+        let mut root = json!({"proxy-providers":{"p":{"type":"inline","payload":payload}},"proxy-groups":groups,"rules":["MATCH,g0"]});
+        let parse = |root: &Value| inventory(&serde_yaml::to_string(root).unwrap()).unwrap();
+        let (valid, issue) = parse(&root);
+        assert!(issue.is_none());
+        assert_eq!(valid.node_count, 154);
+        assert_eq!(
+            valid.content["outbound_groups"][0]["outbounds"],
+            json!(nested)
+        );
+        assert_eq!(valid.content["outbound_groups"][1]["type"], "url_test");
+        assert!(valid.content["outbound_groups"].as_array().unwrap()[2..=16]
+            .iter()
+            .all(|g| g["type"] == "selector"));
+        assert_eq!(
+            valid.content["outbound_groups"][1]["outbounds"]
+                .as_array()
+                .unwrap()
+                .len(),
+            10
+        );
+        check_saved_projection(&valid.content, None, 61);
+        root["proxy-groups"][60]["proxies"] = json!(["PRIVATE"]);
+        let (blocked, issue) = parse(&root);
+        assert_eq!(
+            issue.unwrap().details.unwrap()["group"],
+            json!({"cause":"member_reference","group_index":61,"member_index":1})
+        );
+        assert_eq!(
+            blocked.content["outbound_groups"],
+            valid.content["outbound_groups"]
+        );
+        check_saved_projection(&blocked.content, Some("blocked"), 61);
+        root["rule-providers"] =
+            json!({"r":{"type":"http","format":"PRIVATE","url":"https://example.invalid/r"}});
+        root["rules"] = json!(["RULE-SET,r,g0", "MATCH,g0"]);
+        assert_eq!(
+            parse(&root).1.unwrap().details.unwrap()["kind"],
+            "rule_provider_format"
+        );
+        root["rule-providers"]["r"]["format"] = json!("mrs");
+        root["rule-providers"]["r"]["behavior"] = json!("ipcidr");
+        let (parsed, issue) = parse(&root);
+        assert_eq!(parsed.remote_rule_sets.len(), 1);
+        assert_eq!(issue.unwrap().details.unwrap()["kind"], "group_pruned");
+    }
+
+    #[test]
     fn discovered_inline_tree_matches_fresh_inventory() {
         let snapshot = |result: AppResult<Inventory>| {
             result
@@ -953,6 +1213,7 @@ rules: ['MATCH,P']"
                 kind: MainFailure::ProviderMissing,
                 index: Some(1),
                 connect_stage: None,
+                group: None,
                 declaration: None,
             }))
         );
