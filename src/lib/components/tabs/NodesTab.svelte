@@ -752,7 +752,7 @@
     {wireguardCount}
     {viewingWireguard}
     onSelectWireguard={() => { selectedGroup = null; nodeView = 'wireguard'; }}
-    onSelectGroup={(groupName) => { selectedGroup = groupName; nodeView = groupName === null ? 'all' : 'groups'; }}
+    onSelectGroup={(groupName) => { selectedGroup = groupName; nodeView = groupName === null ? 'all' : 'groups'; lastError = null; }}
   />
 
   <!-- Right: Node panel -->
@@ -767,7 +767,7 @@
       {canSortByDelay}
       canProbeAll={isCoreAvailable && !probingRequested && !probingAll && probingNodeIds.size === 0 && probingPolicyTags.size === 0 && plannedProbeTargets.nodes.length > 0}
       {probeDisabledReason}
-      onSearchQueryChange={(value) => (searchQuery = value)}
+      onSearchQueryChange={(value) => { searchQuery = value; lastError = null; }}
       onViewModeChange={setViewMode}
       onProbeAll={probeJobs ? handleProbeAll : undefined}
       onStopProbes={probeJobs && probingAll ? () => handleStopProbes(batchProbeJobs) : undefined}
@@ -778,6 +778,8 @@
         <span>{lastError ?? screen.error}</span>
         {#if screen.error && !lastError}
           <Button variant="link" size="sm" onclick={() => void refreshNodeScreen('manual')}>重试</Button>
+        {:else if lastError}
+          <Button variant="ghost" size="xs" onclick={() => (lastError = null)} aria-label="关闭错误提示">关闭</Button>
         {/if}
       </div>
     {/if}

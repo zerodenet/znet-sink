@@ -77,9 +77,35 @@ test('selection distinguishes saved, confirmed, rejected and uncertain results',
 test('kernel receive failure identifies the apply phase without exposing the internal error', async () => {
   const { checkApply } = await import('../src/lib/services/apply-outcome.ts');
   const { subscriptionFailureSummary } = await import('../src/lib/features/mobile/subscription-usage.ts');
+  const { formatConfigFailure, sanitizeTechnicalDetail } = await import('../src/lib/services/config-errors.ts');
   const message = 'Receive: Io (Component, Unknown)';
   const summary = subscriptionFailureSummary(message);
   assert.match(summary.message, /未能应用配置/);
   assert.doesNotMatch(summary.message, /Receive|Unknown/);
   assert.throws(() => checkApply({status:'failed', message}), {message:summary.message});
+
+  // Suffixed rollback message must still classify as apply failure + rolled back
+  const suffixed = formatConfigFailure({
+    message: 'Receive: Io (Component, Unknown)；已恢复原配置和 TUN',
+    phase: 'runtime_apply_rejected',
+    rolledBack: true,
+  });
+  assert.equal(suffixed.phase, 'runtime_apply_rejected');
+  assert.equal(suffixed.rolledBack, true);
+  assert.match(suffixed.summary, /已自动保留原配置/);
+  assert.doesNotMatch(suffixed.summary, /Receive|Unknown/);
+
+  // HTTP 502 and unknown apply outcomes must classify accurately
+  const httpErr = formatConfigFailure({ message: 'subscription server returned HTTP 502', phase: 'download' });
+  assert.equal(httpErr.phase, 'download');
+  assert.match(httpErr.summary, /HTTP 502/);
+
+  const unknownErr = formatConfigFailure({ message: 'IPC timeout', phase: 'runtime_apply_unknown' });
+  assert.equal(unknownErr.isUnknown, true);
+  assert.equal(unknownErr.chipLabel, '状态待确认');
+
+  // Technical detail sanitizer redacts URL tokens and credentials
+  const redacted = sanitizeTechnicalDetail('GET https://user:pass@sub.example.com/feed?token=secret123 failed');
+  assert.doesNotMatch(redacted, /pass|secret123/);
+  assert.match(redacted, /sub\.example\.com/);
 });

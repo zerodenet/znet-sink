@@ -301,6 +301,15 @@
       showEditor = false;
       onclosed?.();
     } catch (error) {
+      if (editingConfig) {
+        const err = error as import('$lib/services/apply-outcome').ApplyCheckError | undefined;
+        if (err?.updatedConfig && err.updatedConfig.id === editingConfig.id) {
+          editingConfig = err.updatedConfig;
+        } else {
+          const latest = await getProxyConfig(editingConfig.id).catch(() => null);
+          if (latest) editingConfig = latest;
+        }
+      }
       editorError = getAppErrorMessage(error, '保存代理配置失败');
     } finally {
       editorSaving = false;

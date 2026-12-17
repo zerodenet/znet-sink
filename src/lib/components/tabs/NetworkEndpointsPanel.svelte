@@ -227,7 +227,12 @@
     {#if view.catalog && !catalogSupported(view.catalog)}
       <p class="empty">当前内核未声明兼容的端点目录能力。普通节点仍可在策略组和全部节点中使用；升级至支持端点目录的内核后可管理端点。</p>
     {:else if view.catalog}
-      {#if trafficReturnError}<p role="status">{trafficReturnError}</p>{/if}
+      {#if trafficReturnError}
+        <div role="status" class="traffic-return-notice">
+          <span>{trafficReturnError}</span>
+          <Button variant="ghost" size="xs" onclick={() => (trafficReturnError = null)}>关闭</Button>
+        </div>
+      {/if}
       <div class="endpoint-grid">
         {#each endpoints as endpoint (endpoint.core_instance_id + ':' + endpoint.endpoint_id)}
           <EndpointCard {endpoint} onTraffic={onTraffic ? showTraffic : undefined} clientBinding={hostReady ? clientBinding : undefined} verifyCurrent={refreshHostAndDirectory} onUserInteraction={()=>{returnSequence++;}} observation={endpointObservation(endpoint, trafficView?.rows ?? {}).observation} observationAvailable={supported(trafficView?.discovery ?? null)} observationStale={trafficView?.stale ?? true} pending={view.busy === endpoint.endpoint_id} traffic={view.traffic[endpoint.endpoint_id]} stale={view.stale} details={view.details?.endpoint_id === endpoint.endpoint_id ? view.details : null} detailsError={view.detailsError ?? view.refreshError} catalog={view.catalog} disabled={!hostReady || view.stale || !!view.busy} inspecting={view.loading || view.detailsLoading} onAction={(row, action) => { void session.act(row, action); }} onInspect={row => { void session.inspect(row); }}

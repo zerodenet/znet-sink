@@ -18,6 +18,8 @@ export interface SubscriptionOptions {
   lastUpdatedAtUnixMs?: number | null;
   lastCheckedAtUnixMs?: number | null;
   lastError?: string | null;
+  lastErrorPhase?: string | null;
+  lastErrorRolledBack?: boolean | null;
 
   nodeCount?: number | null;
   uploadBytes?: number | null;

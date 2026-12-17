@@ -96,7 +96,7 @@ export async function updateProxyConfig(
   const applied = result[1]?.status === 'succeeded';
   proxyConfigSignal.markChanged(applied);
   ruleSetSignal.markChanged();
-  if (checkApply(result[1])) await reconcileTunAfterConfigMutation('proxy config update');
+  if (checkApply(result[1], result[0])) await reconcileTunAfterConfigMutation('proxy config update');
   return result;
 }
 
@@ -114,7 +114,7 @@ export async function syncSubscriptionConfig(id: string): Promise<SyncProxyConfi
   const outcome = await invoke<SyncProxyConfigOutcome>('proxy_config_sync_subscription', { id });
   proxyConfigSignal.markChanged(outcome.applyOutcome?.status === 'succeeded');
   ruleSetSignal.markChanged();
-  checkApply(outcome.applyOutcome);
+  checkApply(outcome.applyOutcome, outcome.config);
   return outcome;
 }
 

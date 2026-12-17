@@ -201,7 +201,9 @@ function loadService(file, deps = {}) {
 
 test('real save service publishes its owner without swallowing active-config notifications', async () => {
   const { proxyConfigSignal } = loadService('src/lib/services/proxy-config-signal.svelte.ts');
-  const { checkApply } = loadService('src/lib/services/apply-outcome.ts');
+  const { checkApply } = loadService('src/lib/services/apply-outcome.ts', {
+    './config-errors': loadService('src/lib/services/config-errors.ts'),
+  });
   let outcome = { configId: 'main', revision: 4, applied: true, applyOutcome: { status: 'succeeded' } };
   const service = loadService('src/lib/services/config.ts', {
     './apply-outcome': { checkApply }, '@tauri-apps/api/core': { invoke: async () => outcome },

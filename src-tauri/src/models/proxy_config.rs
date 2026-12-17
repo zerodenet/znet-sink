@@ -149,6 +149,14 @@ pub struct SubscriptionOptions {
     pub last_checked_at_unix_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// Failure phase for `last_error`: `"download"` | `"parse"` | `"validation"`
+    /// | `"rule_set"` | `"runtime_apply_rejected"` | `"runtime_apply_unknown"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error_phase: Option<String>,
+    /// Whether the previous working configuration was automatically restored
+    /// after a runtime apply rejection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error_rolled_back: Option<bool>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_count: Option<u32>,

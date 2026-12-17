@@ -232,6 +232,9 @@ pub async fn update(
                 sub.etag = None;
                 sub.last_modified = None;
                 sub.content_sha256 = None;
+                sub.last_error = None;
+                sub.last_error_phase = None;
+                sub.last_error_rolled_back = None;
             }
         }
         if let Some(enabled) = patch.enabled {
@@ -242,7 +245,13 @@ pub async fn update(
             sub.update_interval_secs = interval;
         }
         if let Some(format) = patch.format {
-            sub.format = SubscriptionFormat::parse(Some(&format));
+            let parsed_format = SubscriptionFormat::parse(Some(&format));
+            if sub.format != parsed_format {
+                sub.format = parsed_format;
+                sub.last_error = None;
+                sub.last_error_phase = None;
+                sub.last_error_rolled_back = None;
+            }
         }
         if let Some(ua) = patch.user_agent {
             sub.user_agent = normalize_optional_string(ua);
@@ -327,6 +336,8 @@ pub async fn add_subscription(
             last_updated_at_unix_ms: None,
             last_checked_at_unix_ms: None,
             last_error: None,
+            last_error_phase: None,
+            last_error_rolled_back: None,
             node_count: None,
             upload_bytes: None,
             download_bytes: None,
@@ -473,20 +484,24 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
         // update associated remote rule sets.
         let mut next_rule_sets = snapshot.rule_sets.clone();
         let mut rule_sets_updated = 0usize;
+        let mut rule_set_errors = Vec::new();
         for rs in &mut next_rule_sets {
             if matches!(
                 rs.source,
                 crate::models::proxy_config::ProxyRuleSetSource::Remote { .. }
             ) {
-                if let Ok(changed) = rule_artifact::refresh_remote_rule_set(
+                match rule_artifact::refresh_remote_rule_set(
                     state.capabilities().clone(),
                     state.db().clone(),
                     rs,
                 )
                 .await
                 {
-                    if changed {
-                        rule_sets_updated += 1;
+                    Ok(true) => rule_sets_updated += 1,
+                    Ok(false) => {}
+                    Err(error) => {
+                        rs.last_error = Some(error.message.clone());
+                        rule_set_errors.push(format!("{}: {}", rs.tag, error.message));
                     }
                 }
             }
@@ -498,6 +513,14 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
             None
         };
         let mut previous_rule_sets = None;
+        let rule_set_err_summary = if rule_set_errors.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "rule set refresh failed: {}",
+                rule_set_errors.join("; ")
+            ))
+        };
         let committed = state.db().update_proxy_config_tx(id, |cfg| {
             if !token.is_valid() || cfg.subscription.is_none() {
                 return Ok(false);
@@ -511,7 +534,11 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
                     s.last_modified = last_modified.clone();
                 }
                 s.last_checked_at_unix_ms = Some(now);
-                s.last_error = None;
+                s.last_error = rule_set_err_summary.clone();
+                s.last_error_phase = rule_set_err_summary
+                    .as_ref()
+                    .map(|_| "rule_set".to_string());
+                s.last_error_rolled_back = None;
             }
             cfg.rule_sets = next_rule_sets.clone();
             cfg.updated_at_unix_ms = now;
@@ -544,6 +571,8 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
                         }
                         if let Some(s) = cfg.subscription.as_mut() {
                             s.last_error = err_msg.clone();
+                            s.last_error_phase = Some("runtime_apply_rejected".to_string());
+                            s.last_error_rolled_back = Some(true);
                         }
                         cfg.updated_at_unix_ms = now_unix_ms();
                         Ok(true)
@@ -554,6 +583,31 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
                     config: redact_for_ui(rolled_back),
                     content_updated: false,
                     rule_sets_updated: 0,
+                    apply_outcome: Some(outcome),
+                });
+            }
+            if outcome.status == crate::configuration::runtime_apply::ApplyStatus::Unknown {
+                let err_msg = outcome
+                    .message
+                    .clone()
+                    .unwrap_or_else(|| "配置应用结果尚未确认".to_string());
+                let marked = state
+                    .db()
+                    .update_proxy_config_tx(id, |cfg| {
+                        if let Some(s) = cfg.subscription.as_mut() {
+                            s.last_error = Some(err_msg.clone());
+                            s.last_error_phase = Some("runtime_apply_unknown".to_string());
+                            s.last_error_rolled_back = Some(false);
+                        }
+                        cfg.updated_at_unix_ms = now_unix_ms();
+                        Ok(true)
+                    })?
+                    .unwrap_or(updated_cfg);
+                let _ = state.sync_memory_from_db();
+                return Ok(SyncProxyConfigOutcome {
+                    config: redact_for_ui(marked),
+                    content_updated: false,
+                    rule_sets_updated,
                     apply_outcome: Some(outcome),
                 });
             }
@@ -573,6 +627,12 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
         });
     }
 
+    if !(200..300).contains(&response.status) {
+        let msg = format!("subscription server returned HTTP {}", response.status);
+        record_sync_error_with_phase(state, &token, "download", &msg);
+        return Err(AppError::internal(msg));
+    }
+
     let userinfo = response
         .headers
         .get("subscription-userinfo")
@@ -582,7 +642,7 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
         Ok(t) => t,
         Err(error) => {
             let msg = format!("subscription body is not valid UTF-8: {error}");
-            record_sync_error_if_valid(state, &token, &msg);
+            record_sync_error_with_phase(state, &token, "parse", &msg);
             return Err(AppError::invalid_argument(msg));
         }
     };
@@ -590,7 +650,7 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
     let parsed = match subscription_parser::parse_subscription_content(&text, sub.format) {
         Ok(p) => p,
         Err(error) => {
-            record_sync_error_if_valid(state, &token, &error.message);
+            record_sync_error_with_phase(state, &token, "parse", &error.message);
             return Err(error);
         }
     };
@@ -606,7 +666,7 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
         {
             Ok(res) => res,
             Err(error) => {
-                record_sync_error_if_valid(state, &token, &error.message);
+                record_sync_error_with_phase(state, &token, "rule_set", &error.message);
                 return Err(error);
             }
         };
@@ -617,7 +677,7 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
     candidate.rule_sets = synced_rule_sets.clone();
     let app = state.get_app_config()?;
     if let Err(error) = validate_composed_candidate(&app, &candidate, state.db().data_dir()) {
-        record_sync_error_if_valid(state, &token, &error.message);
+        record_sync_error_with_phase(state, &token, "validation", &error.message);
         return Err(error);
     }
 
@@ -652,6 +712,8 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
             s.last_checked_at_unix_ms = Some(now);
             s.last_updated_at_unix_ms = Some(now);
             s.last_error = None;
+            s.last_error_phase = None;
+            s.last_error_rolled_back = None;
             s.node_count = Some(parsed.node_count);
             if let Some(info) = &userinfo {
                 s.upload_bytes = info.upload;
@@ -698,6 +760,8 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
                             curr_sub.node_count = prev_sub.node_count;
                             curr_sub.last_checked_at_unix_ms = Some(now);
                             curr_sub.last_error = err_msg.clone();
+                            curr_sub.last_error_phase = Some("runtime_apply_rejected".to_string());
+                            curr_sub.last_error_rolled_back = Some(true);
                         }
                         cfg.updated_at_unix_ms = now_unix_ms();
                         Ok(true)
@@ -711,6 +775,31 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
                 config: redact_for_ui(rolled_back),
                 content_updated: false,
                 rule_sets_updated: 0,
+                apply_outcome: Some(outcome),
+            });
+        }
+        if outcome.status == crate::configuration::runtime_apply::ApplyStatus::Unknown {
+            let err_msg = outcome
+                .message
+                .clone()
+                .unwrap_or_else(|| "配置应用结果尚未确认".to_string());
+            let marked = state
+                .db()
+                .update_proxy_config_tx(id, |cfg| {
+                    if let Some(s) = cfg.subscription.as_mut() {
+                        s.last_error = Some(err_msg.clone());
+                        s.last_error_phase = Some("runtime_apply_unknown".to_string());
+                        s.last_error_rolled_back = Some(false);
+                    }
+                    cfg.updated_at_unix_ms = now_unix_ms();
+                    Ok(true)
+                })?
+                .unwrap_or(updated_cfg);
+            let _ = state.sync_memory_from_db();
+            return Ok(SyncProxyConfigOutcome {
+                config: redact_for_ui(marked),
+                content_updated: true,
+                rule_sets_updated,
                 apply_outcome: Some(outcome),
             });
         }
@@ -1215,6 +1304,8 @@ where
                 last_updated_at_unix_ms: Some(now),
                 last_checked_at_unix_ms: Some(now),
                 last_error: None,
+                last_error_phase: None,
+                last_error_rolled_back: None,
                 node_count: Some(parsed.node_count),
                 upload_bytes: None,
                 download_bytes: None,
@@ -1266,6 +1357,8 @@ where
             s.last_checked_at_unix_ms = Some(now);
             s.last_updated_at_unix_ms = Some(now);
             s.last_error = None;
+            s.last_error_phase = None;
+            s.last_error_rolled_back = None;
             s.node_count = Some(parsed.node_count);
             s.used_bytes = input.used_bytes.or(s.used_bytes);
             s.total_bytes = input.total_bytes.or(s.total_bytes);
@@ -1547,13 +1640,25 @@ pub(crate) async fn run_scheduler_tick(state: &AppState, app: Option<&AppHandle>
             continue;
         }
         match sync_subscription(state, &id).await {
-            Ok(_) => {
+            Ok(outcome) => {
+                if let Some(apply) = outcome.apply_outcome.as_ref() {
+                    if matches!(
+                        apply.status,
+                        crate::configuration::runtime_apply::ApplyStatus::Failed
+                            | crate::configuration::runtime_apply::ApplyStatus::Unknown
+                    ) {
+                        let _ = record_scheduler_failure(state, &id, now_unix_ms());
+                    }
+                }
                 if let Some(handle) = app {
                     let _ = handle.emit("proxy-configs:updated", &id);
                 }
             }
             Err(_) => {
                 let _ = record_scheduler_failure(state, &id, now_unix_ms());
+                if let Some(handle) = app {
+                    let _ = handle.emit("proxy-configs:updated", &id);
+                }
             }
         }
     }
@@ -1571,6 +1676,11 @@ pub(crate) fn collect_due_config_ids(state: &AppState, now_ms: u64) -> AppResult
             continue;
         };
         if !sub.enabled || sub.update_interval_secs < 60 {
+            continue;
+        }
+        // Do not auto-retry while the previous runtime apply outcome is still
+        // unconfirmed; require explicit user reconciliation first.
+        if sub.last_error_phase.as_deref() == Some("runtime_apply_unknown") {
             continue;
         }
         if let Some(retry) = retries.get(&cfg.id) {
@@ -1625,6 +1735,15 @@ fn record_sync_error_if_valid(
     token: &crate::state::sync_registry::SyncToken,
     message: &str,
 ) {
+    record_sync_error_with_phase(state, token, "download", message);
+}
+
+fn record_sync_error_with_phase(
+    state: &AppState,
+    token: &crate::state::sync_registry::SyncToken,
+    phase: &str,
+    message: &str,
+) {
     let now = now_unix_ms();
     let _ = state.db().update_proxy_config_tx(token.config_id(), |cfg| {
         if !token.is_valid() || cfg.subscription.is_none() {
@@ -1633,6 +1752,8 @@ fn record_sync_error_if_valid(
         if let Some(sub) = cfg.subscription.as_mut() {
             sub.last_checked_at_unix_ms = Some(now);
             sub.last_error = Some(message.to_string());
+            sub.last_error_phase = Some(phase.to_string());
+            sub.last_error_rolled_back = None;
         }
         cfg.updated_at_unix_ms = now;
         Ok(true)
@@ -1895,6 +2016,8 @@ mod tests {
                 last_updated_at_unix_ms: None,
                 last_checked_at_unix_ms: None,
                 last_error: None,
+                last_error_phase: None,
+                last_error_rolled_back: None,
                 node_count: Some(1),
                 upload_bytes: None,
                 download_bytes: None,
@@ -2021,6 +2144,8 @@ mod tests {
                 last_updated_at_unix_ms: Some(now),
                 last_checked_at_unix_ms: Some(now),
                 last_error: None,
+                last_error_phase: None,
+                last_error_rolled_back: None,
                 node_count: Some(1),
                 upload_bytes: None,
                 download_bytes: None,
@@ -2095,5 +2220,149 @@ mod tests {
         let reopened = AppState::open_in_dir(dir.path()).unwrap();
         let on_disk = reopened.get_proxy_config(&id).unwrap().unwrap();
         assert_eq!(on_disk.content, Some(sample_json("node-v1")));
+    }
+
+    #[test]
+    fn scheduler_pauses_auto_retry_while_apply_outcome_is_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let now = now_unix_ms();
+        let mut cfg = ProxyConfig {
+            id: "sub-unknown".into(),
+            name: "Unknown Apply Sub".into(),
+            position: 0,
+            content: Some(serde_json::json!({"outbounds": []})),
+            subscription: Some(SubscriptionOptions {
+                url: "https://example.test/sub".into(),
+                enabled: true,
+                update_interval_secs: 60,
+                format: SubscriptionFormat::Auto,
+                user_agent: None,
+                etag: None,
+                last_modified: None,
+                content_sha256: None,
+                last_updated_at_unix_ms: Some(now - 3_600_000),
+                last_checked_at_unix_ms: Some(now - 3_600_000),
+                last_error: Some("配置已保存，但内核应用状态尚未确认".into()),
+                last_error_phase: Some("runtime_apply_unknown".into()),
+                last_error_rolled_back: Some(false),
+                node_count: None,
+                upload_bytes: None,
+                download_bytes: None,
+                used_bytes: None,
+                total_bytes: None,
+                expire_at_unix_ms: None,
+            }),
+            selections: BTreeMap::new(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: BTreeMap::new(),
+            dns_preference: Default::default(),
+            proxy_mode: None,
+            content_redacted: None,
+            managed_source: None,
+            revision: 1,
+            created_at_unix_ms: now - 3_600_000,
+            updated_at_unix_ms: now - 3_600_000,
+            capabilities: Default::default(),
+        };
+        state
+            .db()
+            .upsert_proxy_config(&mut cfg, None, false)
+            .unwrap();
+        state.sync_memory_from_db().unwrap();
+        assert!(
+            collect_due_config_ids(&state, now).unwrap().is_empty(),
+            "unknown apply state must pause automatic retry until user checks state"
+        );
+
+        // Once the error is a regular download failure (not unknown), scheduler resumes normally.
+        state
+            .db()
+            .update_proxy_config_tx("sub-unknown", |c| {
+                c.subscription.as_mut().unwrap().last_error_phase = Some("download".into());
+                Ok(true)
+            })
+            .unwrap();
+        state.sync_memory_from_db().unwrap();
+        assert_eq!(
+            collect_due_config_ids(&state, now).unwrap(),
+            vec!["sub-unknown".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn editing_subscription_url_clears_stale_error_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let now = now_unix_ms();
+        let mut cfg = ProxyConfig {
+            id: "sub-edit".into(),
+            name: "Sub".into(),
+            position: 0,
+            content: Some(serde_json::json!({"outbounds": []})),
+            subscription: Some(SubscriptionOptions {
+                url: "https://old.example.test/sub".into(),
+                enabled: true,
+                update_interval_secs: 3600,
+                format: SubscriptionFormat::Auto,
+                user_agent: None,
+                etag: Some("\"v1\"".into()),
+                last_modified: None,
+                content_sha256: None,
+                last_updated_at_unix_ms: Some(now - 10_000),
+                last_checked_at_unix_ms: Some(now - 10_000),
+                last_error: Some("subscription server returned HTTP 502".into()),
+                last_error_phase: Some("download".into()),
+                last_error_rolled_back: Some(false),
+                node_count: None,
+                upload_bytes: None,
+                download_bytes: None,
+                used_bytes: None,
+                total_bytes: None,
+                expire_at_unix_ms: None,
+            }),
+            selections: BTreeMap::new(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: BTreeMap::new(),
+            dns_preference: Default::default(),
+            proxy_mode: None,
+            content_redacted: None,
+            managed_source: None,
+            revision: 1,
+            created_at_unix_ms: now,
+            updated_at_unix_ms: now,
+            capabilities: Default::default(),
+        };
+        state
+            .db()
+            .upsert_proxy_config(&mut cfg, None, false)
+            .unwrap();
+        state.sync_memory_from_db().unwrap();
+
+        let (updated, _) = update(
+            &state,
+            UpdateProxyConfigInput {
+                id: "sub-edit".into(),
+                expected_revision: Some(1),
+                name: None,
+                content: None,
+                subscription: Some(crate::models::proxy_config::SubscriptionOptionsPatch {
+                    url: Some("https://new.example.test/sub".into()),
+                    enabled: None,
+                    update_interval_secs: None,
+                    format: None,
+                    user_agent: None,
+                }),
+            },
+        )
+        .await
+        .unwrap();
+
+        let sub = updated.subscription.unwrap();
+        assert_eq!(sub.url, "https://new.example.test/sub");
+        assert_eq!(sub.last_error, None);
+        assert_eq!(sub.last_error_phase, None);
+        assert_eq!(sub.last_error_rolled_back, None);
+        assert_eq!(sub.etag, None);
     }
 }

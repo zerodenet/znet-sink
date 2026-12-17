@@ -138,6 +138,8 @@ async fn detach_subscription_and_delete_matrix_follow_v2_invariants() {
         last_updated_at_unix_ms: None,
         last_checked_at_unix_ms: None,
         last_error: None,
+        last_error_phase: None,
+        last_error_rolled_back: None,
         node_count: Some(1),
         upload_bytes: None,
         download_bytes: None,

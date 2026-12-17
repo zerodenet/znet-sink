@@ -68,6 +68,8 @@ impl ExternalManagedAcceptanceStore {
                 last_updated_at_unix_ms: None,
                 last_checked_at_unix_ms: None,
                 last_error: None,
+                last_error_phase: None,
+                last_error_rolled_back: None,
                 node_count: None,
                 upload_bytes: None,
                 download_bytes: None,

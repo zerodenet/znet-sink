@@ -609,7 +609,8 @@
         <span class="search-icon" aria-hidden="true"><Search class="h-3.5 w-3.5" /></span>
         <Input
           bind:value={searchQuery}
-          onkeydown={(event) => { if (event.key === 'Escape' && searchQuery) { event.stopPropagation(); searchQuery = ''; } }}
+          oninput={() => { pageError = ''; pageNotice = ''; }}
+          onkeydown={(event) => { if (event.key === 'Escape' && searchQuery) { event.stopPropagation(); searchQuery = ''; pageError = ''; pageNotice = ''; } }}
           class="pl-8 pr-7"
           aria-label="搜索规则集"
           placeholder="搜索名称、标签或来源"
@@ -621,7 +622,7 @@
             class="search-clear"
             aria-label="清除搜索"
             title="清除搜索"
-            onclick={() => (searchQuery = '')}
+            onclick={() => { searchQuery = ''; pageError = ''; pageNotice = ''; }}
           >
             ×
           </button>
@@ -629,7 +630,7 @@
       </div>
       <SegmentedControl.Root
         value={sourceFilter}
-        onValueChange={(value) => (sourceFilter = value as SourceFilter)}
+        onValueChange={(value) => { sourceFilter = value as SourceFilter; pageError = ''; pageNotice = ''; }}
         aria-label="按来源筛选规则集"
       >
         <SegmentedControl.Item value="all">全部来源</SegmentedControl.Item>
@@ -639,7 +640,7 @@
       </SegmentedControl.Root>
       <SegmentedControl.Root
         value={statusFilter}
-        onValueChange={(value) => (statusFilter = value as StatusFilter)}
+        onValueChange={(value) => { statusFilter = value as StatusFilter; pageError = ''; pageNotice = ''; }}
         aria-label="按状态筛选规则集"
       >
         <SegmentedControl.Item value="all">全部状态</SegmentedControl.Item>

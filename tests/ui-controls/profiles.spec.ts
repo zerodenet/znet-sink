@@ -114,12 +114,26 @@ test('C5 2-card and 20-card layouts keep clean status chips, local card omission
   });
 });
 
-test('subscription failure stays with the affected card across filters and search', async ({page}, testInfo) => {
+test('subscription failure stays with the affected card across filters and search and avoids duplicate dialog alerts', async ({page}, testInfo) => {
   await page.goto('/?panel=profiles&profile-count=2&mode=sync-rejected');
   const card = page.getByRole('article').filter({hasText:'日常网络配置'});
   await card.getByRole('button', {name:'更新订阅',exact:true}).click();
-  await expect(card.getByRole('alert')).toContainText('未能应用配置');
+  const alert = card.getByRole('alert');
+  await expect(alert.locator('.notice-body')).toContainText('未能应用配置');
+  await expect(alert.locator('.notice-body')).not.toContainText('Receive: Io');
+  await expect(alert.locator('details pre')).toBeHidden();
+  await alert.locator('details summary').click();
+  await expect(alert.locator('details pre')).toBeVisible();
+  await expect(alert.locator('details pre')).toContainText('Receive: Io');
   await page.screenshot({ path: testInfo.outputPath('profile-failure.png') });
+
+  // Opening detail dialog must show ONE unified alert (never two duplicate alerts)
+  await card.getByRole('button', { name: '更多配置操作' }).click();
+  const detailDialog = page.getByRole('dialog');
+  await expect(detailDialog.getByRole('alert')).toHaveCount(1);
+  await expect(detailDialog.getByRole('alert')).toContainText('未能应用配置');
+  await page.keyboard.press('Escape');
+
   await page.getByText('本地',{exact:true}).click();
   await expect(page.getByRole('alert')).toHaveCount(0);
   await page.getByText('全部',{exact:true}).click();

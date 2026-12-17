@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { selectionMessage } from '$lib/services/apply-outcome';
+  import { selectionMessage, type ApplyCheckError } from '$lib/services/apply-outcome';
+  import { formatConfigFailure, formatSubscriptionFailure, type FormattedConfigFailure } from '$lib/services/config-errors';
   import { onMount, untrack } from 'svelte';
   import ProfileMaterials from '$lib/components/configuration/ProfileMaterials.svelte';
   import {
@@ -35,7 +36,7 @@
   import type { ProxyConfig } from '$lib/types/domain';
   import ConfigurationEditor from '$lib/components/configuration/ConfigurationEditor.svelte';
   import SubscriptionEditor from '$lib/components/configuration/SubscriptionEditor.svelte';
-  import { subscriptionFailureSummary, subscriptionUsage } from '$lib/features/mobile/subscription-usage';
+  import { subscriptionUsage } from '$lib/features/mobile/subscription-usage';
   import ConfigurationSource from '$lib/components/configuration/ConfigurationSource.svelte';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
@@ -55,7 +56,7 @@
   let activeConfigId = $state<string | null>(null);
   let loading = $state(true);
   let loadError = $state('');
-  let operationError = $state<{ id: string | null; message: string } | null>(null);
+  let operationError = $state<{ id: string | null; failure: FormattedConfigFailure } | null>(null);
   let busyId = $state<string | null>(null);
   let query = $state('');
   let kind = $state('all');
@@ -109,6 +110,29 @@
 
   onMount(() => () => gate.reset());
 
+  function clearPageError() {
+    if (operationError?.id === null) operationError = null;
+  }
+
+  function formatActionError(cause: unknown, fallback: string): FormattedConfigFailure {
+    const err = cause as ApplyCheckError | undefined;
+    const raw = err?.technicalDetails ?? getAppErrorMessage(cause, fallback);
+    return (
+      formatConfigFailure({
+        message: raw,
+        phase: err?.failurePhase,
+        status: err?.applyOutcome?.status,
+      }) ?? {
+        phase: 'unknown',
+        chipLabel: '操作失败',
+        summary: fallback,
+        technicalDetails: raw || null,
+        isUnknown: false,
+        rolledBack: false,
+      }
+    );
+  }
+
   async function run(id: string | null, action: () => Promise<void>) {
     if (busy) return;
     busyId = id ?? 'all';
@@ -116,7 +140,7 @@
     try {
       await action();
     } catch (cause) {
-      operationError = { id, message: getAppErrorMessage(cause, '配置操作失败') };
+      operationError = { id, failure: formatActionError(cause, '配置操作失败') };
     } finally {
       await refresh();
       busyId = null;
@@ -124,6 +148,7 @@
   }
 
   async function saved() {
+    operationError = null;
     await refresh();
     try {
       await guiState.refreshNodeStateAfterConfigChange();
@@ -161,12 +186,19 @@
         await guiState.refreshNodeStateAfterConfigChange();
       }
       // syncSubscriptionConfig rejects failed and unconfirmed applies.
-      const failure = subscriptionFailureSummary(outcome.config.subscription?.lastError);
+      const failure = formatSubscriptionFailure(outcome.config.subscription);
       if (failure) {
-        operationError = { id: entry.id, message: failure.message };
+        operationError = { id: entry.id, failure };
         return;
       }
-      toast.success(outcome.contentUpdated ? '订阅配置已更新' : '订阅内容无变化，已检查规则集');
+      const appliedLive = outcome.applyOutcome?.status === 'succeeded';
+      toast.success(
+        outcome.contentUpdated
+          ? appliedLive
+            ? '订阅配置已更新并生效'
+            : '订阅已保存，将在内核启动时应用'
+          : '订阅内容无变化，已核对规则集',
+      );
     });
   }
 
@@ -207,6 +239,7 @@
         replacementId: wasActive && replacementId ? replacementId : null,
       });
       deleteTarget = null;
+      if (operationError?.id === target.id) operationError = null;
       await refresh();
       if (outcome.wasActive) {
         await guiState.refreshNodeStateAfterConfigChange();
@@ -231,7 +264,7 @@
 {:else}
   <div class="profiles-root desk-card">
     <header class="toolbar" role="group" aria-label="配置管理">
-      <Segmented.Root value={kind} onValueChange={(value) => (kind = value)} aria-label="配置来源类型">
+      <Segmented.Root value={kind} onValueChange={(value) => { kind = value; clearPageError(); }} aria-label="配置来源类型">
         <Segmented.Item value="all">全部</Segmented.Item>
         <Segmented.Item value="local">本地</Segmented.Item>
         <Segmented.Item value="subscription">订阅</Segmented.Item>
@@ -241,7 +274,8 @@
         <span class="search-icon"><Search class="size-4" /></span>
         <Input
           bind:value={query}
-          onkeydown={(event) => { if (event.key === 'Escape' && query) { event.stopPropagation(); query = ''; } }}
+          oninput={clearPageError}
+          onkeydown={(event) => { if (event.key === 'Escape' && query) { event.stopPropagation(); query = ''; clearPageError(); } }}
           class="pl-8 pr-7"
           aria-label="搜索配置"
           placeholder="搜索配置名称或订阅地址"
@@ -253,7 +287,7 @@
             class="search-clear"
             aria-label="清除搜索"
             title="清除搜索"
-            onclick={() => (query = '')}
+            onclick={() => { query = ''; clearPageError(); }}
           >
             ×
           </button>
@@ -265,7 +299,7 @@
           variant="ghost"
           aria-label="更新全部订阅"
           title="更新全部订阅"
-          disabled={busy || !canEdit || !entries.some((entry) => entry.subscription?.enabled && !entry.managedSource)}
+          disabled={busy || !canEdit || !entries.some((entry) => !!entry.subscription && !entry.managedSource)}
           onclick={() =>
             run(null, async () => {
               const result = await syncAllSubscriptionConfigs();
@@ -297,7 +331,20 @@
           <Button variant="outline" size="sm" onclick={() => refresh()}>重试</Button>
         </div>
       {/if}
-      {#if operationError?.id === null}<p role="alert" class="error row-notice">{operationError.message}</p>{/if}
+      {#if operationError?.id === null}
+        <div role="alert" class="error row-notice page-notice" class:warn-notice={operationError.failure.isUnknown}>
+          <div class="notice-head">
+            <span>{operationError.failure.summary}</span>
+            <button data-slot="surface-button" type="button" class="notice-dismiss" onclick={() => (operationError = null)} aria-label="关闭提示">×</button>
+          </div>
+          {#if operationError.failure.technicalDetails && operationError.failure.technicalDetails !== operationError.failure.summary}
+            <details class="tech-details">
+              <summary>技术详情</summary>
+              <pre>{operationError.failure.technicalDetails}</pre>
+            </details>
+          {/if}
+        </div>
+      {/if}
       {#if loading}
         <p class="empty">正在加载配置…</p>
       {:else if !filtered.length}
@@ -319,9 +366,10 @@
             {@const isActive = entry.id === activeConfigId}
             {@const sub = entry.subscription ?? null}
             {@const usage = sub ? subscriptionUsage(sub) : null}
-            {@const failure = subscriptionFailureSummary(sub?.lastError)}
-            {@const notice = operationError?.id === entry.id ? operationError.message : failure?.message}
+            {@const persistedFailure = formatSubscriptionFailure(sub)}
+            {@const cardFailure = operationError?.id === entry.id ? operationError.failure : persistedFailure}
             {@const isExpired = sub?.expireAtUnixMs != null && sub.expireAtUnixMs < Date.now()}
+            {@const activeStatusLabel = guiState.connectionError ? '状态待确认' : guiState.connection?.coreAvailable ? '使用中' : '已选择'}
             {@const Icon = entryKind === 'local' ? FileJson : entryKind === 'managed' ? Puzzle : CloudDownload}
             <article class="config-card" class:active={isActive} aria-label={`配置 ${entry.name}`}>
               <div class="identity">
@@ -338,12 +386,12 @@
                     {#if isExpired}
                       <span class="status-chip warn">已到期</span>
                     {/if}
-                    {#if failure}
-                      <span class="status-chip danger">更新失败</span>
+                    {#if cardFailure}
+                      <span class="status-chip" class:warn={cardFailure.isUnknown} class:danger={!cardFailure.isUnknown}>{cardFailure.chipLabel}</span>
                     {/if}
                   </div>
                 </div>
-                {#if isActive}<span class="in-use"><Check class="size-3.5" />使用中</span>{/if}
+                {#if isActive}<span class="in-use" title={guiState.connection?.coreAvailable ? '当前活动配置已在内核运行' : '已设为活动配置，等待内核启动应用'}><Check class="size-3.5" />{activeStatusLabel}</span>{/if}
               </div>
 
               {#if sub && usage && (usage.used !== null || usage.total !== null)}
@@ -377,8 +425,25 @@
                 </div>
               {/if}
 
-              {#if notice}
-                <div class="error row-notice" role="alert">{notice}</div>
+              {#if cardFailure}
+                <div class="error row-notice" class:warn-notice={cardFailure.isUnknown} role="alert">
+                  <div class="notice-body">
+                    <span>{cardFailure.summary}</span>
+                    <div class="notice-actions">
+                      {#if cardFailure.isUnknown}
+                        <button data-slot="surface-button" type="button" class="notice-link" onclick={() => store.openTab('overview')}>核对运行状态</button>
+                      {:else if cardFailure.phase === 'runtime_apply_rejected'}
+                        <button data-slot="surface-button" type="button" class="notice-link" onclick={() => store.openTab('logs')}>查看日志</button>
+                      {/if}
+                    </div>
+                  </div>
+                  {#if cardFailure.technicalDetails && cardFailure.technicalDetails !== cardFailure.summary}
+                    <details class="tech-details">
+                      <summary>技术详情</summary>
+                      <pre>{cardFailure.technicalDetails}</pre>
+                    </details>
+                  {/if}
+                </div>
               {/if}
 
               <div class="card-actions">
@@ -476,6 +541,7 @@
             {canEdit}
             {canOpenPlugin}
             {busy}
+            operationFailure={operationError?.id === detail.id ? operationError.failure : null}
             onupdate={() => updateSubscription(detail!)}
             onedit={() => {
               const target = detail!;
@@ -489,7 +555,17 @@
               store.openTab('plugins');
             }}
           />
-          {#if operationError?.id === detail.id && operationError.message !== subscriptionFailureSummary(detail.subscription?.lastError)?.message}<p role="alert" class="error row-notice">{operationError.message}</p>{/if}
+          {#if operationError?.id === detail.id && !detail.subscription && !detail.managedSource}
+            <div role="alert" class="error row-notice" class:warn-notice={operationError.failure.isUnknown}>
+              <span>{operationError.failure.summary}</span>
+              {#if operationError.failure.technicalDetails && operationError.failure.technicalDetails !== operationError.failure.summary}
+                <details class="tech-details">
+                  <summary>技术详情</summary>
+                  <pre>{operationError.failure.technicalDetails}</pre>
+                </details>
+              {/if}
+            </div>
+          {/if}
         </Dialog.Body>
       {/if}
     </Dialog.Content>
@@ -640,7 +716,18 @@
   .dates span { gap: 4px; }
   .card-actions { margin-top: auto; border-top: 1px solid var(--border); padding-top: 6px; flex-wrap: wrap; }
   .tools { gap: 2px; }
-  .error.row-notice { padding: 8px 10px; border-radius: 6px; background: color-mix(in srgb, var(--destructive) 7%, var(--card)); color: var(--foreground); font-size: 12px; line-height: 18px; }
+  .error.row-notice { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--destructive) 24%, transparent); background: color-mix(in srgb, var(--destructive) 7%, var(--card)); color: var(--foreground); font-size: 12px; line-height: 18px; }
+  .error.row-notice.warn-notice { border-color: color-mix(in srgb, var(--warning) 35%, transparent); background: color-mix(in srgb, var(--warning) 8%, var(--card)); }
+  .page-notice { margin-bottom: 12px; }
+  .notice-head, .notice-body { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  .notice-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .notice-link { font-size: 11px; color: var(--primary); cursor: pointer; white-space: nowrap; }
+  .notice-link:hover { text-decoration: underline; }
+  .notice-dismiss { flex: none; width: 18px; height: 18px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted-foreground); cursor: pointer; }
+  .notice-dismiss:hover { background: var(--muted); color: var(--foreground); }
+  .tech-details { font-size: 11px; color: var(--muted-foreground); }
+  .tech-details summary { cursor: pointer; user-select: none; color: var(--muted-foreground); }
+  .tech-details pre { margin: 4px 0 0; padding: 6px 8px; border-radius: 5px; background: var(--muted); color: var(--foreground); font-family: var(--font-mono); font-size: 10.5px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 110px; overflow: auto; }
   .error { color: var(--destructive); font-size: 11.5px; overflow-wrap: anywhere; }
   .empty { padding: 40px 10px; color: var(--muted-foreground); text-align: center; }
   footer { flex: none; text-align: center; padding: 6px 8px; border-top: 1px solid var(--border); }

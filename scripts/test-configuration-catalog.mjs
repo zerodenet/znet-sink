@@ -16,7 +16,9 @@ function load(file, deps = {}) {
 }
 
 const model = load('src/lib/features/configuration/catalog.ts', {
-  '$lib/features/mobile/subscription-usage': load('src/lib/features/mobile/subscription-usage.ts'),
+  '$lib/features/mobile/subscription-usage': load('src/lib/features/mobile/subscription-usage.ts', {
+    '../../services/config-errors': load('src/lib/services/config-errors.ts'),
+  }),
 });
 
 const cfg = (extra = {}) => ({

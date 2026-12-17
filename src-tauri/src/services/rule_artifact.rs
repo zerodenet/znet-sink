@@ -322,6 +322,7 @@ pub async fn refresh_remote_rule_set(
         .unwrap_or(DEFAULT_USER_AGENT)
         .to_string();
     let tag = rule_set.tag.clone();
+    let tag_for_download = tag.clone();
 
     let response = tokio::task::spawn_blocking(move || {
         let lease = znet_client_capabilities::subscription::web_read(
@@ -339,7 +340,11 @@ pub async fn refresh_remote_rule_set(
             &validator,
         )
         .and_then(|res| res.take(&lease))
-        .map_err(|e| AppError::internal(format!("failed to download rule set '{tag}': {e}")))?;
+        .map_err(|e| {
+            AppError::internal(format!(
+                "failed to download rule set '{tag_for_download}': {e}"
+            ))
+        })?;
         Ok::<_, AppError>(response)
     })
     .await
@@ -360,6 +365,12 @@ pub async fn refresh_remote_rule_set(
         }
         rule_set.last_error = None;
         return Ok(false);
+    }
+
+    if !(200..300).contains(&response.status) {
+        let msg = format!("rule set '{tag}' server returned HTTP {}", response.status);
+        rule_set.last_error = Some(msg.clone());
+        return Err(AppError::internal(msg));
     }
 
     let raw_digest = sha256_hex(&response.body);
