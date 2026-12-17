@@ -228,6 +228,13 @@ fn check_system_proxy(connection: &GuiConnectionStatus) -> GuiSelfTestCheck {
             Some(json!(status)),
         );
     }
+    if connection.core_available && connection.system_proxy_owned && status.enabled {
+        return warn(
+            "systemProxy",
+            "系统代理已开启，但内核当前处于转发降级状态",
+            Some(json!(status)),
+        );
+    }
     if status.enabled {
         return warn(
             "systemProxy",
@@ -318,22 +325,42 @@ fn check_internet_sharing(connection: &GuiConnectionStatus) -> Option<GuiSelfTes
 }
 
 async fn check_core_health(state: &AppState, connection: &GuiConnectionStatus) -> GuiSelfTestCheck {
-    // Honor a healthy external kernel before warning that no managed child is running.
+    // Honor a reachable external or managed kernel before warning that no
+    // managed child is running.
     if let Some(health) = connection.health.as_ref() {
-        return if health.healthy {
+        if health.is_health_unknown() {
+            return warn(
+                "coreHealth",
+                "控制接口可通信，但当前内核未上报完整运行健康状态",
+                Some(json!(health)),
+            );
+        }
+        if health.healthy && health.forwarding_ready != Some(false) {
+            if let Some(apply) = health.last_config_apply.as_ref().filter(|a| !a.succeeded) {
+                let rollback_note = match apply.rollback_status.as_deref() {
+                    Some("restored") => "，已恢复原运行配置",
+                    Some("not_needed") => "，原运行配置未受影响",
+                    _ => "",
+                };
+                return warn(
+                    "coreHealth",
+                    format!("内核运行正常，但最近一次配置应用未成功{rollback_note}"),
+                    Some(json!(health)),
+                );
+            }
             let message = if connection.process.state == CoreProcessState::Running {
                 "core health check is healthy"
             } else {
                 "external core health check is healthy"
             };
-            pass("coreHealth", message, Some(json!(health)))
+            return pass("coreHealth", message, Some(json!(health)));
+        }
+        let message = if health.effective_forwarding_ready() == Some(true) {
+            "内核局部组件运行降级，但主要转发能力仍就绪"
         } else {
-            warn(
-                "coreHealth",
-                "core responded but health is not healthy",
-                Some(json!(health)),
-            )
+            "内核控制接口可通信，但运行健康或转发能力处于降级状态"
         };
+        return warn("coreHealth", message, Some(json!(health)));
     }
 
     if connection.process.state != CoreProcessState::Running {
@@ -341,6 +368,25 @@ async fn check_core_health(state: &AppState, connection: &GuiConnectionStatus) -
             "coreHealth",
             "core is not running yet; call gui_connect during self-test",
             Some(json!({ "process": connection.process })),
+        );
+    }
+
+    if let Some(probe_error) = connection.health_probe_error.as_deref() {
+        let code = connection.health_probe_error_code.as_deref().unwrap_or("");
+        let prefix = match code {
+            "timeout" => "内核进程存活，但控制接口响应超时",
+            "connection_closed" => "内核进程存活，但控制接口连接已断开",
+            "permission_denied" => "内核进程存活，但控制接口访问权限不足",
+            "invalid_response" => "内核控制接口返回数据解析失败",
+            _ => "内核进程存活，但控制接口暂不可用",
+        };
+        return warn(
+            "coreHealth",
+            format!("{prefix}：{probe_error}"),
+            Some(json!({
+                "code": code,
+                "message": probe_error,
+            })),
         );
     }
 

@@ -134,10 +134,13 @@ fn parse_health_strips_v_prefix() {
 }
 
 #[test]
-fn parse_health_defaults_healthy_when_missing() {
+fn parse_health_marks_missing_healthy_as_unknown_instead_of_healthy() {
     let health = parsing::parse_health(&json!({}));
 
-    assert!(health.healthy);
+    assert!(!health.healthy);
+    assert_eq!(health.health_status.as_deref(), Some("unknown"));
+    assert!(health.is_health_unknown());
+    assert_eq!(health.effective_forwarding_ready(), None);
     assert!(health.engine_version.is_none());
     assert!(health.started_at_unix_ms.is_none());
 }

@@ -174,16 +174,11 @@ pub trait KernelAdapter: Send + Sync {
 
     /// Periodic watchdog liveness check for a managed child process.
     /// Zero overrides this to send a lightweight IPC `ping`; other kernels
-    /// default to `readiness_health`.
+    /// default to confirming that `readiness_health` responds over the control
+    /// channel (a degraded-but-responsive kernel is still controllable and must
+    /// not be killed as hung).
     fn probe_watchdog_liveness<'a>(&'a self, options: CoreIpcOptions) -> KernelFuture<'a, ()> {
-        Box::pin(async move {
-            let health = self.readiness_health(options).await?;
-            if health.healthy {
-                Ok(())
-            } else {
-                Err(AppError::internal("kernel watchdog health check failed"))
-            }
-        })
+        Box::pin(async move { self.readiness_health(options).await.map(|_| ()) })
     }
 
     /// Optional control-plane graceful stop hook invoked before closing the
@@ -515,16 +510,17 @@ pub async fn core_overview_for(
 ) -> CoreOverviewResult {
     match adapter.readiness_health(options).await {
         Ok(health) => {
-            let available = health.healthy;
+            // Control-plane reachability is distinct from runtime health:
+            // receiving a health snapshot (even degraded) proves IPC works.
             CoreOverviewResult {
                 process_running,
-                available,
+                available: true,
                 health: Some(health),
                 config: None,
                 stats: GuiTrafficStats::default(),
                 policy_groups: Vec::new(),
                 capabilities: GuiZeroCapabilities {
-                    available,
+                    available: true,
                     ..GuiZeroCapabilities::default()
                 },
                 last_error: None,

@@ -133,6 +133,7 @@ impl AppError {
             | io::ErrorKind::ConnectionRefused
             | io::ErrorKind::AddrNotAvailable
             | io::ErrorKind::AddrInUse => "core_unavailable",
+            io::ErrorKind::PermissionDenied => "permission_denied",
             io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => "timeout",
             io::ErrorKind::BrokenPipe
             | io::ErrorKind::ConnectionAborted

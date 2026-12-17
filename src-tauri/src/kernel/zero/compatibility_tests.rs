@@ -339,3 +339,141 @@ fn flow_source_mac_and_process_uid_are_optional_and_normalized() {
     assert_eq!(wire["sourceMac"], "aa:bb:cc:dd:ee:01");
     assert_eq!(wire["processUid"], 1000);
 }
+
+#[test]
+fn health_unified_contract_parses_process_alive_rollback_status_and_unknown_legacy() {
+    // Scenario B / C / D / E unified contract fields parse cleanly.
+    let scenario_b = parse_health(&json!({
+        "process_alive": true,
+        "healthy": true,
+        "forwarding_ready": true,
+        "core_instance_id": "core-inst-7",
+        "config_generation": 12,
+        "last_config_apply": {
+            "succeeded": false,
+            "stage": "reconcile",
+            "retryable": true,
+            "rollback_status": "restored",
+            "error": "port 7890 in use",
+            "recorded_at_unix_ms": 1797495900000u64
+        }
+    }));
+    assert_eq!(scenario_b.process_alive, Some(true));
+    assert!(scenario_b.healthy);
+    assert_eq!(scenario_b.health_status.as_deref(), Some("healthy"));
+    assert_eq!(scenario_b.effective_forwarding_ready(), Some(true));
+    assert_eq!(scenario_b.core_instance_id.as_deref(), Some("core-inst-7"));
+    assert_eq!(scenario_b.config_generation, Some(12));
+    assert_eq!(
+        scenario_b
+            .last_config_apply
+            .as_ref()
+            .and_then(|a| a.rollback_status.as_deref()),
+        Some("restored")
+    );
+    let wire_b = serde_json::to_value(&scenario_b).unwrap();
+    assert_eq!(wire_b["processAlive"], true);
+    assert_eq!(wire_b["healthStatus"], "healthy");
+    assert_eq!(wire_b["coreInstanceId"], "core-inst-7");
+    assert_eq!(wire_b["configGeneration"], 12);
+    assert_eq!(wire_b["lastConfigApply"]["rollbackStatus"], "restored");
+
+    // Scenario D: degraded forwarding_ready=false keeps explicit degraded state.
+    let scenario_d = parse_health(&json!({
+        "process_alive": true,
+        "healthy": false,
+        "forwarding_ready": false,
+        "degraded_reasons": ["last_config_apply_failed:prepare", "last_config_apply_failed:prepare"],
+        "isolated_components": 1,
+        "isolated_inbounds": 2,
+        "pending_cleanup": true,
+        "last_config_apply": {
+            "succeeded": false,
+            "stage": "prepare",
+            "retryable": true,
+            "rollback_status": "not_needed"
+        }
+    }));
+    assert!(!scenario_d.healthy);
+    assert_eq!(scenario_d.health_status.as_deref(), Some("degraded"));
+    assert_eq!(scenario_d.effective_forwarding_ready(), Some(false));
+    assert!(scenario_d.is_degraded());
+    assert_eq!(scenario_d.degraded_reasons.len(), 1);
+    assert_eq!(
+        scenario_d
+            .last_config_apply
+            .as_ref()
+            .and_then(|a| a.rollback_status.as_deref()),
+        Some("not_needed")
+    );
+
+    // Scenario H: missing `healthy` and missing `rollback_status` are treated as unknown,
+    // never fabricated as healthy=true or restored.
+    let legacy = parse_health(&json!({
+        "engine_version": "0.0.2",
+        "last_config_apply": {
+            "succeeded": false,
+            "stage": "reconcile",
+            "retryable": true
+        }
+    }));
+    assert!(!legacy.healthy);
+    assert_eq!(legacy.health_status.as_deref(), Some("unknown"));
+    assert!(legacy.is_health_unknown());
+    assert_eq!(legacy.effective_forwarding_ready(), None);
+    assert_eq!(
+        legacy
+            .last_config_apply
+            .as_ref()
+            .and_then(|a| a.rollback_status.as_deref()),
+        None
+    );
+
+    // Malformed non-object health payload returns `invalid_response` instead of defaults.
+    let malformed = parse_health_response(
+        Some(json!({ "ok": true, "result": { "health": "not-an-object" } })),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(malformed.code, "invalid_response");
+}
+
+#[test]
+fn readiness_health_ping_fallback_is_strictly_limited_to_unsupported_queries() {
+    use super::super::queries::{health_from_legacy_ping, is_health_query_unsupported};
+
+    assert!(is_health_query_unsupported(&AppError::unsupported(
+        "health query unsupported"
+    )));
+    assert!(is_health_query_unsupported(&AppError::invalid_argument(
+        "unknown variant `health`"
+    )));
+    assert!(!is_health_query_unsupported(&AppError {
+        code: "timeout",
+        message: "IPC timed out".into(),
+        details: None,
+    }));
+    assert!(!is_health_query_unsupported(&AppError {
+        code: "connection_closed",
+        message: "pipe closed".into(),
+        details: None,
+    }));
+    assert!(!is_health_query_unsupported(&AppError {
+        code: "permission_denied",
+        message: "access denied".into(),
+        details: None,
+    }));
+    assert!(!is_health_query_unsupported(&AppError {
+        code: "invalid_response",
+        message: "malformed json".into(),
+        details: None,
+    }));
+
+    // Ping fallback proves IPC reachability ONLY — never fabricates healthy=true.
+    let ping_health = health_from_legacy_ping(Some("0.0.2".to_string()));
+    assert!(!ping_health.healthy);
+    assert!(ping_health.is_health_unknown());
+    assert_eq!(ping_health.probe_source.as_deref(), Some("ping_fallback"));
+    assert_eq!(ping_health.effective_forwarding_ready(), None);
+    assert_eq!(ping_health.engine_version.as_deref(), Some("0.0.2"));
+}

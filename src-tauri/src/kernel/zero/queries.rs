@@ -51,23 +51,57 @@ pub async fn core_health(options: Option<CoreIpcOptions>) -> AppResult<GuiCoreHe
     parse_health_response(call.response, call.error)
 }
 
-/// Fast liveness check — query `health` directly (1 IPC round-trip) and only
-/// fall back to `ping` when an older kernel lacks `query.health`.
+/// Whether an error from `query.health` indicates an older kernel that does
+/// not implement the `health` query variant (and therefore warrants a legacy
+/// `ping` liveness probe). Transport failures (timeout, disconnect,
+/// permission denied, parse errors) must NEVER fall back to `ping`.
+pub(crate) fn is_health_query_unsupported(error: &AppError) -> bool {
+    if error.code == "unsupported" {
+        return true;
+    }
+    if matches!(error.code, "invalid_argument" | "core_error") {
+        let lower = error.message.to_ascii_lowercase();
+        return lower.contains("unknown variant")
+            || lower.contains("unknown query")
+            || lower.contains("unsupported query")
+            || lower.contains("unrecognized query")
+            || lower.contains("did not match any variant");
+    }
+    false
+}
+
+/// Build an honest legacy health snapshot when an older kernel lacks
+/// `query.health` but responds to `ping`. `ping` proves control-plane
+/// reachability only — never fabricate `healthy = true` or `forwarding_ready`.
+pub(crate) fn health_from_legacy_ping(ping_version: Option<String>) -> GuiCoreHealth {
+    GuiCoreHealth {
+        process_alive: Some(true),
+        healthy: false,
+        health_status: Some("unknown".to_string()),
+        probe_source: Some("ping_fallback".to_string()),
+        engine_version: ping_version,
+        ..Default::default()
+    }
+}
+
+/// Fast liveness check — query `health` directly (1 IPC round-trip) and ONLY
+/// fall back to `ping` when an older kernel explicitly does not support
+/// `query.health`. Transport timeouts, disconnects, permission errors, and
+/// malformed responses are propagated verbatim so callers never mistake them
+/// for a healthy kernel.
 pub async fn core_readiness_health(options: Option<CoreIpcOptions>) -> AppResult<GuiCoreHealth> {
     let mut health_opts = options.clone().unwrap_or_default();
     health_opts.timeout_ms = Some(health_opts.timeout_ms.unwrap_or(2_000).min(2_000));
-    if let Ok(health) = core_health(Some(health_opts)).await {
-        return Ok(health);
+    match core_health(Some(health_opts)).await {
+        Ok(health) => Ok(health),
+        Err(error) if is_health_query_unsupported(&error) => {
+            let ping = protocol::ping(options).await?;
+            let ping_version = ping.response.as_ref().and_then(response_kernel_version);
+            unwrap_call_result(ping.response, ping.error)?;
+            Ok(health_from_legacy_ping(ping_version))
+        }
+        Err(error) => Err(error),
     }
-
-    let ping = protocol::ping(options).await?;
-    let ping_version = ping.response.as_ref().and_then(response_kernel_version);
-    unwrap_call_result(ping.response, ping.error)?;
-    Ok(GuiCoreHealth {
-        healthy: true,
-        engine_version: ping_version,
-        ..Default::default()
-    })
 }
 
 /// Query traffic counters.

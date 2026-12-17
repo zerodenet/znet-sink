@@ -29,6 +29,10 @@ pub struct GuiConnectionStatus {
     pub system_proxy: Option<SystemProxyStatus>,
     pub system_proxy_owned: bool,
     pub health: Option<GuiCoreHealth>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health_probe_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health_probe_error_code: Option<String>,
     pub stats: GuiTrafficStats,
     pub active_proxy_config_id: Option<String>,
     pub local_proxy_host: String,
@@ -114,6 +118,8 @@ pub struct GuiConfigApplyHealth {
     pub stage: Option<String>,
     pub retryable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub rollback_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub recorded_at_unix_ms: u64,
 }
@@ -121,9 +127,19 @@ pub struct GuiConfigApplyHealth {
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GuiCoreHealth {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_alive: Option<bool>,
     pub healthy: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probe_source: Option<String>,
     pub engine_version: Option<String>,
     pub started_at_unix_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub core_instance_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_generation: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forwarding_ready: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -139,6 +155,39 @@ pub struct GuiCoreHealth {
     pub outbound_devices: Vec<GuiOutboundDeviceHealth>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub control_link: Option<GuiControlLinkHealth>,
+}
+
+impl GuiCoreHealth {
+    /// Whether forwarding is ready to serve traffic.
+    ///
+    /// Prefers the explicit `forwarding_ready` contract field; on older kernels
+    /// that omit `forwarding_ready`, falls back to `healthy` unless health
+    /// itself is unconfirmed (`health_status == "unknown"`).
+    pub fn effective_forwarding_ready(&self) -> Option<bool> {
+        if let Some(ready) = self.forwarding_ready {
+            return Some(ready);
+        }
+        if self.health_status.as_deref() == Some("unknown") {
+            return None;
+        }
+        Some(self.healthy)
+    }
+
+    pub fn is_health_unknown(&self) -> bool {
+        self.health_status.as_deref() == Some("unknown")
+    }
+
+    pub fn is_degraded(&self) -> bool {
+        if self.is_health_unknown() {
+            return false;
+        }
+        !self.healthy
+            || self.forwarding_ready == Some(false)
+            || !self.degraded_reasons.is_empty()
+            || self.isolated_components > 0
+            || self.isolated_inbounds > 0
+            || self.pending_cleanup
+    }
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]

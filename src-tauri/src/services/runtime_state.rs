@@ -73,7 +73,7 @@ struct HubInner {
     event_stream_status: String,
     latest: Option<GuiRuntimeStateSnapshot>,
     latest_kernel_id: Option<String>,
-    capabilities_cache: Option<(String, Option<u64>, GuiZeroCapabilities)>,
+    capabilities_cache: Option<(String, Option<u64>, Option<String>, GuiZeroCapabilities)>,
     pending_scope: Option<RefreshScope>,
     last_policies_digest: Option<u64>,
     last_config_digest: Option<u64>,
@@ -143,11 +143,15 @@ pub(crate) fn latest_cached() -> Option<GuiRuntimeStateSnapshot> {
 
 /// Derive `GuiCoreOverview` directly from the already-fetched connection status
 /// so we never issue a second redundant `readiness_health` IPC to Zero.
+///
+/// `available` reflects control-plane reachability (`core_available` / health
+/// probe response), NOT whether `health.healthy` is true, so degraded kernels
+/// keep all diagnostic fields visible and remain manageable.
 fn derive_core_overview(
     connection: &GuiConnectionStatus,
     capabilities: Option<&GuiZeroCapabilities>,
 ) -> GuiCoreOverview {
-    let available = connection.health.as_ref().is_some_and(|h| h.healthy);
+    let available = connection.core_available || connection.health.is_some();
     let caps = capabilities.cloned().unwrap_or(GuiZeroCapabilities {
         available,
         ..GuiZeroCapabilities::default()
@@ -160,7 +164,10 @@ fn derive_core_overview(
         stats: GuiTrafficStats::default(),
         policy_groups: Vec::new(),
         capabilities: caps,
-        last_error: connection.last_error.clone(),
+        last_error: connection
+            .last_error
+            .clone()
+            .or_else(|| connection.health_probe_error.clone()),
     }
 }
 
@@ -193,14 +200,20 @@ fn cached_capabilities_for(
     inner: &HubInner,
     kernel_id: &str,
     started_at: Option<u64>,
+    core_instance_id: Option<&str>,
 ) -> Option<GuiZeroCapabilities> {
     inner
         .capabilities_cache
         .as_ref()
-        .filter(|(cached_kernel_id, cached_started_at, caps)| {
-            caps.available && cached_kernel_id == kernel_id && *cached_started_at == started_at
-        })
-        .map(|(_, _, caps)| caps.clone())
+        .filter(
+            |(cached_kernel_id, cached_started_at, cached_instance_id, caps)| {
+                caps.available
+                    && cached_kernel_id == kernel_id
+                    && *cached_started_at == started_at
+                    && cached_instance_id.as_deref() == core_instance_id
+            },
+        )
+        .map(|(_, _, _, caps)| caps.clone())
 }
 
 /// Record the latest GUI event stream status (`subscribed`, `reconnecting`,
@@ -348,13 +361,33 @@ async fn refresh_and_emit_inner(
     let current_started_at = connection
         .as_ref()
         .and_then(|c| c.process.started_at_unix_ms);
+    let prev_instance_id = previous
+        .as_ref()
+        .and_then(|prev| prev.connection.as_ref())
+        .and_then(|c| c.health.as_ref())
+        .and_then(|h| h.core_instance_id.clone());
+    let current_instance_id = connection
+        .as_ref()
+        .and_then(|c| c.health.as_ref())
+        .and_then(|h| h.core_instance_id.clone());
+    let prev_config_gen = previous
+        .as_ref()
+        .and_then(|prev| prev.connection.as_ref())
+        .and_then(|c| c.health.as_ref())
+        .and_then(|h| h.config_generation);
+    let current_config_gen = connection
+        .as_ref()
+        .and_then(|c| c.health.as_ref())
+        .and_then(|h| h.config_generation);
 
     // Upgrade a lightweight connection poll to a full refresh whenever kernel
-    // availability or process instance changes.
+    // availability, process instance, or active config generation changes.
     let effective_scope = if scope == RefreshScope::Full
         || previous.is_none()
         || prev_core_available != core_available
         || prev_started_at != current_started_at
+        || prev_instance_id != current_instance_id
+        || prev_config_gen != current_config_gen
     {
         RefreshScope::Full
     } else {
@@ -444,7 +477,12 @@ async fn refresh_and_emit_inner(
                 .inner
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            cached_capabilities_for(&guard, &kernel_id, current_started_at)
+            cached_capabilities_for(
+                &guard,
+                &kernel_id,
+                current_started_at,
+                current_instance_id.as_deref(),
+            )
         };
 
         let tun_supported = adapter
@@ -504,7 +542,12 @@ async fn refresh_and_emit_inner(
                         .inner
                         .lock()
                         .unwrap_or_else(|error| error.into_inner());
-                    guard.capabilities_cache = Some((kernel_id, current_started_at, caps.clone()));
+                    guard.capabilities_cache = Some((
+                        kernel_id,
+                        current_started_at,
+                        current_instance_id.clone(),
+                        caps.clone(),
+                    ));
                 }
                 Some(caps)
             }
@@ -780,14 +823,20 @@ mod tests {
             features: vec!["query".to_string(), "device_load_v1".to_string()],
             ..GuiZeroCapabilities::default()
         };
-        inner.capabilities_cache = Some(("zero".to_string(), Some(1000), caps.clone()));
+        inner.capabilities_cache = Some((
+            "zero".to_string(),
+            Some(1000),
+            Some("inst-1".to_string()),
+            caps.clone(),
+        ));
         assert_eq!(
-            cached_capabilities_for(&inner, "zero", Some(1000)).map(|c| c.features),
+            cached_capabilities_for(&inner, "zero", Some(1000), Some("inst-1")).map(|c| c.features),
             Some(caps.features)
         );
-        assert!(cached_capabilities_for(&inner, "http-lite", Some(1000)).is_none());
-        assert!(cached_capabilities_for(&inner, "zero", Some(2000)).is_none());
-        assert!(cached_capabilities_for(&inner, "zero", None).is_none());
+        assert!(cached_capabilities_for(&inner, "http-lite", Some(1000), Some("inst-1")).is_none());
+        assert!(cached_capabilities_for(&inner, "zero", Some(2000), Some("inst-1")).is_none());
+        assert!(cached_capabilities_for(&inner, "zero", Some(1000), Some("inst-2")).is_none());
+        assert!(cached_capabilities_for(&inner, "zero", None, Some("inst-1")).is_none());
     }
 
     #[test]
@@ -818,6 +867,8 @@ mod tests {
                 started_at_unix_ms: Some(123_456),
                 ..Default::default()
             }),
+            health_probe_error: None,
+            health_probe_error_code: None,
             stats: GuiTrafficStats::default(),
             active_proxy_config_id: Some("main".to_string()),
             local_proxy_host: "127.0.0.1".to_string(),
@@ -833,6 +884,75 @@ mod tests {
                 .as_ref()
                 .and_then(|h| h.engine_version.as_deref()),
             Some("0.0.16")
+        );
+    }
+
+    #[test]
+    fn degraded_reachable_core_keeps_overview_available_and_preserves_diagnostics() {
+        let connection = GuiConnectionStatus {
+            connected: false,
+            stage: "status".to_string(),
+            core_available: true,
+            process: CoreProcessStatus {
+                state: CoreProcessState::Running,
+                pid: Some(9001),
+                kernel: "zero".to_string(),
+                executable_path: None,
+                working_dir: None,
+                config_path: None,
+                endpoint_path: "zero-control.sock".to_string(),
+                started_at_unix_ms: Some(200_000),
+                exited_at_unix_ms: None,
+                exit_code: None,
+                exit_reason: None,
+                last_error: None,
+            },
+            system_proxy: None,
+            system_proxy_owned: true,
+            health: Some(GuiCoreHealth {
+                process_alive: Some(true),
+                healthy: false,
+                health_status: Some("degraded".to_string()),
+                forwarding_ready: Some(false),
+                degraded_reasons: vec!["last_config_apply_failed:prepare".to_string()],
+                isolated_components: 1,
+                isolated_inbounds: 2,
+                pending_cleanup: true,
+                last_config_apply: Some(crate::models::gui_core::GuiConfigApplyHealth {
+                    succeeded: false,
+                    stage: Some("prepare".to_string()),
+                    retryable: true,
+                    rollback_status: Some("not_needed".to_string()),
+                    error: Some("port conflict".to_string()),
+                    recorded_at_unix_ms: 200_100,
+                }),
+                ..Default::default()
+            }),
+            health_probe_error: None,
+            health_probe_error_code: None,
+            stats: GuiTrafficStats::default(),
+            active_proxy_config_id: Some("main".to_string()),
+            local_proxy_host: "127.0.0.1".to_string(),
+            local_proxy_port: 7890,
+            last_error: None,
+        };
+        let overview = derive_core_overview(&connection, None);
+        assert!(
+            overview.available,
+            "degraded kernel with reachable IPC must remain available"
+        );
+        let health = overview.health.expect("health snapshot preserved");
+        assert!(!health.healthy);
+        assert_eq!(health.forwarding_ready, Some(false));
+        assert_eq!(health.isolated_components, 1);
+        assert_eq!(health.isolated_inbounds, 2);
+        assert!(health.pending_cleanup);
+        assert_eq!(
+            health
+                .last_config_apply
+                .as_ref()
+                .and_then(|a| a.rollback_status.as_deref()),
+            Some("not_needed")
         );
     }
 }

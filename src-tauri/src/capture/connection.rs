@@ -30,11 +30,19 @@ pub async fn connect(
     state.runtime_host().revise_proxy_intent();
     let active_proxy_config_id = active_proxy_config_id(state.inner())?;
 
-    let managed_running =
-        core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
+    let managed_status = core_process::refresh_status(state.inner())?;
+    let managed_running = managed_status.state == CoreProcessState::Running;
+    let managed_starting = managed_status.state == CoreProcessState::Starting;
 
-    if managed_running {
-        // We already manage a running core — no need to start another one.
+    if managed_running || managed_starting {
+        // We already manage a running or starting core — never spawn a duplicate.
+    } else if state
+        .active_kernel()?
+        .readiness_health(default_ipc_opts(state.inner()))
+        .await
+        .is_ok()
+    {
+        // An external kernel is already responding on the configured control endpoint.
     } else {
         let start_app = app_handle.clone();
         let process = tauri::async_runtime::spawn_blocking(move || {
@@ -60,9 +68,16 @@ pub async fn connect(
             )));
         }
     };
-    if !health.healthy {
+    if health.effective_forwarding_ready() == Some(false) {
         cleanup_failed_connect(state.clone());
-        return Err(AppError::internal("core health check reported unhealthy"));
+        let detail = if !health.degraded_reasons.is_empty() {
+            format!("（{}）", health.degraded_reasons.join(", "))
+        } else {
+            String::new()
+        };
+        return Err(AppError::internal(format!(
+            "内核控制接口可通信，但当前转发能力未就绪{detail}"
+        )));
     }
 
     let (app_cfg, active) = state.snapshot_app_and_active()?;
@@ -156,7 +171,15 @@ async fn build_status(
     let adapter = state.active_kernel()?;
     let kernel_id = adapter.descriptor().id;
     let opts = default_ipc_opts(state);
-    let health = adapter.readiness_health(opts).await.ok();
+    let (health, health_probe_error, health_probe_error_code) =
+        match adapter.readiness_health(opts).await {
+            Ok(health) => (Some(health), None, None),
+            Err(probe_err) => (
+                None,
+                Some(probe_err.message),
+                Some(probe_err.code.to_string()),
+            ),
+        };
     // Reuse the latest `stats.sampled` push cached by the shared event stream
     // instead of firing a redundant `query.stats` IPC on every status read,
     // and never wait on `stats` when the kernel is already unreachable.
@@ -184,7 +207,13 @@ async fn build_status(
     };
     let active_proxy_config_id = active_proxy_config_id(state).ok().flatten();
     let (local_proxy_host, local_proxy_port) = local_proxy_endpoint(state)?;
-    let core_available = health.as_ref().is_some_and(|health| health.healthy);
+    // `core_available` strictly represents control-plane reachability: a live
+    // kernel that answered `query.health` (or legacy ping) is controllable
+    // even when reporting degraded forwarding/component health.
+    let core_available = health.is_some();
+    let forwarding_operational = health
+        .as_ref()
+        .is_some_and(|h| h.effective_forwarding_ready() != Some(false));
     let mut system_proxy = system_proxy::status_async().await.ok();
     let mut system_proxy_owned =
         tauri::async_runtime::spawn_blocking(system_proxy_guard::is_enabled_by_guard)
@@ -194,7 +223,8 @@ async fn build_status(
             .unwrap_or(false);
 
     // Status polling must not undo an in-flight start/restart/upgrade that
-    // deliberately preserves the owned proxy while its endpoint is replaced.
+    // deliberately preserves the owned proxy while its endpoint is replaced,
+    // nor tear down the proxy merely because a reachable kernel is degraded.
     if !core_available && system_proxy_owned {
         let process_state = process.state.clone();
         let state_for_cleanup = state.clone();
@@ -225,9 +255,7 @@ async fn build_status(
         }
     }
 
-    let connected = core_available
-        && health.as_ref().is_some_and(|health| health.healthy)
-        && system_proxy_owned;
+    let connected = core_available && forwarding_operational && system_proxy_owned;
 
     Ok(GuiConnectionStatus {
         connected,
@@ -237,6 +265,8 @@ async fn build_status(
         system_proxy,
         system_proxy_owned,
         health,
+        health_probe_error,
+        health_probe_error_code,
         stats,
         active_proxy_config_id,
         local_proxy_host,
@@ -295,7 +325,7 @@ async fn wait_for_health(state: &AppState) -> AppResult<GuiCoreHealth> {
     while started.elapsed() < HEALTH_WAIT_TIMEOUT {
         let opts = default_ipc_opts(state);
         match adapter.readiness_health(opts).await {
-            Ok(health) if health.healthy => return Ok(health),
+            Ok(health) if health.effective_forwarding_ready() != Some(false) => return Ok(health),
             Ok(health) => {
                 last_unhealthy = Some(health);
                 tokio::time::sleep(HEALTH_WAIT_INTERVAL).await;

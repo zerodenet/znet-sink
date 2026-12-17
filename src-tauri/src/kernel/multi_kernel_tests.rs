@@ -1329,3 +1329,67 @@ fn unknown_kernel_fails_closed_across_capability_surface_and_app_config_replace_
     assert!(state.last_applied.lock().unwrap().is_none());
     assert!(state.client_core_snapshot().scope_generation.0 > before_generation);
 }
+
+#[tokio::test]
+async fn degraded_kernel_keeps_overview_available_and_watchdog_alive() {
+    struct DegradedTestAdapter;
+
+    impl KernelAdapter for DegradedTestAdapter {
+        fn descriptor(&self) -> KernelDescriptor {
+            KernelDescriptor {
+                id: "degraded-test".to_string(),
+                display_name: "Degraded Test".to_string(),
+                official: false,
+                control_transport: KernelControlTransport::HttpApi,
+                config_format: "json".to_string(),
+                capabilities: KernelStaticCapabilities::default(),
+                artifact_policy: KernelArtifactPolicy::default(),
+            }
+        }
+
+        fn health<'a>(&'a self, _options: CoreIpcOptions) -> KernelFuture<'a, GuiCoreHealth> {
+            Box::pin(async {
+                Ok(GuiCoreHealth {
+                    process_alive: Some(true),
+                    healthy: false,
+                    health_status: Some("degraded".to_string()),
+                    forwarding_ready: Some(false),
+                    isolated_components: 1,
+                    isolated_inbounds: 2,
+                    pending_cleanup: true,
+                    ..Default::default()
+                })
+            })
+        }
+
+        fn capabilities<'a>(
+            &'a self,
+            _options: CoreIpcOptions,
+        ) -> KernelFuture<'a, GuiZeroCapabilities> {
+            Box::pin(async {
+                Ok(GuiZeroCapabilities {
+                    available: true,
+                    ..GuiZeroCapabilities::default()
+                })
+            })
+        }
+    }
+
+    let adapter = DegradedTestAdapter;
+    let overview = core_overview_for(&adapter, true, CoreIpcOptions::default()).await;
+    assert!(
+        overview.available,
+        "reachable degraded kernel must report available=true"
+    );
+    let health = overview.health.expect("health preserved");
+    assert!(!health.healthy);
+    assert_eq!(health.isolated_components, 1);
+    assert_eq!(health.isolated_inbounds, 2);
+    assert!(health.pending_cleanup);
+
+    // Default watchdog liveness must not kill a responsive degraded kernel.
+    adapter
+        .probe_watchdog_liveness(CoreIpcOptions::default())
+        .await
+        .expect("degraded-but-responsive kernel passes watchdog liveness");
+}

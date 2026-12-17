@@ -131,8 +131,37 @@ pub async fn system_proxy_reset(
 async fn ensure_core_ready(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
     let adapter = state.active_kernel()?;
     let opts = default_ipc_opts(state.inner());
-    if matches!(adapter.readiness_health(opts).await, Ok(health) if health.healthy) {
-        return Ok(());
+    match adapter.readiness_health(opts).await {
+        Ok(health) if health.effective_forwarding_ready() != Some(false) => return Ok(()),
+        Ok(health) => {
+            let detail = if !health.degraded_reasons.is_empty() {
+                format!("（{}）", health.degraded_reasons.join(", "))
+            } else {
+                String::new()
+            };
+            return Err(AppError::internal(format!(
+                "内核控制接口可通信，但当前转发能力未就绪{detail}；请先查看异常原因或重新应用有效配置"
+            )));
+        }
+        Err(ipc_error) => {
+            let current = core_process::refresh_status(state.inner())?;
+            match current.state {
+                CoreProcessState::Running => {
+                    return Err(AppError {
+                        code: ipc_error.code,
+                        message: format!(
+                            "内核进程仍在运行，但控制接口暂时无法通信（{}）；未重复启动内核，请稍后重试或重启内核",
+                            ipc_error.message
+                        ),
+                        details: ipc_error.details,
+                    });
+                }
+                CoreProcessState::Starting => {
+                    return wait_for_core_ready(app_handle.state::<AppState>().inner()).await;
+                }
+                _ => {}
+            }
+        }
     }
 
     let app_handle_start = app_handle.clone();
@@ -155,16 +184,19 @@ async fn ensure_core_ready(app_handle: AppHandle, state: State<'_, AppState>) ->
 async fn wait_for_core_ready(state: &AppState) -> AppResult<()> {
     let started = Instant::now();
     let mut last_error = None;
+    let mut last_degraded = None;
     let adapter = state.active_kernel()?;
 
     while started.elapsed() < CORE_READY_WAIT_TIMEOUT {
         let opts = default_ipc_opts(state);
         match adapter.readiness_health(opts).await {
-            Ok(health) if health.healthy => return Ok(()),
-            Ok(_) => {
-                return Err(AppError::internal(
-                    "core readiness check reported unhealthy",
-                ));
+            Ok(health) if health.effective_forwarding_ready() != Some(false) => return Ok(()),
+            Ok(health) => {
+                last_degraded = Some(health);
+                let _ = tauri::async_runtime::spawn_blocking(|| {
+                    std::thread::sleep(CORE_READY_WAIT_INTERVAL);
+                })
+                .await;
             }
             Err(error) => {
                 last_error = Some(error);
@@ -174,6 +206,17 @@ async fn wait_for_core_ready(state: &AppState) -> AppResult<()> {
                 .await;
             }
         }
+    }
+
+    if let Some(health) = last_degraded {
+        let detail = if !health.degraded_reasons.is_empty() {
+            format!("（{}）", health.degraded_reasons.join(", "))
+        } else {
+            String::new()
+        };
+        return Err(AppError::internal(format!(
+            "内核控制接口可通信，但转发能力未就绪{detail}"
+        )));
     }
 
     Err(last_error.unwrap_or_else(|| AppError::internal("core readiness check timed out")))

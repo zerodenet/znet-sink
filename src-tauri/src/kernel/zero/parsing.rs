@@ -103,14 +103,52 @@ pub(super) fn parse_health_response(
 ) -> AppResult<GuiCoreHealth> {
     let version = response.as_ref().and_then(response_kernel_version);
     let result = unwrap_call_result(response, error)?;
-    let mut health = parse_health(result.get("health").unwrap_or(&result));
+    let health_value = result.get("health").unwrap_or(&result);
+    if !health_value.is_object() {
+        return Err(AppError {
+            code: "invalid_response",
+            message: "core health response is not a JSON object".to_string(),
+            details: None,
+        });
+    }
+    let mut health = parse_health(health_value);
     health.engine_version = version.or(health.engine_version);
     Ok(health)
 }
 
 pub fn parse_health(value: &Value) -> GuiCoreHealth {
+    let explicit_healthy = bool_at(value, &["healthy"]);
+    let healthy = explicit_healthy.unwrap_or(false);
+    let health_status = Some(
+        match explicit_healthy {
+            Some(true) => "healthy",
+            Some(false) => "degraded",
+            None => "unknown",
+        }
+        .to_string(),
+    );
+    let mut degraded_reasons = Vec::new();
+    if let Some(items) = value
+        .get("degraded_reasons")
+        .or_else(|| value.get("degradedReasons"))
+        .and_then(Value::as_array)
+    {
+        for reason in items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !degraded_reasons.iter().any(|existing| existing == reason) {
+                degraded_reasons.push(reason.to_owned());
+            }
+        }
+    }
     GuiCoreHealth {
-        healthy: bool_at(value, &["healthy"]).unwrap_or(true),
+        process_alive: bool_at(value, &["process_alive", "processAlive"]),
+        healthy,
+        health_status,
+        probe_source: Some("health_query".to_string()),
         engine_version: normalize_version(string_at(
             value,
             &[
@@ -124,18 +162,10 @@ pub fn parse_health(value: &Value) -> GuiCoreHealth {
             value,
             &["started_at_unix_ms", "startedAtUnixMs", "started_at"],
         ),
+        core_instance_id: string_at(value, &["core_instance_id", "coreInstanceId"]),
+        config_generation: u64_at(value, &["config_generation", "configGeneration"]),
         forwarding_ready: bool_at(value, &["forwarding_ready", "forwardingReady"]),
-        degraded_reasons: value
-            .get("degraded_reasons")
-            .or_else(|| value.get("degradedReasons"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect(),
+        degraded_reasons,
         isolated_components: u64_at(value, &["isolated_components", "isolatedComponents"])
             .and_then(|v| usize::try_from(v).ok())
             .unwrap_or(0),
@@ -155,6 +185,7 @@ pub fn parse_health(value: &Value) -> GuiCoreHealth {
                     succeeded: bool_at(apply, &["succeeded"]).unwrap_or(false),
                     stage: string_at(apply, &["stage"]),
                     retryable: bool_at(apply, &["retryable"]).unwrap_or(false),
+                    rollback_status: string_at(apply, &["rollback_status", "rollbackStatus"]),
                     error: string_at(apply, &["error"]),
                     recorded_at_unix_ms: u64_at(
                         apply,

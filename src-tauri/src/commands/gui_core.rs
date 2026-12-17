@@ -1299,8 +1299,30 @@ pub async fn gui_diagnostics(state: State<'_, AppState>) -> AppResult<serde_json
 async fn ensure_core_ready(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
     let adapter = state.active_kernel()?;
     let opts = default_opts(state.inner());
-    if matches!(adapter.readiness_health(opts).await, Ok(health) if health.healthy) {
-        return Ok(());
+    match adapter.readiness_health(opts).await {
+        // Control IPC is reachable; even if the kernel reports degraded
+        // forwarding/components, TUN control operations talk to the live
+        // instance directly instead of trying to spawn a duplicate kernel.
+        Ok(_health) => return Ok(()),
+        Err(ipc_error) => {
+            let current = core_process::refresh_status(state.inner())?;
+            match current.state {
+                CoreProcessState::Running => {
+                    return Err(AppError {
+                        code: ipc_error.code,
+                        message: format!(
+                            "内核进程仍在运行，但控制接口暂时无法通信（{}）；未重复启动内核，请稍后重试或重启内核",
+                            ipc_error.message
+                        ),
+                        details: ipc_error.details,
+                    });
+                }
+                CoreProcessState::Starting => {
+                    return wait_for_core_ready(app_handle.state::<AppState>().inner()).await;
+                }
+                _ => {}
+            }
+        }
     }
 
     let app_handle_start = app_handle.clone();
@@ -1328,12 +1350,7 @@ async fn wait_for_core_ready(state: &AppState) -> AppResult<()> {
     while started.elapsed() < CORE_READY_WAIT_TIMEOUT {
         let opts = default_opts(state);
         match adapter.readiness_health(opts).await {
-            Ok(health) if health.healthy => return Ok(()),
-            Ok(_) => {
-                return Err(AppError::internal(
-                    "core readiness check reported unhealthy",
-                ))
-            }
+            Ok(_health) => return Ok(()),
             Err(error) => {
                 last_error = Some(error);
                 let _ = tauri::async_runtime::spawn_blocking(|| {
