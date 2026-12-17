@@ -289,3 +289,25 @@ test('a quiet traffic stream expires before the overview clock and resumes on a 
   await sample();
   await expect(rate).toContainText('193 KB/s');
 });
+
+test('stopped TUN with saved intent offers start and cancellation separately', async ({page}, testInfo) => {
+  await page.goto('/?panel=mode-overview&mode=desired');
+  await page.getByRole('button', { name: '专业视图' }).click();
+  const card = page.getByRole('region', { name: 'TUN 与网络栈' });
+  await expect(card.getByRole('switch')).not.toBeChecked();
+  await expect(card).not.toContainText('不支持');
+  await expect(card.getByRole('button', { name: '立即重试 TUN 网络恢复' })).toHaveCount(0);
+  await expect(card.getByRole('button', { name: '重新开启 TUN' })).toBeEnabled();
+  await page.screenshot({ path: testInfo.outputPath('tun-stopped.png') });
+  await card.getByRole('button', { name: '查看 TUN 接管详情' }).click();
+  const dialog = page.getByRole('dialog', { name: '网络检查' });
+  await dialog.getByRole('button', { name: '重新开启 TUN' }).click();
+  await expect(page.getByLabel('模式操作')).toHaveText('tun-enable');
+  await expect(card.getByRole('switch')).toBeChecked();
+  await page.reload();
+  await page.getByRole('button', { name: '专业视图' }).click();
+  await page.getByRole('button', { name: '取消自动恢复', exact:true }).click();
+  await expect(page.getByLabel('模式操作')).toHaveText('tun-disable');
+  await expect(card.getByRole('switch')).not.toBeChecked();
+  await expect(card.getByRole('button', { name: '重新开启 TUN' })).toHaveCount(0);
+});

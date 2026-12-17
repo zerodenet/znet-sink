@@ -14,9 +14,9 @@
   import OperationFeedback from './OperationFeedback.svelte';
   import FlaggedText from '$lib/components/FlaggedText.svelte';
 
-  let { model, network, feedback, actions, busy, refreshing, canDisableTun, inspect = $bindable(false), policies = $bindable(false), version = $bindable(false), detailTab = $bindable('capture') }: {
+  let { model, network, feedback, actions, busy, refreshing, canEnableTun, canDisableTun, inspect = $bindable(false), policies = $bindable(false), version = $bindable(false), detailTab = $bindable('capture') }: {
     model: OverviewModel; network: OverviewNetwork; feedback: OverviewFeedback; actions: OverviewActions;
-    busy: boolean; refreshing: boolean; canDisableTun: boolean; inspect?: boolean; policies?: boolean; version?: boolean; detailTab?: string;
+    busy: boolean; refreshing: boolean; canEnableTun: boolean; canDisableTun: boolean; inspect?: boolean; policies?: boolean; version?: boolean; detailTab?: string;
   } = $props();
 
   let refreshingDnsQueries = $state(false);
@@ -136,6 +136,9 @@
         {#if detailTab === 'capture'}
           <div><dt>系统代理</dt><dd>{model.proxy} · {model.endpoint}</dd></div>
           <div><dt>TUN 状态</dt><dd class:danger={!!tunIssue}>{model.tunLabel}{model.tunConfirmed && tun?.desiredEnabled && !tun.enabled ? ' · 期望开启' : ''}</dd></div>
+          {#if model.tunConfirmed && tun?.desiredEnabled && !tun.enabled}
+            <div><dt>流量接管</dt><dd><Button variant="outline" size="sm" disabled={busy || !canEnableTun} onclick={() => actions.setTun(true)}>重新开启 TUN</Button></dd></div>
+          {/if}
           {#if model.tunLifecyclePhase}<div><dt>生命周期阶段</dt><dd>{model.tunLifecyclePhase}</dd></div>{/if}
           <div><dt>接管参数</dt><dd>{model.tunDetails}</dd></div>
           <div><dt>地址 / 配置来源</dt><dd>{model.tunConfirmed && tun?.enabled ? (tun.addresses?.join(' · ') || tun.addr || '—') : '—'} · {source}</dd></div>
@@ -294,7 +297,7 @@
     </Dialog.Body>
     <Dialog.Footer>
       <Button variant="ghost" onclick={() => navigate(relatedSettingsTarget())}>相关设置</Button>
-      {#if tunIssue && canDisableTun}<Button variant="outline" disabled={busy} onclick={actions.toggleTun}>关闭 TUN</Button>{/if}
+      {#if tunIssue && canDisableTun}<Button variant="outline" disabled={busy} onclick={() => actions.setTun(false)}>{model.tunConfirmed && !model.tunSnapshot?.enabled ? '取消自动恢复' : '关闭 TUN'}</Button>{/if}
       <Button variant="outline" disabled={refreshing || busy || network.loading} onclick={actions.refresh}>{refreshing ? '检查中…' : '重新检查'}</Button><Button onclick={() => inspect = false}>完成</Button>
     </Dialog.Footer>
   </Dialog.Content>

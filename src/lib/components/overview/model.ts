@@ -302,7 +302,7 @@ export function buildOverview(input: OverviewInput) {
   if (input.tunError) add('TUN 状态无法确认', input.tunError, 'tun');
   else if (tun?.enabled && !tun.healthy) add('TUN 已开启但不健康', tun.lastError || '检查路由、权限和实际出口。', 'tun', 'error');
   else if (tun && !tun.enabled && tun.lastError) add('TUN 停止后仍有错误', tun.lastError, 'tun', 'error');
-  else if (ready && tun?.desiredEnabled && !tun.enabled) add('TUN 尚未按预期启动', tun.lastError || '期望开启，内核尚未确认接管。', 'tun', 'error');
+  else if (ready && tun?.desiredEnabled && !tun.enabled) add('TUN 已停止', '已保存开启设置，当前未接管流量。可重新开启或取消自动恢复。', 'tun', 'error');
   if (ready && tun?.enabled && !input.tunError) {
     if (egress.issue && tun.healthy) add(egress.issue.title, egress.issue.detail, 'tun');
   }

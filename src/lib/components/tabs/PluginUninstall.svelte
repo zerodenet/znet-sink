@@ -62,7 +62,7 @@
   <Dialog.Content class="plugin-uninstall-dialog" showCloseButton={false} onEscapeKeydown={escape} onInteractOutside={event=>{event.preventDefault();requestClose();}}>
     <Dialog.Header>
       <Dialog.Title>{view.phase==='records'?'卸载记录':'卸载插件'}</Dialog.Title>
-      <Dialog.Description>先核对插件及其托管的订阅、关联配置和规则。这里只处理宿主确认归属的固定资源，不按同名删除普通用户资源。</Dialog.Description>
+      <Dialog.Description>请核对插件及其托管的订阅、关联配置和规则。你自行添加的同名内容会保留。</Dialog.Description>
     </Dialog.Header>
     <Dialog.Body>
       <div class="uninstall-body">
@@ -86,16 +86,16 @@
               <Button variant="outline" onclick={goProfiles}>前往配置管理</Button>
             </section>
           {/if}
-          <section aria-label="固定归属资源"><h3>本次固定资源 · {preview.resources.length} 项</h3>
+          <section aria-label="固定归属资源"><h3>卸载涉及的内容 · {preview.resources.length} 项</h3>
             <ol>{#each preview.resources as resource (resource.resourceId)}<li>
-              <strong>{resource.name}</strong><p>{resource.kind} · {ownershipLabels[resource.ownership]}</p>
+              <strong>{resource.name}</strong><p class="resource-owner">{ownershipLabels[resource.ownership]}</p>
               {#if resource.dependencies.length}<p>依赖与关联：</p><ul>{#each resource.dependencies as dependency}<li>{dependency}</li>{/each}</ul>{/if}
               {#if resource.protectedReason}<p role="alert">受保护，不能执行：{resource.protectedReason}</p>{/if}
-              <details><summary>核对资源身份</summary><p>{resource.resourceId}</p></details>
+              <details><summary>技术详情</summary><p>{resource.kind} · {resource.resourceId}</p></details>
             </li>{/each}</ol>
           </section>
-          <label class="uninstall-ack"><Choice type="checkbox" checked={view.acknowledged} disabled={!preview.canExecute || preview.requiresManualSwitch || preview.blockedReasons.length>0 || preview.resources.some(r=>r.protectedReason!==null)} onchange={event=>session.acknowledge(event.currentTarget.checked)} aria-label="确认仅清理以上固定归属资源" /><span>我已核对，仅清理以上固定归属资源</span></label>
-          <p>确认后按原预览提交一次。结果未知时保留原编号；不因安装列表为空就认定全部完成。</p>
+          <label class="uninstall-ack"><Choice type="checkbox" checked={view.acknowledged} disabled={!preview.canExecute || preview.requiresManualSwitch || preview.blockedReasons.length>0 || preview.resources.some(r=>r.protectedReason!==null)} onchange={event=>session.acknowledge(event.currentTarget.checked)} aria-label="确认仅清理以上固定归属资源" /><span>我已核对，确认卸载插件并清理以上内容</span></label>
+          <p>若卸载结果暂未确认，可在“卸载记录”中查看进度。</p>
         {/if}
         {#if current && view.phase!=='records' && view.operationId}
           <section aria-label="原卸载操作"><h3>{current.pluginName} · {current.version}</h3>
@@ -135,9 +135,10 @@
 <style>
   :global(.plugin-uninstall-dialog) { width:calc(100vw - 24px); max-width:640px; max-height:calc(100dvh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px) - 24px); }
   :global(.plugin-uninstall-dialog button),:global(.plugin-uninstall-close button) { min-height:44px; white-space:normal; }
-  :global(.plugin-uninstall-dialog [data-slot='choice']) { min-height:44px; }
   .uninstall-body { min-width:0; padding-bottom:8px; overflow-wrap:anywhere; }
-  .uninstall-ack { display:flex; gap:10px; align-items:center; min-height:44px; padding:8px 0; }
+  .uninstall-ack { display:flex; gap:10px; align-items:center; min-height:44px; padding:8px 0; line-height:20px; cursor:pointer; }
+  .uninstall-body .resource-owner { color:var(--muted-foreground); font-size:12px; margin:2px 0; }
+  .uninstall-ack + p { color:var(--muted-foreground); font-size:12px; margin:0; }
   .uninstall-body h3 { font-size:1rem; font-weight:600; margin:14px 0 8px; }
   .uninstall-body p,.uninstall-body li { margin:7px 0; line-height:1.6; }
   .uninstall-body section { margin:12px 0; }
@@ -147,7 +148,7 @@
   .uninstall-body ol,.uninstall-body ul { padding-left:20px; }
   .uninstall-body ol>li { border-bottom:1px solid var(--border); padding:8px 0; }
   .uninstall-body :global(button) { width:100%; margin:6px 0; text-align:left; justify-content:flex-start; overflow-wrap:anywhere; }
-  .uninstall-body summary { min-height:44px; padding:10px 0; cursor:pointer; }
+  .uninstall-body summary { min-height:44px; padding:10px 0; cursor:pointer; color:var(--muted-foreground); font-size:12px; }
   :global(.uninstall-footer) { flex-wrap:wrap; gap:8px; }
   :global(.plugin-uninstall-close) { max-width:calc(100vw - 24px); max-height:calc(100dvh - 24px); overflow:auto; }
 </style>

@@ -113,3 +113,17 @@ test('C5 2-card and 20-card layouts keep clean status chips, local card omission
     animations: 'disabled',
   });
 });
+
+test('subscription failure stays with the affected card across filters and search', async ({page}, testInfo) => {
+  await page.goto('/?panel=profiles&profile-count=2&mode=sync-rejected');
+  const card = page.getByRole('article').filter({hasText:'日常网络配置'});
+  await card.getByRole('button', {name:'更新订阅',exact:true}).click();
+  await expect(card.getByRole('alert')).toContainText('未能应用配置');
+  await page.screenshot({ path: testInfo.outputPath('profile-failure.png') });
+  await page.getByText('本地',{exact:true}).click();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await page.getByText('全部',{exact:true}).click();
+  await expect(card.getByRole('alert')).toBeVisible();
+  await page.getByRole('textbox', {name:'搜索配置'}).fill('不存在的名称');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});

@@ -3,10 +3,12 @@
   import { Switch } from '$lib/components/ui/switch';
   import type { OverviewModel } from '$lib/components/overview/model';
 
-  let { model, onInspect, onToggle, onRecover, switchOn, canToggle, switching, stackLabel, stackReady }: { model: OverviewModel; onInspect: () => void; onToggle: () => void; onRecover: () => void; switchOn: boolean; canToggle: boolean; switching: boolean; stackLabel: string; stackReady: boolean } = $props();
+  let { model, onInspect, onToggle, onRecover, canToggle, switching, stackLabel, stackReady }: { model: OverviewModel; onInspect: () => void; onToggle: (enabled: boolean) => void; onRecover: () => void; canToggle: boolean; switching: boolean; stackLabel: string; stackReady: boolean } = $props();
   const tun = $derived(model.tunSnapshot);
+  const switchOn = $derived(model.tunConfirmed && tun?.enabled === true);
+  const needsStart = $derived(model.tunConfirmed && tun?.desiredEnabled && !tun.enabled);
   const hostDnsFailed = $derived(tun?.hostDns?.state === 'error');
-  const failed = $derived(model.tunConfirmed && ((tun?.enabled && (!tun.healthy || !!model.egress.issue)) || hostDnsFailed));
+  const failed = $derived(needsStart || model.tunConfirmed && ((tun?.enabled && (!tun.healthy || !!model.egress.issue)) || hostDnsFailed));
   const healthy = $derived(model.tunConfirmed && tun?.enabled && tun.healthy && !model.egress.issue && !hostDnsFailed);
 </script>
 
@@ -14,16 +16,20 @@
   <header>
     <span class="feature-label">流量接管 (TUN)</span>
     <div class="feature-header-actions">
-      <button data-slot="surface-button" onclick={onRecover} disabled={!tun?.enabled || switching} aria-label="立即重试 TUN 网络恢复">{switching ? '处理中…' : '立即重试'}</button>
+      {#if needsStart}
+        <button data-slot="surface-button" onclick={() => onToggle(true)} disabled={!canToggle || switching} aria-label="重新开启 TUN">重新开启</button>
+      {:else if switchOn}
+        <button data-slot="surface-button" onclick={onRecover} disabled={!canToggle || switching} aria-label="立即重试 TUN 网络恢复">{switching ? '处理中…' : '立即重试'}</button>
+      {/if}
       <button data-slot="surface-button" onclick={onInspect} aria-label="查看 TUN 接管详情">详情<ChevronRight size={11}/></button>
     </div>
   </header>
   <div class="feature-row">
     <span class="feature-dot" class:healthy class:failed></span>
     <div class="feature-copy"><div class="feature-main"><span class="feature-name">TUN 网卡</span><strong class:danger={failed}>{switching ? '切换中…' : model.tunLabel}</strong></div><span class="feature-meta">{model.tunConfirmed && tun?.enabled ? `${tun.name ?? 'TUN'} · ${tun.autoRoute ? '自动路由' : '手动路由'}` : '接管系统网络流量'}</span></div>
-    <Switch bind:checked={() => switchOn, onToggle} disabled={!canToggle} aria-label={switchOn ? '关闭 TUN 并取消自动恢复' : '开启 TUN'} />
+    <Switch bind:checked={() => switchOn, onToggle} disabled={!model.tunConfirmed || !canToggle || switching} aria-label={!model.tunConfirmed ? 'TUN 状态待确认' : switchOn ? '关闭 TUN 并取消自动恢复' : '开启 TUN'} />
   </div>
-  <div class="feature-row"><span class="feature-dot" class:healthy={stackReady}></span><span class="feature-name">内核网络栈</span><strong>{stackLabel}</strong></div>
+  <div class="feature-row"><span class="feature-dot" class:healthy={stackReady}></span><span class="feature-name">网络栈状态</span><strong>{stackLabel}</strong></div>
   <div class="egress-summary" class:danger={failed}>{!model.tunConfirmed ? '等待内核确认接管状态' : !tun?.enabled ? 'TUN 未接管流量' : failed ? '出口异常 · 下方可查看原因' : model.egress.summary}</div>
 </section>
 

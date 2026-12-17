@@ -55,7 +55,7 @@
   let activeConfigId = $state<string | null>(null);
   let loading = $state(true);
   let loadError = $state('');
-  let operationError = $state('');
+  let operationError = $state<{ id: string | null; message: string } | null>(null);
   let busyId = $state<string | null>(null);
   let query = $state('');
   let kind = $state('all');
@@ -109,14 +109,14 @@
 
   onMount(() => () => gate.reset());
 
-  async function run(id: string, action: () => Promise<void>) {
+  async function run(id: string | null, action: () => Promise<void>) {
     if (busy) return;
-    busyId = id;
-    operationError = '';
+    busyId = id ?? 'all';
+    operationError = null;
     try {
       await action();
     } catch (cause) {
-      operationError = getAppErrorMessage(cause, '配置操作失败');
+      operationError = { id, message: getAppErrorMessage(cause, '配置操作失败') };
     } finally {
       await refresh();
       busyId = null;
@@ -160,13 +160,10 @@
       if (outcome.applyOutcome) {
         await guiState.refreshNodeStateAfterConfigChange();
       }
-      if (outcome.applyOutcome?.status === 'failed') {
-        operationError = outcome.applyOutcome.message ?? '订阅已更新，但应用到运行中内核失败，请检查配置';
-        toast.warning(operationError);
-        return;
-      }
-      if (outcome.applyOutcome?.status === 'unknown') {
-        toast.warning(outcome.applyOutcome.message ?? '订阅已更新，但内核应用状态待确认');
+      // syncSubscriptionConfig rejects failed and unconfirmed applies.
+      const failure = subscriptionFailureSummary(outcome.config.subscription?.lastError);
+      if (failure) {
+        operationError = { id: entry.id, message: failure.message };
         return;
       }
       toast.success(outcome.contentUpdated ? '订阅配置已更新' : '订阅内容无变化，已检查规则集');
@@ -270,7 +267,7 @@
           title="更新全部订阅"
           disabled={busy || !canEdit || !entries.some((entry) => entry.subscription?.enabled && !entry.managedSource)}
           onclick={() =>
-            run('all', async () => {
+            run(null, async () => {
               const result = await syncAllSubscriptionConfigs();
               await guiState.refreshNodeStateAfterConfigChange();
               if (result.failed) {
@@ -282,7 +279,7 @@
         >
           <CloudSync class="size-4" />
         </Button>
-        <Button size="icon" variant="ghost" disabled={busy} onclick={() => refresh()} aria-label="刷新配置列表" title="刷新配置列表">
+        <Button size="icon" variant="ghost" disabled={busy} onclick={() => { operationError = null; void refresh(); }} aria-label="刷新配置列表" title="刷新配置列表">
           <RefreshCw class="size-4" />
         </Button>
         {#if canEdit}
@@ -300,7 +297,7 @@
           <Button variant="outline" size="sm" onclick={() => refresh()}>重试</Button>
         </div>
       {/if}
-      {#if operationError}<p role="alert" class="error">{operationError}</p>{/if}
+      {#if operationError?.id === null}<p role="alert" class="error row-notice">{operationError.message}</p>{/if}
       {#if loading}
         <p class="empty">正在加载配置…</p>
       {:else if !filtered.length}
@@ -323,9 +320,10 @@
             {@const sub = entry.subscription ?? null}
             {@const usage = sub ? subscriptionUsage(sub) : null}
             {@const failure = subscriptionFailureSummary(sub?.lastError)}
+            {@const notice = operationError?.id === entry.id ? operationError.message : failure?.message}
             {@const isExpired = sub?.expireAtUnixMs != null && sub.expireAtUnixMs < Date.now()}
             {@const Icon = entryKind === 'local' ? FileJson : entryKind === 'managed' ? Puzzle : CloudDownload}
-            <article class="config-card" class:active={isActive} class:has-error={Boolean(failure)} aria-label={`配置 ${entry.name}`}>
+            <article class="config-card" class:active={isActive} aria-label={`配置 ${entry.name}`}>
               <div class="identity">
                 <span class="source-icon"><Icon class="size-5" /></span>
                 <div class="heading">
@@ -379,10 +377,8 @@
                 </div>
               {/if}
 
-              {#if failure}
-                <div class="error row-notice" role="alert">
-                  <span>{failure.message}</span>
-                </div>
+              {#if notice}
+                <div class="error row-notice" role="alert">{notice}</div>
               {/if}
 
               <div class="card-actions">
@@ -493,7 +489,7 @@
               store.openTab('plugins');
             }}
           />
-          {#if operationError}<p role="alert" class="error">{operationError}</p>{/if}
+          {#if operationError?.id === detail.id && operationError.message !== subscriptionFailureSummary(detail.subscription?.lastError)?.message}<p role="alert" class="error row-notice">{operationError.message}</p>{/if}
         </Dialog.Body>
       {/if}
     </Dialog.Content>
@@ -593,7 +589,6 @@
     box-shadow: inset 3px 0 0 var(--accent-foreground);
     background: color-mix(in srgb, var(--accent) 44%, var(--card));
   }
-  .config-card.has-error { border-color: color-mix(in srgb, var(--destructive) 42%, var(--border)); }
   .identity, .tools, .dates, .dates span, .in-use, .meta-row { display: flex; align-items: center; }
   .identity { gap: 10px; align-items: flex-start; }
   .heading { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
@@ -645,7 +640,7 @@
   .dates span { gap: 4px; }
   .card-actions { margin-top: auto; border-top: 1px solid var(--border); padding-top: 6px; flex-wrap: wrap; }
   .tools { gap: 2px; }
-  .row-notice { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--destructive) 8%, transparent); }
+  .error.row-notice { padding: 8px 10px; border-radius: 6px; background: color-mix(in srgb, var(--destructive) 7%, var(--card)); color: var(--foreground); font-size: 12px; line-height: 18px; }
   .error { color: var(--destructive); font-size: 11.5px; overflow-wrap: anywhere; }
   .empty { padding: 40px 10px; color: var(--muted-foreground); text-align: center; }
   footer { flex: none; text-align: center; padding: 6px 8px; border-top: 1px solid var(--border); }

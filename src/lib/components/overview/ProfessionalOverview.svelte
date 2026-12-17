@@ -55,6 +55,7 @@
     actions,
     busy = false,
     refreshing = false,
+    canEnableTun = false,
     canDisableTun = false,
     widgets = [...DEFAULT_OVERVIEW_WIDGETS],
     pluginWidgets = [],
@@ -72,6 +73,7 @@
     actions: OverviewActions;
     busy?: boolean;
     refreshing?: boolean;
+    canEnableTun?: boolean;
     canDisableTun?: boolean;
     widgets?: readonly OverviewWidgetId[];
     pluginWidgets?: readonly OverviewWidgetMeta[];
@@ -176,7 +178,7 @@
     <section class="issue-bar" aria-label="需要处理">
       <TriangleAlert size={15}/><div><strong>{issue.title}{attentionCount > 1 ? ` · 共 ${attentionCount} 项需关注` : ''}</strong><span>{issue.detail}</span></div>
       <Button variant="outline" size="sm" onclick={handleIssue}>{issue.target === 'nodes' ? '切换策略' : '查看原因'}</Button>
-      {#if tunIssue && canDisableTun}<Button variant="ghost" size="sm" disabled={busy} onclick={actions.toggleTun}>关闭 TUN</Button>{/if}
+      {#if tunIssue && canDisableTun}<Button variant="ghost" size="sm" disabled={busy} onclick={() => actions.setTun(false)}>{model.tunConfirmed && !model.tunSnapshot?.enabled ? '取消自动恢复' : '关闭 TUN'}</Button>{/if}
     </section>
   {/if}
 
@@ -269,7 +271,7 @@
   {/if}
 </div>
 
-<OverviewDialogs {model} {network} {feedback} {actions} {busy} {refreshing} {canDisableTun} bind:inspect bind:policies bind:version bind:detailTab />
+<OverviewDialogs {model} {network} {feedback} {actions} {busy} {refreshing} {canEnableTun} {canDisableTun} bind:inspect bind:policies bind:version bind:detailTab />
 
 {#if onSaveWidgets}
   <OverviewWidgetEditorDialog

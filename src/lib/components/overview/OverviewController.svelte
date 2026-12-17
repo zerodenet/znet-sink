@@ -58,17 +58,14 @@
   const selectedProfile = $derived(activeConfigId ?? '');
   const profileView = $derived({ selected: selectedProfile, loading: profilesLoading, error: profilesError, options: configurationOptions(profiles) });
   const network = $derived({ ...networkLocation(guiState.networkProbe), ip: guiState.networkProbe?.ip ?? '', description: [guiState.networkProbe?.country, guiState.networkProbe?.region, guiState.networkProbe?.city, guiState.networkProbe?.isp ?? guiState.networkProbe?.org].filter(Boolean).join(' · '), loading: guiState.networkProbeLoading, error: guiState.networkProbeError });
+  const canEnableTun = $derived(model.tunConfirmed && guiState.canEnableTun);
   const canDisableTun = $derived(guiState.isTunSwitchOn && guiState.canDisableTun);
-  const stackReady = $derived(model.ready && (coreEvents.stackState === 'started' || guiState.supportsSystemStack === true));
-  const stackLabel = $derived(
-    !model.ready || guiState.supportsSystemStack === null
-      ? '待确认'
-      : !guiState.supportsSystemStack
-        ? '不支持'
-        : coreEvents.stackState === 'degraded'
-          ? '已降级'
-          : coreEvents.stackMode ?? (coreEvents.stackState === 'started' ? '已启动' : '可用'),
-  );
+  const stackReady = $derived(model.ready && coreEvents.stackState === 'started');
+  const stackLabel = $derived(!model.ready ? '待确认'
+    : stackReady ? coreEvents.stackMode ?? '已启动'
+    : coreEvents.stackState === 'degraded' ? '已降级'
+    : coreEvents.stackState === 'stopped' ? '已停止'
+    : '未上报');
   const pluginWidgetMetas = $derived(pluginWidgetMetaList(pluginWidgets));
   const visibleWidgets = $derived(resolveOverviewWidgets(uiPages, pluginWidgetMetas));
   // Consume the host-aggregated 1Hz digest directly instead of subscribing the
@@ -178,6 +175,9 @@
       ]);
       const errors = [guiState.connectionError, guiState.tunStatusError, guiState.policyGroupsError, guiState.networkProbeError, profilesError, !guiState.selfTest ? '未取得就绪检查结果' : null].filter(Boolean);
       if (errors.length) throw new Error(errors.join('；'));
+      if (guiState.isTunDesiredEnabled && !guiState.isTunEnabled) {
+        return '已检查，TUN 仍处于停止状态。请点击“重新开启”启动。';
+      }
       return '检查已完成，请以最新状态与异常提示为准';
     }),
     chooseProfile: (id) => {
@@ -208,13 +208,17 @@
       run('mode', async () => { requireCommandSuccess(await guiState.setProxyMode(mode, { notify: false })); return '代理模式已生效'; });
     },
     recoverTun: () => run('tun', async () => { requireCommandSuccess(await guiState.recoverTun({ notify: false })); return 'TUN 路由检查通过'; }),
-    toggleTun: () => run('tun', async () => { requireCommandSuccess(await guiState.toggleTun({ notify: false })); return guiState.isTunSwitchOn ? 'TUN 已开启，请查看接管健康状态' : 'TUN 与自动恢复已关闭'; }),
+    setTun: (enabled) => run('tun', async () => {
+      if (enabled && !model.tunConfirmed) throw new Error('请先重新检查 TUN 状态');
+      requireCommandSuccess(await (enabled ? guiState.enableTun({ notify: false }) : guiState.disableTun({ notify: false })));
+      return enabled ? 'TUN 已开启' : 'TUN 与自动恢复已关闭';
+    }),
   };
   function toggleSystemProxy() { run('system-proxy', async () => { requireCommandSuccess(await guiState.toggleSystemProxy({ notify: false })); return guiState.isSystemProxyEnabled ? '系统代理已开启' : '系统代理已关闭'; }); }
 </script>
 
-<ProfessionalOverview bind:this={view} {model} profiles={profileView} {network} feedback={operations.feedback} {actions} {busy} refreshing={operations.feedback.pending === 'checks'} {canDisableTun} widgets={visibleWidgets} pluginWidgets={pluginWidgetMetas} {widgetData} onSaveWidgets={saveOverviewWidgets} onOpenPluginWidgetAction={openPluginWidgetAction}>
+<ProfessionalOverview bind:this={view} {model} profiles={profileView} {network} feedback={operations.feedback} {actions} {busy} refreshing={operations.feedback.pending === 'checks'} {canEnableTun} {canDisableTun} widgets={visibleWidgets} pluginWidgets={pluginWidgetMetas} {widgetData} onSaveWidgets={saveOverviewWidgets} onOpenPluginWidgetAction={openPluginWidgetAction}>
   {#snippet core()}<CoreStatusCard {busy} stateUnknown={model.stale} onToggleSystemProxy={toggleSystemProxy} />{/snippet}
-  {#snippet tun()}<TunControl {model} onInspect={() => view?.showTunDetails()} onToggle={actions.toggleTun} onRecover={actions.recoverTun} switchOn={guiState.isTunSwitchOn} canToggle={!busy && (guiState.isTunSwitchOn ? guiState.canDisableTun : model.tunConfirmed && guiState.canEnableTun)} switching={guiState.isSwitchingTun} {stackLabel} {stackReady} />{/snippet}
+  {#snippet tun()}<TunControl {model} onInspect={() => view?.showTunDetails()} onToggle={actions.setTun} onRecover={actions.recoverTun} canToggle={!busy && (guiState.isTunEnabled ? canDisableTun : canEnableTun)} switching={guiState.isSwitchingTun} {stackLabel} {stackReady} />{/snippet}
   {#snippet traffic()}<TrafficChart history={overviewData.speedHistory} unsupported={!guiState.supportsTrafficStats} unavailableReason={trafficUnavailable} recovering={trafficRecovering} compactHeader={visibleWidgets.includes('kpi_strip')} onOpenConnections={store.isNavVisible('connections') && store.isNavOperable('connections') ? () => store.openTab('connections') : undefined} />{/snippet}
 </ProfessionalOverview>

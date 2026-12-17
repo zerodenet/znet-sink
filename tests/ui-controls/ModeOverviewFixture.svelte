@@ -15,7 +15,7 @@
   let updatedAt = $state(Date.now());
   let connectionError = $state<string | null>(scenario === 'proxy-unknown' ? '状态查询失败' : null);
   let connection = $state<ConnectionStatus>({ state:'connected', processState:'running', coreAvailable:true, systemProxyEnabled:scenario !== 'partial', processPid:321, localProxyHost:'127.0.0.1', localProxyPort:7890 });
-  let tun = $state<GuiManagedTunStatus>({ key:'tun', supported:true, enabled:scenario !== 'desired', desiredEnabled:true, healthy:!['failure','recovery-rejected','recovery-error'].includes(scenario), state:'running', addresses:[], lastError:['failure','recovery-rejected','recovery-error'].includes(scenario) ? '出口恢复失败' : undefined,
+  let tun = $state<GuiManagedTunStatus>({ key:'tun', supported:true, enabled:scenario !== 'desired', desiredEnabled:true, healthy:!['desired','failure','recovery-rejected','recovery-error'].includes(scenario), state:scenario === 'desired' ? 'stopped' : 'running', addresses:[], lastError:['failure','recovery-rejected','recovery-error'].includes(scenario) ? '出口恢复失败' : undefined,
     autoRoute:true,dualStack:true,strictRoute:true,dnsHijack:false,fakeIpEnabled:false,dnsHijackedQueries:0,networkGeneration:1,ipv6ToIpv4Fallbacks:0,managedByConfig:false,ipv4Egress:{availability:'available'},addressFamilyPolicy:scenario === 'ipv6-required' ? 'ipv6_only' : 'prefer_ipv4',ipv6Egress:{availability:scenario === 'ipv4-only-network' || scenario === 'ipv6-required' ? 'unavailable' : 'available'},
   });
   const selfTest = { ready:true, activeProxyConfigId:'main', activeProxyConfigName:'日常网络配置', checks:[], blockingIssues:[], warningCount:0, suggestedFlow:'ready' };
@@ -81,7 +81,8 @@
       restartCore:async()=>{action='restart';},startCore:async()=>{action='start';},
       toggleSystemProxy:async()=>{connection.systemProxyEnabled=!connection.systemProxyEnabled;return {ok:true};},
       recoverTun,
-      toggleTun:async()=>{tun.enabled=!tun.enabled;tun.desiredEnabled=tun.enabled;return {ok:true};},
+      enableTun:async()=>{tun.enabled=tun.desiredEnabled=tun.healthy=true;action='tun-enable';return {ok:true};},
+      disableTun:async()=>{tun.enabled=tun.desiredEnabled=false;action='tun-disable';return {ok:true};},
     });
     ready=true;
   });

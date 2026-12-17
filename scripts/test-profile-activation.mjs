@@ -73,3 +73,13 @@ test('selection distinguishes saved, confirmed, rejected and uncertain results',
   }
   assert.equal(checkApply(null), false);
 });
+
+test('kernel receive failure identifies the apply phase without exposing the internal error', async () => {
+  const { checkApply } = await import('../src/lib/services/apply-outcome.ts');
+  const { subscriptionFailureSummary } = await import('../src/lib/features/mobile/subscription-usage.ts');
+  const message = 'Receive: Io (Component, Unknown)';
+  const summary = subscriptionFailureSummary(message);
+  assert.match(summary.message, /未能应用配置/);
+  assert.doesNotMatch(summary.message, /Receive|Unknown/);
+  assert.throws(() => checkApply({status:'failed', message}), {message:summary.message});
+});

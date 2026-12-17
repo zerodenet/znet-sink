@@ -163,7 +163,7 @@ async function fixture(page: Page, discover = false, count = 1, configurable = f
   await page.goto('/?panel=plugins', { waitUntil: 'domcontentloaded' });
   if (initialInstalled) await expect(page.getByText('示例插件', { exact: true })).toBeVisible();
 }
-test('permissions are explicit and unsupported access cannot be selected; stopping discards a late result', async ({ page }) => {
+test('permissions are explicit and unsupported access cannot be selected; stopping discards a late result', async ({ page }, testInfo) => {
   await fixture(page);
   await openInstalledPlugin(page);
   await page.locator('.plugin-diagnostics summary').click();
@@ -187,7 +187,13 @@ test('permissions are explicit and unsupported access cannot be selected; stoppi
   await page.getByRole('radio', { name: '关于', exact: true }).click();
   await page.getByRole('button', { name: '卸载', exact: true }).click();
   await expect(page.getByRole('dialog')).toContainText('托管的订阅、关联配置和规则');
-  await page.getByRole('dialog').getByRole('checkbox',{name:'确认仅清理以上固定归属资源',exact:true}).check();
+  const ack = page.getByRole('dialog').getByRole('checkbox',{name:'确认仅清理以上固定归属资源',exact:true});
+  const box = await ack.boundingBox();
+  expect(box!.width).toBe(box!.height);
+  await expect(ack).not.toBeChecked();
+  await ack.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath('uninstall-review.png') });
+  await ack.check();
   await page.getByRole('dialog').getByRole('button', { name: '卸载', exact: true }).click();
   await expect(page.getByText('插件已卸载', { exact: true })).toBeVisible();
   expect(await page.evaluate(() => (window as any).__pluginFixture.calls.some((call: { command: string }) => call.command === 'gui_tun_status'))).toBe(true);

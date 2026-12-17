@@ -30,6 +30,6 @@ export interface OverviewActions {
   chooseProfile: (id: string) => void;
   choosePolicy: (group: string, target: string) => void;
   setMode: (mode: ProxyMode) => void;
-  toggleTun: () => void;
+  setTun: (enabled: boolean) => void;
   recoverTun: () => void;
 }

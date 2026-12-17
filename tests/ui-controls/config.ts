@@ -1,3 +1,4 @@
+import { checkApply } from '../../src/lib/services/apply-outcome';
 import builtinCatalog from '../fixtures/builtin-rule-sets.json';
 import { mobileLocationProfiles, mobileLocationNodes, mobileLocationClientSnapshot } from './mobile-location';
 import { nodeRecoverySnapshot } from './node-recovery';
@@ -555,12 +556,12 @@ export const addSubscriptionConfig = async (input: AddSubscriptionInput): Promis
   created.subscription = { url: input.url, enabled: input.enabled ?? true, updateIntervalSecs: input.updateIntervalSecs ?? 3600, format: 'auto' };
   return { config: created, contentUpdated: true, ruleSetsUpdated: 0, applyOutcome: null };
 };
-export const syncSubscriptionConfig = async (id: string): Promise<SyncProxyConfigOutcome> => ({
-  config: await getProxyConfig(id),
-  contentUpdated: true,
-  ruleSetsUpdated: 0,
-  applyOutcome: null,
-});
+export const syncSubscriptionConfig = async (id: string): Promise<SyncProxyConfigOutcome> => {
+  if (new URLSearchParams(location.search).get('mode') === 'sync-rejected') {
+    checkApply({ status: 'failed', trigger: 'subscription-updated', message: 'Receive: Io (Component, Unknown)' });
+  }
+  return { config: await getProxyConfig(id), contentUpdated: true, ruleSetsUpdated: 0, applyOutcome: null };
+};
 export const syncAllSubscriptionConfigs = async (): Promise<SyncAllOutcome> => ({
   total: 0,
   succeeded: 0,
