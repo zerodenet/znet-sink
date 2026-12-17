@@ -5,7 +5,24 @@ const nullableText = (value: unknown) => value === null || (typeof value === 'st
 const u64 = (value: unknown): value is string => typeof value === 'string' && /^(0|[1-9]\d{0,19})$/.test(value) && BigInt(value) <= 18446744073709551615n;
 const id = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
 const itemStates: PluginUninstallItemState[] = ['pending','executing','completed','residual','unknown','manual'];
-export const itemStateLabel: Record<PluginUninstallItemState,string> = {pending:'尚未处理',executing:'正在处理',completed:'原操作已确认完成',residual:'仍有剩余',unknown:'结果未确认',manual:'需手动处理'};
+export const itemStateLabel: Record<PluginUninstallItemState,string> = {pending:'待处理',executing:'处理中',completed:'已完成',residual:'仍有剩余',unknown:'结果未确认',manual:'需手动处理'};
+export const resourceKindLabels: Record<string, string> = {
+  'plugin-package': '插件安装包',
+  package_registration: '插件安装包',
+  component: '插件组件',
+  'managed-subscription': '托管订阅',
+  subscription: '托管订阅',
+  'managed-profile': '托管配置',
+  profile: '托管配置',
+  'managed-rule-set': '托管规则集',
+  rule_set: '托管规则集',
+  plugin_record: '插件注册记录',
+  namespace_file: '插件数据文件',
+  namespace_directory: '插件数据目录',
+};
+export function resourceKindLabel(kind: string): string {
+  return resourceKindLabels[kind] ?? '插件关联项';
+}
 export function uninstallTime(value: string | null) { return u64(value) && BigInt(value) > 0n && BigInt(value) <= 8640000000000000n ? new Date(Number(value)).toLocaleString() : '—'; }
 function preview(value: PluginUninstallPreview, pluginId: string) {
   if (!value || value.pluginId !== pluginId || !text(value.planId,256) || !text(value.pluginId,256) || !text(value.pluginName)
@@ -40,19 +57,19 @@ function status(value: PluginUninstallStatus, operationId: string, source: Plugi
     copied.items = fixedResources.map(resource=>{
       const found = copied.items.filter(i=>i.resourceId === resource.resourceId);
       return found.length === 1 && found[0].kind === resource.kind && found[0].name === resource.name ? found[0]
-        : {resourceId:resource.resourceId,kind:resource.kind,name:resource.name,state:'unknown',reason:'原回执缺少此固定资源或身份重复，未确认清理结果。'};
+        : {resourceId:resource.resourceId,kind:resource.kind,name:resource.name,state:'unknown',reason:'未收到此项的清理结果，请稍后重新检查。'};
     });
   } else if (!copied.items.length || new Set(copied.items.map(i=>i.resourceId)).size !== copied.items.length) throw Error('unverifiable records');
   if (copied.state === 'completed' && (!copied.finishedAtUnixMs || copied.items.some(i=>i.state !== 'completed'))) {
-    copied.state = 'unknown'; copied.reason = '原回执尚未逐项确认全部固定资源；不能将目录为空或部分完成视为全部完成。';
+    copied.state = 'unknown'; copied.reason = '仍有部分清理项尚未确认完成，请稍后检查结果。';
   }
   return copied;
 }
 function safeFailure(error: unknown) {
   const code = (error as {code?:unknown}|null)?.code;
-  return code === 'unsupported' ? '当前平台尚未接入真实插件卸载能力；未执行模拟清理。'
-    : code === 'forbidden' || code === 'permission_denied' || code === 'mode_restricted' ? '当前没有此宿主管理权限，原材料与操作记录保留。'
-    : '宿主核对未完成；原材料和原操作状态均不能据此确认，请稍后重试只读核对。';
+  return code === 'unsupported' ? '当前环境暂不支持插件卸载。'
+    : code === 'forbidden' || code === 'permission_denied' || code === 'mode_restricted' ? '当前没有卸载插件的权限，插件和数据未做改动。'
+    : '暂时无法读取卸载信息，请稍后重试。';
 }
 /** One UI projection. Host recent/status owns durable records and all actual cleanup. */
 export class PluginUninstallSession {
@@ -80,19 +97,19 @@ export class PluginUninstallSession {
     if(this.busy || !text(pluginId,256)) return;
     this.retainCurrent();
     const original=this.pending.get(pluginId);
-    if(original) { if(this.view.preview&&!this.view.operationId)void this.ports.discard(this.view.preview.planId).catch(()=>{});++this.epoch;this.view={...initial(),...original,records:this.view.records,phase:'result',message:'此插件的原卸载操作仍需核对；不会生成新计划或重复卸载。'};this.emit();return; }
-    if(this.pending.size>=16){this.view.message='已保留 16 项原操作记录，预算已满；请先只读核对，不能丢弃未知证据继续提交。';this.emit();return;}
+    if(original) { if(this.view.preview&&!this.view.operationId)void this.ports.discard(this.view.preview.planId).catch(()=>{});++this.epoch;this.view={...initial(),...original,records:this.view.records,phase:'result',message:'此插件有尚未确认的卸载操作，请先检查结果，不会重复提交。'};this.emit();return; }
+    if(this.pending.size>=16){this.view.message='待确认的卸载记录已达上限（16 条），请先检查已有记录再继续。';this.emit();return;}
     const old=this.view.preview; const epoch=++this.epoch;
     if(old && !this.view.operationId) void this.ports.discard(old.planId).catch(()=>{});
     this.view={...initial(),records:this.view.records,phase:'loading'};this.emit();
     try { const p=preview(await this.ports.preview(pluginId),pluginId); if(epoch !== this.epoch) { void this.ports.discard(p.planId).catch(()=>{});return; }
-      this.view.preview=p;this.view.phase='review';this.view.message='以下为本次宿主固定目标；同名普通用户资源不因名称相同加入清理。';
+      this.view.preview=p;this.view.phase='review';this.view.message=null;
     } catch(error) { if(epoch !== this.epoch)return;this.view.phase='error';this.view.message=safeFailure(error); } this.emit();
   }
   invalidateReview() {
     if(this.view.operationId || !['loading','review'].includes(this.view.phase)) return;
     ++this.epoch;const p=this.view.preview;if(p)void this.ports.discard(p.planId).catch(()=>{});
-    this.view.phase='error';this.view.acknowledged=false;this.view.message='原预览环境已变化；请明确重新读取，旧目标不会继续提交。';this.emit();
+    this.view.phase='error';this.view.acknowledged=false;this.view.message='预览已失效，请重新加载确认内容后再卸载。';this.emit();
   }
   cancelUnsubmitted() {
     if(this.busy || this.view.operationId) return false;
@@ -102,21 +119,21 @@ export class PluginUninstallSession {
   private unknown(message:string) {
     const p=this.view.preview;if(!p || !this.view.operationId)return;
     this.view.status={operationId:this.view.operationId,planId:p.planId,pluginId:p.pluginId,pluginName:p.pluginName,version:p.version,packageDigest:p.packageDigest,publisherFingerprint:p.publisherFingerprint,
-      state:'unknown',reason:message,startedAtUnixMs:null,finishedAtUnixMs:null,items:p.resources.map(r=>({resourceId:r.resourceId,kind:r.kind,name:r.name,state:'unknown',reason:'未取得原资源最终清理回执。'})),canRetry:false,notice:'保留原操作编号；当前安装列表或目录是否为空不能替代原清理回执。'};
+      state:'unknown',reason:message,startedAtUnixMs:null,finishedAtUnixMs:null,items:p.resources.map(r=>({resourceId:r.resourceId,kind:r.kind,name:r.name,state:'unknown',reason:'尚未收到该项的清理结果。'})),canRetry:false,notice:'请使用“检查卸载结果”核对最新状态，无需重复卸载。'};
     this.view.phase='result';this.view.message=message;
   }
   async execute() {
     const p=this.view.preview;if(!p || !this.canExecute)return;
     if(this.expired()){this.invalidateReview();return;}
-    const operationId=this.nextOperationId();if(!id(operationId)){this.view.message='无法安全生成原操作编号，未提交卸载。';this.emit();return;}
+    const operationId=this.nextOperationId();if(!id(operationId)){this.view.message='无法生成卸载编号，未执行卸载。';this.emit();return;}
     const epoch=this.epoch;this.view.operationId=operationId;this.view.phase='submitting';this.emit();
     try{const result=await this.ports.execute({planId:p.planId,operationId,confirmOwnedResources:true});if(epoch !== this.epoch)return;
-      this.view.status=status(result,operationId,p);this.view.phase='result';this.view.message='这里只显示原操作逐项回执；运行与当前资源状态另行核对。';
+      this.view.status=status(result,operationId,p);this.view.phase='result';this.view.message=null;
     }catch(error){if(epoch !== this.epoch)return;
       if((error as {code?:unknown}|null)?.code==='plugin_uninstall_preflight_rejected'){
         void this.ports.discard(p.planId).catch(()=>{});if(this.pending.get(p.pluginId)?.operationId===operationId)this.pending.delete(p.pluginId);this.view.operationId=null;this.view.acknowledged=false;this.view.phase='error';
-        this.view.message='宿主在开始卸载前明确拒绝了原预览；未执行停用或删除，请重新明确预览。';
-      }else this.unknown('卸载提交结果未确认；只读核对原编号，不会重新执行或生成新编号。');
+        this.view.message='开始卸载前检测到状态变化，已取消本次卸载，请重新加载预览。';
+      }else this.unknown('卸载结果尚未确认；请点击“检查卸载结果”核对状态，不会重复卸载。');
     }this.emit();
   }
   async check() {
@@ -124,8 +141,8 @@ export class PluginUninstallSession {
     const source=this.view.preview, before=this.view.status;const epoch=this.epoch;this.view.phase='checking';this.emit();
     try{const result=status(await this.ports.status(operationId),operationId,source,before?.items ?? null);if(epoch !== this.epoch)return;
       if(before && (result.planId !== before.planId || result.pluginId !== before.pluginId || result.packageDigest !== before.packageDigest || result.version !== before.version || result.publisherFingerprint !== before.publisherFingerprint))throw Error('changed operation');
-      this.view.status=result;this.view.message='已只读核对原操作；没有重新执行清理，也未以当前目录替代回执。';
-    }catch(error){if(epoch !== this.epoch)return;this.view.message=`原操作状态仍未确认，保留原逐项记录。${safeFailure(error)}`;}
+      this.view.status=result;this.view.message='已更新卸载状态，未重复执行清理。';
+    }catch(error){if(epoch !== this.epoch)return;this.view.message=`卸载状态仍未确认。${safeFailure(error)}`;}
     if(epoch === this.epoch){this.view.phase='result';this.emit();}
   }
   async recent() {
@@ -133,12 +150,12 @@ export class PluginUninstallSession {
     const epoch=++this.epoch;this.view.phase='loading';this.view.acknowledged=false;this.view.recordsError=null;this.emit();
     try{const records=await this.ports.recent();if(epoch !== this.epoch)return;
       if(!Array.isArray(records) || records.length>16 || new Set(records.map(r=>r.operationId)).size !== records.length)throw Error('invalid recent');
-      this.view.records=records.map(r=>status(r,r.operationId,null));this.view.phase='records';this.view.message='以下来自宿主持久记录；记录缺失或列表为空不代表清理成功。';
-    }catch(error){if(epoch !== this.epoch)return;this.view.phase='records';this.view.recordsError=`卸载记录读取失败；旧记录仅供历史核对。${safeFailure(error)}`;}this.emit();
+      this.view.records=records.map(r=>status(r,r.operationId,null));this.view.phase='records';this.view.message=null;
+    }catch(error){if(epoch !== this.epoch)return;this.view.phase='records';this.view.recordsError=`卸载记录读取失败。${safeFailure(error)}`;}this.emit();
   }
   showRecord(operationId:string) {
     if(this.busy)return;const record=this.view.records.find(r=>r.operationId === operationId);if(!record)return;
     this.retainCurrent();++this.epoch;this.view.preview=null;this.view.operationId=operationId;this.view.status=structuredClone(record);this.view.phase='result';this.view.acknowledged=false;
-    this.view.message='已打开原卸载记录；需要更新结果时只读核对原操作，不能重放清理。';this.emit();
+    this.view.message=null;this.emit();
   }
 }

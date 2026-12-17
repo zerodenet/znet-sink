@@ -128,8 +128,8 @@
   .bottom-nav button[aria-current] { color:var(--foreground); font-weight:500; }
   button:focus-visible { outline:2px solid var(--ring); outline-offset:-2px; }
   /* Scope touch and text rules to the mobile host; desktop density remains intact. */
-  .mobile-shell :global(button),.mobile-shell :global([role="button"]),.mobile-shell :global(input:not([type="checkbox"]):not([type="radio"])),.mobile-shell :global(select) { min-height:44px; }
-  .mobile-shell :global(button) { min-width:44px; }
+  .mobile-shell :global(button:not([role="switch"]):not([data-slot="switch"])),.mobile-shell :global([role="button"]:not([role="switch"]):not([data-slot="switch"])),.mobile-shell :global(input:not([type="checkbox"]):not([type="radio"])),.mobile-shell :global(select) { min-height:44px; }
+  .mobile-shell :global(button:not([role="switch"]):not([data-slot="switch"])) { min-width:44px; }
   .mobile-shell :global(input:not([type="checkbox"]):not([type="radio"])),.mobile-shell :global(select),.mobile-shell :global(textarea) { font-size:1rem; }
   .mobile-shell :global(.config-section),.mobile-shell :global(.settings-panel),.mobile-shell :global(.config-editor),.mobile-shell :global(.diag-panel) { min-width:0; }
   .mobile-shell :global(.config-row) { flex-wrap:wrap; gap:12px; }

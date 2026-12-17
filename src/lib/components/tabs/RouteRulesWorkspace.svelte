@@ -2257,7 +2257,7 @@
     width: 100%;
   }
 
-  .route-workspace.mobile :global(button) {
+  .route-workspace.mobile :global(button:not([role="switch"]):not([data-slot="switch"])) {
     min-height: 44px;
   }
 

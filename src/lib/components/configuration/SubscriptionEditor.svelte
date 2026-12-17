@@ -145,7 +145,7 @@
           />
         </div>
       </div>
-      <label class="flex gap-2">
+      <label class="flex items-center gap-2">
         <Choice bind:checked={enabled} disabled={saving} />参与自动更新（关闭后仍可手动更新）
       </label>
       <label class="grid gap-2">

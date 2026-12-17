@@ -186,16 +186,20 @@ test('permissions are explicit and unsupported access cannot be selected; stoppi
   await expect(page.getByRole('button', { name: '运行诊断', exact: true })).toBeDisabled();
   await page.getByRole('radio', { name: '关于', exact: true }).click();
   await page.getByRole('button', { name: '卸载', exact: true }).click();
-  await expect(page.getByRole('dialog')).toContainText('托管的订阅、关联配置和规则');
-  const ack = page.getByRole('dialog').getByRole('checkbox',{name:'确认仅清理以上固定归属资源',exact:true});
+  const uninstallDialog = page.getByRole('dialog');
+  await expect(uninstallDialog).toContainText('你自行添加的配置和规则会被保留');
+  await expect(uninstallDialog).not.toContainText('固定归属资源');
+  await expect(uninstallDialog.getByRole('region', { name: '将一起清理' })).not.toContainText('plugin-package');
+  const ack = uninstallDialog.getByRole('checkbox',{name:'确认卸载插件并清理以上内容',exact:true});
   const box = await ack.boundingBox();
   expect(box!.width).toBe(box!.height);
   await expect(ack).not.toBeChecked();
   await ack.scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath('uninstall-review.png') });
   await ack.check();
-  await page.getByRole('dialog').getByRole('button', { name: '卸载', exact: true }).click();
+  await uninstallDialog.getByRole('button', { name: '确认卸载', exact: true }).click();
   await expect(page.getByText('插件已卸载', { exact: true })).toBeVisible();
+  await expect(uninstallDialog.getByRole('region', { name: '清理明细' })).not.toContainText('plugin-package');
   expect(await page.evaluate(() => (window as any).__pluginFixture.calls.some((call: { command: string }) => call.command === 'gui_tun_status'))).toBe(true);
 });
 test('a stale permission review displays rejection instead of enabling the component', async ({ page }) => {

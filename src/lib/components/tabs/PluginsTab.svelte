@@ -578,7 +578,7 @@
         <div class="plugin-authorization-notice" role="status"><span>新版插件已安装，但新增或必需的运行权限尚未确认，因此暂未启用。</span><Button size="sm" onclick={() => { detailSection = 'permissions'; }}>检查权限</Button></div>
       {/if}
       <div class="plugin-detail-toolbar">
-        <SegmentedControl.Root value={detailSection} onValueChange={(value) => { detailSection = value as typeof detailSection; }} aria-label="插件详情栏目">
+        <SegmentedControl.Root value={detailSection} onValueChange={(value) => { detailSection = value as typeof detailSection; error = ''; }} aria-label="插件详情栏目">
           <SegmentedControl.Item value="manage">管理</SegmentedControl.Item><SegmentedControl.Item value="permissions">权限</SegmentedControl.Item><SegmentedControl.Item value="about">关于</SegmentedControl.Item>
         </SegmentedControl.Root>
         <label class="plugin-master-switch"><strong>{pluginStatus(selectedPlugin)}</strong><Switch size="sm" checked={pluginEnabled(selectedPlugin)} disabled={busy || runningKey !== null || !snapshot.checked} onCheckedChange={(checked) => void togglePlugin(selectedPlugin, checked)} aria-label={pluginEnabled(selectedPlugin) ? '停用插件' : '启用插件'} /></label>
@@ -654,7 +654,7 @@
           </div>
           <dl><div><dt>插件 ID</dt><dd title={selectedPlugin.id}>{selectedPlugin.id}</dd></div><div><dt>发布者</dt><dd>{selectedPlugin.publisher}</dd></div>{#if selectedPlugin.license}<div><dt>许可证</dt><dd>{selectedPlugin.license}</dd></div>{/if}<div><dt>组件</dt><dd>{selectedPlugin.components.map(componentLabel).join('、')}</dd></div></dl>
           <div class="plugin-about-links">{#if selectedPlugin.repository}<Button variant="outline" size="sm" onclick={() => openExternal(selectedPlugin.repository)}><ExternalLink size={14} />代码仓库</Button>{/if}{#if selectedPlugin.documentation}<Button variant="outline" size="sm" onclick={() => openExternal(selectedPlugin.documentation)}><ExternalLink size={14} />使用文档</Button>{/if}{#if selectedPlugin.homepage}<Button variant="outline" size="sm" onclick={() => openExternal(selectedPlugin.homepage)}><ExternalLink size={14} />主页</Button>{/if}</div>
-          <div class="plugin-danger-zone"><div><strong>卸载插件</strong><p>先预览固定归属资源及依赖，确认后逐项处理；保留项与未确认结果会单独列出。</p></div><Button variant="destructive" size="sm" disabled={busy || runningKey !== null} onclick={() => { removePlugin = selectedPlugin; removeOpen = true; }}><Trash2 size={14} />卸载</Button></div>
+          <div class="plugin-danger-zone"><div><strong>卸载插件</strong><p>卸载前可先查看将清理的内容和保留的用户数据。</p></div><Button variant="destructive" size="sm" disabled={busy || runningKey !== null} onclick={() => { removePlugin = selectedPlugin; removeOpen = true; }}><Trash2 size={14} />卸载</Button></div>
         </section>
       {/if}
     </div>
@@ -669,7 +669,7 @@
           {/if}
         </div>
         <div class="plugins-toolbar-actions">
-          <div class="plugins-search"><Search size={14} aria-hidden="true" /><Input class="pl-8" aria-label="搜索已安装插件" placeholder="搜索已安装插件…" bind:value={installedQuery} /></div>
+          <div class="plugins-search"><Search size={14} aria-hidden="true" /><Input class="pl-8" aria-label="搜索已安装插件" placeholder="搜索已安装插件…" bind:value={installedQuery} oninput={() => { updateCheckError = ''; }} /></div>
           {#if allPlugins.length}
             <SegmentedControl.Root value={installedViewMode} onValueChange={(value) => setInstalledViewMode(value as ViewMode)} aria-label="已安装插件显示方式">
               <SegmentedControl.Item value="card" size="icon" title="卡片视图" aria-label="卡片视图"><LayoutGrid class="h-3.5 w-3.5" /></SegmentedControl.Item>

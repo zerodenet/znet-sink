@@ -35,4 +35,4 @@
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>
-<style>.acknowledgement { display:flex; align-items:center; gap:12px; min-height:44px; line-height:1.6; } p { overflow-wrap:anywhere; }</style>
+<style>.acknowledgement { display:flex; align-items:flex-start; gap:10px; min-height:44px; line-height:1.5; cursor:pointer; } .acknowledgement :global([data-slot='choice']) { margin-top:3px; } p { overflow-wrap:anywhere; }</style>
