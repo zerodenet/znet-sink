@@ -3459,8 +3459,8 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
     assert.match(src, /SUBSCRIPTION_USER_AGENT_PRESETS/, `${name} must reuse SUBSCRIPTION_USER_AGENT_PRESETS`);
     assert.match(src, /formatSubscriptionUserAgentLabel/, `${name} must reuse formatSubscriptionUserAgentLabel`);
     assert.match(src, /\{DEFAULT_SUBSCRIPTION_USER_AGENT_HINT\}/, name);
-    assert.doesNotMatch(src, /lastResolvedUserAgent|predictAutoSubscriptionUserAgent|可识别：/, name);
-    assert.match(src, /\{preset\.description\}/, `${name} must show each preset actual UA string or auto chain`);
+    assert.doesNotMatch(src, /DEFAULT_SUBSCRIPTION_USER_AGENT_HINT|首次|刷新优先|降级|重试顺序|可识别：|lastResolvedUserAgent|predictAutoSubscriptionUserAgent/, name);
+    assert.match(src, /\{preset\.description\}/, `${name} must keep manual presets and their actual values`);
   }
   assert.match(detailViewSrc, /isSubscriptionUserAgentPreset/);
   assert.match(detailViewSrc, /当前自定义：/);

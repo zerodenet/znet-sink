@@ -1,11 +1,13 @@
 //! Pure, budgeted provider parsing and group expansion. The proxy-config
 //! service owns all network I/O and durable publication.
+use super::inventory::InvalidNodes;
 use super::{
-    decode_base64, is_base64_budget_exceeded_error, normalize_outbound_ref, string_field, uri_list,
-    ConvertedClashProxy,
+    clash_target, decode_base64, is_base64_budget_exceeded_error, string_field, uri_list,
+    ClashTarget, ConvertedClashProxy, GroupDiagnostic,
 };
 use crate::errors::{AppError, AppResult};
 use crate::models::proxy_config::{MainFailure, SubscriptionDiagnostic};
+use crate::models::proxy_config::{NodeReason, NodeSource};
 use crate::services::proxy_config::subscription_options as advanced;
 use serde_json::{json, Map, Value};
 
@@ -27,10 +29,6 @@ fn valid_http_url(url: &str) -> bool {
             && u.username().is_empty()
             && u.password().is_none()
     })
-}
-
-fn convert_clash_proxy_entry(raw: &Value) -> Option<ConvertedClashProxy> {
-    convert_entry_counted(raw, &mut 0)
 }
 
 pub(super) fn convert_entry_counted(
@@ -57,7 +55,14 @@ pub(super) fn convert_entry_counted(
 
 pub(super) fn provider_error(kind: MainFailure, index: Option<usize>) -> AppError {
     let mut error = super::ClashImport::Provider.error("proxy_provider");
-    error.details = Some(json!(SubscriptionDiagnostic::Main { kind, index }));
+    error.details = Some(json!(SubscriptionDiagnostic::Main {
+        kind,
+        index,
+        connect_stage: None,
+        group: None,
+        node_issues: None,
+        declaration: None
+    }));
     error
 }
 
@@ -264,7 +269,11 @@ proxy-providers: {{Z: *d, PRIVATE: {entry}}}"
             error.details,
             Some(json!(SubscriptionDiagnostic::Main {
                 kind,
-                index: Some(2)
+                index: Some(2),
+                connect_stage: None,
+                group: None,
+                node_issues: None,
+                declaration: None,
             }))
         );
     }
@@ -331,9 +340,19 @@ proxy-groups:
         ("", vec![], "provider_missing"),
         ("", vec![payload(), payload()], "provider_missing"),
         ("", vec![payload()], "group_pruned"),
-        ("\nrules: ['MATCH,pool']", vec![payload()], "rule_target_group_pruned"),
+        (
+            "\nrules: ['MATCH,pool']",
+            vec![payload()],
+            "rule_target_group_pruned",
+        ),
     ] {
         let error = resolve(suffix, bodies).err().unwrap();
+        if reason == "group_pruned" {
+            assert_eq!(
+                error.details.as_ref().unwrap()["group"],
+                json!({"cause":"count","declared_groups":2,"converted_groups":1})
+            );
+        }
         assert!(error.message.contains(reason));
         assert!(!error.message.contains("private"));
     }
@@ -384,7 +403,7 @@ pub(super) fn filter_inventory(
     provider: &ClashProxyProvider,
     mut proxies: Vec<ConvertedClashProxy>,
     budget: &mut usize,
-    invalid: &mut usize,
+    invalid: &mut InvalidNodes,
 ) -> AppResult<Vec<ConvertedClashProxy>> {
     if proxies.len() > MAX_CLASH_PROVIDER_PROXIES {
         return Err(provider_error(MainFailure::ProviderLimit, None));
@@ -395,10 +414,17 @@ pub(super) fn filter_inventory(
         .unwrap_or_default()
         .chars()
         .count();
-    let before = proxies.len();
-    proxies
-        .retain(|node| node.tag.chars().count() + prefix <= advanced::MAX_CLASH_REGEX_INPUT_CHARS);
-    *invalid += before - proxies.len();
+    proxies.retain(|node| {
+        let fits = node.tag.chars().count() + prefix <= advanced::MAX_CLASH_REGEX_INPUT_CHARS;
+        if !fits {
+            invalid.record(
+                NodeSource::Provider,
+                super::resolve_outbound_protocol(&node.outbound),
+                NodeReason::PrefixLimit,
+            );
+        }
+        fits
+    });
     apply_proxy_provider_filters_and_prefix(provider, proxies, budget)
 }
 
@@ -474,7 +500,7 @@ pub(super) fn parse_clash_proxy_provider_payload(
 pub(super) fn payload(
     content: &str,
     index: usize,
-    mut skipped: Option<&mut usize>,
+    mut skipped: Option<&mut InvalidNodes>,
 ) -> AppResult<Vec<ConvertedClashProxy>> {
     let invalid = |kind| provider_error(kind, Some(index));
     let trimmed = super::normalized_text(content);
@@ -506,8 +532,8 @@ pub(super) fn payload(
     }
 
     // 3. Base64-encoded URI list (e.g., edgetunnel `&b64`).
-    if let Some(decoded_uri_text) = uri_list::decode_base64_uri_list_text(trimmed)? {
-        let outbounds = uri_list::parse_lines(&decoded_uri_text, skipped)
+    if let Some(decoded_uri_text) = uri_list::decode_list(trimmed, uri_list::ListKind::Provider)? {
+        let outbounds = provider_uri_lines(&decoded_uri_text, skipped)
             .map_err(|_| invalid(MainFailure::ProviderBase64Uri))?;
         return Ok(outbounds
             .into_iter()
@@ -516,12 +542,9 @@ pub(super) fn payload(
     }
 
     // 4. Plaintext URI list.
-    if uri_list::looks_like_uri_list_text(trimmed)
-        || (skipped.is_some()
-            && uri_list::looks_like_uri_line(trimmed.lines().next().unwrap_or_default()))
-    {
-        let outbounds = uri_list::parse_lines(trimmed, skipped)
-            .map_err(|_| invalid(MainFailure::ProviderUri))?;
+    if uri_list::looks_like_provider_list(trimmed, skipped.is_some()) {
+        let outbounds =
+            provider_uri_lines(trimmed, skipped).map_err(|_| invalid(MainFailure::ProviderUri))?;
         return Ok(outbounds
             .into_iter()
             .filter_map(converted_proxy_from_zero_outbound)
@@ -531,9 +554,87 @@ pub(super) fn payload(
     Err(invalid(failure))
 }
 
+fn provider_uri_lines(text: &str, skipped: Option<&mut InvalidNodes>) -> AppResult<Vec<Value>> {
+    match skipped {
+        None => uri_list::parse_list(text, uri_list::ListKind::Provider, None),
+        Some(stats) => uri_list::parse_list(
+            text,
+            uri_list::ListKind::Provider,
+            Some(&mut |scheme| {
+                stats.record(NodeSource::ProviderUri, scheme, NodeReason::Uri);
+            }),
+        ),
+    }
+}
+
+#[test]
+fn provider_uri_distinguishes_comments_links_and_structured_data() {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let node = "ss://YWVzLTEyOC1nY206dGVzdA@192.0.2.1:443#B";
+    for (text, tag) in [
+        (format!("{node}\n# help: https://example.invalid"), "B"),
+        ("HTTP://dTpw@[2001:db8::1]:8080#West".into(), "West"),
+        ("http://dTpwYQ==@192.0.2.2:80#East".into(), "East"),
+        ("http://u:p@proxy.invalid:8080#P".into(), "P"),
+        ("site: https://example.invalid\nproxies: [{name: C, type: http, server: proxy.invalid, port: 80}]".into(), "C"),
+    ] {
+        for body in [STANDARD.encode(&text), text] {
+            let nodes = parse_clash_proxy_provider_payload(&body, 1).unwrap();
+            assert_eq!(nodes.len(), 1);
+            assert_eq!(nodes[0].tag, tag);
+        }
+    }
+    assert!(parse_clash_proxy_provider_payload("# comment only", 1).is_err());
+    for bad in [
+        "#!directive",
+        "notice",
+        "site: https://example.invalid",
+        "ss://broken",
+        "http://example.invalid:80#tag",
+        "http://u:@proxy.invalid:80#tag",
+        "http://:p@proxy.invalid:80#tag",
+        "http://u:p:q@proxy.invalid:80#tag",
+        "http://u%3Ax:p@proxy.invalid:80#tag",
+        "http://u:p%3Aq@proxy.invalid:80#tag",
+        "http://u:p%FF@proxy.invalid:80#tag",
+        "http://u:p%zz@proxy.invalid:80#tag",
+        "http://u:p%0A@proxy.invalid:80#tag",
+        "http://u:p word@proxy.invalid:80#tag",
+        "http://u:p@proxy.invalid:80/path#tag",
+        "http://u:p@proxy.invalid:80?x=1#tag",
+        "http://u:p@proxy.invalid:80",
+        "http://u:p@proxy.invalid#tag",
+        "https://u:p@proxy.invalid:443#tag",
+        "https://dTpw@example.invalid:443#tag",
+        "http://dTpw@example.invalid:80",
+        "http://dTpw@example.invalid:80/abc#tag",
+        "http://dTpw@example.invalid:80?tls=true#tag",
+        "http://dTpw@example.invalid:0#tag",
+        "http://dTpw@example.invalid:65536#tag",
+        "http://dTpw@example.invalid#tag",
+        "http://dTpw@[bad]:80#tag",
+        "http://dTpw@a@b:80#tag",
+        "http://bad@x:80#tag",
+        "http://dTo=@x:80#tag",
+        "http://dTpwOg==@x:80#tag",
+        "http://dTpw@x:80#%FF",
+        "http://dTpw@x:80#%ZZ",
+        "http://dTpw@x:80#%0A",
+        "http://dTpw@x:80#",
+    ] {
+        let mixed = format!("{node}\n{bad}");
+        for body in [STANDARD.encode(&mixed), mixed] {
+            assert!(
+                parse_clash_proxy_provider_payload(&body, 1).is_err(),
+                "{bad}"
+            );
+        }
+    }
+}
+
 fn try_parse_clash_yaml_proxy_list(
     raw: &str,
-    skipped: Option<&mut usize>,
+    skipped: Option<&mut InvalidNodes>,
 ) -> Result<Vec<ConvertedClashProxy>, MainFailure> {
     let yaml: Value = serde_yaml::from_str(raw).map_err(|_| MainFailure::ProviderFormat)?;
     if super::is_response_envelope(&yaml) {
@@ -553,14 +654,22 @@ fn try_parse_clash_yaml_proxy_list(
 
 pub(super) fn convert_items(
     items: &[Value],
-    skipped: Option<&mut usize>,
+    mut skipped: Option<&mut InvalidNodes>,
 ) -> Vec<ConvertedClashProxy> {
-    let converted: Vec<ConvertedClashProxy> =
-        items.iter().filter_map(convert_clash_proxy_entry).collect();
+    let converted: Vec<ConvertedClashProxy> = items
+        .iter()
+        .filter_map(|raw| {
+            let mut unsupported = 0;
+            let node = convert_entry_counted(raw, &mut unsupported);
+            if node.is_none() {
+                if let Some(stats) = skipped.as_deref_mut() {
+                    stats.rejected(NodeSource::Provider, raw, unsupported != 0);
+                }
+            }
+            node
+        })
+        .collect();
     if converted.len() < items.len() {
-        if let Some(count) = skipped {
-            *count += items.len() - converted.len();
-        }
         crate::services::file_logger::emit(
             "warn",
             "subscription",
@@ -581,12 +690,17 @@ fn converted_proxy_from_zero_outbound(outbound: Value) -> Option<ConvertedClashP
     })
 }
 
+pub(super) struct GroupTargets<'a> {
+    pub known: &'a std::collections::BTreeSet<String>,
+    pub group_index: usize,
+    pub problem: &'a mut Option<GroupDiagnostic>,
+}
+
 pub(super) fn convert_clash_proxy_group(
     group: &Value,
-    known_tags: &std::collections::BTreeSet<String>,
+    targets: GroupTargets<'_>,
     provider_tags: &std::collections::BTreeMap<String, Vec<String>>,
     inline_proxy_tags: &[String],
-    all_provider_proxy_tags: &[String],
     total_regex_steps: &mut usize,
     total_group_expansions: &mut usize,
 ) -> AppResult<Option<Value>> {
@@ -596,6 +710,21 @@ pub(super) fn convert_clash_proxy_group(
     let Some(tag) = string_field(source, "name") else {
         return Ok(None);
     };
+    let GroupTargets {
+        known,
+        group_index,
+        problem,
+    } = targets;
+    if tag == "PASS" {
+        problem.get_or_insert(GroupDiagnostic::GroupConflict { group_index });
+    }
+    for key in ["default-selected", "empty-fallback"] {
+        if let Some(raw) = source.get(key).and_then(Value::as_str) {
+            if clash_target(raw, known).blocks_routing() {
+                problem.get_or_insert(GroupDiagnostic::GraphTarget {});
+            }
+        }
+    }
     let group_type = string_field(source, "type")
         .unwrap_or_else(|| "select".to_string())
         .to_ascii_lowercase();
@@ -622,17 +751,32 @@ pub(super) fn convert_clash_proxy_group(
     let mut seen = std::collections::BTreeSet::new();
 
     if let Some(proxies) = source.get("proxies").and_then(Value::as_array) {
-        for raw_member in proxies.iter().filter_map(Value::as_str) {
-            if let Some(normalized) = normalize_outbound_ref(raw_member, known_tags) {
-                if seen.insert(normalized.clone()) {
-                    members.push(Value::String(normalized));
+        for (index, member) in proxies.iter().enumerate() {
+            let Some(raw) = member.as_str() else { continue };
+            match clash_target(raw, known) {
+                ClashTarget::Outbound(name) => {
+                    if seen.insert(name.to_owned()) {
+                        members.push(Value::String(name.to_owned()));
+                    }
                 }
+                action @ (ClashTarget::Pass | ClashTarget::UnboundPass) => {
+                    problem.get_or_insert(GroupDiagnostic::MemberReference {
+                        group_index,
+                        member_index: index + 1,
+                    });
+                    // Preserve the position of a real built-in in the blocked
+                    // preview. Never expose an unknown reference as a built-in.
+                    if action == ClashTarget::Pass {
+                        members.push(json!("PASS"));
+                    }
+                }
+                ClashTarget::Missing => {}
             }
         }
     }
 
     let mut consider_candidate = |node_tag: &str| -> AppResult<()> {
-        if seen.contains(node_tag) || !known_tags.contains(node_tag) {
+        if seen.contains(node_tag) || !known.contains(node_tag) {
             return Ok(());
         }
         group_expansions += 1;
@@ -673,7 +817,22 @@ pub(super) fn convert_clash_proxy_group(
         Ok(())
     };
 
-    if let Some(use_list) = source.get("use").and_then(Value::as_array) {
+    // All providers replaces use, rather than giving explicitly named
+    // providers priority. The tag map iterates in provider-name order.
+    let flag = |key: &str, alias: &str| {
+        source
+            .get(key)
+            .or_else(|| source.get(alias))
+            .and_then(Value::as_bool)
+            == Some(true)
+    };
+    let include_all = flag("include-all", "include_all");
+    let all_providers = include_all || flag("include-all-providers", "include_all_providers");
+    if let Some(use_list) = source
+        .get("use")
+        .and_then(Value::as_array)
+        .filter(|_| !all_providers)
+    {
         let mut seen_providers = std::collections::BTreeSet::new();
         for provider_name in use_list.iter().filter_map(Value::as_str) {
             let trimmed = provider_name.trim();
@@ -688,31 +847,13 @@ pub(super) fn convert_clash_proxy_group(
         }
     }
 
-    let include_all = source
-        .get("include-all")
-        .or_else(|| source.get("include_all"))
-        .and_then(Value::as_bool)
-        == Some(true);
-    let include_all_proxies = include_all
-        || source
-            .get("include-all-proxies")
-            .or_else(|| source.get("include_all_proxies"))
-            .and_then(Value::as_bool)
-            == Some(true);
-    let include_all_providers = include_all
-        || source
-            .get("include-all-providers")
-            .or_else(|| source.get("include_all_providers"))
-            .and_then(Value::as_bool)
-            == Some(true);
-
-    if include_all_proxies {
+    if include_all || flag("include-all-proxies", "include_all_proxies") {
         for node_tag in inline_proxy_tags {
             consider_candidate(node_tag)?;
         }
     }
-    if include_all_providers {
-        for node_tag in all_provider_proxy_tags {
+    if all_providers {
+        for node_tag in provider_tags.values().flatten() {
             consider_candidate(node_tag)?;
         }
     }

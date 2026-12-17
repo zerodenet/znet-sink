@@ -1,7 +1,76 @@
+mod mrs;
+
 use super::*;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::Arc;
+
+#[tokio::test]
+async fn connect_stage_main_eof_is_not_body_eof() {
+    use std::io::Read;
+    for handshake in [false, true] {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let scheme = if handshake { "https" } else { "http" };
+        let url = format!("{scheme}://{}/PRIVATE", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            if handshake {
+                // Consume the first ClientHello record, then send FIN without a TLS alert.
+                let mut header = [0; 5];
+                socket.read_exact(&mut header).unwrap();
+                assert_eq!(header[0], 22);
+                let len = u16::from_be_bytes([header[3], header[4]]);
+                socket.read_exact(&mut vec![0; usize::from(len)]).unwrap();
+            } else {
+                let mut reader = BufReader::new(&socket);
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\nshort")
+                    .unwrap();
+            }
+            socket.shutdown(std::net::Shutdown::Write).unwrap();
+        });
+        let state = AppState::default();
+        let token = Arc::new(state.sync_registry().try_begin("fixture").unwrap());
+        let sub = serde_json::from_value(serde_json::json!({"url":url})).unwrap();
+        let failure = negotiation::fetch(
+            state.capabilities(),
+            &sub,
+            subscription_user_agents(&sub, true),
+            Arc::downgrade(&token),
+            subscription_route(&state, Some(false)).unwrap(),
+            None,
+            Validators::default(),
+            false,
+            true,
+            state.db().data_dir().into(),
+        )
+        .await
+        .err()
+        .expect("expected a truncated exchange");
+        server.join().unwrap();
+        assert_eq!(failure.reason, Reason::SubscriptionDownload);
+        assert_eq!(failure.detail.unwrap().attempts, Some(1));
+        let expected = if handshake {
+            serde_json::json!({"source":"main","kind":"transport_connect","connect_stage":"unexpected_eof"})
+        } else {
+            serde_json::json!({"source":"main","kind":"transport_response_body"})
+        };
+        assert!(
+            failure.error.details.as_ref() == Some(&expected),
+            "handshake={handshake}"
+        );
+    }
+}
 
 #[tokio::test]
 async fn subscription_http_provider_via_local_proxy() {

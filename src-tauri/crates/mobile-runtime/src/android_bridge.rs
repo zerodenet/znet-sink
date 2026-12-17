@@ -46,9 +46,49 @@ pub struct StartReceipt {
     pub dns_hijack: bool,
     pub dns_confirmed: bool,
     pub network_generation: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_stage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_stage_ms: Option<u64>,
 }
 
 impl StartReceipt {
+    /// Attach a closed-set failure stage recorded by RuntimeOwner. Only fixed
+    /// tokens from the owner allowlist are accepted; arbitrary text is dropped.
+    pub fn with_owner_stage(mut self, evidence: &RuntimeEvidenceSnapshot) -> Self {
+        if let Some(stage) = evidence.failure_stage {
+            if crate::owner::RUNTIME_FAILURE_STAGES.contains(&stage) {
+                self.failure_stage = Some(stage.to_owned());
+                self.failure_stage_ms = evidence.failure_stage_ms;
+            }
+        }
+        self
+    }
+
+    /// Attach a fixed stage token only if it is in the closed allowlist.
+    pub(crate) fn with_fixed_stage(mut self, stage: &'static str, ms: Option<u64>) -> Self {
+        if crate::owner::RUNTIME_FAILURE_STAGES.contains(&stage) {
+            self.failure_stage = Some(stage.to_owned());
+            self.failure_stage_ms = ms;
+        }
+        self
+    }
+
+    /// Attach a fixed stage only when no owner-recorded stage is present.
+    pub(crate) fn with_fixed_stage_if_missing(
+        mut self,
+        stage: &'static str,
+        ms: Option<u64>,
+    ) -> Self {
+        if self.failure_stage.is_none()
+            && crate::owner::RUNTIME_FAILURE_STAGES.contains(&stage)
+        {
+            self.failure_stage = Some(stage.to_owned());
+            self.failure_stage_ms = ms;
+        }
+        self
+    }
+
     pub fn err(message: impl Into<String>) -> Self {
         Self {
             ok: false,
@@ -63,6 +103,8 @@ impl StartReceipt {
             dns_hijack: false,
             dns_confirmed: false,
             network_generation: 0,
+            failure_stage: None,
+            failure_stage_ms: None,
         }
     }
 
@@ -91,6 +133,8 @@ impl StartReceipt {
             dns_hijack: evidence.dns_hijack,
             dns_confirmed: evidence.dns_confirmed,
             network_generation: evidence.network_generation,
+            failure_stage: None,
+            failure_stage_ms: None,
         }
     }
 }
@@ -1261,6 +1305,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn start_receipt_failure_stage_is_closed_set_and_never_leaks_raw_text() {
+        let sentinel = "node-private.example/secret-token";
+        // Positive control: a recorded allowlisted stage is carried with its ms.
+        let mut evidence = RuntimeEvidenceSnapshot {
+            phase: Phase::Failed,
+            identity: None,
+            proxy_running: false,
+            external_tun_attached: false,
+            protected_egress: false,
+            dns_hijack: false,
+            dns_confirmed: false,
+            network_generation: 0,
+            last_error: Some(sentinel.to_owned()),
+            failure_stage: Some("wait_ready_timeout"),
+            failure_stage_ms: Some(12849),
+        };
+        let receipt = StartReceipt::err("runtime_start_failed").with_owner_stage(&evidence);
+        assert_eq!(receipt.failure_stage.as_deref(), Some("wait_ready_timeout"));
+        assert_eq!(receipt.failure_stage_ms, Some(12849));
+        let serialized = serde_json::to_string(&receipt).unwrap();
+        assert!(!serialized.contains(sentinel));
+        assert!(!serialized.contains("node-private"));
+
+        // Negative control: an arbitrary raw stage token is discarded.
+        evidence.failure_stage = Some(sentinel);
+        evidence.failure_stage_ms = Some(999);
+        let receipt = StartReceipt::err("runtime_start_failed").with_owner_stage(&evidence);
+        assert_eq!(receipt.failure_stage, None);
+        assert_eq!(receipt.failure_stage_ms, None);
+        let serialized = serde_json::to_string(&receipt).unwrap();
+        assert!(!serialized.contains(sentinel));
+
+        // Fixed stage helpers also refuse non-allowlisted tokens.
+        let receipt = StartReceipt::err("runtime_start_failed")
+            .with_fixed_stage(sentinel, Some(1))
+            .with_fixed_stage_if_missing(sentinel, Some(2));
+        assert_eq!(receipt.failure_stage, None);
+    }
+
+    #[test]
     fn android_diagnostic_bridge_contract() {
         let mut input = serde_json::json!({
             "outbounds":[{"tag":"node-a","protocol":{"type":"direct"}}],
@@ -1808,6 +1892,8 @@ mod tests {
             dns_confirmed: false,
             network_generation: 0,
             last_error: Some(leaked.to_owned()),
+            failure_stage: None,
+            failure_stage_ms: None,
         };
         let snap = SnapshotReceipt::from_evidence(None, None, &evidence);
         assert_eq!(snap.last_error.as_deref(), Some("runtime_error"));

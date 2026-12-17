@@ -27,7 +27,7 @@
   } = $props();
 
   const formats = [
-    { value: 'auto', label: '自动检测' },
+    { value: 'auto', label: '自动' },
     { value: 'zero-base64-json', label: 'Zero' },
     { value: 'clash-yaml', label: 'Clash' },
     { value: 'uri', label: '节点链接 (URI)' },
@@ -225,7 +225,7 @@
         User-Agent
         <Input bind:value={userAgent} disabled={saving} aria-describedby="source-user-agent-help" />
       </label>
-      <p id="source-user-agent-help" class="text-muted-foreground text-xs">填写后完全覆盖默认 User-Agent</p>
+      <p id="source-user-agent-help" class="text-muted-foreground text-xs">填写后以此标识下载订阅。</p>
       {#if config}
         <p class="text-muted-foreground text-xs">保存后，在配置列表点击更新以获取最新内容。</p>
       {/if}

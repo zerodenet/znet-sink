@@ -26,7 +26,11 @@ pub struct ProxyConfig {
     pub content: Option<Value>,
     /// Optional subscription attribute: present for subscription-backed configs,
     /// `None` for ordinary/manual configs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "read_subscription",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub subscription: Option<SubscriptionOptions>,
     /// Authoritative selector choices (`group_tag -> member_tag`).
     #[serde(default)]
@@ -149,26 +153,420 @@ pub struct ProfileOperationGuard {
     pub recover_empty: bool,
 }
 
-/// Saved diagnostics contain only closed categories and one-based positions.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DeclarationStage {
+    Declaration,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DeclarationFormat {
+    DeclaredMrs,
+    UnknownToken,
+    NonString,
+    DeclaredDomainSet,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DeclarationBehavior {
+    #[serde(rename = "omitted_or_empty")]
+    Auto,
+    Domain,
+    #[serde(rename = "ipcidr")]
+    IpCidr,
+    Classical,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DeclarationDiagnostic {
+    pub stage: DeclarationStage,
+    pub format_class: DeclarationFormat,
+    pub behavior_class: DeclarationBehavior,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectStage {
+    Refused,
+    Unreachable,
+    Tls,
+    UnexpectedEof,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupBinding {
+    Explicit,
+    Providers,
+    Include,
+    Mixed,
+    Unspecified,
+}
+
+/// Only source positions, never kernel offsets or names. Converted counts
+/// include generated chains; a positional mismatch is not proof of loss.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "cause", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GroupDiagnostic {
+    List {},
+    Name {
+        group_index: usize,
+    },
+    OutboundConflict {
+        group_index: usize,
+    },
+    GroupConflict {
+        group_index: usize,
+    },
+    Alignment {
+        group_index: usize,
+        declared_groups: usize,
+        converted_groups: usize,
+        binding: GroupBinding,
+    },
+    Count {
+        declared_groups: usize,
+        converted_groups: usize,
+    },
+    GroupType {
+        group_index: usize,
+    },
+    MemberList {
+        group_index: usize,
+    },
+    MemberType {
+        group_index: usize,
+        member_index: usize,
+    },
+    MemberEmpty {
+        group_index: usize,
+        member_index: usize,
+    },
+    MemberReference {
+        group_index: usize,
+        member_index: usize,
+    },
+    GraphGroup {},
+    GraphOutbound {},
+    GraphConflict {},
+    GraphTarget {},
+    GraphSchema {},
+    GraphOther {},
+}
+
+impl GroupDiagnostic {
+    pub(crate) fn valid(&self) -> bool {
+        use GroupDiagnostic::*;
+        let bounded = |n| n <= usize::from(u16::MAX);
+        let position = |n| n > 0 && bounded(n);
+        match *self {
+            Name { group_index }
+            | OutboundConflict { group_index }
+            | GroupConflict { group_index }
+            | GroupType { group_index }
+            | MemberList { group_index } => position(group_index),
+            MemberType {
+                group_index,
+                member_index,
+            }
+            | MemberEmpty {
+                group_index,
+                member_index,
+            }
+            | MemberReference {
+                group_index,
+                member_index,
+            } => position(group_index) && position(member_index),
+            Alignment {
+                group_index,
+                declared_groups,
+                converted_groups,
+                ..
+            } => {
+                position(group_index)
+                    && group_index <= declared_groups
+                    && bounded(declared_groups)
+                    && bounded(converted_groups)
+                    && group_index <= converted_groups + 1
+            }
+            Count {
+                declared_groups,
+                converted_groups,
+            } => bounded(declared_groups) && converted_groups < declared_groups,
+            _ => true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeSource {
+    Main,
+    Provider,
+    ProviderUri,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeProtocol {
+    Shadowsocks,
+    Ssr,
+    Vmess,
+    Vless,
+    Trojan,
+    Socks5,
+    Http,
+    Hysteria2,
+    Hysteria,
+    Mieru,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeReason {
+    Shape,
+    Identity,
+    Dialer,
+    Unsupported,
+    Endpoint,
+    Authentication,
+    Plugin,
+    Transport,
+    WebSocket,
+    Grpc,
+    Reality,
+    Obfuscation,
+    Tls,
+    Option,
+    Uri,
+    PrefixLimit,
+    Special,
+    KernelSchema,
+    KernelProtocol,
+    KernelOther,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeDisposition {
+    Blocking,
+    Advisory,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct NodeIssue {
+    pub source: NodeSource,
+    pub protocol: NodeProtocol,
+    pub reason: NodeReason,
+    pub count: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct NodeIssues {
+    pub disposition: NodeDisposition,
+    pub dynamic: bool,
+    pub relay: bool,
+    pub provider: bool,
+    pub ambiguous: bool,
+    pub duplicates: bool,
+    pub rows: Vec<NodeIssue>,
+    pub other: usize,
+}
+
+impl NodeIssues {
+    pub const LIMIT: usize = 8;
+
+    pub fn total(&self) -> Option<usize> {
+        let bounded = |n| n <= usize::from(u16::MAX);
+        if self.rows.is_empty()
+            || self.rows.len() > Self::LIMIT
+            || !bounded(self.other)
+            || (self.other > 0 && self.rows.len() != Self::LIMIT)
+            || (self.provider
+                && self.other == 0
+                && self.rows.iter().all(|row| row.source == NodeSource::Main))
+            || (self.disposition == NodeDisposition::Advisory
+                && (self.dynamic
+                    || self.relay
+                    || self.provider
+                    || self.ambiguous
+                    || self.duplicates))
+        {
+            return None;
+        }
+        let mut total = self.other;
+        for (i, row) in self.rows.iter().enumerate() {
+            if row.count == 0
+                || !bounded(row.count)
+                || !bounded(total + row.count)
+                || (row.source != NodeSource::Main && !self.provider)
+                || (row.reason == NodeReason::Uri) != (row.source == NodeSource::ProviderUri)
+                || (matches!(
+                    row.reason,
+                    NodeReason::PrefixLimit | NodeReason::Unsupported
+                ) && row.source != NodeSource::Provider)
+                || self.rows[..i].iter().any(|old| {
+                    (old.source, old.protocol, old.reason) == (row.source, row.protocol, row.reason)
+                })
+            {
+                return None;
+            }
+            total += row.count;
+        }
+        Some(total)
+    }
+
+    fn decode(value: Value) -> Option<Self> {
+        if value.get("rows")?.as_array()?.len() > Self::LIMIT {
+            return None;
+        }
+        let issues: Self = serde_json::from_value(value.clone()).ok()?;
+        issues.total()?;
+        (serde_json::to_value(&issues).ok()? == value).then_some(issues)
+    }
+}
+
+fn rule_node_issues<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<NodeIssues>, D::Error> {
+    Ok(Option::<Value>::deserialize(d)?
+        .and_then(NodeIssues::decode)
+        .filter(|s| s.disposition == NodeDisposition::Blocking))
+}
+
+type MainDiagnosticFields = (
+    MainFailure,
+    Option<usize>,
+    Option<DeclarationDiagnostic>,
+    Option<ConnectStage>,
+    Option<GroupDiagnostic>,
+    Option<NodeIssues>,
+);
+
+// A malformed optional extension must neither erase the original reason nor
+// make the containing profile unreadable. Keep the outer schema strict.
+fn read_main_diagnostic<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<MainDiagnosticFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fields {
+        kind: MainFailure,
+        index: Option<usize>,
+        declaration: Option<Value>,
+        connect_stage: Option<Value>,
+        group: Option<Value>,
+        node_issues: Option<Value>,
+    }
+    let Fields {
+        kind,
+        index,
+        declaration,
+        connect_stage,
+        group,
+        node_issues,
+    } = Fields::deserialize(deserializer)?;
+    let node_issues = node_issues
+        .and_then(NodeIssues::decode)
+        .filter(|s| match kind {
+            MainFailure::Nodes { invalid, .. } => s.total() == Some(invalid),
+            _ => s.disposition == NodeDisposition::Blocking,
+        });
+    let group = group
+        .filter(|_| {
+            kind == MainFailure::GroupPruned
+                && index.is_none()
+                && declaration.is_none()
+                && connect_stage.is_none()
+        })
+        .and_then(|v| serde_json::from_value::<GroupDiagnostic>(v).ok())
+        .filter(GroupDiagnostic::valid);
+    let connect_stage = connect_stage
+        .filter(|v| v.is_string() && kind == MainFailure::TransportConnect && index.is_none())
+        .and_then(|v| serde_json::from_value(v).ok());
+    let declaration = declaration
+        .filter(|_| kind == MainFailure::RuleProviderFormat && index.is_some_and(|i| i > 0))
+        .and_then(|v| serde_json::from_value::<DeclarationDiagnostic>(v).ok())
+        .filter(|d| {
+            d.format_class != DeclarationFormat::DeclaredDomainSet
+                || matches!(
+                    d.behavior_class,
+                    DeclarationBehavior::Classical | DeclarationBehavior::IpCidr
+                )
+        });
+    Ok((kind, index, declaration, connect_stage, group, node_issues))
+}
+
+/// Saved diagnostics contain only closed categories and one-based positions.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SubscriptionDiagnostic {
+    #[serde(deserialize_with = "read_main_diagnostic")]
     Main {
         kind: MainFailure,
         #[serde(skip_serializing_if = "Option::is_none")]
         index: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        declaration: Option<DeclarationDiagnostic>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        connect_stage: Option<ConnectStage>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        group: Option<GroupDiagnostic>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        node_issues: Option<NodeIssues>,
     },
     Rule {
         kind: MainFailure,
         index: usize,
         category: ClassicalKind,
         fields: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        option: Option<RuleOptionKind>,
+        /// One-based path through nested logic operands, excluding the outer rule.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<Vec<usize>>,
+        /// Closed classification of the unsupported nested condition.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        condition: Option<ClassicalKind>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "rule_node_issues"
+        )]
+        node_issues: Option<NodeIssues>,
     },
     Rules {
         index: usize,
         total: usize,
         failure: RuleFailure,
     },
+}
+
+/// Closed classification for a rejected RULE-SET option. Never store raw text.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleOptionKind {
+    NoResolve,
+    Src,
+    Empty,
+    Other,
+}
+
+impl RuleOptionKind {
+    pub fn classify(value: &str) -> Self {
+        match value {
+            "no-resolve" => Self::NoResolve,
+            "src" => Self::Src,
+            "" => Self::Empty,
+            _ => Self::Other,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -312,6 +710,8 @@ pub enum EntryFailure {
     UnsupportedOption,
     UnsupportedNoResolve,
     ExtraArguments,
+    InvalidValue,
+    UnsupportedPattern,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -330,15 +730,31 @@ pub enum ClassicalKind {
     DomainRegex,
     DomainWildcard,
     IpAsn,
+    SrcIpAsn,
     IpSuffix,
+    SrcIpSuffix,
     Geoip,
+    SrcGeoip,
     Geosite,
     SrcIpCidr,
     DstPort,
     SrcPort,
+    InPort,
+    Dscp,
     Network,
+    Uid,
+    InType,
+    InUser,
+    InName,
+    RematchName,
+    ProcessNameRegex,
+    ProcessPathRegex,
+    ProcessNameWildcard,
+    ProcessPathWildcard,
     UserAgent,
     UrlRegex,
+    Script,
+    SubRule,
     Logical,
     Other,
 }
@@ -426,7 +842,11 @@ pub struct SubscriptionOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing_state: Option<RoutingState>,
     /// Nonblocking node conversion warning, independent of routing failures.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "read_saved_detail",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub node_warning: Option<SubscriptionDiagnostic>,
     pub url: String,
     /// Whether scheduled automatic refresh is enabled.
@@ -489,7 +909,11 @@ pub struct SubscriptionOptions {
     pub last_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error_reason: Option<SubscriptionFailureReason>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "read_saved_detail",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub last_error_detail: Option<SubscriptionDiagnostic>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -504,6 +928,86 @@ pub struct SubscriptionOptions {
     pub total_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expire_at_unix_ms: Option<u64>,
+}
+
+// A misplaced optional key must not make a saved rule diagnostic unreadable.
+// Keep all other fields subject to the original strict schema.
+fn read_saved_detail<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SubscriptionDiagnostic>, D::Error> {
+    let Some(mut value) = Option::<Value>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    if let Some(fields) = value.as_object_mut() {
+        if fields.get("source").and_then(Value::as_str) != Some("main") {
+            fields.remove("connect_stage");
+        }
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
+// The reason lives beside the diagnostic, not inside it. Check both when
+// accepting a saved profile as well as when recording a new failure.
+fn read_subscription<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SubscriptionOptions>, D::Error> {
+    let mut sub = Option::<SubscriptionOptions>::deserialize(deserializer)?;
+    if let Some(sub) = &mut sub {
+        sub.restrict_diagnostic_context();
+    }
+    Ok(sub)
+}
+
+impl SubscriptionOptions {
+    pub(crate) fn restrict_diagnostic_context(&mut self) {
+        if let Some(
+            SubscriptionDiagnostic::Main { node_issues, .. }
+            | SubscriptionDiagnostic::Rule { node_issues, .. },
+        ) = &mut self.last_error_detail
+        {
+            if self.last_error_reason != Some(SubscriptionFailureReason::SubscriptionParse)
+                || node_issues
+                    .as_ref()
+                    .is_some_and(|s| s.disposition != NodeDisposition::Blocking)
+            {
+                *node_issues = None;
+            }
+        }
+        if self.last_error_reason != Some(SubscriptionFailureReason::SubscriptionParse) {
+            if let Some(SubscriptionDiagnostic::Main { group, .. }) = &mut self.last_error_detail {
+                *group = None;
+            }
+        }
+        if self.last_error_reason != Some(SubscriptionFailureReason::SubscriptionDownload) {
+            if let Some(SubscriptionDiagnostic::Main { connect_stage, .. }) =
+                &mut self.last_error_detail
+            {
+                *connect_stage = None;
+            }
+        }
+        if let Some(SubscriptionDiagnostic::Main {
+            connect_stage,
+            group,
+            node_issues,
+            ..
+        }) = &mut self.node_warning
+        {
+            if node_issues
+                .as_ref()
+                .is_some_and(|s| s.disposition != NodeDisposition::Advisory)
+            {
+                *node_issues = None;
+            }
+            *group = None;
+            *connect_stage = None;
+        } else if let Some(SubscriptionDiagnostic::Rule { node_issues, .. }) =
+            &mut self.node_warning
+        {
+            *node_issues = None;
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

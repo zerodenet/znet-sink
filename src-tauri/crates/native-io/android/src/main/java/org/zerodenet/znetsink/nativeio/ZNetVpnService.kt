@@ -413,6 +413,8 @@ class ZNetVpnService : VpnService() {
                         expectedEpoch,
                         "core-start-failed",
                         parsed.error ?: "无法启动本地代理服务",
+                        NativeVpnPolicy.sanitizeFailureStage(parsed.failureStage),
+                        parsed.failureStageMs,
                     )
                     return
                 }
@@ -551,6 +553,8 @@ class ZNetVpnService : VpnService() {
         expectedEpoch: Long,
         reason: String,
         message: String,
+        failureStage: String? = null,
+        failureStageMs: Long? = null,
     ) {
         lifecycleGate.clearInFlightStart(expectedEpoch)
         if (lifecycleGate.isEpochCurrent(expectedEpoch)) {
@@ -565,6 +569,8 @@ class ZNetVpnService : VpnService() {
                 reason = reason,
                 message = message,
                 rawReceipt = null,
+                failureStage = failureStage,
+                failureStageMs = failureStageMs,
             ),
         )
         if (lifecycleGate.isEpochCurrent(expectedEpoch) && !isServiceActive() &&
@@ -766,6 +772,8 @@ class ZNetVpnService : VpnService() {
                     expectedEpoch,
                     "core-start-failed",
                     parsed.error ?: "Zero Core 未能确认外部 TUN 与出站保护就绪",
+                    NativeVpnPolicy.sanitizeFailureStage(parsed.failureStage),
+                    parsed.failureStageMs,
                 )
                 return
             }
@@ -869,6 +877,8 @@ class ZNetVpnService : VpnService() {
         expectedEpoch: Long,
         reason: String,
         message: String,
+        failureStage: String? = null,
+        failureStageMs: Long? = null,
     ) {
         lifecycleGate.clearInFlightStart(expectedEpoch)
         if (lifecycleGate.isEpochCurrent(expectedEpoch)) {
@@ -883,6 +893,8 @@ class ZNetVpnService : VpnService() {
                 reason = reason,
                 message = message,
                 rawReceipt = null,
+                failureStage = failureStage,
+                failureStageMs = failureStageMs,
             ),
         )
         if (lifecycleGate.isEpochCurrent(expectedEpoch) && !isServiceActive() &&
@@ -1229,6 +1241,8 @@ class ZNetVpnService : VpnService() {
         val reason: String?,
         val message: String?,
         val rawReceipt: String?,
+        val failureStage: String? = null,
+        val failureStageMs: Long? = null,
     )
 
     private class PendingStart(
@@ -1464,6 +1478,8 @@ class ZNetVpnService : VpnService() {
                                 reason = "core-start-failed",
                                 message = parsed.error ?: "Zero Core 启动失败",
                                 rawReceipt = null,
+                                failureStage = NativeVpnPolicy.sanitizeFailureStage(parsed.failureStage),
+                                failureStageMs = parsed.failureStageMs,
                             ),
                         )
                         return@execute
@@ -1484,6 +1500,7 @@ class ZNetVpnService : VpnService() {
                             reason = "core-start-failed",
                             message = "启动代理内核失败",
                             rawReceipt = null,
+                            failureStage = "native_start_exception",
                         ),
                     )
                 }

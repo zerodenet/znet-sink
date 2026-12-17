@@ -305,6 +305,22 @@ class NativeVpnPolicyTest {
     }
 
     @Test
+    fun failureStageIsClosedSetAndNeverAcceptsRawText() {
+        val sentinel = "node-private.example/secret-token"
+        assertEquals("wait_ready_timeout", NativeVpnPolicy.sanitizeFailureStage("wait_ready_timeout"))
+        assertEquals("start_verified_tun", NativeVpnPolicy.sanitizeFailureStage(" start_verified_tun "))
+        assertNull(NativeVpnPolicy.sanitizeFailureStage(sentinel))
+        assertNull(NativeVpnPolicy.sanitizeFailureStage("runtime_start_failed"))
+        assertNull(NativeVpnPolicy.sanitizeFailureStage(null))
+
+        val rawStage = NativeVpnPolicy.sanitizeFailureStage(sentinel)
+        assertNull(rawStage)
+        val closed = NativeVpnPolicy.parseStartReceipt("{\"ok\":false,\"error\":\"runtime_start_failed\",\"failureStage\":\"wait_ready_timeout\",\"failureStageMs\":12849}").getOrThrow()
+        assertEquals("wait_ready_timeout", closed.failureStage)
+        assertEquals(12849L, closed.failureStageMs)
+    }
+
+    @Test
     fun encodeDnsHijackFlagPreservesExplicitTriState() {
         assertEquals(1, NativeVpnPolicy.encodeDnsHijackFlag(true))
         assertEquals(0, NativeVpnPolicy.encodeDnsHijackFlag(false))

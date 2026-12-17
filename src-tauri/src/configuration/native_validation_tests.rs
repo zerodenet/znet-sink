@@ -360,3 +360,43 @@ fn accepts_new_route_conditions_and_asn_database_while_rejecting_invalid_values(
     ]);
     assert!(validate_existing_profile(&bad_dns.to_string(), &cfg, &BTreeSet::new()).is_err());
 }
+
+#[test]
+fn rule_set_no_resolve_round_trips_and_nested_references_are_checked() {
+    let mut value = base();
+    value["route"]["rule_sets"] = json!([
+        {"tag":"r", "type":"file", "format":"zrs", "path":"/authorized/rule.zrs"}
+    ]);
+    value["route"]["rules"] = json!([
+        {
+            "condition": { "type": "rule_set", "tag": "r", "no_resolve": true },
+            "action": { "type": "direct" }
+        },
+        {
+            "condition": {
+                "type": "and",
+                "items": [
+                    { "type": "domain", "values": ["keep.example"] },
+                    { "type": "not", "item": { "type": "rule_set", "tag": "r", "no_resolve": true } }
+                ]
+            },
+            "action": { "type": "direct" }
+        }
+    ]);
+    let authorized = BTreeSet::from(["/authorized/rule.zrs".to_string()]);
+    let validated = validate_existing_profile(&value.to_string(), &value, &authorized).unwrap();
+    assert_eq!(validated, value);
+
+    let mut unmarked = value.clone();
+    unmarked["route"]["rules"][0]["condition"] = json!({"type":"rule_set", "tag":"r"});
+    unmarked["route"]["rules"][1]["condition"]["items"][1]["item"] =
+        json!({"type":"rule_set", "tag":"r"});
+    let validated =
+        validate_existing_profile(&unmarked.to_string(), &unmarked, &authorized).unwrap();
+    assert_eq!(validated, unmarked);
+
+    let mut missing = value.clone();
+    missing["route"]["rules"][1]["condition"]["items"][1]["item"]["tag"] = json!("missing");
+    let error = validate_existing_profile(&missing.to_string(), &missing, &authorized).unwrap_err();
+    assert_eq!(reason(&error), "invalid_rule_set");
+}

@@ -39,12 +39,27 @@ use crate::android_bridge::{
     STOP_TIMEOUT_IN_PROGRESS,
 };
 use crate::{
-    core_version, ControlHandle, ExternalTunSpec, RawSocketDescriptor, RuntimeOwner,
-    SocketProtector, StartOptions,
+    core_version, ControlHandle, ExternalTunSpec, RawSocketDescriptor, RuntimeFailureEvidence,
+    RuntimeOwner, SocketProtector, StartOptions,
 };
 
 const BRIDGE_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(15);
+
+fn attach_stage_evidence(
+    mut receipt: StartReceipt,
+    evidence: Option<RuntimeFailureEvidence>,
+) -> StartReceipt {
+    if let Some(evidence) = evidence {
+        if let Some(stage) = evidence.stage {
+            if crate::owner::RUNTIME_FAILURE_STAGES.contains(&stage) {
+                receipt.failure_stage = Some(stage.to_owned());
+                receipt.failure_stage_ms = evidence.stage_ms;
+            }
+        }
+    }
+    receipt
+}
 
 struct ActiveAndroidRuntime {
     owner: RuntimeOwner,
@@ -584,15 +599,21 @@ fn start_inner<'local>(
         start_generation,
         rt,
         BRIDGE_CALL_TIMEOUT,
-        RuntimeOwner::start_android(prepared.runtime_config, options, default_protector),
+        RuntimeOwner::start_android_with_stage(
+            prepared.runtime_config,
+            options,
+            default_protector,
+        ),
         shutdown_owner_outcome,
     ) {
         Ok(owner) => owner,
-        Err(StartWithTimeoutError::Failed(error)) => {
-            return StartReceipt::err(runtime_error_code(&error));
+        Err(StartWithTimeoutError::Failed((error, stage_evidence))) => {
+            let receipt = StartReceipt::err(runtime_error_code(&error));
+            return attach_stage_evidence(receipt, stage_evidence);
         }
         Err(StartWithTimeoutError::TimedOut) => {
-            return StartReceipt::err(START_TIMEOUT_IN_PROGRESS);
+            let receipt = StartReceipt::err(START_TIMEOUT_IN_PROGRESS);
+            return receipt.with_fixed_stage("bridge_timeout", None);
         }
         Err(StartWithTimeoutError::Panicked) => {
             return StartReceipt::err("start_task_panicked");
@@ -608,7 +629,7 @@ fn start_inner<'local>(
     if !start_verified {
         let detail = sanitize_last_error(evidence.last_error.as_deref())
             .unwrap_or_else(|| "runtime_start_failed".to_owned());
-        let id = evidence.identity;
+        let id = evidence.identity.clone();
         let _ = active_slot().fail_starting_with_shutdown(
             start_generation,
             owner,
@@ -618,7 +639,11 @@ fn start_inner<'local>(
             id.as_ref().map(|i| i.config_revision.to_string()),
             shutdown_owner_outcome,
         );
-        return StartReceipt::err(detail);
+        let receipt = StartReceipt::err(detail);
+        let verified_stage = if proxy_only { "start_verified_proxy" } else { "start_verified_tun" };
+        return receipt
+            .with_owner_stage(&evidence)
+            .with_fixed_stage_if_missing(verified_stage, None);
     }
 
     let receipt = StartReceipt::ok(

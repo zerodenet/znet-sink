@@ -569,4 +569,122 @@ mod tests {
             .iter()
             .any(|ep| ep["tag"] == "Starters"));
     }
+
+    #[tokio::test]
+    async fn route_editor_readback_preserves_rule_set_no_resolve() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+        let zrs = rule_artifact::compile_rule_payload(
+            b"payload:\n  - DOMAIN-SUFFIX,example.org\n",
+            "clash-classical-yaml",
+            "custom",
+        )
+        .unwrap();
+        let meta = rule_artifact::store_verified_zrs(&db, &Default::default(), &zrs).unwrap();
+        let mut cfg = ProxyConfig {
+            preserve_rules: None,
+            id: "nr-sub".to_string(),
+            name: "nr-sub".to_string(),
+            position: 0,
+            content: Some(json!({
+                "outbounds": [
+                    { "tag": "direct", "protocol": { "type": "direct" } },
+                    { "tag": "hk-1", "protocol": { "type": "socks5", "server": "1.2.3.4", "port": 1080 } }
+                ],
+                "outbound_groups": [
+                    { "tag": "Proxy", "type": "selector", "outbounds": ["hk-1"] }
+                ],
+                "route": {
+                    "rule_sets": [],
+                    "rules": [
+                        {
+                            "condition": { "type": "rule_set", "tag": "custom", "no_resolve": true },
+                            "action": { "type": "route", "outbound": "Proxy" }
+                        },
+                        {
+                            "condition": { "type": "domain", "values": ["keep.example"] },
+                            "action": { "type": "route", "outbound": "Proxy" }
+                        }
+                    ],
+                    "final": { "type": "route", "outbound": "Proxy" }
+                }
+            })),
+            subscription: None,
+            selections: BTreeMap::new(),
+            rule_sets: vec![ProxyRuleSet {
+                tag: "custom".into(),
+                name: "custom".into(),
+                source: ProxyRuleSetSource::Remote {
+                    url: "https://example.invalid/custom.yaml".into(),
+                    format: "clash-classical-yaml".into(),
+                    update_interval_secs: None,
+                    user_agent: None,
+                },
+                read_only: true,
+                etag: None,
+                last_modified: None,
+                raw_sha256: None,
+                clash_conversion_verified: true,
+                artifact_sha256: Some(meta.sha256.clone()),
+                entry_count: Some(meta.entry_count),
+                last_checked_at_unix_ms: None,
+                last_updated_at_unix_ms: None,
+                last_error: None,
+            }],
+            endpoint_preferences: BTreeMap::new(),
+            dns_preference: Default::default(),
+            managed_source: None,
+            revision: 1,
+            created_at_unix_ms: 1,
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
+        };
+        db.upsert_proxy_config(&mut cfg, None, false).unwrap();
+        let mut app = AppConfig::default();
+        app.active_proxy_config_id = Some("nr-sub".to_string());
+        db.save_app_config(&app).unwrap();
+        drop(db);
+
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let snap = snapshot(&state, "nr-sub").unwrap();
+        assert_eq!(snap.rules.len(), 2);
+        assert_eq!(
+            snap.rules[0].rule["condition"],
+            json!({"type":"rule_set", "tag":"custom", "no_resolve":true})
+        );
+        let saved = save(
+            &state,
+            SaveRoutesInput {
+                config_id: "nr-sub".to_string(),
+                expected_revision: snap.revision,
+                rules: snap.rules.clone(),
+                final_action: snap.final_action.clone(),
+                attach_builtin_rule_set_ids: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.revision, snap.revision + 1);
+        drop(state);
+
+        let reopened = AppState::open_in_dir(dir.path()).unwrap();
+        let readback = snapshot(&reopened, "nr-sub").unwrap();
+        assert_eq!(
+            readback.rules[0].rule["condition"],
+            json!({"type":"rule_set", "tag":"custom", "no_resolve":true})
+        );
+        assert_eq!(
+            readback.rules[1].rule["condition"],
+            json!({"type":"domain", "values":["keep.example"]})
+        );
+        let cfg = reopened.get_proxy_config("nr-sub").unwrap().unwrap();
+        let bundle =
+            crate::configuration::compose::build_runtime_config(&app, &cfg, dir.path(), None)
+                .unwrap();
+        crate::configuration::compose::validate_kernel_candidate(&bundle).unwrap();
+        assert_eq!(
+            bundle.kernel_config.pointer("/route/rules/0/condition"),
+            Some(&json!({"type":"rule_set", "tag":"custom", "no_resolve":true}))
+        );
+    }
 }

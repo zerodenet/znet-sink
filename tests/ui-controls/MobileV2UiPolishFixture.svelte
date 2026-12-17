@@ -47,6 +47,7 @@
         clear: () => void;
         getToast: () => typeof mobileApp.toast;
       };
+      __probePerfFixture?: { app: typeof mobileApp };
     };
     fixtureWindow.__mobileUiPolishFixture = {
       openPage: (page, params) => mobileNav.open(page, params),
@@ -64,6 +65,7 @@
       clear: () => mobileApp.clearToast(),
       getToast: () => mobileApp.toast,
     };
+    fixtureWindow.__probePerfFixture = { app: mobileApp };
     if (coldStart) return; // Only the shell's real bootstrap may populate the initial profiles.
     void Promise.allSettled([guiState.refreshAll(), mobileApp.refreshAll()]).finally(() => {
       ready = true;

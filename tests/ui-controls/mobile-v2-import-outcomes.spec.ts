@@ -51,6 +51,7 @@ async function setup(page: Page, scenario: Scenario, race = '') {
         if (guard?.expectedUrl !== source || guard.expectedRevision !== stored.revision || guard.expectedActiveId !== 'prof-1' ||
             guard.expectedSelectionGeneration !== 9 || guard.recoverEmpty || args?.id !== config.id) throw { code: 'conflict' };
       }
+      if (scenario === 'unknown' && race === 'timeout') throw { code: 'timeout' };
       if (scenario === 'unknown') throw { code: 'config_apply_uncertain' };
       if (scenario === 'conflict') throw { code: 'conflict', message: '配置版本冲突' };
       if (scenario === 'update') {
@@ -130,7 +131,7 @@ for (const scenario of ['sync', 'unknown'] as const) {
     await setup(page, scenario);
     await submit(page, true);
     const sheet = page.locator('[data-profile-add-sheet]');
-    const dialog = page.getByRole('dialog', { name: '导入订阅失败' });
+    const dialog = page.getByRole('dialog', { name: scenario === 'unknown' ? '订阅导入结果未确认' : '导入订阅失败' });
     const message = scenario === 'sync' ? '订阅已保存，更新失败，请核对已有配置。' : '订阅结果尚未确认，请核对已保存配置和运行状态。';
     await expect(page.getByText(message, { exact: true })).toHaveCount(1);
     await expect(dialog).toContainText(message);
@@ -153,11 +154,23 @@ for (const scenario of ['sync', 'unknown'] as const) {
   });
 }
 
+test('command timeout without a receipt is not a confirmed import failure', async ({ page }) => {
+  await setup(page, 'unknown', 'timeout');
+  await submit(page, true);
+  const dialog = page.getByRole('dialog', { name: '订阅导入结果未确认' });
+  await expect(dialog).toContainText('保存结果未确认，请先核对配置列表。');
+  await expect(button(page, '重试')).toHaveCount(0);
+  await button(page, '稍后').click();
+  await button(page, '导入订阅').click();
+  await expect(dialog).toContainText('不要重复提交');
+  expect(await writes(page)).toEqual(['proxy_config_add_subscription']);
+});
+
 for (const scenario of ['unknown', 'saved', 'memory', 'sync', 'activate'] as const) {
   test('no power or create replay after ' + scenario, async ({ page }) => {
     await setup(page, scenario);
     await submit(page);
-    await expect(page.getByText('导入订阅失败')).toBeVisible();
+    await expect(page.getByText(scenario === 'unknown' ? '订阅导入结果未确认' : '导入订阅失败')).toBeVisible();
     await expect(button(page, '重试')).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(page.getByPlaceholder(/^https:/)).toHaveValue(source);

@@ -12,7 +12,9 @@ use serde_json::{json, Map, Value};
 
 use crate::errors::{AppError, AppResult};
 use crate::models::proxy_config::{
-    ClassicalKind, MainFailure, ParsedFormat, ParsedSource, SubscriptionDiagnostic,
+    ClassicalKind, DeclarationBehavior as ClashRuleProviderBehavior, DeclarationDiagnostic,
+    DeclarationFormat, DeclarationStage, GroupDiagnostic, MainFailure, ParsedFormat, ParsedSource,
+    RuleOptionKind, SubscriptionDiagnostic,
 };
 use crate::models::proxy_config::{ProxyConfigCapabilities, SubscriptionFormat};
 
@@ -176,7 +178,13 @@ impl ProviderSource {
                 .is_some_and(|(kind, _)| kind.trim().eq_ignore_ascii_case("MATCH"));
             let first = clash["proxy-groups"][0]["name"].as_str().map(str::trim);
             if !explicit_final && first != content["outbound_groups"][0]["tag"].as_str() {
-                return Err(ClashImport::Provider.error("group_pruned"));
+                return Err(group_failure(
+                    ClashImport::Provider.error("group_pruned"),
+                    GroupDiagnostic::Count {
+                        declared_groups,
+                        converted_groups: retained,
+                    },
+                ));
             }
         }
         let node_count = count_proxy_nodes(&content);
@@ -645,7 +653,14 @@ pub(crate) fn parse_failure(mut error: AppError, fallback: MainFailure) -> AppEr
             "Base64 Zero JSON 配置无效" => MainFailure::Base64,
             _ => fallback,
         };
-        error.details = Some(json!(SubscriptionDiagnostic::Main { kind, index: None }));
+        error.details = Some(json!(SubscriptionDiagnostic::Main {
+            kind,
+            index: None,
+            connect_stage: None,
+            group: None,
+            node_issues: None,
+            declaration: None
+        }));
     }
     error
 }
@@ -882,6 +897,18 @@ enum ClashImport {
     Remote { preserve_rules: bool },
 }
 
+fn group_failure(mut error: AppError, detail: GroupDiagnostic) -> AppError {
+    error.details = Some(json!(SubscriptionDiagnostic::Main {
+        kind: MainFailure::GroupPruned,
+        index: None,
+        declaration: None,
+        connect_stage: None,
+        group: detail.valid().then_some(detail),
+        node_issues: None,
+    }));
+    error
+}
+
 impl ClashImport {
     fn stage(self) -> &'static str {
         match self {
@@ -921,16 +948,35 @@ impl ClashImport {
     }
 
     fn error_at(self, reason: &'static str, index: Option<usize>) -> AppError {
+        self.diagnostic_at(reason, index, None)
+    }
+
+    fn diagnostic_at(
+        self,
+        reason: &'static str,
+        index: Option<usize>,
+        declaration: Option<DeclarationDiagnostic>,
+    ) -> AppError {
         let kind = Self::kind(reason);
-        let position = index.map(|n| if kind == MainFailure::GroupFilter {
-            format!("，第 {n} 个分组")
-        } else {
-            format!("，第 {n} 条规则")
-        }).unwrap_or_default();
-        let mut error = AppError::invalid_argument(format!(
-            "{CLASH}（{}{reason}{position}）", self.stage()
-        ));
-        error.details = Some(json!(SubscriptionDiagnostic::Main { kind, index }));
+        let position = index
+            .map(|n| {
+                if kind == MainFailure::GroupFilter {
+                    format!("，第 {n} 个分组")
+                } else {
+                    format!("，第 {n} 条规则")
+                }
+            })
+            .unwrap_or_default();
+        let mut error =
+            AppError::invalid_argument(format!("{CLASH}（{}{reason}{position}）", self.stage()));
+        error.details = Some(json!(SubscriptionDiagnostic::Main {
+            kind,
+            index,
+            connect_stage: None,
+            group: None,
+            node_issues: None,
+            declaration
+        }));
         error
     }
 }
@@ -940,12 +986,15 @@ fn compose_clash(
     providers: &[(String, Vec<ConvertedClashProxy>)],
     import: ClashImport,
 ) -> AppResult<(Value, Vec<RemoteRuleSetRef>)> {
-    let preserve_rules = !matches!(
-        import,
-        ClashImport::Remote {
-            preserve_rules: false
-        }
-    );
+    compose_clash_inner(clash, providers, import, None)
+}
+
+fn compose_clash_inner(
+    clash: &Value,
+    providers: &[(String, Vec<ConvertedClashProxy>)],
+    import: ClashImport,
+    inventory_warning: Option<&mut Option<AppError>>,
+) -> AppResult<(Value, Vec<RemoteRuleSetRef>)> {
     let root = clash
         .as_object()
         .ok_or_else(|| AppError::invalid_argument(CLASH))?;
@@ -985,8 +1034,6 @@ fn compose_clash(
         }
     }
     let mut provider_tags = std::collections::BTreeMap::new();
-    let mut union = BTreeSet::new();
-    let mut all_provider_tags = Vec::new();
     for (name, provider_nodes) in providers {
         let mut tags = Vec::new();
         for proxy in provider_nodes {
@@ -995,9 +1042,6 @@ fn compose_clash(
                 continue;
             }
             tags.push(proxy.tag.clone());
-            if union.insert(proxy.tag.clone()) {
-                all_provider_tags.push(proxy.tag.clone());
-            }
             if seen.insert(proxy.tag.clone()) {
                 nodes.push(ConvertedClashProxy {
                     tag: proxy.tag.clone(),
@@ -1029,6 +1073,10 @@ fn compose_clash(
                     duplicate,
                 },
                 index: None,
+                connect_stage: None,
+                group: None,
+                node_issues: None,
+                declaration: None,
             }));
         }
         return Err(error);
@@ -1045,6 +1093,7 @@ fn compose_clash(
     }
 
     let mut outbound_groups = Vec::new();
+    let mut group_problem = None;
     let mut regex_steps =
         crate::services::proxy_config::subscription_options::MAX_CLASH_REGEX_STEPS_TOTAL;
     let mut expanded = 0;
@@ -1057,16 +1106,39 @@ fn compose_clash(
     {
         if let Some(group) = providers::convert_clash_proxy_group(
             group,
-            &known_tags,
+            providers::GroupTargets {
+                known: &known_tags,
+                group_index: index + 1,
+                problem: &mut group_problem,
+            },
             &provider_tags,
             &inline_tags,
-            &all_provider_tags,
             &mut regex_steps,
             &mut expanded,
         )
         .map_err(|_| import.error_at("group_filter", Some(index + 1)))?
         {
             outbound_groups.push(group);
+        }
+    }
+    // A declared but empty group is not a dialer. Consult the same live
+    // names the relay builder will see, not the forward-declaration set.
+    if nodes.iter().any(|node| node.dialer_proxy.is_some()) {
+        let live = nodes
+            .iter()
+            .map(|node| node.tag.clone())
+            .chain(
+                outbound_groups
+                    .iter()
+                    .filter_map(|g| string_field(g.as_object()?, "tag")),
+            )
+            .collect();
+        if nodes
+            .iter()
+            .filter_map(|node| node.dialer_proxy.as_deref())
+            .any(|name| clash_target(name, &live).blocks_routing())
+        {
+            return Err(import.error("relay"));
         }
     }
     let (outbounds, _) = apply_dialer_proxy_chains(
@@ -1076,16 +1148,61 @@ fn compose_clash(
         &BTreeSet::new(),
     )
     .map_err(|_| import.error("relay"))?;
-    let tags = outbounds
+    let mut tags: BTreeSet<_> = outbounds
         .iter()
         .filter_map(|node| node["tag"].as_str())
         .map(str::to_owned)
         .collect();
-    prune_empty_clash_groups(&mut outbound_groups, &tags, &mut known_tags);
+    let route = match group_problem {
+        Some(problem) => Err(group_failure(import.error("group_pruned"), problem)),
+        None => {
+            prune_empty_clash_groups(&mut outbound_groups, &tags, &mut known_tags);
+            compose_clash_route(
+                root,
+                import,
+                &known_tags,
+                &declared_groups,
+                &outbound_groups,
+            )
+        }
+    };
+    match route {
+        Ok((route, sets)) => Ok((
+            json!({"outbounds":outbounds,"outbound_groups":outbound_groups,"route":route}),
+            sets,
+        )),
+        Err(error) => {
+            // Only a blocked inventory may keep the graph without a route.
+            // Strict imports still reject the entire candidate.
+            let Some(warning) = inventory_warning else {
+                return Err(error);
+            };
+            warning.get_or_insert(error);
+            inventory::preview_groups(&mut outbound_groups, &mut tags);
+            Ok((
+                json!({"outbounds":outbounds,"outbound_groups":outbound_groups}),
+                Vec::new(),
+            ))
+        }
+    }
+}
 
+fn compose_clash_route(
+    root: &Map<String, Value>,
+    import: ClashImport,
+    known_tags: &BTreeSet<String>,
+    declared_groups: &BTreeSet<String>,
+    outbound_groups: &[Value],
+) -> AppResult<(Value, Vec<RemoteRuleSetRef>)> {
+    let preserve_rules = !matches!(
+        import,
+        ClashImport::Remote {
+            preserve_rules: false
+        }
+    );
     let mut rules = Vec::new();
     let mut final_target = None;
-    let mut referenced_rule_sets = std::collections::BTreeMap::new();
+    let mut referenced_rule_sets: Vec<(String, usize)> = Vec::new();
     if let Some(source_rules) = root.get("rules") {
         let source_rules = source_rules
             .as_array()
@@ -1095,11 +1212,16 @@ fn compose_clash(
             let mut parts = raw.split(',').map(str::trim);
             let kind = parts.next().unwrap_or_default();
             let is_final = kind.eq_ignore_ascii_case("MATCH");
+            let is_logic = matches!(kind.to_ascii_uppercase().as_str(), "AND" | "OR" | "NOT");
             if !preserve_rules && !is_final {
                 continue;
             }
-            let fail = |reason| {
-                let reason = if rule.is_string() { reason } else { "rule_arity_non_string" };
+            let fail_with = |reason, option, path, condition| {
+                let reason = if rule.is_string() {
+                    reason
+                } else {
+                    "rule_arity_non_string"
+                };
                 let mut error = import.error_at(reason, Some(index + 1));
                 error.details = Some(json!(SubscriptionDiagnostic::Rule {
                     kind: ClashImport::kind(reason),
@@ -1109,19 +1231,55 @@ fn compose_clash(
                     } else {
                         ClassicalKind::NonString
                     },
-                    fields: if rule.is_string() { raw.matches(',').count() + 1 } else { 0 },
+                    fields: if rule.is_string() {
+                        raw.matches(',').count() + 1
+                    } else {
+                        0
+                    },
+                    option,
+                    path,
+                    condition,
+                    node_issues: None,
                 }));
                 error
             };
-            let target = |tag: &str| {
-                normalize_outbound_ref(tag, &known_tags).ok_or_else(|| {
-                    fail(if declared_groups.contains(tag) {
-                        "rule_target_group_pruned"
-                    } else {
-                        "rule_target_missing"
-                    })
-                })
+            let fail = |reason| fail_with(reason, None, None, None);
+            let target = |tag: &str| match clash_target(tag, known_tags) {
+                ClashTarget::Outbound(name) => Ok(name.to_owned()),
+                ClashTarget::Pass => Err(fail("rule_kind")),
+                ClashTarget::Missing | ClashTarget::UnboundPass
+                    if declared_groups.contains(tag) =>
+                {
+                    Err(fail("rule_target_group_pruned"))
+                }
+                ClashTarget::Missing | ClashTarget::UnboundPass => Err(fail("rule_target_missing")),
             };
+            if is_logic {
+                let rule = split_clash_logic_rule(raw).ok_or_else(|| fail("rule_arity"))?;
+                let condition =
+                    convert_clash_logic(rule.kind, rule.payload, 1, &[]).map_err(|failure| {
+                        fail_with(
+                            match failure.reason {
+                                ClashLogicFailureKind::Arity => "rule_arity",
+                                ClashLogicFailureKind::Option => "rule_option",
+                                ClashLogicFailureKind::Kind => "rule_kind",
+                            },
+                            failure.option,
+                            Some(failure.path),
+                            Some(failure.condition),
+                        )
+                    })?;
+                let mut visited = BTreeSet::new();
+                collect_clash_logic_rule_sets(&condition, &mut visited);
+                for tag in visited {
+                    record_referenced_rule_set(&mut referenced_rule_sets, tag, index + 1);
+                }
+                rules.push(json!({
+                    "condition": condition,
+                    "action": { "type": "route", "outbound": target(rule.target)? }
+                }));
+                continue;
+            }
             let value = parts.next().ok_or_else(|| fail("rule_arity"))?;
             if is_final {
                 if parts.next().is_some() {
@@ -1135,18 +1293,27 @@ fn compose_clash(
             }
             let tag = parts.next().ok_or_else(|| fail("rule_arity"))?;
             let kind = kind.to_ascii_uppercase();
-            let no_resolve = match (kind.as_str(), parts.next(), parts.next()) {
+            let option = parts.next();
+            let extra = parts.next();
+            let no_resolve = match (kind.as_str(), option, extra) {
                 (_, None, None) => false,
-                ("IP-CIDR" | "IP-CIDR6" | "GEOIP", Some("no-resolve"), None) => true,
+                ("IP-CIDR" | "IP-CIDR6" | "GEOIP" | "RULE-SET", Some("no-resolve"), None) => true,
                 (_, _, Some(_)) => return Err(fail("rule_arity")),
-                _ => return Err(fail("rule_option")),
+                (_, Some(value), None) => {
+                    let option = (kind == "RULE-SET").then(|| RuleOptionKind::classify(value));
+                    return Err(fail_with("rule_option", option, None, None));
+                }
             };
-            let converted = convert_clash_rule(&kind, value, target(tag)?, no_resolve)
-                .ok_or_else(|| fail("rule_kind"))?;
+            let outbound = target(tag)?;
+            let condition =
+                clash_leaf(&kind, value, false, no_resolve).map_err(|_| fail("rule_kind"))?;
             if kind == "RULE-SET" {
-                referenced_rule_sets.entry(value.to_owned()).or_insert(index + 1);
+                record_referenced_rule_set(&mut referenced_rule_sets, value.to_owned(), index + 1);
             }
-            rules.push(converted);
+            rules.push(json!({
+                "condition": condition,
+                "action": { "type": "route", "outbound": outbound }
+            }));
         }
     }
     let rule_providers = convert_clash_rule_providers(root, &referenced_rule_sets, import)?;
@@ -1160,26 +1327,90 @@ fn compose_clash(
 
     Ok((
         json!({
-            "outbounds": outbounds,
-            "outbound_groups": outbound_groups,
-            "route": {
-                "rule_sets": [],
-                "rules": rules,
-                "final": { "type": "route", "outbound": final_outbound }
-            }
+            "rule_sets": [],
+            "rules": rules,
+            "final": { "type": "route", "outbound": final_outbound }
         }),
         rule_providers,
     ))
 }
 
+fn record_referenced_rule_set(
+    referenced: &mut Vec<(String, usize)>,
+    tag: String,
+    index: usize,
+) {
+    if !referenced.iter().any(|(existing, _)| existing == &tag) {
+        referenced.push((tag, index));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClashRuleProviderFormat {
+    Auto,
+    Yaml,
+    Text,
+    DomainSet,
+    Mrs,
+}
+
+fn clash_rule_provider_declaration(
+    provider: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<String>, ()> {
+    match provider.get(key) {
+        None => Ok(None),
+        Some(Value::String(value)) => {
+            let trimmed = value.trim();
+            Ok((!trimmed.is_empty()).then(|| trimmed.to_ascii_lowercase()))
+        }
+        Some(_) => Err(()),
+    }
+}
+
+fn clash_rule_provider_format_token(
+    behavior: ClashRuleProviderBehavior,
+    format: ClashRuleProviderFormat,
+) -> &'static str {
+    match (behavior, format) {
+        (ClashRuleProviderBehavior::Classical, ClashRuleProviderFormat::Yaml) => {
+            "clash-classical-yaml"
+        }
+        (ClashRuleProviderBehavior::Classical, ClashRuleProviderFormat::Text) => {
+            "clash-classical-text"
+        }
+        (ClashRuleProviderBehavior::Classical, ClashRuleProviderFormat::Auto) => {
+            "clash-classical-auto"
+        }
+        (ClashRuleProviderBehavior::Domain, ClashRuleProviderFormat::Yaml) => "clash-domain-yaml",
+        (ClashRuleProviderBehavior::Domain, ClashRuleProviderFormat::Text) => "clash-domain-text",
+        (ClashRuleProviderBehavior::Domain, ClashRuleProviderFormat::DomainSet) => {
+            "clash-domain-domain-set"
+        }
+        (ClashRuleProviderBehavior::Domain, ClashRuleProviderFormat::Auto) => "clash-domain-auto",
+        (ClashRuleProviderBehavior::IpCidr, ClashRuleProviderFormat::Yaml) => "clash-ipcidr-yaml",
+        (ClashRuleProviderBehavior::IpCidr, ClashRuleProviderFormat::Text) => "clash-ipcidr-text",
+        (ClashRuleProviderBehavior::IpCidr, ClashRuleProviderFormat::Auto) => "clash-ipcidr-auto",
+        (ClashRuleProviderBehavior::Auto, ClashRuleProviderFormat::Yaml) => "clash-auto-yaml",
+        (ClashRuleProviderBehavior::Auto, ClashRuleProviderFormat::Text) => "clash-auto-text",
+        (ClashRuleProviderBehavior::Auto, ClashRuleProviderFormat::Auto) => "clash-auto-auto",
+        (ClashRuleProviderBehavior::Domain, ClashRuleProviderFormat::Mrs) => "clash-domain-mrs",
+        (ClashRuleProviderBehavior::IpCidr, ClashRuleProviderFormat::Mrs) => "clash-ipcidr-mrs",
+        (_, ClashRuleProviderFormat::DomainSet | ClashRuleProviderFormat::Mrs) => {
+            unreachable!("invalid provider behavior for this format")
+        }
+    }
+}
+
 fn convert_clash_rule_providers(
     root: &Map<String, Value>,
-    referenced: &std::collections::BTreeMap<String, usize>,
+    referenced: &[(String, usize)],
     import: ClashImport,
 ) -> AppResult<Vec<RemoteRuleSetRef>> {
     let providers = root.get("rule-providers").and_then(Value::as_object);
     let mut converted = Vec::with_capacity(referenced.len());
-    for (tag, &index) in referenced {
+    for (tag, index) in referenced {
+        let index = *index;
         let fail = |reason| import.error_at(reason, Some(index));
         let Some(provider) = providers.and_then(|map| map.get(tag)).and_then(Value::as_object) else {
             return Err(fail("rule_provider_missing"));
@@ -1190,22 +1421,55 @@ fn convert_clash_rule_providers(
         if provider_type != "http" {
             return Err(fail("rule_provider_type"));
         }
-        let behavior = string_field(provider, "behavior")
-            .unwrap_or_else(|| "classical".to_string())
-            .to_ascii_lowercase();
-        if behavior != "classical" {
-            return Err(fail("rule_provider_behavior"));
-        }
-        let format = match provider.get("format") {
-            None => "clash-classical-yaml",
-            Some(Value::String(s)) if s.trim().eq_ignore_ascii_case("yaml") => {
-                "clash-classical-yaml"
-            }
-            Some(Value::String(s)) if s.trim().eq_ignore_ascii_case("text") => {
-                "clash-classical-text"
-            }
-            _ => return Err(fail("rule_provider_format")),
+        let behavior = match clash_rule_provider_declaration(provider, "behavior") {
+            Ok(None) => ClashRuleProviderBehavior::Auto,
+            Ok(Some(value)) if value == "domain" => ClashRuleProviderBehavior::Domain,
+            Ok(Some(value)) if value == "ipcidr" => ClashRuleProviderBehavior::IpCidr,
+            Ok(Some(value)) if value == "classical" => ClashRuleProviderBehavior::Classical,
+            _ => return Err(fail("rule_provider_behavior")),
         };
+        let format_error = |format_class| {
+            import.diagnostic_at(
+                "rule_provider_format",
+                Some(index),
+                Some(DeclarationDiagnostic {
+                    stage: DeclarationStage::Declaration,
+                    format_class,
+                    behavior_class: behavior,
+                }),
+            )
+        };
+        let format = match clash_rule_provider_declaration(provider, "format") {
+            Ok(None) => ClashRuleProviderFormat::Auto,
+            Ok(Some(value)) if value == "yaml" => ClashRuleProviderFormat::Yaml,
+            Ok(Some(value)) if value == "text" => ClashRuleProviderFormat::Text,
+            Ok(Some(value)) if value == "domain-set" => ClashRuleProviderFormat::DomainSet,
+            Ok(Some(value))
+                if value == "mrs"
+                    && matches!(
+                        behavior,
+                        ClashRuleProviderBehavior::Domain | ClashRuleProviderBehavior::IpCidr
+                    ) =>
+            {
+                ClashRuleProviderFormat::Mrs
+            }
+            Ok(Some(value)) if value == "mrs" => {
+                return Err(format_error(DeclarationFormat::DeclaredMrs))
+            }
+            Ok(Some(_)) => return Err(format_error(DeclarationFormat::UnknownToken)),
+            Err(()) => return Err(format_error(DeclarationFormat::NonString)),
+        };
+        let behavior = match (behavior, format) {
+            (ClashRuleProviderBehavior::Auto, ClashRuleProviderFormat::DomainSet) => {
+                ClashRuleProviderBehavior::Domain
+            }
+            (
+                ClashRuleProviderBehavior::Classical | ClashRuleProviderBehavior::IpCidr,
+                ClashRuleProviderFormat::DomainSet,
+            ) => return Err(format_error(DeclarationFormat::DeclaredDomainSet)),
+            (behavior, _) => behavior,
+        };
+        let format = clash_rule_provider_format_token(behavior, format);
         let Some(url) = string_field(provider, "url") else {
             return Err(fail("rule_provider_url"));
         };
@@ -1426,9 +1690,44 @@ fn build_http(s: &Map<String, Value>) -> Option<Map<String, Value>> {
         p.insert("password".to_string(), json!(password));
     }
     if s.get("tls").and_then(Value::as_bool) == Some(true) {
-        p.insert("tls".to_string(), json!(true));
+        // HTTP CONNECT needs a ClientTlsConfig, not a boolean. Do not
+        // accept a newly supported TLS profile by ignoring extra options.
+        p.insert("tls".into(), Value::Object(clash_http_tls(s)?));
     }
     Some(p)
+}
+
+fn clash_http_tls(s: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let mut tls = Map::new();
+    for (key, value) in s {
+        let target = match key.as_str() {
+            "name" | "type" | "server" | "port" | "tls" | "dialer-proxy" => continue,
+            "username" | "password" => {
+                let text = value.as_str()?;
+                if text.is_empty() || text.trim() != text {
+                    return None;
+                }
+                continue;
+            }
+            "sni" | "servername" | "server-name" => {
+                let name = value.as_str()?;
+                if name.is_empty() || name.trim() != name {
+                    return None;
+                }
+                "server_name"
+            }
+            "skip-cert-verify" | "skip_cert_verify" | "insecure" if value.is_boolean() => {
+                "insecure"
+            }
+            "disable-sni" | "disable_sni" if value.is_boolean() => "disable_sni",
+            "alpn" if value.as_array()?.iter().all(Value::is_string) => "alpn",
+            _ => return None,
+        };
+        if tls.insert(target.to_string(), value.clone()).is_some() {
+            return None;
+        }
+    }
+    Some(tls)
 }
 
 fn build_hysteria2(s: &Map<String, Value>) -> Option<Map<String, Value>> {
@@ -1608,93 +1907,374 @@ fn resolve_client_fingerprint(s: &Map<String, Value>) -> Option<String> {
         .or_else(|| string_field(s, "fingerprint"))
 }
 
-fn convert_clash_proxy_group(group: &Value, known_tags: &BTreeSet<String>) -> Option<Value> {
-    let source = group.as_object()?;
-    let tag = string_field(source, "name")?;
-    let group_type = string_field(source, "type")
-        .unwrap_or_else(|| "select".to_string())
-        .to_ascii_lowercase();
+const MAX_CLASH_LOGIC_DEPTH: usize = 32;
 
-    let members: Vec<Value> = source
-        .get("proxies")
-        .and_then(Value::as_array)?
-        .iter()
-        .filter_map(Value::as_str)
-        .filter_map(|t| normalize_outbound_ref(t, known_tags))
-        .map(Value::String)
-        .collect();
-    if members.is_empty() {
-        return None;
-    }
-
-    let mapped_type = match group_type.as_str() {
-        "url-test" => "url_test",
-        "fallback" => "fallback",
-        "load-balance" => "load_balance",
-        "relay" => "relay",
-        _ => "selector",
-    };
-
-    let members_key = if mapped_type == "relay" {
-        "proxies"
-    } else {
-        "outbounds"
-    };
-
-    let mut converted = Map::new();
-    converted.insert("tag".to_string(), Value::String(tag));
-    converted.insert("type".to_string(), Value::String(mapped_type.to_string()));
-    converted.insert(members_key.to_string(), Value::Array(members));
-
-    match mapped_type {
-        "url_test" => {
-            if let Some(url) = source.get("url") {
-                converted.insert("url".to_string(), url.clone());
-            }
-            if let Some(interval) = source.get("interval") {
-                converted.insert("interval_seconds".to_string(), interval.clone());
-            }
-            if let Some(tolerance) = source.get("tolerance").and_then(value_as_u64) {
-                converted.insert("tolerance_ms".to_string(), Value::from(tolerance));
-            }
-        }
-        "load_balance" => {
-            if let Some(strategy) = string_field(source, "strategy") {
-                converted.insert("strategy".to_string(), Value::String(strategy));
-            }
-        }
-        _ => {}
-    }
-
-    Some(Value::Object(converted))
+struct ClashLogicRule<'a> {
+    kind: &'a str,
+    payload: &'a str,
+    target: &'a str,
 }
 
-fn convert_clash_rule(
-    rule_type: &str,
+/// Concord 1a5fa602 splits a logic rule at the last top-level comma; commas
+/// inside parentheses and quoted payloads stay in the logic body.
+fn split_clash_logic_rule(raw: &str) -> Option<ClashLogicRule<'_>> {
+    let (kind, rest) = raw.split_once(',')?;
+    let kind = kind.trim();
+    let mut quoted = false;
+    let mut depth = 0usize;
+    let mut last = None;
+    for (index, character) in rest.char_indices() {
+        match character {
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '(' => depth += 1,
+            ')' => depth = depth.checked_sub(1)?,
+            ',' if depth == 0 => last = Some(index),
+            _ => {}
+        }
+    }
+    if quoted || depth != 0 {
+        return None;
+    }
+    let at = last?;
+    Some(ClashLogicRule {
+        kind,
+        payload: rest[..at].trim(),
+        target: rest[at + 1..].trim(),
+    })
+}
+
+fn split_clash_logic_operand_fields(raw: &str) -> Option<(&str, &str)> {
+    let (kind, payload) = raw.split_once(',')?;
+    Some((kind.trim(), payload.trim()))
+}
+
+/// Strip one balanced `(...)` wrapper used by `AND,((A),(B)),T`.
+fn logic_payload(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let inner = text.strip_prefix('(')?.strip_suffix(')')?;
+    let mut quoted = false;
+    let mut depth = 0usize;
+    for character in inner.chars() {
+        match character {
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '(' => depth += 1,
+            ')' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+    }
+    (!quoted && depth == 0 && !inner.trim().is_empty()).then_some(inner.trim())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClashLogicFailureKind {
+    Arity,
+    Option,
+    Kind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ClashLogicFailure {
+    reason: ClashLogicFailureKind,
+    /// One-based operand positions from the outer logical rule to the failing condition.
+    path: Vec<usize>,
+    condition: ClassicalKind,
+    option: Option<RuleOptionKind>,
+}
+
+impl ClashLogicFailure {
+    fn at(reason: ClashLogicFailureKind, path: &[usize], condition: ClassicalKind) -> Self {
+        Self {
+            reason,
+            path: path.to_vec(),
+            condition,
+            option: None,
+        }
+    }
+
+    fn with_option(mut self, option: RuleOptionKind) -> Self {
+        self.option = Some(option);
+        self
+    }
+}
+
+type ClashLogicResult<T> = Result<T, ClashLogicFailure>;
+
+fn split_clash_logic_operands(text: &str) -> Option<Vec<&str>> {
+    let mut operands = Vec::new();
+    let mut rest = text.trim();
+    while !rest.is_empty() {
+        if !rest.starts_with('(') {
+            return None;
+        }
+        let mut quoted = false;
+        let mut depth = 0usize;
+        let mut end = None;
+        for (index, character) in rest.char_indices() {
+            match character {
+                '"' => quoted = !quoted,
+                _ if quoted => {}
+                '(' => depth += 1,
+                ')' => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        end = Some(index + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if quoted {
+            return None;
+        }
+        let end = end?;
+        let operand = rest[..end].trim();
+        if operand.is_empty() {
+            return None;
+        }
+        operands.push(operand);
+        rest = rest[end..].trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        rest = rest.strip_prefix(',')?.trim_start();
+        if rest.is_empty() {
+            return None;
+        }
+    }
+    (!operands.is_empty()).then_some(operands)
+}
+
+fn clash_ports(value: &str) -> Option<Vec<Value>> {
+    let mut ports = Vec::new();
+    for (index, part) in value.split('/').enumerate() {
+        // Concord counts fields before skipping empty separators.
+        if index >= 28 {
+            return None;
+        }
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let mut bounds = part.split('-');
+        let parse = |raw: &str| {
+            let raw = raw.trim_matches(['[', ']', ' ']);
+            (!raw.starts_with('+'))
+                .then(|| raw.parse::<u16>().ok())
+                .flatten()
+        };
+        let first = parse(bounds.next()?)?;
+        let second = match bounds.next() {
+            Some(raw) => parse(raw)?,
+            None => first,
+        };
+        if bounds.next().is_some() {
+            return None;
+        }
+        if first == 0 || second == 0 {
+            return None;
+        }
+        let (start, end) = (first.min(second), first.max(second));
+        if start == end {
+            ports.push(json!(start));
+        } else {
+            ports.push(json!(format!("{start}-{end}")));
+        }
+    }
+    (!ports.is_empty()).then_some(ports)
+}
+
+/// Convert one leaf from a logic payload. Only mappings provable against
+/// Concord 1a5fa602 and the pinned Zero `RuleConditionConfig` are accepted.
+fn convert_clash_logic_leaf(
+    kind: &str,
+    payload: &str,
+    depth: usize,
+    path: &[usize],
+) -> ClashLogicResult<Value> {
+    let category = ClassicalKind::classify(kind);
+    let fail = |reason| ClashLogicFailure::at(reason, path, category);
+    let (value, raw_flags) = match payload.split_once(',') {
+        Some((value, flags)) => (value.trim(), flags.trim()),
+        None => (payload.trim(), ""),
+    };
+    let mut flags = Vec::new();
+    if payload.contains(',') {
+        for flag in raw_flags.split(',').map(str::trim) {
+            if flag.is_empty() || !matches!(flag, "no-resolve" | "src") || flags.contains(&flag) {
+                return Err(
+                    fail(ClashLogicFailureKind::Option).with_option(RuleOptionKind::classify(flag))
+                );
+            }
+            flags.push(flag);
+        }
+    }
+    let has_src = flags.contains(&"src");
+    let has_no_resolve = flags.contains(&"no-resolve");
+    if !flags.is_empty() && depth >= MAX_CLASH_LOGIC_DEPTH {
+        return Err(fail(ClashLogicFailureKind::Arity));
+    }
+    if has_src && !matches!(kind, "IP-CIDR" | "IP-CIDR6") {
+        return Err(fail(ClashLogicFailureKind::Option).with_option(RuleOptionKind::Src));
+    }
+    if has_no_resolve && !has_src && !matches!(kind, "IP-CIDR" | "IP-CIDR6" | "GEOIP" | "RULE-SET")
+    {
+        return Err(fail(ClashLogicFailureKind::Option).with_option(RuleOptionKind::NoResolve));
+    }
+    clash_leaf(kind, value, has_src, has_no_resolve).map_err(fail)
+}
+
+// Both grammars have already separated their own flags from the payload.
+fn clash_leaf(
+    kind: &str,
     value: &str,
-    outbound: String,
-    no_resolve: bool,
-) -> Option<Value> {
-    let mut condition = match rule_type {
+    has_src: bool,
+    has_no_resolve: bool,
+) -> Result<Value, ClashLogicFailureKind> {
+    use ClashLogicFailureKind::{Arity, Kind};
+    if value.is_empty() {
+        return Err(Arity);
+    }
+    let mut condition = match kind {
         "DOMAIN" => json!({ "type": "domain_regex", "values": [exact_domain_regex(value)] }),
         "DOMAIN-SUFFIX" => json!({ "type": "domain", "values": [value] }),
         "DOMAIN-KEYWORD" => json!({ "type": "domain_keyword", "values": [value] }),
-        "PROCESS-NAME" if !value.is_empty() && !value.contains('\0') => {
+        "PROCESS-NAME" if !value.contains('\0') => {
             json!({ "type": "clash_process_name", "values": [value] })
+        }
+        "IP-CIDR" | "IP-CIDR6" if has_src => {
+            json!({ "type": "source_ip", "values": [value] })
         }
         "IP-CIDR" | "IP-CIDR6" => json!({ "type": "ip", "values": [value] }),
         "GEOIP" => json!({ "type": "geoip", "values": [value] }),
         "RULE-SET" => json!({ "type": "rule_set", "tag": value }),
-        _ => return None,
+        "SRC-IP-CIDR" => {
+            let net = value.parse::<ipnet::IpNet>().map_err(|_| Arity)?;
+            if value.split_once('/').ok_or(Arity)?.1 != net.prefix_len().to_string() {
+                return Err(Arity);
+            }
+            json!({ "type": "source_ip", "values": [value] })
+        }
+        "DST-PORT" => json!({
+            "type": "port",
+            "values": clash_ports(value).ok_or(Arity)?
+        }),
+        "SRC-PORT" => json!({
+            "type": "source_port",
+            "values": clash_ports(value).ok_or(Arity)?
+        }),
+        "NETWORK" if matches!(value.to_ascii_lowercase().as_str(), "tcp" | "udp") => {
+            json!({ "type": "network", "values": [value.to_ascii_lowercase()] })
+        }
+        _ => return Err(Kind),
     };
-    if no_resolve {
+    if has_no_resolve && !has_src {
         condition["no_resolve"] = json!(true);
     }
+    Ok(condition)
+}
 
-    Some(json!({
-        "condition": condition,
-        "action": { "type": "route", "outbound": outbound }
-    }))
+/// Convert one `(KIND,...)` operand of a logic payload.
+fn convert_clash_logic_operand(
+    text: &str,
+    depth: usize,
+    path: &[usize],
+) -> ClashLogicResult<Value> {
+    let body = logic_payload(text).ok_or_else(|| {
+        ClashLogicFailure::at(ClashLogicFailureKind::Arity, path, ClassicalKind::Logical)
+    })?;
+    let (kind, payload) = split_clash_logic_operand_fields(body).ok_or_else(|| {
+        ClashLogicFailure::at(ClashLogicFailureKind::Arity, path, ClassicalKind::Logical)
+    })?;
+    convert_clash_logic(kind.trim(), payload.trim(), depth, path)
+}
+
+/// Convert a logic rule body with its already-separated kind and payload.
+fn convert_clash_logic(
+    kind: &str,
+    payload: &str,
+    depth: usize,
+    path: &[usize],
+) -> ClashLogicResult<Value> {
+    if depth > MAX_CLASH_LOGIC_DEPTH {
+        return Err(ClashLogicFailure::at(
+            ClashLogicFailureKind::Arity,
+            path,
+            ClassicalKind::Logical,
+        ));
+    }
+    let kind = kind.to_ascii_uppercase();
+    match kind.as_str() {
+        "AND" | "OR" => {
+            let operands = logic_payload(payload).ok_or_else(|| {
+                ClashLogicFailure::at(ClashLogicFailureKind::Arity, path, ClassicalKind::Logical)
+            })?;
+            let operands = split_clash_logic_operands(operands).ok_or_else(|| {
+                ClashLogicFailure::at(ClashLogicFailureKind::Arity, path, ClassicalKind::Logical)
+            })?;
+            let mut items = Vec::with_capacity(operands.len());
+            for (index, operand) in operands.iter().enumerate() {
+                let mut child_path = path.to_vec();
+                child_path.push(index + 1);
+                items.push(convert_clash_logic_operand(
+                    operand,
+                    depth + 1,
+                    &child_path,
+                )?);
+            }
+            Ok(json!({
+                "type": if kind == "AND" { "and" } else { "or" },
+                "items": items
+            }))
+        }
+        "NOT" => {
+            let operands = logic_payload(payload).ok_or_else(|| {
+                ClashLogicFailure::at(ClashLogicFailureKind::Arity, path, ClassicalKind::Logical)
+            })?;
+            let operands = split_clash_logic_operands(operands).ok_or_else(|| {
+                ClashLogicFailure::at(ClashLogicFailureKind::Arity, path, ClassicalKind::Logical)
+            })?;
+            if operands.len() != 1 {
+                return Err(ClashLogicFailure::at(
+                    ClashLogicFailureKind::Arity,
+                    path,
+                    ClassicalKind::Logical,
+                ));
+            }
+            let mut child_path = path.to_vec();
+            child_path.push(1);
+            Ok(json!({
+                "type": "not",
+                "item": convert_clash_logic_operand(operands[0], depth + 1, &child_path)?
+            }))
+        }
+        _ => convert_clash_logic_leaf(&kind, payload, depth, path),
+    }
+}
+
+fn collect_clash_logic_rule_sets(condition: &Value, out: &mut BTreeSet<String>) {
+    match condition.get("type").and_then(Value::as_str) {
+        Some("rule_set") => {
+            if let Some(tag) = condition.get("tag").and_then(Value::as_str) {
+                out.insert(tag.to_string());
+            }
+        }
+        Some("not") => {
+            if let Some(item) = condition.get("item") {
+                collect_clash_logic_rule_sets(item, out);
+            }
+        }
+        Some("and" | "or") => {
+            if let Some(items) = condition.get("items").and_then(Value::as_array) {
+                for item in items {
+                    collect_clash_logic_rule_sets(item, out);
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn exact_domain_regex(domain: &str) -> String {
@@ -1713,15 +2293,36 @@ fn exact_domain_regex(domain: &str) -> String {
     escaped
 }
 
-fn normalize_outbound_ref(tag: &str, known_tags: &BTreeSet<String>) -> Option<String> {
-    let trimmed = tag.trim();
-    if known_tags.contains(trimmed) {
-        return Some(trimmed.to_string());
+// PASS is a control-flow action, never a synonym for an outbound. Concord
+// reserves the exact spelling only. Other spellings require an exact tag.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClashTarget<'a> {
+    Outbound(&'a str),
+    Pass,
+    UnboundPass,
+    Missing,
+}
+
+impl ClashTarget<'_> {
+    fn blocks_routing(self) -> bool {
+        matches!(self, Self::Pass | Self::UnboundPass)
     }
-    match trimmed.to_ascii_uppercase().as_str() {
-        "DIRECT" | "PASS" => Some("direct".to_string()),
-        "REJECT" => Some("block".to_string()),
-        _ => None,
+}
+
+fn clash_target<'a>(raw: &'a str, known: &BTreeSet<String>) -> ClashTarget<'a> {
+    let tag = raw.trim();
+    if tag == "PASS" {
+        ClashTarget::Pass
+    } else if known.contains(tag) {
+        ClashTarget::Outbound(tag)
+    } else if tag.eq_ignore_ascii_case("PASS") {
+        ClashTarget::UnboundPass
+    } else if tag.eq_ignore_ascii_case("DIRECT") {
+        ClashTarget::Outbound("direct")
+    } else if tag.eq_ignore_ascii_case("REJECT") {
+        ClashTarget::Outbound("block")
+    } else {
+        ClashTarget::Missing
     }
 }
 
@@ -2043,6 +2644,78 @@ mod clash_protocol_tests {
     }
 
     #[test]
+    fn clash_http_explicit_tls_preserves_typed_options_and_group_targets() {
+        let plain = json!({"name":"A","type":"http","server":"example.invalid","port":8080});
+        let secure =
+            json!({"name":"B","type":"http","server":"example.invalid","port":443,"tls":true});
+        let mut configured = secure.clone();
+        configured["name"] = json!("C");
+        configured["sni"] = json!("test.invalid");
+        configured["skip-cert-verify"] = json!(false);
+        configured["alpn"] = json!(["http/1.1"]);
+        let input = format!(
+            "proxies: {}\nproxy-groups: [{{name: G, proxies: [B,A,C]}}]\nrules: ['MATCH,G']",
+            json!([plain, secure, configured])
+        );
+        let (parsed, issue) = parse_remote_inventory(&input, Auto, true, vec![]).unwrap();
+        assert_eq!(parsed.node_count, 3);
+        assert!(issue.is_none());
+        assert_eq!(
+            parsed.content["outbound_groups"][0]["outbounds"],
+            json!(["B", "A", "C"])
+        );
+        assert_eq!(parsed.content["route"]["final"]["outbound"], "G");
+        let doc = checked_group(&[plain, secure.clone(), configured.clone()]);
+        assert!(protocol(&doc, "A").get("tls").is_none());
+        assert_eq!(protocol(&doc, "B")["tls"], json!({}));
+        assert_eq!(
+            protocol(&doc, "C")["tls"],
+            json!({"server_name":"test.invalid","insecure":false,"alpn":["http/1.1"]})
+        );
+        let runtime = zero_config::RuntimeConfig::parse(&parsed.content.to_string()).unwrap();
+        let zero_config::OutboundProtocolConfig::Http { tls: Some(tls), .. } =
+            &runtime.outbounds[3].protocol
+        else {
+            panic!("expected TLS")
+        };
+        assert!(!tls.insecure);
+        assert!(tls.server_name.is_none());
+        assert!(!tls.disable_sni);
+        let zero_config::OutboundProtocolConfig::Http {
+            tls: Some(named), ..
+        } = &runtime.outbounds[4].protocol
+        else {
+            panic!("expected named TLS")
+        };
+        assert_eq!(named.server_name.as_deref(), Some("test.invalid"));
+        assert!(!named.insecure);
+        assert!(!named.disable_sni);
+        let mut explicit = configured.clone();
+        explicit["skip-cert-verify"] = json!(true);
+        explicit["disable-sni"] = json!(true);
+        let doc = checked_group(&[explicit]);
+        assert_eq!(protocol(&doc, "C")["tls"]["insecure"], true);
+        assert_eq!(protocol(&doc, "C")["tls"]["disable_sni"], true);
+        for (key, value) in [
+            ("sni", json!(false)),
+            ("servername", json!("other.invalid")),
+            ("skip-cert-verify", json!("true")),
+            ("alpn", json!(true)),
+            ("ca-cert-path", json!("PRIVATE")),
+            ("headers", json!({"X-Test":"PRIVATE"})),
+        ] {
+            let mut malformed = configured.clone();
+            malformed[key] = value;
+            let invalid = input.replace(&configured.to_string(), &malformed.to_string());
+            assert_ne!(invalid, input);
+            let (blocked, issue) = parse_remote_inventory(&invalid, Auto, true, vec![]).unwrap();
+            assert!(issue.is_some());
+            assert!(blocked.content.get("_blocked_source").is_some());
+            assert_eq!(blocked.node_count, 2);
+        }
+    }
+
+    #[test]
     fn six_protocols_validate_alone_and_in_one_selector() {
         let mut nodes = [
             vless(),
@@ -2099,6 +2772,266 @@ mod remote_clash_tests {
         assert!(error.message.contains(reason), "missing {reason}");
     }
 
+    const PROVIDERS: &str =
+        "rule-providers: {R: {type: http, url: 'https://example.invalid/rules'}}";
+
+    #[test]
+    fn subscription_clash_pass_is_not_an_outbound() {
+        for (rule, reason) in [
+            ("DOMAIN,example.invalid,PASS", "rule_kind"),
+            ("MATCH,PASS", "rule_kind"),
+            ("MATCH,pass", "rule_target_missing"),
+            ("RULE-SET,R,PASS,no-resolve", "rule_kind"),
+            ("NOT,((OR,((NETWORK,UDP),(RULE-SET,R)))),PASS", "rule_kind"),
+            ("NETWORK,UDP,PASS", "rule_kind"),
+            ("DST-PORT,80,PASS", "rule_kind"),
+            ("SRC-PORT,53,Pass", "rule_target_missing"),
+            ("SRC-IP-CIDR,2001:db8::/32,PASS", "rule_kind"),
+        ] {
+            let text = format!("{NODE}\n{GROUPS}\n{PROVIDERS}\nrules: ['DST-PORT,443,A','{rule}']");
+            let error = parse_clash_yaml(&text, true, true, &mut None, false).unwrap_err();
+            assert_eq!(error.details.as_ref().unwrap()["index"], 2);
+            safe(error, reason);
+            let (parsed, warning) = parse_remote_inventory(&text, Auto, true, vec![]).unwrap();
+            assert!(warning.is_some());
+            assert_eq!(parsed.node_count, 1);
+            assert!(parsed.content.get("route").is_none());
+            assert!(parsed.remote_rule_sets.is_empty());
+            assert_eq!(
+                parsed.content["outbound_groups"][1]["outbounds"],
+                json!(["A"])
+            );
+        }
+    }
+
+    #[test]
+    fn subscription_clash_leaf_grammar_is_shared() {
+        for leaf in [
+            "NETWORK,UDP",
+            "DST-PORT,1/8001-8000/65535",
+            "SRC-PORT,53",
+            "SRC-IP-CIDR,192.0.2.0/24",
+            "SRC-IP-CIDR,2001:db8::/32",
+        ] {
+            let text = format!(
+                "{NODE}\n{GROUPS}\nrules: ['{leaf},A','AND,(({leaf}),(DOMAIN,x.invalid)),B','MATCH,N']"
+            );
+            let parsed = parse_clash_yaml(&text, true, true, &mut None, false).unwrap();
+            let rules = &parsed.content["route"]["rules"];
+            assert_eq!(rules[0]["condition"], rules[1]["condition"]["items"][0]);
+            assert_eq!(rules[0]["action"]["outbound"], "A");
+            assert_eq!(rules[1]["action"]["outbound"], "B");
+            zero_config::RuntimeConfig::parse(&parsed.content.to_string()).unwrap();
+        }
+        for rule in [
+            "NETWORK,icmp,A",
+            "NETWORK,udp,A,extra",
+            "DST-PORT,0,A",
+            "DST-PORT,1-65536,A",
+            "SRC-PORT,1-2-3,A",
+            "SRC-IP-CIDR,192.0.2.1/08,A",
+            "SRC-IP-CIDR,2001:db8::/129,A",
+            &format!("DST-PORT,{}80,A", "/".repeat(28)),
+        ] {
+            let text = format!("{NODE}\n{GROUPS}\nrules: ['{rule}','MATCH,N']");
+            assert!(parse_clash_yaml(&text, true, true, &mut None, false).is_err());
+        }
+    }
+
+    #[test]
+    fn nested_logic_rules_preserve_operands_flags_order_and_target() {
+        let rules = "rules:
+  - OR,((AND,((DOMAIN-SUFFIX,keep.example),(NOT,((GEOIP,CN))))),(IP-CIDR,192.0.2.0/24,no-resolve),(RULE-SET,R,no-resolve)),A
+  - MATCH,B";
+        let plain = format!("{NODE}\n{GROUPS}\n{PROVIDERS}\n{rules}");
+        let expected = json!([
+            {
+                "condition": {"type":"or", "items":[
+                    {"type":"and", "items":[
+                        {"type":"domain", "values":["keep.example"]},
+                        {"type":"not", "item":{"type":"geoip", "values":["CN"]}}
+                    ]},
+                    {"type":"ip", "values":["192.0.2.0/24"], "no_resolve":true},
+                    {"type":"rule_set", "tag":"R", "no_resolve":true}
+                ]},
+                "action":{"type":"route", "outbound":"A"}
+            }
+        ]);
+        for parsed in [
+            parse_remote_content(&plain, Auto).unwrap(),
+            parse_remote_content(&general_purpose::STANDARD.encode(&plain), Auto).unwrap(),
+        ] {
+            assert_eq!(parsed.content["route"]["rules"], expected);
+            assert_eq!(parsed.content["route"]["final"]["outbound"], "B");
+            assert_eq!(parsed.remote_rule_sets.len(), 1);
+            assert_eq!(parsed.remote_rule_sets[0].tag, "R");
+        }
+        let six_fields = "rules:
+  - AND,((DOMAIN,a.example),(IP-CIDR,192.0.2.0/24,no-resolve)),A
+  - MATCH,B";
+        let plain = format!("{NODE}\n{GROUPS}\n{six_fields}");
+        let parsed = parse_remote_content(&plain, Auto).unwrap();
+        assert_eq!(
+            parsed.content["route"]["rules"][0]["condition"],
+            json!({"type":"and", "items":[
+                {"type":"domain_regex", "values":["(?i)^a\\.example$"]},
+                {"type":"ip", "values":["192.0.2.0/24"], "no_resolve":true}
+            ]})
+        );
+    }
+
+    #[test]
+    fn nested_logic_short_circuit_and_leaf_order_are_preserved() {
+        let rules = "rules:
+  - AND,((IP-CIDR,198.51.100.0/24),(DOMAIN-SUFFIX,skip.example),(DOMAIN,exact.example)),A
+  - MATCH,B";
+        let plain = format!("{NODE}\n{GROUPS}\n{rules}");
+        let parsed = parse_remote_content(&plain, Auto).unwrap();
+        let items = parsed.content["route"]["rules"][0]["condition"]["items"]
+            .as_array()
+            .unwrap();
+        assert_eq!(items[0]["type"], "ip");
+        assert_eq!(items[1]["type"], "domain");
+        assert_eq!(items[1]["values"], json!(["skip.example"]));
+        assert_eq!(items[2]["type"], "domain_regex");
+    }
+
+    #[test]
+    fn malformed_nested_logic_is_still_rejected_without_raw_text() {
+        let cases = [
+            ("AND,DOMAIN,a,A", "rule_arity"),
+            ("AND,((DOMAIN,a),(DOMAIN,b)),A,extra", "rule_arity"),
+            ("AND,((DOMAIN,a)(DOMAIN,b)),A", "rule_arity"),
+            ("NOT,((DOMAIN,a),(DOMAIN,b)),A", "rule_arity"),
+            ("AND,((DOMAIN,a),(MATCH,x)),A", "rule_kind"),
+            ("AND,((DOMAIN,a),(DOMAIN,b,src)),A", "rule_option"),
+            ("AND,((DOMAIN,a),(DOMAIN,b,)),A", "rule_option"),
+            ("AND,((DOMAIN,a),(PRIVATE,b)),A", "rule_kind"),
+            (
+                "AND,((DOMAIN,a),(DOMAIN,b)),PRIVATE-MISSING",
+                "rule_target_missing",
+            ),
+        ];
+        for (case, reason) in cases {
+            let plain = format!("{NODE}\n{GROUPS}\n{PROVIDERS}\nrules: ['{case}', 'MATCH,B']");
+            let error = parse_remote_content(&plain, Auto).unwrap_err();
+            assert!(!error.message.contains("PRIVATE"), "{case}: {error:?}");
+            let detail = error.details.clone().unwrap();
+            assert_eq!(detail["category"], "logical");
+            assert_eq!(detail["fields"], case.matches(',').count() + 1);
+            safe(error, reason);
+        }
+    }
+
+    #[test]
+    fn nested_logic_depth_is_bounded() {
+        for (leaf, cases) in [
+            ("DOMAIN,example.com", [(31usize, true), (32usize, false)]),
+            (
+                "IP-CIDR,192.0.2.0/24,no-resolve",
+                [(30usize, true), (31usize, false)],
+            ),
+        ] {
+            for (depth, accepts) in cases {
+                let mut rule = leaf.to_string();
+                for _ in 0..depth {
+                    rule = format!("NOT,(({rule}))");
+                }
+                rule.push_str(",A");
+                let plain = format!("{NODE}\n{GROUPS}\nrules: ['{rule}', 'MATCH,B']");
+                if accepts {
+                    assert!(parse_remote_content(&plain, Auto).is_ok(), "depth {depth}");
+                } else {
+                    let error = parse_remote_content(&plain, Auto).unwrap_err();
+                    safe(error, "rule_arity");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nested_logic_supports_proven_leaf_mappings() {
+        let rules = "rules:
+  - AND,((NETWORK,TCP),(DST-PORT,443/8000-8080),(SRC-PORT,53)),A
+  - AND,((SRC-IP-CIDR,192.0.2.0/24),(IP-CIDR,198.51.100.0/24,src)),B
+  - AND,((DST-PORT,443-80/53),(SRC-PORT,[ 80 ]-[443])),A
+  - MATCH,B";
+        let plain = format!("{NODE}\n{GROUPS}\n{rules}");
+        let parsed = parse_remote_content(&plain, Auto).unwrap();
+        assert_eq!(
+            parsed.content["route"]["rules"][0]["condition"],
+            json!({"type":"and", "items":[
+                {"type":"network", "values":["tcp"]},
+                {"type":"port", "values":[443, "8000-8080"]},
+                {"type":"source_port", "values":[53]}
+            ]})
+        );
+        assert_eq!(
+            parsed.content["route"]["rules"][1]["condition"],
+            json!({"type":"and", "items":[
+                {"type":"source_ip", "values":["192.0.2.0/24"]},
+                {"type":"source_ip", "values":["198.51.100.0/24"]}
+            ]})
+        );
+        assert_eq!(
+            parsed.content["route"]["rules"][2]["condition"],
+            json!({"type":"and", "items":[
+                {"type":"port", "values":["80-443", 53]},
+                {"type":"source_port", "values":["80-443"]}
+            ]})
+        );
+        crate::configuration::native_validation::validate_text(&parsed.content.to_string())
+            .unwrap();
+    }
+
+    #[test]
+    fn nested_logic_failure_reports_closed_child_path_and_condition() {
+        let cases = [
+            (
+                "OR,((DOMAIN,a),(AND,((DOMAIN,b),(USER-AGENT,PRIVATE-agent)))),A",
+                "rule_kind",
+                json!([2, 2]),
+                "user_agent",
+                None,
+            ),
+            (
+                "AND,((DOMAIN,a),(GEOIP,CN,src)),A",
+                "rule_option",
+                json!([2]),
+                "geoip",
+                Some("src"),
+            ),
+            (
+                "AND,((DOMAIN,a),(NOT,((PRIVATE,b)))),A",
+                "rule_kind",
+                json!([2, 1]),
+                "other",
+                None,
+            ),
+            (
+                "AND,((DOMAIN,a),(DOMAIN-REGEX,^example$)),A",
+                "rule_kind",
+                json!([2]),
+                "domain_regex",
+                None,
+            ),
+        ];
+        for (case, reason, path, condition, option) in cases {
+            let plain = format!("{NODE}\n{GROUPS}\n{PROVIDERS}\nrules: ['{case}', 'MATCH,B']");
+            let error = parse_remote_content(&plain, Auto).unwrap_err();
+            assert!(!error.message.contains("PRIVATE"), "{case}: {error:?}");
+            let detail = error.details.clone().unwrap();
+            assert_eq!(detail["category"], "logical");
+            assert_eq!(detail["path"], path);
+            assert_eq!(detail["condition"], condition);
+            assert_eq!(
+                detail.get("option").cloned(),
+                option.map(|value| json!(value))
+            );
+            safe(error, reason);
+        }
+    }
+
     #[test]
     fn no_resolve_is_local_to_each_ip_condition() {
         let rules = "rules:
@@ -2146,7 +3079,8 @@ mod remote_clash_tests {
             ("PROCESS-NAME, ,A", "rule_kind"),
             ("PROCESS-NAME,PRIVATE,A,no-resolve", "rule_option"),
             ("PROCESS-NAME,PRIVATE,A,src,extra", "rule_arity"),
-            ("RULE-SET,PRIVATE,A,no-resolve", "rule_option"),
+            ("RULE-SET,PRIVATE,A,src", "rule_option"),
+            ("RULE-SET,PRIVATE,A,no-resolve,extra", "rule_arity"),
             ("DOMAIN,PRIVATE,A,src", "rule_option"),
             ("DOMAIN,PRIVATE,A,src,extra", "rule_arity"),
             ("PRIVATE,x,A", "rule_kind"),
@@ -2182,7 +3116,7 @@ mod remote_clash_tests {
         let text = format!("{NODE}\n{GROUPS}\nrule-providers: {{R: {{type: http, url: 'https://example.invalid/rules'}}}}\nrules: ['DOMAIN-SUFFIX,x,A', 'RULE-SET,R,B', 'MATCH,REJECT']");
         let plain = text.replace("type: http", "type: http, format: text");
         let parsed = parse_remote_content(&plain, ClashYaml).unwrap();
-        assert_eq!(parsed.remote_rule_sets[0].format, "clash-classical-text");
+        assert_eq!(parsed.remote_rule_sets[0].format, "clash-auto-text");
         for unsupported in ["mrs", "null", "unknown"] {
             let invalid = plain.replace("format: text", &format!("format: {unsupported}"));
             safe(
@@ -2197,7 +3131,7 @@ mod remote_clash_tests {
             assert_eq!(parsed.remote_rule_sets.len(), usize::from(preserve));
             if preserve {
                 assert_eq!(parsed.remote_rule_sets[0].tag, "R");
-                assert_eq!(parsed.remote_rule_sets[0].format, "clash-classical-yaml");
+                assert_eq!(parsed.remote_rule_sets[0].format, "clash-auto-auto");
                 assert_eq!(route["rules"][0]["action"]["outbound"], "A");
                 assert_eq!(route["rules"][1]["condition"]["tag"], "R");
                 assert_eq!(route["rules"][1]["action"]["outbound"], "B");
@@ -2205,6 +3139,190 @@ mod remote_clash_tests {
                 assert_eq!(route["rules"], json!([]));
             }
         }
+    }
+
+    #[test]
+    fn rule_provider_behaviors_and_formats_preserve_declared_semantics() {
+        let rules = "rules: ['DOMAIN-SUFFIX,keep.example,A', 'RULE-SET,R,B', 'MATCH,A']";
+        for (decl, token) in [
+            ("{type: http, url: 'https://example.invalid/r'}", "clash-auto-auto"),
+            (
+                "{type: http, behavior: domain, url: 'https://example.invalid/r'}",
+                "clash-domain-auto",
+            ),
+            (
+                "{type: http, behavior: domain, format: yaml, url: 'https://example.invalid/r'}",
+                "clash-domain-yaml",
+            ),
+            (
+                "{type: http, behavior: domain, format: text, url: 'https://example.invalid/r'}",
+                "clash-domain-text",
+            ),
+            (
+                "{type: http, behavior: domain, format: domain-set, url: 'https://example.invalid/r'}",
+                "clash-domain-domain-set",
+            ),
+            (
+                "{type: http, format: domain-set, url: 'https://example.invalid/r'}",
+                "clash-domain-domain-set",
+            ),
+            (
+                "{type: http, behavior: ipcidr, format: mrs, url: 'https://example.invalid/r'}",
+                "clash-ipcidr-mrs",
+            ),
+            (
+                "{type: http, behavior: ipcidr, format: yaml, url: 'https://example.invalid/r'}",
+                "clash-ipcidr-yaml",
+            ),
+            (
+                "{type: http, behavior: ipcidr, format: text, url: 'https://example.invalid/r'}",
+                "clash-ipcidr-text",
+            ),
+            (
+                "{type: http, behavior: ipcidr, url: 'https://example.invalid/r'}",
+                "clash-ipcidr-auto",
+            ),
+            (
+                "{type: http, behavior: classical, format: yaml, url: 'https://example.invalid/r'}",
+                "clash-classical-yaml",
+            ),
+            (
+                "{type: http, behavior: classical, format: text, url: 'https://example.invalid/r'}",
+                "clash-classical-text",
+            ),
+            (
+                "{type: http, behavior: classical, url: 'https://example.invalid/r'}",
+                "clash-classical-auto",
+            ),
+            (
+                "{type: http, behavior: domain, format: domain-set, url: 'https://example.invalid/r'}",
+                "clash-domain-domain-set",
+            ),
+        ] {
+            let plain = format!(
+                "{NODE}\n{GROUPS}\nrule-providers: {{R: {decl}}}\n{rules}"
+            );
+            let parsed = parse_remote_content(&plain, ClashYaml).unwrap();
+            assert_eq!(parsed.remote_rule_sets[0].format, token, "{decl}");
+            assert_eq!(
+                parsed.content["route"]["rules"][1]["condition"],
+                json!({"type":"rule_set", "tag":"R"}),
+                "{decl}"
+            );
+            assert_eq!(
+                parsed.content["route"]["rules"][1]["action"]["outbound"],
+                "B"
+            );
+            assert_eq!(parsed.content["route"]["final"]["outbound"], "A");
+            let marked = plain.replace("RULE-SET,R,B", "RULE-SET,R,B,no-resolve");
+            let marked = parse_remote_content(&marked, ClashYaml).unwrap();
+            assert_eq!(
+                marked.content["route"]["rules"][1]["condition"],
+                json!({"type":"rule_set", "tag":"R", "no_resolve":true}),
+                "{decl}"
+            );
+            assert_eq!(
+                marked.content["route"]["rules"][1]["action"]["outbound"],
+                "B"
+            );
+        }
+        for (decl, reason) in [
+            (
+                "{type: http, behavior: PRIVATE, url: 'https://example.invalid/r'}",
+                "rule_provider_behavior",
+            ),
+            (
+                "{type: http, behavior: [domain], url: 'https://example.invalid/r'}",
+                "rule_provider_behavior",
+            ),
+            (
+                "{type: http, behavior: classical, format: domain-set, url: 'https://example.invalid/r'}",
+                "rule_provider_format",
+            ),
+            (
+                "{type: http, behavior: ipcidr, format: domain-set, url: 'https://example.invalid/r'}",
+                "rule_provider_format",
+            ),
+            (
+                "{type: http, format: mrs, url: 'https://example.invalid/r'}",
+                "rule_provider_format",
+            ),
+            (
+                "{type: http, format: PRIVATE, url: 'https://example.invalid/r'}",
+                "rule_provider_format",
+            ),
+            (
+                "{type: http, format: [yaml], url: 'https://example.invalid/r'}",
+                "rule_provider_format",
+            ),
+        ] {
+            let plain = format!(
+                "{NODE}\n{GROUPS}\nrule-providers: {{R: {decl}}}\n{rules}"
+            );
+            let error = parse_remote_content(&plain, ClashYaml).unwrap_err();
+            assert!(!error.message.contains("PRIVATE"), "{decl}: {error:?}");
+            safe(error, reason);
+        }
+    }
+
+    #[test]
+    fn declaration_diagnostic_classifies_only_format_failures() {
+        for (behavior, class) in [
+            ("", "omitted_or_empty"),
+            ("behavior: '  ',", "omitted_or_empty"),
+            ("behavior: Domain,", "domain"),
+            ("behavior: IPCIDR,", "ipcidr"),
+            ("behavior: classical,", "classical"),
+        ] {
+            for (format, category) in [
+                ("' Mrs '", "declared_mrs"),
+                ("PRIVATE", "unknown_token"),
+                ("[PRIVATE]", "non_string"),
+                ("null", "non_string"),
+                ("domain-set", "declared_domain_set"),
+            ] {
+                let input = format!("{NODE}\n{GROUPS}\nrule-providers: {{R: {{{behavior} format: {format}, url: 'https://example.invalid/PRIVATE'}}}}\nrules: ['DOMAIN,a.invalid,A','RULE-SET,R,B','RULE-SET,R,A','MATCH,B']");
+                let result = parse_remote_content(&input, ClashYaml);
+                if category == "declared_mrs" && matches!(class, "domain" | "ipcidr") {
+                    let parsed = result.unwrap();
+                    assert_eq!(parsed.remote_rule_sets[0].format, format!("clash-{class}-mrs"));
+                    continue;
+                }
+                if format == "domain-set" && matches!(class, "domain" | "omitted_or_empty") {
+                    assert!(result.is_ok());
+                    continue;
+                }
+                let error = result.unwrap_err();
+                assert_eq!(
+                    error.details,
+                    Some(json!({
+                        "source":"main", "kind":"rule_provider_format", "index":2,
+                        "declaration":{"stage":"declaration", "behavior_class":class, "format_class":category}
+                    }))
+                );
+                safe(error, "rule_provider_format");
+            }
+        }
+    }
+
+    #[test]
+    fn rule_provider_references_follow_rule_order_and_validate_after_rules() {
+        let providers = "rule-providers: {Z: {type: http, behavior: bad, url: 'https://example.invalid/z'}, A: {type: http, format: bad, url: 'https://example.invalid/a'}}";
+        let rules = "rules: ['RULE-SET,Z,B', 'RULE-SET,A,B', 'MATCH,A']";
+        let plain = format!("{NODE}\n{GROUPS}\n{providers}\n{rules}");
+        let error = parse_remote_content(&plain, ClashYaml).unwrap_err();
+        let detail = error.details.clone().unwrap();
+        assert_eq!(detail["kind"], "rule_provider_behavior");
+        assert_eq!(detail["index"], 1);
+        safe(error, "rule_provider_behavior");
+
+        let rules = "rules: ['RULE-SET,Z,B', 'DOMAIN,x,PRIVATE', 'MATCH,A']";
+        let plain = format!("{NODE}\n{GROUPS}\n{providers}\n{rules}");
+        let error = parse_remote_content(&plain, ClashYaml).unwrap_err();
+        let detail = error.details.clone().unwrap();
+        assert_eq!(detail["kind"], "rule_target_missing");
+        assert_eq!(detail["index"], 2);
+        safe(error, "rule_target_missing");
     }
 
     #[test]
@@ -2281,10 +3399,13 @@ mod remote_clash_tests {
         let expand = |count, mut expanded, filter: &str, steps: &mut usize| {
             providers::convert_clash_proxy_group(
                 &json!({"name": "A", "include-all": true, "filter": filter}),
-                &known,
+                providers::GroupTargets {
+                    known: &known,
+                    group_index: 1,
+                    problem: &mut None,
+                },
                 &Default::default(),
                 &tags[..count],
-                &[],
                 steps,
                 &mut expanded,
             )
@@ -2353,6 +3474,91 @@ mod remote_clash_tests {
             );
             safe(resolve("proxies: [PRIVATE").unwrap_err(), "proxy_provider");
         }
+    }
+
+    #[test]
+    fn rule_set_option_error_adds_only_closed_classification() {
+        for (value, expected) in [
+            ("src", "src"),
+            ("", "empty"),
+            ("PRIVATE-option", "other"),
+            ("NO-RESOLVE", "other"),
+        ] {
+            let plain =
+                format!("{NODE}\n{GROUPS}\nrules: ['RULE-SET,PRIVATE,A,{value}', 'MATCH,B']");
+            let error = parse_remote_content(&plain, Auto).unwrap_err();
+            let detail = error.details.clone().unwrap();
+            assert_eq!(detail["source"], "rule");
+            assert_eq!(detail["kind"], "rule_option");
+            assert_eq!(detail["index"], 1);
+            assert_eq!(detail["category"], "rule_set");
+            assert_eq!(detail["fields"], 4);
+            assert_eq!(detail["option"], expected);
+            assert!(!detail.to_string().contains("PRIVATE"));
+            safe(error, "rule_option");
+        }
+        let plain = format!("{NODE}\n{GROUPS}\nrules: ['DOMAIN,x,A,no-resolve', 'MATCH,B']");
+        let error = parse_remote_content(&plain, Auto).unwrap_err();
+        let detail = error.details.clone().unwrap();
+        assert_eq!(detail["kind"], "rule_option");
+        assert!(detail.get("option").is_none());
+        safe(error, "rule_option");
+        let old = json!({
+            "source": "rule", "kind": "rule_option", "index": 5,
+            "category": "rule_set", "fields": 4
+        });
+        let parsed: SubscriptionDiagnostic = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(json!(parsed), old);
+        for (option, expected) in [
+            (RuleOptionKind::NoResolve, "no_resolve"),
+            (RuleOptionKind::Src, "src"),
+            (RuleOptionKind::Empty, "empty"),
+            (RuleOptionKind::Other, "other"),
+        ] {
+            assert_eq!(serde_json::to_value(option).unwrap(), json!(expected));
+        }
+    }
+
+    #[test]
+    fn rule_set_no_resolve_preserves_rule_reference_and_mapping() {
+        let providers = "rule-providers: {R: {type: http, url: 'https://example.invalid/rules'}}";
+        let rules = "rules:
+  - DOMAIN-SUFFIX,keep.example,A
+  - RULE-SET,R,B,no-resolve
+  - IP-CIDR,192.0.2.0/24,A,no-resolve
+  - MATCH,B";
+        let plain = format!("{NODE}\n{GROUPS}\n{providers}\n{rules}");
+        let provider = format!(
+            "proxy-providers: {{P: {{type: http, url: 'https://example.invalid/sub'}}}}\nproxy-groups: [{{name: A, type: select, use: [P]}}, {{name: B, type: select, proxies: [A]}}]\n{providers}\n{rules}"
+        );
+        let plan = parse_provider_source(&provider, Auto).unwrap().unwrap();
+        let expected_rules = json!([
+            {"condition": {"type":"domain", "values":["keep.example"]}, "action":{"type":"route", "outbound":"A"}},
+            {"condition": {"type":"rule_set", "tag":"R", "no_resolve":true}, "action":{"type":"route", "outbound":"B"}},
+            {"condition": {"type":"ip", "values":["192.0.2.0/24"], "no_resolve":true}, "action":{"type":"route", "outbound":"A"}}
+        ]);
+        for parsed in [
+            parse_subscription_content(&plain, ClashYaml).unwrap(),
+            parse_remote_content(&plain, Auto).unwrap(),
+            parse_remote_content(&general_purpose::STANDARD.encode(&plain), Auto).unwrap(),
+            plan.resolve(vec![("P".into(), NODE.into())], true).unwrap(),
+        ] {
+            assert_eq!(parsed.content["route"]["rules"], expected_rules);
+            assert_eq!(parsed.content["route"]["final"]["outbound"], "B");
+            assert_eq!(parsed.remote_rule_sets.len(), 1);
+            assert_eq!(parsed.remote_rule_sets[0].tag, "R");
+            assert_eq!(parsed.content["route"]["rule_sets"], json!([]));
+        }
+        let unmarked = plain.replace("RULE-SET,R,B,no-resolve", "RULE-SET,R,B");
+        let parsed = parse_remote_content(&unmarked, Auto).unwrap();
+        assert_eq!(
+            parsed.content["route"]["rules"][1]["condition"],
+            json!({"type":"rule_set", "tag":"R"})
+        );
+        let skipped = parse_remote_content_with_options(&plain, Auto, false).unwrap();
+        assert_eq!(skipped.content["route"]["rules"], json!([]));
+        assert_eq!(skipped.content["route"]["final"]["outbound"], "B");
+        assert!(skipped.remote_rule_sets.is_empty());
     }
 
     #[test]

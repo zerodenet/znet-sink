@@ -56,6 +56,61 @@ impl ProviderResumes {
     }
 }
 
+#[test]
+fn provider_uri_resume_is_one_shot_and_cannot_bypass_route_validation() {
+    let mut cfg: ProxyConfig = serde_json::from_value(serde_json::json!({
+        "id":"fixture", "name":"fixture", "revision":1, "createdAtUnixMs":1, "updatedAtUnixMs":1,
+        "subscription":{"url":"https://example.invalid/fixture", "routingState":"pending"}
+    }))
+    .unwrap();
+    let cache = ProviderResumes::default();
+    let put = || {
+        cache.put("fixture", Resume {
+        response: znet_client_capabilities::network::Response {
+            status: 200,
+            headers: Default::default(),
+            sent_conditional_headers: false,
+            body: b"proxy-providers: {p: {type: http, url: 'https://example.invalid/p'}}\nproxy-groups: [{name: G, use: [p]}]\nrules: ['MATCH,G']".to_vec(),
+        },
+        batch: Batch {
+            bodies: vec![("p".into(), "http://dTpw@proxy.invalid:80#A\n# comment\nhttps://example.invalid/path".into())],
+            offset: 1,
+            ..Default::default()
+        },
+        via_proxy: false, revision: 1, generation: 2,
+    })
+    };
+    put();
+    assert!(cache.take(&cfg, 3).is_none());
+    put();
+    cfg.revision = 2;
+    assert!(cache.take(&cfg, 2).is_none());
+    cfg.revision = 1;
+    put();
+    let resume = cache.take(&cfg, 2).unwrap();
+    assert!(cache.take(&cfg, 2).is_none());
+    let (parsed, warning) = subscription_parser::parse_remote_inventory(
+        std::str::from_utf8(&resume.response.body).unwrap(),
+        SubscriptionFormat::Auto,
+        true,
+        resume.batch.bodies,
+    )
+    .unwrap();
+    assert_eq!(parsed.node_count, 1);
+    assert!(parsed.content.get("_blocked_source").is_some());
+    cfg.content = Some(parsed.content);
+    record_warning(
+        cfg.subscription.as_mut().unwrap(),
+        warning.unwrap(),
+        Reason::SubscriptionParse,
+    );
+    put();
+    assert!(cache.take(&cfg, 2).is_none());
+    assert!(require_routing_ready(&cfg).is_err());
+    let dir = tempfile::tempdir().unwrap();
+    assert!(compose::build_runtime_config(&Default::default(), &cfg, dir.path(), None).is_err());
+}
+
 pub(super) fn record_warning(sub: &mut SubscriptionOptions, error: AppError, reason: Reason) {
     sub.routing_state = Some(RoutingState::Blocked);
     sub.last_error = Some(safe_sync_diagnostic(reason, &error.message).into());
@@ -66,6 +121,7 @@ pub(super) fn record_warning(sub: &mut SubscriptionOptions, error: AppError, rea
         }
         serde_json::from_value(value).ok()
     });
+    sub.restrict_diagnostic_context();
 }
 
 pub(super) fn retains_nodes(snapshot: &ProxyConfig, next: &Value) -> bool {

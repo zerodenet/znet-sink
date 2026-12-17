@@ -164,6 +164,7 @@ pub fn redact_for_ui(mut config: ProxyConfig) -> ProxyConfig {
 /// exact host constants survive; never infer a diagnostic from a substring.
 pub(crate) fn safe_history(config: &mut ProxyConfig) {
     if let Some(sub) = &mut config.subscription {
+        sub.restrict_diagnostic_context();
         sub.last_error = sub
             .last_error
             .as_deref()
@@ -1191,22 +1192,9 @@ pub(crate) async fn sync_tracked(
     }
     // Only an explicitly classified node warning can coexist with a complete
     // candidate. Other diagnostics still require a fresh, successful parse.
-    let node_warning = warning.as_ref().and_then(|(error, reason)| {
-        if *reason != Reason::SubscriptionParse || parsed.content.get("_blocked_source").is_some() {
-            return None;
-        }
-        serde_json::from_value::<SubscriptionDiagnostic>(error.details.clone()?)
-            .ok()
-            .filter(|d| {
-                matches!(
-                    d,
-                    SubscriptionDiagnostic::Main {
-                        kind: MainFailure::Nodes { .. },
-                        ..
-                    }
-                )
-            })
-    });
+    let node_warning = warning
+        .as_ref()
+        .and_then(|(error, reason)| advisory_node_warning(&parsed.content, error, *reason));
     if node_warning.is_some() {
         warning = None;
     }
@@ -1365,6 +1353,28 @@ pub(crate) async fn sync_tracked(
     })
 }
 
+// Diagnostic extensions are intentionally not admission inputs.
+fn advisory_node_warning(
+    content: &Value,
+    error: &AppError,
+    reason: Reason,
+) -> Option<SubscriptionDiagnostic> {
+    if reason != Reason::SubscriptionParse || content.get("_blocked_source").is_some() {
+        return None;
+    }
+    serde_json::from_value::<SubscriptionDiagnostic>(error.details.clone()?)
+        .ok()
+        .filter(|d| {
+            matches!(
+                d,
+                SubscriptionDiagnostic::Main {
+                    kind: MainFailure::Nodes { .. },
+                    ..
+                }
+            )
+        })
+}
+
 async fn fetch_subscription_providers(
     state: &AppState,
     token: std::sync::Weak<crate::state::sync_registry::SyncToken>,
@@ -1466,6 +1476,10 @@ async fn fetch_subscription_providers(
                         "diagnostic": SubscriptionDiagnostic::Main {
                             kind: MainFailure::Http { status: response.status },
                             index: Some(offset + 1),
+                            connect_stage: None,
+                            group: None,
+                            node_issues: None,
+                            declaration: None,
                         },
                     }));
                     return Err(error);
@@ -2877,9 +2891,27 @@ fn request_failure(
             AppError::invalid_argument("订阅响应超过大小上限，请精简订阅后重试"),
             MainFailure::BudgetExceeded,
         ),
-        RouteResolveError::Capability(kind) => main_failure(
-            AppError::internal("订阅下载失败，未应用新配置"), capability_failure(kind, transport),
-        ),
+        RouteResolveError::Capability(kind) => {
+            use crate::models::proxy_config::ConnectStage;
+            use znet_client_capabilities::network::{ConnectStage as Stage, TransportFailure};
+            let failure = capability_failure(kind, transport);
+            let connect_stage = match (failure, transport) {
+                (MainFailure::TransportConnect, Some(TransportFailure::ConnectAt(stage))) => {
+                    Some(match stage {
+                        Stage::Refused => ConnectStage::Refused,
+                        Stage::Unreachable => ConnectStage::Unreachable,
+                        Stage::Tls => ConnectStage::Tls,
+                        Stage::UnexpectedEof => ConnectStage::UnexpectedEof,
+                    })
+                }
+                _ => None,
+            };
+            main_failure_with_stage(
+                AppError::internal("订阅下载失败，未应用新配置"),
+                failure,
+                connect_stage,
+            )
+        }
     }
 }
 
@@ -2902,7 +2934,7 @@ fn capability_failure(
         E::InvalidRequest => MainFailure::InvalidRequest,
         E::Transport => match transport {
             Some(T::Timeout) => MainFailure::TransportTimeout,
-            Some(T::Connect) => MainFailure::TransportConnect,
+            Some(T::Connect | T::ConnectAt(_)) => MainFailure::TransportConnect,
             Some(T::ResponseBody) => MainFailure::TransportResponseBody,
             Some(T::Other) => MainFailure::TransportOther,
             None => MainFailure::Transport,
@@ -2910,8 +2942,23 @@ fn capability_failure(
     }
 }
 
-pub(super) fn main_failure(mut error: AppError, kind: MainFailure) -> AppError {
-    error.details = Some(serde_json::json!(SubscriptionDiagnostic::Main { kind, index: None }));
+pub(super) fn main_failure(error: AppError, kind: MainFailure) -> AppError {
+    main_failure_with_stage(error, kind, None)
+}
+
+fn main_failure_with_stage(
+    mut error: AppError,
+    kind: MainFailure,
+    connect_stage: Option<crate::models::proxy_config::ConnectStage>,
+) -> AppError {
+    error.details = Some(serde_json::json!(SubscriptionDiagnostic::Main {
+        kind,
+        index: None,
+        declaration: None,
+        connect_stage,
+        group: None,
+        node_issues: None,
+    }));
     error
 }
 
@@ -2959,6 +3006,7 @@ fn sync_failure(
                 sub.last_error = Some(error.message.clone());
                 sub.last_error_reason = Some(reason);
                 sub.last_error_detail = detail;
+                sub.restrict_diagnostic_context();
                 sub.last_main_download = download;
             }
             cfg.updated_at_unix_ms = now;
@@ -3388,6 +3436,436 @@ mod tests {
         assert!(serde_json::from_value::<MainDownload>(json!({"source":{
             "parsedFormat":"auto", "base64Wrapped":false}}))
         .is_err());
+    }
+
+    #[test]
+    fn node_conversion_sqlite_preserves_primary_and_advisory_separately() {
+        let input = "proxies: [{name: A, type: socks5, server: example.invalid, port: 1080},{name: PRIVATE, type: socks5, server: example.invalid, port: 0}]";
+        for (suffix, primary) in [
+            ("proxy-groups: [{name: G, proxies: [A]}]", "advisory"),
+            (
+                "proxy-groups: [{name: G, proxies: [A], include-all: false}]",
+                "nodes",
+            ),
+            (
+                "proxy-groups: [{name: G, proxies: [A, PRIVATE]}]",
+                "group_pruned",
+            ),
+            ("rules: ['MATCH,PRIVATE']", "rule_target_missing"),
+        ] {
+            let (parsed, issue) = subscription_parser::parse_remote_inventory(
+                &format!("{input}\n{suffix}"),
+                SubscriptionFormat::Auto,
+                true,
+                vec![],
+            )
+            .unwrap();
+            let error = issue.unwrap();
+            let advisory = primary == "advisory";
+            assert_eq!(parsed.content.get("_blocked_source").is_none(), advisory);
+            let mut cfg: ProxyConfig = serde_json::from_value(json!({
+                "id":"fixture", "name":"fixture", "revision":1,"createdAtUnixMs":1, "updatedAtUnixMs":1,
+                "subscription":{"url":"https://example.invalid/fixture"}
+            })).unwrap();
+            let sub = cfg.subscription.as_mut().unwrap();
+            sub.node_warning =
+                advisory_node_warning(&parsed.content, &error, Reason::SubscriptionParse);
+            assert_eq!(sub.node_warning.is_some(), advisory);
+            assert!(advisory_node_warning(&parsed.content, &error, Reason::ProviderHttp).is_none());
+            if !advisory {
+                inventory::record_warning(sub, error, Reason::SubscriptionParse);
+            }
+            cfg.content = Some(parsed.content);
+            let state = AppState::with_test_configs(Default::default(), vec![cfg], None);
+            let reopened = AppState::open_in_dir(state.db().data_dir()).unwrap();
+            let visible = get(&reopened, "fixture").unwrap();
+            assert_eq!(require_routing_ready(&visible).is_ok(), advisory);
+            assert!(reopened.get_active_proxy_config().unwrap().is_none());
+            let receipt = json!(visible);
+            assert!(!receipt.to_string().contains("PRIVATE"));
+            let sub = &receipt["subscription"];
+            assert_eq!(sub["routingState"] == "blocked", !advisory);
+            let detail = &sub[if advisory {
+                "nodeWarning"
+            } else {
+                "lastErrorDetail"
+            }];
+            assert_eq!(
+                detail["node_issues"]["disposition"],
+                if advisory { "advisory" } else { "blocking" }
+            );
+            assert_eq!(
+                detail["node_issues"]["rows"],
+                json!([{"source":"main","protocol":"socks5","reason":"endpoint","count":1}])
+            );
+            match primary {
+                "group_pruned" => assert_eq!(detail["group"]["cause"], "member_reference"),
+                "rule_target_missing" => assert_eq!(detail["index"], 1),
+                _ => assert_eq!(detail["kind"]["nodes"]["invalid"], 1),
+            }
+        }
+    }
+
+    #[test]
+    fn node_conversion_unknown_extension_preserves_existing_diagnostic() {
+        let base =
+            json!({"source":"main","kind":{"nodes":{"unsupported":0,"invalid":1,"duplicate":0}}});
+        let row = json!({"source":"main","protocol":"socks5","reason":"endpoint","count":1});
+        let stats = json!({"disposition":"blocking","dynamic":true,"relay":false,"provider":false,"ambiguous":false,"duplicates":false,"rows":[row],"other":0});
+        let roundtrip = |v| json!(serde_json::from_value::<SubscriptionDiagnostic>(v).unwrap());
+        assert_eq!(roundtrip(base.clone()), base);
+        for (pointer, value) in [
+            ("/dynamic", json!("PRIVATE")),
+            ("/rows", json!([])),
+            ("/rows", json!([row, row])),
+            ("/rows/0/count", json!(65536)),
+            ("/rows/0/count", json!(0)),
+            ("/rows/0/count", json!(2)),
+            ("/rows/0/protocol", json!("PRIVATE")),
+            ("/rows/0/source", json!("PRIVATE")),
+            ("/rows/0/reason", json!("PRIVATE")),
+            ("/disposition", json!("advisory")),
+            ("/other", json!(1)),
+        ] {
+            let mut invalid = stats.clone();
+            *invalid.pointer_mut(pointer).unwrap() = value;
+            let mut raw = base.clone();
+            raw["node_issues"] = invalid;
+            assert_eq!(roundtrip(raw), base);
+        }
+    }
+
+    #[test]
+    fn connect_stage_is_optional_and_restricted_to_main_downloads() {
+        let legacy = json!({"source":"main","kind":"transport_connect"});
+        let roundtrip =
+            |value| json!(serde_json::from_value::<SubscriptionDiagnostic>(value).unwrap());
+        assert_eq!(roundtrip(legacy.clone()), legacy);
+        for value in [
+            json!(null),
+            json!(true),
+            json!(1),
+            json!(["tls"]),
+            json!({"tls":null}),
+            json!("dns"),
+            json!("PRIVATE"),
+        ] {
+            let mut bad = legacy.clone();
+            bad["connect_stage"] = value;
+            assert_eq!(roundtrip(bad), legacy);
+        }
+        for base in [
+            json!({"source":"main","kind":"transport_timeout"}),
+            json!({"source":"main","kind":"transport_connect","index":1}),
+        ] {
+            let mut bad = base.clone();
+            bad["connect_stage"] = json!("tls");
+            assert_eq!(roundtrip(bad), base);
+        }
+        let mut staged = legacy.clone();
+        staged["connect_stage"] = json!("refused");
+        let config: ProxyConfig = serde_json::from_value(json!({
+            "id":"fixture", "name":"fixture", "revision":1,
+            "createdAtUnixMs":1, "updatedAtUnixMs":1,
+            "subscription":{"url":"", "lastErrorReason":"provider_download",
+                "lastErrorDetail":staged, "nodeWarning":staged}
+        }))
+        .unwrap();
+        let sub = &json!(config)["subscription"];
+        assert_eq!(sub["lastErrorDetail"], legacy);
+        assert_eq!(sub["nodeWarning"], legacy);
+        let rule = json!({"source":"rules","index":1,"total":1,"failure":"transport"});
+        let mut row = json!(config);
+        row["subscription"]["lastErrorDetail"] = rule.clone();
+        row["subscription"]["lastErrorDetail"]["connect_stage"] = json!("PRIVATE");
+        let restored: ProxyConfig = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(json!(restored)["subscription"]["lastErrorDetail"], rule);
+        row["subscription"]["lastErrorDetail"]["unexpected"] = json!(true);
+        assert!(serde_json::from_value::<ProxyConfig>(row).is_err());
+    }
+
+    #[test]
+    fn connect_stage_survives_failure_receipt_and_sqlite_reopen() {
+        use znet_client_capabilities::network::{
+            ConnectStage, RouteResolveError, TransportFailure,
+        };
+        use znet_client_core::capability::Error as E;
+        for (stage, name) in [
+            (ConnectStage::Refused, "refused"),
+            (ConnectStage::Unreachable, "unreachable"),
+            (ConnectStage::Tls, "tls"),
+            (ConnectStage::UnexpectedEof, "unexpected_eof"),
+        ] {
+            let transport = Some(TransportFailure::ConnectAt(stage));
+            let deadline = request_failure(RouteResolveError::Capability(E::Deadline), transport);
+            assert_eq!(
+                deadline.details,
+                Some(json!({"source":"main","kind":"deadline"}))
+            );
+            let mut failure =
+                request_failure(RouteResolveError::Capability(E::Transport), transport);
+            failure.message = "PRIVATE".into();
+            let cfg: ProxyConfig = serde_json::from_value(json!({
+                "id":"fixture", "name":"fixture", "revision":1,
+                "createdAtUnixMs":1, "updatedAtUnixMs":1, "subscription":{"url":"https://fixture.invalid/"}
+            })).unwrap();
+            let state = AppState::with_test_configs(Default::default(), vec![cfg], None);
+            let snapshot = state.get_proxy_config("fixture").unwrap().unwrap();
+            let token = state.sync_registry().try_begin("fixture").unwrap();
+            let receipt = sync_failure(
+                &state,
+                &token,
+                &snapshot,
+                failure,
+                true,
+                None,
+                0,
+                Reason::SubscriptionDownload,
+                None,
+            )
+            .unwrap();
+            assert!(!receipt.content_updated);
+            let reopened = AppState::open_in_dir(state.db().data_dir()).unwrap();
+            for row in [
+                receipt.config,
+                get(&reopened, "fixture").unwrap(),
+                list(&reopened).unwrap().remove(0),
+            ] {
+                let data = json!(row);
+                assert!(!data.to_string().contains("PRIVATE"));
+                assert_eq!(
+                    data["subscription"]["lastErrorReason"],
+                    "subscription_download"
+                );
+                assert_eq!(
+                    data["subscription"]["lastErrorDetail"],
+                    json!({
+                        "source":"main", "kind":"transport_connect", "connect_stage":name
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn group_diagnostic_strict_roundtrip_and_old_record_fallback() {
+        let legacy = json!({"source":"main","kind":"group_pruned"});
+        let roundtrip = |v| json!(serde_json::from_value::<SubscriptionDiagnostic>(v).unwrap());
+        assert_eq!(roundtrip(legacy.clone()), legacy);
+        for group in [
+            json!(null),
+            json!([]),
+            json!({}),
+            json!({"cause":"PRIVATE"}),
+            json!({"cause":"graph_group","raw":"PRIVATE"}),
+            json!({"cause":"group_type","group_index":65536}),
+            json!({"cause":"name","group_index":0}),
+            json!({"cause":"member_empty","group_index":1}),
+            json!({"cause":"member_type","group_index":1,"member_index":0}),
+            json!({"cause":"member_reference","group_index":1,"member_index":"PRIVATE"}),
+            json!({"cause":"count","declared_groups":5,"converted_groups":5}),
+            json!({"cause":"alignment","group_index":3,"declared_groups":3,"converted_groups":1,"binding":"include"}),
+            json!({"cause":"alignment","group_index":1,"declared_groups":1,"converted_groups":0,"binding":"PRIVATE"}),
+        ] {
+            let mut payload = legacy.clone();
+            payload["group"] = group;
+            assert_eq!(roundtrip(payload), legacy);
+        }
+        for mut old in [
+            json!({"source":"main","kind":"parse"}),
+            json!({"source":"main","kind":"group_pruned","index":2}),
+        ] {
+            let expected = old.clone();
+            old["group"] = json!({"cause":"graph_group"});
+            assert_eq!(roundtrip(old), expected);
+        }
+        let mut extended = legacy.clone();
+        extended["group"] = json!({"cause":"name","group_index":65535});
+        assert_eq!(roundtrip(extended.clone()), extended);
+        let row: ProxyConfig = serde_json::from_value(json!({
+            "id":"fixture", "name":"fixture", "createdAtUnixMs":1, "updatedAtUnixMs":1,
+            "subscription":{"url":"","lastErrorReason":"subscription_download","lastErrorDetail":extended,"nodeWarning":extended}
+        })).unwrap();
+        let sub = &json!(row)["subscription"];
+        assert_eq!(sub["lastErrorDetail"], legacy);
+        assert_eq!(sub["nodeWarning"], legacy);
+    }
+
+    #[test]
+    fn group_diagnostic_blocked_sqlite_preview_cannot_compose() {
+        let source = "proxies: [{name: A, type: socks5, server: example.invalid, port: 1080}]
+proxy-groups: [{name: G, proxies: [H,A]}, {name: H, proxies: [A,PRIVATE]}]
+rules: ['MATCH,G']";
+        let mut cfg: ProxyConfig = serde_json::from_value(json!({
+            "id":"fixture", "name":"fixture", "revision":1,"createdAtUnixMs":1, "updatedAtUnixMs":1,
+            "subscription":{"url":"https://example.invalid/fixture"}
+        }))
+        .unwrap();
+        let parse = |s: &str| {
+            subscription_parser::parse_remote_inventory(s, SubscriptionFormat::Auto, true, vec![])
+                .unwrap()
+        };
+        let (parsed, issue) = parse(source);
+        let mut ready = cfg.clone();
+        cfg.content = Some(parsed.content);
+        inventory::record_warning(
+            cfg.subscription.as_mut().unwrap(),
+            issue.unwrap(),
+            Reason::SubscriptionParse,
+        );
+        let state = AppState::with_test_configs(Default::default(), vec![cfg], None);
+        let reopened = AppState::open_in_dir(state.db().data_dir()).unwrap();
+        let visible = get(&reopened, "fixture").unwrap();
+        let receipt = json!(visible);
+        let sub = &receipt["subscription"];
+        assert_eq!(sub["routingState"], "blocked");
+        assert_eq!(sub["lastErrorReason"], "subscription_parse");
+        assert_eq!(
+            sub["lastErrorDetail"],
+            json!({"source":"main","kind":"group_pruned","group":{"cause":"member_reference","group_index":2,"member_index":2}})
+        );
+        assert!(!receipt.to_string().contains("PRIVATE"));
+        assert!(receipt["content"].get("_blocked_source").is_none());
+        assert_eq!(
+            receipt["content"]["outbound_groups"][0]["outbounds"],
+            json!(["H", "A"])
+        );
+        assert!(reopened.get_active_proxy_config().unwrap().is_none());
+        assert!(require_routing_ready(&visible).is_err());
+        assert!(compose::build_runtime_config(
+            &Default::default(),
+            &visible,
+            reopened.db().data_dir(),
+            None
+        )
+        .is_err());
+        let (full, issue) = parse(&source.replace(",PRIVATE", ""));
+        assert!(issue.is_none());
+        ready.content = Some(full.content);
+        let bundle = compose::build_runtime_config(
+            &Default::default(),
+            &ready,
+            reopened.db().data_dir(),
+            None,
+        )
+        .unwrap();
+        compose::validate_kernel_candidate(&bundle).unwrap();
+        assert_eq!(
+            bundle.kernel_config["outbound_groups"],
+            receipt["content"]["outbound_groups"]
+        );
+        assert_eq!(bundle.kernel_config["route"]["final"]["outbound"], "G");
+        assert!(reopened.get_active_proxy_config().unwrap().is_none());
+    }
+
+    #[test]
+    fn declaration_diagnostic_preserves_legacy_and_drops_invalid_extensions() {
+        let base = json!({"source":"main","kind":"rule_provider_format","index":4});
+        let roundtrip = |v| json!(serde_json::from_value::<SubscriptionDiagnostic>(v).unwrap());
+        assert_eq!(roundtrip(base.clone()), base);
+        let valid = json!({"stage":"declaration","format_class":"declared_domain_set","behavior_class":"ipcidr"});
+        for field in ["stage", "format_class", "behavior_class"] {
+            let mut bad = valid.clone();
+            bad[field] = json!("PRIVATE");
+            let mut incomplete = valid.clone();
+            incomplete.as_object_mut().unwrap().remove(field);
+            for value in [bad, incomplete] {
+                let mut payload = base.clone();
+                payload["declaration"] = value;
+                assert_eq!(roundtrip(payload), base);
+            }
+        }
+        for class in ["domain", "omitted_or_empty"] {
+            let mut payload = base.clone();
+            payload["declaration"] = valid.clone();
+            payload["declaration"]["behavior_class"] = json!(class);
+            assert_eq!(roundtrip(payload), base);
+        }
+        let mut payload = base.clone();
+        payload["declaration"] = valid.clone();
+        payload["declaration"]["extra"] = json!("PRIVATE");
+        assert_eq!(roundtrip(payload), base);
+        for mut old in [
+            json!({"source":"main","kind":"rule_provider_behavior","index":4}),
+            json!({"source":"main","kind":"rule_provider_format","index":0}),
+            json!({"source":"main","kind":"rule_provider_format"}),
+        ] {
+            let expected = old.clone();
+            old["declaration"] = valid.clone();
+            assert_eq!(roundtrip(old), expected);
+        }
+    }
+
+    #[test]
+    fn declaration_diagnostic_survives_blocked_save_and_failure_receipt() {
+        let input = "proxies: [{name: N, type: socks5, server: example.invalid, port: 443}]
+proxy-groups: [{name: G, proxies: [N]}]
+rule-providers: {R: {behavior: domain, format: PRIVATE}}
+rules: ['DOMAIN,a.invalid,G','DOMAIN,b.invalid,G','DOMAIN,c.invalid,G','RULE-SET,R,G','MATCH,G']";
+        let expected = json!({"source":"main", "kind":"rule_provider_format", "index":4,
+            "declaration":{"stage":"declaration", "format_class":"unknown_token", "behavior_class":"domain"}});
+        let check = |config: &Value| {
+            let sub = &config["subscription"];
+            assert_eq!(sub["lastErrorReason"], "subscription_parse");
+            assert_eq!(sub["lastErrorDetail"], expected);
+            assert!(!config.to_string().contains("PRIVATE"));
+            assert!(config["content"].get("_blocked_source").is_none());
+        };
+        for blocked in [true, false] {
+            let mut cfg: ProxyConfig = serde_json::from_value(json!({
+                "id":"sample", "name":"sample", "position":0, "revision":1,
+                "createdAtUnixMs":1, "updatedAtUnixMs":1,
+                "subscription":{"url":"https://example.invalid/fixture"}
+            }))
+            .unwrap();
+            if blocked {
+                let (parsed, issue) = subscription_parser::parse_remote_inventory(
+                    input,
+                    SubscriptionFormat::Auto,
+                    true,
+                    vec![],
+                )
+                .unwrap();
+                cfg.content = Some(parsed.content);
+                inventory::record_warning(
+                    cfg.subscription.as_mut().unwrap(),
+                    issue.unwrap(),
+                    Reason::SubscriptionParse,
+                );
+                assert!(require_routing_ready(&cfg).is_err());
+            }
+            let state = AppState::with_test_configs(Default::default(), vec![cfg], None);
+            if !blocked {
+                let failure =
+                    subscription_parser::parse_remote_content(input, SubscriptionFormat::Auto)
+                        .unwrap_err();
+                let snapshot = state.get_proxy_config("sample").unwrap().unwrap();
+                let token = state.sync_registry().try_begin("sample").unwrap();
+                let receipt = sync_failure(
+                    &state,
+                    &token,
+                    &snapshot,
+                    failure,
+                    true,
+                    None,
+                    0,
+                    Reason::SubscriptionParse,
+                    None,
+                )
+                .unwrap();
+                assert!(!receipt.content_updated);
+                check(&json!(receipt)["config"]);
+            }
+            let reopened = AppState::open_in_dir(state.db().data_dir()).unwrap();
+            let config = get(&reopened, "sample").unwrap();
+            check(&json!(config));
+            if blocked {
+                assert!(require_routing_ready(&config).is_err());
+                let content = config.content.unwrap();
+                assert_eq!(content["outbound_groups"].as_array().unwrap().len(), 1);
+                assert!(content.get("route").is_none());
+            }
+        }
     }
 
     #[tokio::test]

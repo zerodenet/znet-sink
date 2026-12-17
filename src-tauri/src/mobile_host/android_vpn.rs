@@ -6,6 +6,8 @@
 
 use serde_json::{json, Value};
 #[cfg(any(target_os = "android", test))]
+use std::time::Instant;
+#[cfg(any(target_os = "android", test))]
 use tauri_plugin_znet_native_io::VpnFetchStartReceipt;
 #[cfg(any(target_os = "android", test))]
 use tauri_plugin_znet_native_io::{
@@ -13,7 +15,7 @@ use tauri_plugin_znet_native_io::{
     MIN_ANDROID_FETCH_TTL_SECONDS,
 };
 use tauri_plugin_znet_native_io::{
-    VpnNativeSnapshot, VpnProbeStartRequest, VpnStartRequest, VpnStopReceipt,
+    VpnNativeSnapshot, VpnProbeStartRequest, VpnStartReceipt, VpnStartRequest, VpnStopReceipt,
     DEFAULT_ANDROID_TUN_IPV4, DEFAULT_ANDROID_TUN_IPV6, DEFAULT_ANDROID_TUN_MTU,
     MAX_ANDROID_TUN_MTU, MIN_ANDROID_TUN_MTU,
 };
@@ -33,6 +35,351 @@ use crate::services::common::lock;
 use crate::state::app_state::AppState;
 
 use super::{unsupported_capabilities, MobilePlatformSnapshot, MOBILE_RUNTIME_REASON};
+
+// Closed classification for Android connect failures. These tokens cross the
+// UI boundary instead of native/core error text, which may contain private
+// configuration details.
+#[cfg(any(target_os = "android", test))]
+const CONNECT_RUNTIME_REASONS: &[&str] = &[
+    "runtime_executor_unavailable",
+    "runtime_panicked",
+    "runtime_config_invalid",
+    "runtime_feature_disabled",
+    "runtime_system_dns_disallowed",
+    "runtime_protector_failed",
+    "runtime_start_failed",
+    "runtime_tun_failed",
+    "runtime_tun_stop_failed",
+    "runtime_stop_failed",
+    "runtime_error",
+    "runtime_start_in_progress",
+    "previous_runtime_stop_in_progress",
+    "previous_runtime_stop_unconfirmed",
+    "previous_runtime_still_running",
+    "stop_timeout_in_progress",
+    "start_timeout_in_progress",
+    "stop_task_terminated_unexpectedly",
+    "start_task_panicked",
+    "native_panic",
+    "runtime_library_load_failed",
+    "runtime_library_security_denied",
+    "unsupported",
+    "forbidden",
+    "stale_identity",
+    "busy",
+    "not_running",
+    "result_unknown",
+    "api_error",
+    "core_start_failed",
+    "other_native_exception",
+    // Closed-set native startup failure stages (diagnostic-only).
+    "executor_unavailable",
+    "system_dns_disallowed",
+    "proxy_new",
+    "protector",
+    "wait_ready_timeout",
+    "wait_ready_failed",
+    "tun_attach",
+    "start_verified",
+    "start_verified_proxy",
+    "start_verified_tun",
+    "bridge_timeout",
+    "native_start_exception",
+    "invalid_start_receipt",
+];
+
+#[cfg(any(target_os = "android", test))]
+const CONNECT_SERVICE_REASONS: &[&str] = &[
+    "activity-unavailable",
+    "activity-recreated",
+    "invalid-vpn-start-request",
+    "invalid-vpn-spec",
+    "invalid-profile-id",
+    "invalid-config-json",
+    "invalid-tun-ipv4",
+    "invalid-tun-ipv6",
+    "unexpected-vpn-start-field",
+    "missing-profile-id",
+    "missing-config-json",
+    "invalid-tun-mtu",
+    "invalid-bypass-mode",
+    "invalid-bypass-packages",
+    "invalid-bypass-package-entry",
+    "invalid-dns-hijack",
+    "invalid-dns-servers",
+    "invalid-dns-server-entry",
+    "invalid-http-proxy-port",
+    "bundled-kernel-unavailable",
+    "native-start-exception",
+    "cancelled-by-stop",
+    "invalid-start-receipt",
+    "vpn-start-timeout",
+    "foreground-service-start-not-allowed",
+    "vpn-revoked",
+    "superseded",
+    "vpn-service-start-failed",
+    "vpn-not-authorized",
+    "system-proxy-unsupported",
+    "empty-whitelist-packages",
+    "vpn-prepare-timeout",
+    "vpn-prepare-dialog-still-active",
+    "vpn-prepare-unavailable",
+    "prior-runtime-stop-unconfirmed",
+    "vpn-network-callback-failed",
+    "vpn-establish-failed",
+    "native-start-unconfirmed",
+    "service_error",
+];
+
+#[cfg(any(target_os = "android", test))]
+const CONNECT_PREPARE_REASONS: &[&str] = &[
+    "kernel_config_schema",
+    "kernel_dns_validation",
+    "kernel_config_validation",
+    "rule_set_dependency_unavailable",
+    "config_empty",
+    "switch_preflight",
+    "subscription_finalize_failed",
+    "active_profile_required",
+    "invalid_argument",
+    "conflict",
+    "internal",
+    "not_found",
+    "permission_denied",
+    "unsupported",
+    "result_unknown",
+    "config_apply_uncertain",
+    "config_apply_failed",
+    "timeout",
+    "core_unavailable",
+    "client_core_error",
+    "prepare_failed",
+    "admission_failed",
+    // Closed-set native startup failure stages (diagnostic-only).
+    "runtime_failure_stage",
+    "executor_unavailable",
+    "system_dns_disallowed",
+    "proxy_new",
+    "protector",
+    "wait_ready_timeout",
+    "wait_ready_failed",
+    "tun_attach",
+    "runtime_panicked",
+    "start_verified",
+    "start_verified_proxy",
+    "start_verified_tun",
+    "bridge_timeout",
+    "native_start_exception",
+    "invalid_start_receipt",
+];
+
+#[cfg(any(target_os = "android", test))]
+fn fixed_connect_reason(raw: &str, allowlist: &[&'static str]) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    allowlist.iter().copied().find(|code| *code == trimmed)
+}
+
+#[cfg(any(target_os = "android", test))]
+fn connect_failure_classification(
+    error: &AppError,
+    fallback_stage: &'static str,
+) -> (&'static str, &'static str) {
+    let details = error.details.as_ref();
+    let detail_reason = details
+        .and_then(|value| value.get("reason"))
+        .and_then(Value::as_str);
+    match fallback_stage {
+        "service" => {
+            let reason = detail_reason.unwrap_or("service_error");
+            if reason == "core-start-failed" {
+                if let Some(stage) = details
+                    .and_then(|value| value.get("failureStage"))
+                    .and_then(Value::as_str)
+                    .and_then(|raw| fixed_connect_reason(raw, CONNECT_RUNTIME_REASONS))
+                    .filter(|stage| !matches!(*stage, "runtime_start_failed" | "runtime_tun_failed"))
+                {
+                    return ("runtime", stage);
+                }
+                if let Some(runtime) = details
+                    .and_then(|value| value.get("runtimeReason"))
+                    .and_then(Value::as_str)
+                    .and_then(|raw| fixed_connect_reason(raw, CONNECT_RUNTIME_REASONS))
+                {
+                    return ("runtime", runtime);
+                }
+                if let Some(runtime) = fixed_connect_reason(&error.message, CONNECT_RUNTIME_REASONS)
+                {
+                    return ("runtime", runtime);
+                }
+                return ("runtime", "other_native_exception");
+            }
+            let reason =
+                fixed_connect_reason(reason, CONNECT_SERVICE_REASONS).unwrap_or("service_error");
+            ("service", reason)
+        }
+        "invoke" => ("invoke", "native_invoke_failed"),
+        "status" => ("status", "status_unconfirmed"),
+        "admission" | "prepare" => {
+            if let Some(reason) =
+                detail_reason.and_then(|raw| fixed_connect_reason(raw, CONNECT_PREPARE_REASONS))
+            {
+                return (fallback_stage, reason);
+            }
+            if let Some(code) = fixed_connect_reason(error.code, CONNECT_PREPARE_REASONS) {
+                return (fallback_stage, code);
+            }
+            (
+                fallback_stage,
+                if fallback_stage == "admission" {
+                    "admission_failed"
+                } else {
+                    "prepare_failed"
+                },
+            )
+        }
+        _ => ("status", "status_unconfirmed"),
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+#[derive(Clone, Copy, Default)]
+struct ConnectStageDurations {
+    admission_ms: Option<u64>,
+    prepare_ms: Option<u64>,
+    start_call_ms: Option<u64>,
+    status_ms: Option<u64>,
+    total_ms: u64,
+    failure_stage_ms: Option<u64>,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl ConnectStageDurations {
+    fn to_json(self) -> Value {
+        let mut map = serde_json::Map::new();
+        for (key, value) in [
+            ("admissionMs", self.admission_ms),
+            ("prepareMs", self.prepare_ms),
+            ("startCallMs", self.start_call_ms),
+            ("statusMs", self.status_ms),
+            ("failureStageMs", self.failure_stage_ms),
+        ] {
+            if let Some(value) = value {
+                map.insert(key.to_string(), Value::from(value));
+            }
+        }
+        map.insert("totalMs".to_string(), Value::from(self.total_ms));
+        Value::Object(map)
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn elapsed_ms(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(any(target_os = "android", test))]
+fn tag_connect_failure_with_timings(
+    mut error: AppError,
+    stage: &'static str,
+    timings: Option<ConnectStageDurations>,
+) -> AppError {
+    let (stage, reason) = connect_failure_classification(&error, stage);
+    let mut object = match error.details.take() {
+        Some(Value::Object(map)) => map,
+        Some(other) => {
+            let mut map = serde_json::Map::new();
+            map.insert("originalDetails".to_string(), other);
+            map
+        }
+        None => serde_json::Map::new(),
+    };
+    object.insert("connectStage".to_string(), Value::String(stage.to_string()));
+    object.insert(
+        "connectReason".to_string(),
+        Value::String(reason.to_string()),
+    );
+    if let Some(timings) = timings {
+        object.insert("connectTimings".to_string(), timings.to_json());
+    }
+    error.details = Some(Value::Object(object));
+    error
+}
+
+#[cfg(any(target_os = "android", test))]
+fn tag_connect_failure(error: AppError, stage: &'static str) -> AppError {
+    tag_connect_failure_with_timings(error, stage, None)
+}
+
+#[cfg(any(target_os = "android", test))]
+fn map_start_receipt_error(receipt: VpnStartReceipt, fallback_prefix: &str) -> AppError {
+    let reason = receipt.reason.as_deref().unwrap_or("vpn-start-failed");
+    let failure_stage = receipt
+        .failure_stage
+        .as_deref()
+        .and_then(|raw| fixed_connect_reason(raw, CONNECT_RUNTIME_REASONS))
+        .map(ToOwned::to_owned);
+    let failure_stage_ms = receipt
+        .failure_stage_ms
+        .filter(|ms| *ms <= 86_400_000);
+    let message = receipt.message.or(receipt.error);
+    let runtime_reason = message
+        .as_deref()
+        .filter(|reason| {
+            matches!(
+                *reason,
+                "previous_runtime_stop_unconfirmed"
+                    | "runtime_stop_failed"
+                    | "previous_runtime_stop_in_progress"
+                    | "stop_timeout_in_progress"
+            )
+        })
+        .map(ToOwned::to_owned);
+    let message = match (reason, message.as_deref()) {
+        (
+            "core-start-failed",
+            Some("previous_runtime_stop_unconfirmed" | "runtime_stop_failed"),
+        ) => "上一次代理未能确认停止，请完全退出应用后重新打开，再开启系统代理或连接".into(),
+        (
+            "core-start-failed",
+            Some("previous_runtime_stop_in_progress" | "stop_timeout_in_progress"),
+        ) => "上一次代理正在停止，请稍后重试".into(),
+        (_, Some(_)) => message.unwrap_or_default(),
+        (_, None) => match reason {
+            "vpn-not-authorized" => "已取消 VPN 授权，再次开启可重新申请".to_string(),
+            "vpn-prepare-timeout" => "等待系统 VPN 授权超时，请重新点击开启".to_string(),
+            "vpn-prepare-dialog-still-active" => {
+                "系统 VPN 授权对话框仍在等待处理，请先完成或关闭系统弹窗后再重试".to_string()
+            }
+            "bundled-kernel-unavailable" => "内置 Zero Core 动态库不可用".to_string(),
+            "system-proxy-unsupported" => "系统代理需要 Android 10 及以上版本".to_string(),
+            "empty-whitelist-packages" => {
+                "分应用代理处于「经过代理」模式，所选应用为空或未安装，请至少选择一个已安装应用"
+                    .to_string()
+            }
+            _ => format!("{fallback_prefix}（{reason}）"),
+        },
+    };
+    let code = if reason == "vpn-not-authorized" {
+        "permission_denied"
+    } else if reason == "system-proxy-unsupported" {
+        "unsupported"
+    } else {
+        "internal"
+    };
+    // A closed-set native failure stage is more specific than the coarse
+    // runtimeReason code; keep both for compatibility but prefer the stage.
+    let runtime_reason = failure_stage.clone().or(runtime_reason);
+    AppError {
+        code,
+        message,
+        details: Some(json!({
+            "reason": reason,
+            "runtimeReason": runtime_reason,
+            "failureStage": failure_stage,
+            "failureStageMs": failure_stage_ms,
+        })),
+    }
+}
 
 #[cfg(any(target_os = "android", test))]
 struct ProbeSessionOwners {
@@ -98,6 +445,7 @@ mod platform {
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, OnceLock,
     };
+    use std::time::Instant;
 
     use serde_json::{json, Value};
     use tauri::{AppHandle, State};
@@ -121,8 +469,9 @@ mod platform {
     use crate::state::app_state::AppState;
 
     use super::{
-        prepare_android_proxy_start_request, prepare_android_start_request,
-        prepare_android_system_proxy_start_request, reconcile_native_snapshot,
+        map_start_receipt_error, prepare_android_proxy_start_request,
+        prepare_android_start_request, prepare_android_system_proxy_start_request,
+        reconcile_native_snapshot,
     };
 
     struct OwnedProxySlot {
@@ -900,63 +1249,6 @@ mod platform {
         CoreCallResult::from_core_result(endpoint, Some(request_id), parsed)
     }
 
-    fn map_start_receipt_error(
-        receipt: tauri_plugin_znet_native_io::VpnStartReceipt,
-        fallback_prefix: &str,
-    ) -> AppError {
-        let reason = receipt.reason.as_deref().unwrap_or("vpn-start-failed");
-        let message = receipt.message.or(receipt.error);
-        let runtime_reason = message
-            .as_deref()
-            .filter(|reason| {
-                matches!(
-                    *reason,
-                    "previous_runtime_stop_unconfirmed"
-                        | "runtime_stop_failed"
-                        | "previous_runtime_stop_in_progress"
-                        | "stop_timeout_in_progress"
-                )
-            })
-            .map(ToOwned::to_owned);
-        let message = match (reason, message.as_deref()) {
-            (
-                "core-start-failed",
-                Some("previous_runtime_stop_unconfirmed" | "runtime_stop_failed"),
-            ) => "上一次代理未能确认停止，请完全退出应用后重新打开，再开启系统代理或连接".into(),
-            (
-                "core-start-failed",
-                Some("previous_runtime_stop_in_progress" | "stop_timeout_in_progress"),
-            ) => "上一次代理正在停止，请稍后重试".into(),
-            (_, Some(_)) => message.unwrap_or_default(),
-            (_, None) => match reason {
-                "vpn-not-authorized" => "已取消 VPN 授权，再次开启可重新申请".to_string(),
-                "vpn-prepare-timeout" => "等待系统 VPN 授权超时，请重新点击开启".to_string(),
-                "vpn-prepare-dialog-still-active" => {
-                    "系统 VPN 授权对话框仍在等待处理，请先完成或关闭系统弹窗后再重试".to_string()
-                }
-                "bundled-kernel-unavailable" => "内置 Zero Core 动态库不可用".to_string(),
-                "system-proxy-unsupported" => "系统代理需要 Android 10 及以上版本".to_string(),
-                "empty-whitelist-packages" => {
-                    "分应用代理处于「经过代理」模式，所选应用为空或未安装，请至少选择一个已安装应用"
-                        .to_string()
-                }
-                _ => format!("{fallback_prefix}（{reason}）"),
-            },
-        };
-        let code = if reason == "vpn-not-authorized" {
-            "permission_denied"
-        } else if reason == "system-proxy-unsupported" {
-            "unsupported"
-        } else {
-            "internal"
-        };
-        AppError {
-            code,
-            message,
-            details: Some(json!({ "reason": reason, "runtimeReason": runtime_reason })),
-        }
-    }
-
     // Attaching capture to an already running proxy may reuse its old config.
     // Only a confirmed cold start can establish a new observation binding here.
     async fn idle_before_start() -> bool {
@@ -994,12 +1286,39 @@ mod platform {
         // routing, policy groups, stats). Android VPN/TUN takeover stays independent and
         // is controlled strictly via `tun_enable` / `tun_disable`.
         let _vpn_lifecycle = vpn_lifecycle_lock().lock().await;
-        crate::configuration::runtime_apply::admitted_runtime(state.inner())?;
+        let connect_started = Instant::now();
+        let admission_started = connect_started;
+        crate::configuration::runtime_apply::admitted_runtime(state.inner()).map_err(|error| {
+            super::tag_connect_failure_with_timings(
+                error,
+                "admission",
+                Some(super::ConnectStageDurations {
+                    admission_ms: Some(super::elapsed_ms(admission_started)),
+                    total_ms: super::elapsed_ms(connect_started),
+                    ..Default::default()
+                }),
+            )
+        })?;
+        let admission_ms = super::elapsed_ms(admission_started);
         retire_probe_sessions_before_capture(&app_handle, state.inner()).await;
+        let prepare_started = Instant::now();
         let (candidate, start_request) = {
             let _operation = state.proxy_config_operation().lock().await;
-            prepare_android_proxy_start_request(state.inner())?
+            prepare_android_proxy_start_request(state.inner()).map_err(|error| {
+                super::tag_connect_failure_with_timings(
+                    error,
+                    "prepare",
+                    Some(super::ConnectStageDurations {
+                        admission_ms: Some(admission_ms),
+                        prepare_ms: Some(super::elapsed_ms(prepare_started)),
+                        total_ms: super::elapsed_ms(connect_started),
+                        ..Default::default()
+                    }),
+                )
+            })?
         };
+        let prepare_ms = super::elapsed_ms(prepare_started);
+        let start_call_started = Instant::now();
         let idle = idle_before_start().await;
         let app_clone = app_handle.clone();
         let receipt = tauri::async_runtime::spawn_blocking(move || {
@@ -1010,13 +1329,46 @@ mod platform {
         })
         .await
         .map_err(|error| {
-            AppError::internal(format!("Android proxy start task panicked: {error}"))
-        })??;
+            super::tag_connect_failure_with_timings(
+                AppError::internal(format!("Android proxy start task panicked: {error}")),
+                "invoke",
+                Some(super::ConnectStageDurations {
+                    admission_ms: Some(admission_ms),
+                    prepare_ms: Some(prepare_ms),
+                    start_call_ms: Some(super::elapsed_ms(start_call_started)),
+                    total_ms: super::elapsed_ms(connect_started),
+                    ..Default::default()
+                }),
+            )
+        })?
+        .map_err(|error| {
+            super::tag_connect_failure_with_timings(
+                error,
+                "invoke",
+                Some(super::ConnectStageDurations {
+                    admission_ms: Some(admission_ms),
+                    prepare_ms: Some(prepare_ms),
+                    start_call_ms: Some(super::elapsed_ms(start_call_started)),
+                    total_ms: super::elapsed_ms(connect_started),
+                    ..Default::default()
+                }),
+            )
+        })?;
+        let start_call_ms = super::elapsed_ms(start_call_started);
 
         if !receipt.ok {
-            return Err(map_start_receipt_error(
-                receipt,
-                "启动 Android 代理内核失败",
+            let failure_stage_ms = receipt.failure_stage_ms.filter(|ms| *ms <= 86_400_000);
+            return Err(super::tag_connect_failure_with_timings(
+                map_start_receipt_error(receipt, "启动 Android 代理内核失败"),
+                "service",
+                Some(super::ConnectStageDurations {
+                    admission_ms: Some(admission_ms),
+                    prepare_ms: Some(prepare_ms),
+                    start_call_ms: Some(start_call_ms),
+                    status_ms: None,
+                    total_ms: super::elapsed_ms(connect_started),
+                    failure_stage_ms,
+                }),
             ));
         }
 
@@ -1024,7 +1376,21 @@ mod platform {
             bind_fresh_start(&state, &candidate, &receipt).await;
         }
         state.set_unconfirmed_runtime_mode(None);
-        let status = connection_status(state.inner()).await?;
+        let status_started = Instant::now();
+        let status = connection_status(state.inner()).await.map_err(|error| {
+            super::tag_connect_failure_with_timings(
+                error,
+                "status",
+                Some(super::ConnectStageDurations {
+                    admission_ms: Some(admission_ms),
+                    prepare_ms: Some(prepare_ms),
+                    start_call_ms: Some(start_call_ms),
+                    status_ms: Some(super::elapsed_ms(status_started)),
+                    total_ms: super::elapsed_ms(connect_started),
+                    failure_stage_ms: None,
+                }),
+            )
+        })?;
         network_probe::emit_host_network_changed(&app_handle, "android_vpn.connected");
         Ok(status)
     }
@@ -4639,6 +5005,419 @@ mod tests {
         assert!(make_req(120).valid());
         assert!(!make_req(121).valid());
         assert!(!make_req(300).valid());
+    }
+
+    fn start_receipt(
+        reason: Option<&str>,
+        message: Option<&str>,
+        error: Option<&str>,
+    ) -> VpnStartReceipt {
+        VpnStartReceipt {
+            ok: false,
+            reason: reason.map(ToOwned::to_owned),
+            message: message.map(ToOwned::to_owned),
+            error: error.map(ToOwned::to_owned),
+            core_instance_id: None,
+            config_revision: None,
+            profile_id: None,
+            core_version: None,
+            managed_http_proxy_port: None,
+            external_tun_attached: false,
+            protected_egress: false,
+            dns_hijack: false,
+            dns_confirmed: false,
+            network_generation: 0,
+            failure_stage: None,
+            failure_stage_ms: None,
+            system_proxy_attached: false,
+            http_proxy_port: None,
+        }
+    }
+
+    #[test]
+    fn failure_stage_is_preferred_and_never_leaks_raw_native_text() {
+        let sentinel = "private-node.example/secret-token";
+        // Positive control: closed-set failureStage from native receipt wins.
+        let receipt = start_receipt(
+            Some("core-start-failed"),
+            Some("runtime_start_failed"),
+            None,
+        );
+        let mut receipt = receipt;
+        receipt.failure_stage = Some("wait_ready_timeout".to_owned());
+        receipt.failure_stage_ms = Some(12849);
+        let error = tag_connect_failure_with_timings(
+            map_start_receipt_error(receipt, "启动 Android 代理内核失败"),
+            "service",
+            Some(ConnectStageDurations {
+                admission_ms: Some(48),
+                prepare_ms: Some(846),
+                start_call_ms: Some(12849),
+                total_ms: 13744,
+                failure_stage_ms: Some(12849),
+                ..Default::default()
+            }),
+        );
+        let details = error.details.as_ref().unwrap();
+        assert_eq!(details["connectStage"], json!("runtime"));
+        assert_eq!(details["connectReason"], json!("wait_ready_timeout"));
+        assert_eq!(details["connectTimings"]["failureStageMs"], json!(12849));
+        assert!(!details.to_string().contains(sentinel));
+
+        // Negative control: arbitrary native text is not accepted as a stage.
+        let mut receipt = start_receipt(
+            Some("core-start-failed"),
+            Some(sentinel),
+            None,
+        );
+        receipt.failure_stage = Some(sentinel.to_owned());
+        receipt.failure_stage_ms = Some(1);
+        let error = tag_connect_failure(map_start_receipt_error(receipt, "启动 Android 代理内核失败"), "service");
+        let details = error.details.as_ref().unwrap();
+        assert_ne!(details["connectReason"], json!(sentinel));
+        assert!(!details.to_string().contains(sentinel));
+    }
+
+    #[test]
+    fn connect_failure_classification_is_closed_and_never_leaks_raw_error_text() {
+        let sentinel = "private-node.example/secret-token";
+        let prepare = tag_connect_failure(
+            AppError {
+                code: "invalid_argument",
+                message: sentinel.to_string(),
+                details: Some(json!({ "reason": "kernel_config_validation" })),
+            },
+            "prepare",
+        );
+        assert_eq!(prepare.code, "invalid_argument");
+        assert_eq!(prepare.message, sentinel);
+        assert_eq!(
+            prepare.details.as_ref().unwrap()["connectStage"],
+            json!("prepare")
+        );
+        assert_eq!(
+            prepare.details.as_ref().unwrap()["connectReason"],
+            json!("kernel_config_validation")
+        );
+        assert_eq!(
+            prepare.details.as_ref().unwrap()["reason"],
+            json!("kernel_config_validation")
+        );
+
+        let runtime = tag_connect_failure(
+            AppError {
+                code: "internal",
+                message: "runtime_config_invalid".to_string(),
+                details: Some(json!({ "reason": "core-start-failed", "runtimeReason": null })),
+            },
+            "service",
+        );
+        assert_eq!(
+            runtime.details.as_ref().unwrap()["connectStage"],
+            json!("runtime")
+        );
+        assert_eq!(
+            runtime.details.as_ref().unwrap()["connectReason"],
+            json!("runtime_config_invalid")
+        );
+
+        let unknown_runtime = tag_connect_failure(
+            AppError {
+                code: "internal",
+                message: sentinel.to_string(),
+                details: Some(json!({ "reason": "core-start-failed" })),
+            },
+            "service",
+        );
+        assert_eq!(
+            unknown_runtime.details.as_ref().unwrap()["connectStage"],
+            json!("runtime")
+        );
+        assert_eq!(
+            unknown_runtime.details.as_ref().unwrap()["connectReason"],
+            json!("other_native_exception")
+        );
+        assert!(!unknown_runtime
+            .details
+            .as_ref()
+            .unwrap()
+            .to_string()
+            .contains(sentinel));
+
+        let service = tag_connect_failure(
+            AppError {
+                code: "permission_denied",
+                message: sentinel.to_string(),
+                details: Some(json!({ "reason": "vpn-not-authorized", "runtimeReason": null })),
+            },
+            "service",
+        );
+        assert_eq!(
+            service.details.as_ref().unwrap()["connectStage"],
+            json!("service")
+        );
+        assert_eq!(
+            service.details.as_ref().unwrap()["connectReason"],
+            json!("vpn-not-authorized")
+        );
+
+        let invoke = tag_connect_failure(
+            AppError::internal(format!("Android proxy start failed: {sentinel}")),
+            "invoke",
+        );
+        assert_eq!(
+            invoke.details.as_ref().unwrap()["connectStage"],
+            json!("invoke")
+        );
+        assert_eq!(
+            invoke.details.as_ref().unwrap()["connectReason"],
+            json!("native_invoke_failed")
+        );
+        assert!(!invoke
+            .details
+            .as_ref()
+            .unwrap()
+            .to_string()
+            .contains(sentinel));
+
+        let timed = tag_connect_failure_with_timings(
+            AppError::internal(sentinel),
+            "status",
+            Some(ConnectStageDurations {
+                admission_ms: Some(1),
+                prepare_ms: Some(12),
+                start_call_ms: Some(30002),
+                status_ms: Some(7),
+                total_ms: 30022,
+                failure_stage_ms: Some(12849),
+            }),
+        );
+        assert_eq!(
+            timed.details.as_ref().unwrap()["connectTimings"],
+            json!({
+                "admissionMs": 1,
+                "prepareMs": 12,
+                "startCallMs": 30002,
+                "statusMs": 7,
+                "totalMs": 30022,
+                "failureStageMs": 12849
+            })
+        );
+        assert!(!timed
+            .details
+            .as_ref()
+            .unwrap()
+            .to_string()
+            .contains(sentinel));
+    }
+
+    #[test]
+    fn start_receipt_mapping_distinguishes_stages_and_folds_unknown_native_text() {
+        let sentinel = "private-node.example/secret-token";
+
+        let prepare = tag_connect_failure(
+            AppError {
+                code: "invalid_argument",
+                message: sentinel.to_string(),
+                details: Some(json!({ "reason": "kernel_dns_validation" })),
+            },
+            "prepare",
+        );
+        assert_eq!(
+            prepare.details.as_ref().unwrap()["connectStage"],
+            json!("prepare")
+        );
+        assert_eq!(
+            prepare.details.as_ref().unwrap()["connectReason"],
+            json!("kernel_dns_validation")
+        );
+
+        let invoke = tag_connect_failure(AppError::internal(sentinel), "invoke");
+        assert_eq!(
+            invoke.details.as_ref().unwrap()["connectStage"],
+            json!("invoke")
+        );
+        assert_eq!(
+            invoke.details.as_ref().unwrap()["connectReason"],
+            json!("native_invoke_failed")
+        );
+
+        // Real VpnStartReceipt path: Kotlin maps JNI start_timeout_in_progress
+        // into reason=core-start-failed + message=start_timeout_in_progress.
+        let runtime_timeout = tag_connect_failure(
+            map_start_receipt_error(
+                start_receipt(
+                    Some("core-start-failed"),
+                    Some("start_timeout_in_progress"),
+                    None,
+                ),
+                "启动 Android 代理内核失败",
+            ),
+            "service",
+        );
+        assert_eq!(runtime_timeout.code, "internal");
+        assert_eq!(runtime_timeout.message, "start_timeout_in_progress");
+        assert_eq!(
+            runtime_timeout.details.as_ref().unwrap()["reason"],
+            json!("core-start-failed")
+        );
+        assert_eq!(
+            runtime_timeout.details.as_ref().unwrap()["connectStage"],
+            json!("runtime")
+        );
+        assert_eq!(
+            runtime_timeout.details.as_ref().unwrap()["connectReason"],
+            json!("start_timeout_in_progress")
+        );
+
+        // The receipt `error` field is also part of the real mapping input.
+        let runtime_from_error_field = tag_connect_failure(
+            map_start_receipt_error(
+                start_receipt(
+                    Some("core-start-failed"),
+                    None,
+                    Some("start_timeout_in_progress"),
+                ),
+                "启动 Android 代理内核失败",
+            ),
+            "service",
+        );
+        assert_eq!(
+            runtime_from_error_field.details.as_ref().unwrap()["connectReason"],
+            json!("start_timeout_in_progress")
+        );
+
+        // Service future wait timeout (35s in ZNetVpnService.requestStartProxy).
+        let service_timeout = tag_connect_failure(
+            map_start_receipt_error(
+                start_receipt(
+                    Some("vpn-start-timeout"),
+                    Some("等待代理内核启动超时"),
+                    None,
+                ),
+                "启动 Android 代理内核失败",
+            ),
+            "service",
+        );
+        assert_eq!(
+            service_timeout.details.as_ref().unwrap()["connectStage"],
+            json!("service")
+        );
+        assert_eq!(
+            service_timeout.details.as_ref().unwrap()["connectReason"],
+            json!("vpn-start-timeout")
+        );
+        assert_eq!(service_timeout.message, "等待代理内核启动超时");
+
+        // Known runtime failure code remains distinct from unknown native text.
+        let runtime_failure = tag_connect_failure(
+            map_start_receipt_error(
+                start_receipt(
+                    Some("core-start-failed"),
+                    Some("runtime_start_failed"),
+                    None,
+                ),
+                "启动 Android 代理内核失败",
+            ),
+            "service",
+        );
+        assert_eq!(
+            runtime_failure.details.as_ref().unwrap()["connectReason"],
+            json!("runtime_start_failed")
+        );
+
+        // Unknown native text falls back to a fixed category without copying it
+        // into the new diagnostic fields.
+        let other_native = tag_connect_failure(
+            map_start_receipt_error(
+                start_receipt(Some("core-start-failed"), Some(sentinel), None),
+                "启动 Android 代理内核失败",
+            ),
+            "service",
+        );
+        assert_eq!(
+            other_native.details.as_ref().unwrap()["connectStage"],
+            json!("runtime")
+        );
+        assert_eq!(
+            other_native.details.as_ref().unwrap()["connectReason"],
+            json!("other_native_exception")
+        );
+        assert!(!other_native
+            .details
+            .as_ref()
+            .unwrap()
+            .to_string()
+            .contains(sentinel));
+
+        let service_native = tag_connect_failure(
+            map_start_receipt_error(
+                start_receipt(Some("native-start-exception"), Some(sentinel), None),
+                "启动 Android 代理内核失败",
+            ),
+            "service",
+        );
+        assert_eq!(
+            service_native.details.as_ref().unwrap()["connectStage"],
+            json!("service")
+        );
+        assert_eq!(
+            service_native.details.as_ref().unwrap()["connectReason"],
+            json!("native-start-exception")
+        );
+        assert!(!service_native
+            .details
+            .as_ref()
+            .unwrap()
+            .to_string()
+            .contains(sentinel));
+
+        // Unknown receipt reason folds to service_error and preserves existing
+        // AppError semantics for known permission denial.
+        let unknown_service = tag_connect_failure(
+            map_start_receipt_error(
+                start_receipt(Some("unexpected-reason"), Some(sentinel), None),
+                "启动 Android 代理内核失败",
+            ),
+            "service",
+        );
+        assert_eq!(
+            unknown_service.details.as_ref().unwrap()["connectStage"],
+            json!("service")
+        );
+        assert_eq!(
+            unknown_service.details.as_ref().unwrap()["connectReason"],
+            json!("service_error")
+        );
+        assert!(!unknown_service
+            .details
+            .as_ref()
+            .unwrap()
+            .to_string()
+            .contains(sentinel));
+
+        let denied = map_start_receipt_error(
+            start_receipt(Some("vpn-not-authorized"), None, None),
+            "启动 Android 代理内核失败",
+        );
+        assert_eq!(denied.code, "permission_denied");
+        assert_eq!(denied.message, "已取消 VPN 授权，再次开启可重新申请");
+
+        let stop_unconfirmed = tag_connect_failure(
+            map_start_receipt_error(
+                start_receipt(Some("core-start-failed"), Some("runtime_stop_failed"), None),
+                "启动 Android 代理内核失败",
+            ),
+            "service",
+        );
+        assert_eq!(
+            stop_unconfirmed.details.as_ref().unwrap()["runtimeReason"],
+            json!("runtime_stop_failed")
+        );
+        assert_eq!(
+            stop_unconfirmed.details.as_ref().unwrap()["connectReason"],
+            json!("runtime_stop_failed")
+        );
     }
 
     #[test]

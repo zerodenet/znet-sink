@@ -4,6 +4,34 @@ export type SubscriptionFormat = 'auto' | 'zero-base64-json' | 'clash-yaml' | 'u
 
 export type ProxyDnsPreference = 'auto' | 'use-client' | 'use-profile';
 
+type RuleProviderDeclaration = { stage: 'declaration' } & (
+  | { format_class: 'declared_mrs' | 'unknown_token' | 'non_string';
+      behavior_class: 'omitted_or_empty' | 'domain' | 'ipcidr' | 'classical' }
+  | { format_class: 'declared_domain_set'; behavior_class: 'ipcidr' | 'classical' }
+);
+
+type GroupDiagnostic =
+  | { cause: 'list' | 'graph_group' | 'graph_outbound' | 'graph_conflict' | 'graph_target' | 'graph_schema' | 'graph_other' }
+  | { cause: 'name' | 'outbound_conflict' | 'group_conflict' | 'group_type' | 'member_list'; group_index: number }
+  | { cause: 'member_type' | 'member_empty' | 'member_reference'; group_index: number; member_index: number }
+  | { cause: 'count'; declared_groups: number; converted_groups: number }
+  | { cause: 'alignment'; group_index: number; declared_groups: number; converted_groups: number;
+      binding: 'explicit' | 'providers' | 'include' | 'mixed' | 'unspecified' };
+
+type NodeIssues = {
+  disposition: 'blocking' | 'advisory';
+  dynamic: boolean; relay: boolean; provider: boolean; ambiguous: boolean; duplicates: boolean;
+  other: number;
+  rows: Array<{
+    source: 'main' | 'provider' | 'provider_uri';
+    protocol: 'shadowsocks' | 'ssr' | 'vmess' | 'vless' | 'trojan' | 'socks5' | 'http' | 'hysteria2' | 'hysteria' | 'mieru' | 'other';
+    reason: 'shape' | 'identity' | 'dialer' | 'unsupported' | 'endpoint' | 'authentication' | 'plugin' | 'transport'
+      | 'web_socket' | 'grpc' | 'reality' | 'obfuscation' | 'tls' | 'option' | 'uri' | 'prefix_limit' | 'special'
+      | 'kernel_schema' | 'kernel_protocol' | 'kernel_other';
+    count: number;
+  }>;
+};
+
 export interface SubscriptionOptions {
   url: string;
   enabled: boolean;
@@ -41,10 +69,13 @@ export interface SubscriptionOptions {
   routingState?: 'pending' | 'blocked' | null;
   nodeWarning?: SubscriptionOptions['lastErrorDetail'];
   lastErrorDetail?:
+    | { source: 'main'; kind: 'group_pruned'; group?: GroupDiagnostic; index?: never; node_issues?: NodeIssues }
+    | { source: 'main'; kind: 'transport_connect'; connect_stage?: 'refused' | 'unreachable' | 'tls' | 'unexpected_eof'; index?: never; declaration?: never }
+    | { source: 'main'; kind: 'rule_provider_format'; index: number; declaration: RuleProviderDeclaration; node_issues?: NodeIssues }
     | { source: 'main'; kind: string | { http: { status: number } } | {
         nodes: { unsupported: number; invalid: number; duplicate: number };
-      }; index?: number }
-    | { source: 'rule'; kind: string; index: number; category: string; fields: number }
+      }; index?: number; declaration?: never; connect_stage?: never; node_issues?: NodeIssues }
+    | { source: 'rule'; kind: string; index: number; category: string; fields: number; node_issues?: NodeIssues }
     | { source: 'rules'; index: number; total: number; failure: string | {
         classical: { kind: string; rule: string; index: number; arguments: number };
       } }

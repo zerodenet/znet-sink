@@ -506,6 +506,7 @@
 				closeSheet();
 				return;
 			}
+			title = mobileApp.importErrorTitle ?? title;
 			message = mobileApp.importError || fallback;
 			detail = mobileApp.importErrorDetail;
 			if (mobileApp.importRetryable) {

@@ -1390,7 +1390,7 @@ struct Options<'a> {
     target_policy: TargetAddressPolicy,
 }
 mod diagnostics;
-pub use diagnostics::{get_with_diagnostics, RequestFailure, TransportFailure};
+pub use diagnostics::{get_with_diagnostics, ConnectStage, RequestFailure, TransportFailure};
 
 fn exchange(
     lease: &Lease,
@@ -1882,7 +1882,12 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
                             return Err(Error::Transport);
                         }
                     }
-                    *transport_failure = Some(diagnostics::sending(&error));
+                    let failure = diagnostics::sending(&error);
+                    *transport_failure = Some(if hop_resolver.is_some() {
+                        diagnostics::refine_connect(failure, &error)
+                    } else {
+                        failure
+                    });
                     return Err(Error::Transport);
                 }
             };

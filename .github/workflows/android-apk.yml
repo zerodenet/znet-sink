@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CORE_REV: 034143ec89e44ad0bc268480cad5afc539a7ddd9
+  CORE_REV: 4ad122d5e776768afbbeb9d32aa5795323671087
   NDK_VERSION: 27.3.13750724
   ZNET_MOBILE_RUNTIME_FEATURES: socks5,http,mixed,vless,hysteria2,shadowsocks,trojan,vmess,mieru,dns,wireguard
 

@@ -84,12 +84,13 @@ fn check_rule_set_condition_refs(
     defined_tags: &BTreeSet<String>,
 ) -> AppResult<()> {
     match condition {
-        RuleConditionConfig::RuleSet { tag } => {
+        RuleConditionConfig::RuleSet { tag, .. } => {
             if tag.trim().is_empty() || !defined_tags.contains(tag) {
                 return Err(failure("route.rule_sets", "invalid_rule_set", None));
             }
             Ok(())
         }
+        RuleConditionConfig::Not { item } => check_rule_set_condition_refs(item, defined_tags),
         RuleConditionConfig::And { items } | RuleConditionConfig::Or { items } => {
             for item in items {
                 check_rule_set_condition_refs(item, defined_tags)?;
@@ -110,6 +111,11 @@ fn replace_rule_set_conditions(condition: &mut Value) {
                 "type": "domain",
                 "values": ["authorized-rule-set.invalid"]
             });
+        }
+        Some("not") => {
+            if let Some(item) = object.get_mut("item") {
+                replace_rule_set_conditions(item);
+            }
         }
         Some("and" | "or") => {
             if let Some(items) = object.get_mut("items").and_then(Value::as_array_mut) {

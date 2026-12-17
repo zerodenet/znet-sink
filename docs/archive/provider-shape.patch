@@ -1,0 +1,370 @@
+--- a/src-tauri/Cargo.toml
++++ b/src-tauri/Cargo.toml
+@@ -93,0 +94 @@
++provider-shape-test = []
+--- a/src-tauri/src/services/proxy_config.rs
++++ b/src-tauri/src/services/proxy_config.rs
+@@ -1106,0 +1107 @@
++    let mut shapes = subscription_parser::shape::Counts::default();
+@@ -1158 +1159 @@
+-        let parsed = subscription_parser::parse_remote_inventory_diagnosed(
++        let parsed = subscription_parser::parse_observed_inventory(
+@@ -1159,0 +1161 @@
++            (has_providers && !deferred && download.is_none()).then_some(&mut shapes),
+@@ -1263,0 +1266,3 @@
++    let observe_failure = !scheduled && !waiting && has_providers
++        && warning.as_ref().is_some_and(|(_, reason)| *reason == Reason::SubscriptionParse)
++        && parsed.content.get("_blocked_source").is_some();
+@@ -1347,0 +1353,4 @@
++    let config = redact_for_ui(row);
++    if observe_failure && token.is_valid() && apply_outcome.is_none() {
++        shapes.publish(config.subscription.as_ref());
++    }
+@@ -1349 +1358 @@
+-        config: redact_for_ui(row),
++        config,
+--- a/src-tauri/src/services/subscription_parser.rs
++++ b/src-tauri/src/services/subscription_parser.rs
+@@ -21,0 +22,3 @@
++#[cfg(not(any(test, all(target_os = "android", feature = "provider-shape-test"))))]
++compile_error!("Isolated Android provider-shape-test source only");
++pub(crate) mod shape;
+@@ -22,0 +26 @@
++    parse_observed_inventory,
+--- a/src-tauri/src/services/subscription_parser/inventory.rs
++++ b/src-tauri/src/services/subscription_parser/inventory.rs
+@@ -96 +96 @@
+-        return clash_inventory(root, preserve_rules, Vec::new());
++        return clash_inventory(root, preserve_rules, Vec::new(), None);
+@@ -113,0 +114,11 @@
++    parse_observed_inventory(text, format, preserve_rules, bodies, source, None)
++}
++
++pub(crate) fn parse_observed_inventory(
++    text: &str,
++    format: SubscriptionFormat,
++    preserve_rules: bool,
++    bodies: Vec<(String, String)>,
++    source: &mut Option<ParsedSource>,
++    capture: Option<&mut shape::Counts>,
++) -> AppResult<Inventory> {
+@@ -117 +128 @@
+-        return clash_inventory(root, preserve_rules, bodies);
++        return clash_inventory(root, preserve_rules, bodies, capture);
+@@ -182,0 +194 @@
++    pub(super) shapes: shape::Counts,
+@@ -188 +200 @@
+-fn protocol_class(raw: &str) -> NodeProtocol {
++pub(super) fn protocol_class(raw: &str) -> NodeProtocol {
+@@ -349,0 +362 @@
++    capture: Option<&mut shape::Counts>,
+@@ -552,0 +566,3 @@
++    if let Some(out) = capture {
++        *out = nodes.invalid.shapes;
++    }
+--- a/src-tauri/src/services/subscription_parser/providers.rs
++++ b/src-tauri/src/services/subscription_parser/providers.rs
+@@ -563 +563,2 @@
+-            Some(&mut |scheme| {
++            Some(&mut |scheme, reason| {
++                stats.shapes.record(scheme, reason);
+--- a/src-tauri/src/services/subscription_parser/uri_list.rs
++++ b/src-tauri/src/services/subscription_parser/uri_list.rs
+@@ -5,0 +6 @@
++use super::shape::Why;
+@@ -130 +131,8 @@
+-    parse_list(content, ListKind::Subscription, skipped)
++    match skipped {
++        None => parse_list(content, ListKind::Subscription, None),
++        Some(record) => parse_list(
++            content,
++            ListKind::Subscription,
++            Some(&mut |scheme, _| record(scheme)),
++        ),
++    }
+@@ -136 +144 @@
+-    mut skipped: Option<&mut dyn FnMut(&str)>,
++    mut skipped: Option<&mut dyn FnMut(&str, Why)>,
+@@ -146 +154 @@
+-            Err(error) => {
++            Err((error, reason)) => {
+@@ -150 +158,4 @@
+-                record(line.split_once("://").map_or("", |(scheme, _)| scheme));
++                record(
++                    line.split_once("://").map_or("", |(scheme, _)| scheme),
++                    reason,
++                );
+@@ -177 +188 @@
+-                record("http");
++                record("http", Why::Collision);
+@@ -295 +306 @@
+-) -> AppResult<(String, Map<String, Value>)> {
++) -> Result<(String, Map<String, Value>), (AppError, Why)> {
+@@ -297 +308 @@
+-        return Err(line_error(line_no, "missing URI scheme"));
++        return Err((line_error(line_no, "missing URI scheme"), Why::NoScheme));
+@@ -302 +313,2 @@
+-            provider_http(rest).ok_or_else(|| line_error(line_no, "invalid HTTP proxy share link"))
++            return provider_http(rest)
++                .map_err(|why| (line_error(line_no, "invalid HTTP proxy share link"), why));
+@@ -309,2 +321,8 @@
+-        _ => Err(line_error(line_no, "unsupported proxy URI scheme")),
+-    }
++        _ => {
++            return Err((
++                line_error(line_no, "unsupported proxy URI scheme"),
++                Why::Unsupported,
++            ))
++        }
++    }
++    .map_err(|error| (error, Why::OtherParser))
+@@ -316,3 +334,3 @@
+-fn provider_http(rest: &str) -> Option<(String, Map<String, Value>)> {
+-    let (authority, fragment) = rest.split_once('#')?;
+-    let (encoded, endpoint) = authority.split_once('@')?;
++fn provider_http(rest: &str) -> Result<(String, Map<String, Value>), Why> {
++    let (authority, fragment) = rest.split_once('#').ok_or(Why::NoFragment)?;
++    let (encoded, endpoint) = authority.split_once('@').ok_or(Why::NoAuth)?;
+@@ -320 +338,7 @@
+-        return None;
++        return Err(if authority.contains('/') {
++            Why::Path
++        } else if authority.contains('?') {
++            Why::Options
++        } else {
++            Why::Fragment
++        });
+@@ -329,3 +353,3 @@
+-            return None;
+-        }
+-        percent_bytes(encoded, true)?
++            return Err(Why::AuthEscape);
++        }
++        percent_bytes(encoded, true).ok_or(Why::AuthEscape)?
+@@ -336 +360 @@
+-            .ok()?
++            .map_err(|_| Why::AuthEncoding)?
+@@ -338,2 +362,2 @@
+-    let pair = std::str::from_utf8(&decoded).ok()?;
+-    let (user, pass) = pair.split_once(':')?;
++    let pair = std::str::from_utf8(&decoded).map_err(|_| Why::AuthEncoding)?;
++    let (user, pass) = pair.split_once(':').ok_or(Why::AuthPair)?;
+@@ -345,3 +369,3 @@
+-        return None;
+-    }
+-    let (host, port) = endpoint.rsplit_once(':')?;
++        return Err(Why::AuthPair);
++    }
++    let (host, port) = endpoint.rsplit_once(':').ok_or(Why::NoPortSeparator)?;
+@@ -349,3 +373,7 @@
+-        return None;
+-    }
+-    let port = port.parse::<u16>().ok().filter(|p| *p != 0)?;
++        return Err(Why::Port);
++    }
++    let port = port
++        .parse::<u16>()
++        .ok()
++        .filter(|p| *p != 0)
++        .ok_or(Why::Port)?;
+@@ -353,2 +381,2 @@
+-        let ip = ip.strip_suffix(']')?;
+-        ip.parse::<std::net::Ipv6Addr>().ok()?;
++        let ip = ip.strip_suffix(']').ok_or(Why::Host)?;
++        ip.parse::<std::net::Ipv6Addr>().map_err(|_| Why::Host)?;
+@@ -358 +386 @@
+-            host.parse::<std::net::Ipv4Addr>().ok()?;
++            host.parse::<std::net::Ipv4Addr>().map_err(|_| Why::Host)?;
+@@ -371 +399 @@
+-            return None;
++            return Err(Why::Host);
+@@ -375 +403,2 @@
+-    let tag = String::from_utf8(percent_bytes(fragment, true)?).ok()?;
++    let tag = String::from_utf8(percent_bytes(fragment, true).ok_or(Why::Fragment)?)
++        .map_err(|_| Why::Fragment)?;
+@@ -384 +413 @@
+-        return None;
++        return Err(Why::Fragment);
+@@ -387 +416,4 @@
+-    Some((tag, super::build_http(fields.as_object()?)?))
++    Ok((
++        tag,
++        super::build_http(fields.as_object().ok_or(Why::Build)?).ok_or(Why::Build)?,
++    ))
+--- a/src-tauri/src/services/subscription_parser/shape.rs
++++ b/src-tauri/src/services/subscription_parser/shape.rs
+@@ -0,0 +1,174 @@
++//! Unpublished Android experiment. No per-line state, global counter or storage.
++use crate::models::proxy_config::{
++    MainFailure, NodeDisposition, NodeProtocol, NodeReason, NodeSource, RoutingState,
++    SubscriptionDiagnostic, SubscriptionFailureReason, SubscriptionOptions,
++};
++
++#[derive(Clone, Copy)]
++pub(super) enum Why {
++    NoScheme,
++    Unsupported,
++    OtherParser,
++    NoFragment,
++    NoAuth,
++    Path,
++    Options,
++    AuthEscape,
++    AuthEncoding,
++    AuthPair,
++    NoPortSeparator,
++    Port,
++    Host,
++    Fragment,
++    Build,
++    Collision,
++}
++
++#[derive(Default)]
++pub(crate) struct Counts {
++    bins: [u16; 17],
++    invalid: bool,
++}
++
++impl Counts {
++    pub(super) fn record(&mut self, scheme: &str, reason: Why) {
++        use Why::*;
++        let http = scheme.eq_ignore_ascii_case("http");
++        let https = scheme.eq_ignore_ascii_case("https");
++        let slot = match reason {
++            NoFragment => 0,
++            NoAuth => 1,
++            Path => 2,
++            Options => 3,
++            AuthEscape => 4,
++            AuthEncoding => 5,
++            AuthPair => 6,
++            NoPortSeparator => 7,
++            Port => 8,
++            Host => 9,
++            Fragment => 10,
++            Build => 11,
++            Collision => 12,
++            Unsupported if https => 13,
++            NoScheme => 14,
++            Unsupported
++                if !scheme
++                    .as_bytes()
++                    .first()
++                    .is_some_and(u8::is_ascii_alphabetic)
++                    || !scheme
++                        .bytes()
++                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.')) =>
++            {
++                15
++            }
++            Unsupported if super::inventory::protocol_class(scheme) == NodeProtocol::Other => 16,
++            Unsupported | OtherParser => {
++                self.invalid = true;
++                return;
++            }
++        };
++        if (slot < 13) != http || (slot == 13) != https {
++            self.invalid = true;
++            return;
++        }
++        if let Some(next) = self.bins[slot].checked_add(1) {
++            self.bins[slot] = next;
++        } else {
++            self.invalid = true;
++        }
++    }
++
++    // Restrict this test to the existing pure provider URI receipt. In particular,
++    // no history reads, partial summaries, other protocols or advisory warnings.
++    fn checked(self, sub: Option<&SubscriptionOptions>) -> Option<[u16; 17]> {
++        let sub = sub?;
++        if self.invalid
++            || sub.routing_state != Some(RoutingState::Blocked)
++            || sub.last_error_reason != Some(SubscriptionFailureReason::SubscriptionParse)
++            || sub.last_error.is_none()
++            || sub.node_warning.is_some()
++            || sub.pending_apply.is_some()
++        {
++            return None;
++        }
++        let SubscriptionDiagnostic::Main {
++            kind:
++                MainFailure::Nodes {
++                    invalid,
++                    unsupported: 0,
++                    duplicate: 0,
++                },
++            node_issues: Some(summary),
++            index: None,
++            group: None,
++            declaration: None,
++            connect_stage: None,
++        } = sub.last_error_detail.as_ref()?
++        else {
++            return None;
++        };
++        if !summary.provider
++            || summary.disposition != NodeDisposition::Blocking
++            || summary.other != 0
++            || summary.total()? != *invalid
++            || *invalid == 0
++            || summary.ambiguous
++            || summary.duplicates
++        {
++            return None;
++        }
++        let mut http = 0;
++        let mut other = 0;
++        for row in &summary.rows {
++            match (row.source, row.reason, row.protocol) {
++                (NodeSource::ProviderUri, NodeReason::Uri, NodeProtocol::Http) => http = row.count,
++                (NodeSource::ProviderUri, NodeReason::Uri, NodeProtocol::Other) => {
++                    other = row.count
++                }
++                _ => return None,
++            }
++        }
++        let sum = |slice: &[u16]| slice.iter().copied().map(usize::from).sum::<usize>();
++        if sum(&self.bins[..14]) != http || sum(&self.bins[14..]) != other {
++            return None;
++        }
++        Some(self.bins)
++    }
++
++    pub(crate) fn publish(self, sub: Option<&SubscriptionOptions>) {
++        if let Some(bins) = self.checked(sub) {
++            #[cfg(all(target_os = "android", feature = "provider-shape-test", not(test)))]
++            emit(&wire(bins));
++            #[cfg(test)]
++            let _ = bins;
++        }
++    }
++}
++
++// Exactly 17 five-digit counters, sixteen spaces and a terminating NUL.
++fn wire(bins: [u16; 17]) -> [u8; 102] {
++    let mut out = [b' '; 102];
++    for (dst, mut n) in out.chunks_exact_mut(6).zip(bins) {
++        for byte in dst[..5].iter_mut().rev() {
++            *byte = b'0' + (n % 10) as u8;
++            n /= 10;
++        }
++    }
++    out[101] = 0;
++    out
++}
++
++#[cfg(all(target_os = "android", feature = "provider-shape-test", not(test)))]
++fn emit(payload: &[u8; 102]) {
++    use std::ffi::{c_char, c_int};
++    #[link(name = "log")]
++    extern "C" {
++        fn __android_log_write(priority: c_int, tag: *const c_char, text: *const c_char) -> c_int;
++    }
++    // SAFETY: both buffers are NUL terminated and live through this synchronous call.
++    // No logger, format string, retry, fallback output or error reporting.
++    unsafe {
++        __android_log_write(4, c"ZNetShapeTest".as_ptr(), payload.as_ptr().cast());
++    }
++}

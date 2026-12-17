@@ -14,7 +14,7 @@ mod protect_retry;
 pub use control::ControlHandle;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use owner::ExternalTunSpec;
-pub use owner::{RuntimeEvidenceSnapshot, RuntimeOwner, StartOptions};
+pub use owner::{RuntimeEvidenceSnapshot, RuntimeFailureEvidence, RuntimeOwner, StartOptions};
 pub use zero_api::{
     AuthContext, CommandRequest, CommandResponse, Permission, QueryRequest, QueryResponse,
 };
