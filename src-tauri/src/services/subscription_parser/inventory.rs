@@ -323,7 +323,7 @@ fn clash_inventory(
     let (mut content, remote_rule_sets) = match composed {
         Ok((content, sets)) => {
             if warning.is_none() {
-                warning = group_issue(&root, &content, &resolved);
+                warning = group_issue(&root, &content, &resolved, &nodes.tags);
             }
             if count_proxy_nodes(&content) as usize != nodes.tags.len() {
                 warning.get_or_insert_with(|| diagnostic(MainFailure::Relay));
@@ -397,6 +397,7 @@ fn group_issue(
     root: &Value,
     content: &Value,
     resolved: &[(String, Vec<ConvertedClashProxy>)],
+    admitted: &BTreeSet<String>,
 ) -> Option<AppError> {
     let groups = root.get("proxy-groups")?;
     let Some(groups) = groups.as_array() else {
@@ -421,6 +422,21 @@ fn group_issue(
             })
         {
             return Some(diagnostic(MainFailure::GroupPruned));
+        }
+    }
+    // A validated dialer chain keeps the source tag on an appended relay,
+    // not on its renamed landing leaf. Only admit actual converted chains;
+    // missing targets and the complete graph still undergo validation below.
+    for chain in content["outbound_groups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .skip(groups.len())
+    {
+        if chain["type"] == "relay" {
+            if let Some(tag) = chain["tag"].as_str().filter(|tag| admitted.contains(*tag)) {
+                tags.insert(tag.to_owned());
+            }
         }
     }
     for g in groups {
@@ -732,6 +748,56 @@ mod tests {
             assert_eq!(group["type"], row.kind);
             let members: Vec<_> = row.outbounds.into_iter().map(|m| m.tag).collect();
             assert_eq!(group["outbounds"], json!(members));
+        }
+    }
+
+    #[test]
+    fn explicit_member_refers_to_converted_dialer_chain_not_landing() {
+        let leaf = "{name: B, type: socks5, server: example.invalid, port: 1081, dialer-proxy: A}";
+        let inline = NODE.replace(']', &format!(", {leaf}]"));
+        let dynamic =
+            format!("{NODE}\nproxy-providers: {{p: {{type: inline, payload: [{leaf}]}}}}");
+        for (source, extra) in [(inline, ""), (dynamic, ", use: [p]")] {
+            let input = format!("{source}\nproxy-groups: [{{name: T, proxies: [G,A]}}, {{name: G, proxies: [B,A]{extra}}}]\nrules: ['MATCH,T']");
+            let (parsed, issue) = inventory(&input).unwrap();
+            let graph = &parsed.content["outbound_groups"];
+            assert_eq!(graph.as_array().unwrap().len(), 3);
+            assert_eq!(graph[0]["outbounds"], json!(["G", "A"]));
+            assert_eq!(graph[1]["outbounds"], json!(["B", "A"]));
+            assert_eq!(graph[2]["tag"], "B");
+            assert_eq!(graph[2]["type"], "relay");
+            assert_eq!(graph[2]["proxies"][0], "A");
+            assert_eq!(
+                graph[2]["proxies"][1],
+                parsed.content["outbounds"][3]["tag"]
+            );
+            assert_ne!(graph[2]["proxies"][1], "B");
+            assert_eq!(parsed.content["route"]["final"]["outbound"], "T");
+            assert_eq!(parsed.node_count, 2);
+            assert!(issue.is_none());
+            assert!(parsed.content.get("_blocked_source").is_none());
+            assert!(zero_config::RuntimeConfig::parse(&parsed.content.to_string()).is_ok());
+            let profile = serde_json::from_value(json!({
+                "id":"fixture", "name":"fixture", "createdAtUnixMs":1, "updatedAtUnixMs":1,
+                "content":parsed.content,"subscription":{"url":"https://example.invalid/fixture"}
+            })).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let bundle = crate::configuration::compose::build_runtime_config(
+                &Default::default(), &profile, dir.path(), None,
+            ).unwrap();
+            crate::configuration::compose::validate_kernel_candidate(&bundle).unwrap();
+            assert_eq!(bundle.kernel_config["outbound_groups"], *graph);
+            assert_eq!(bundle.kernel_config["route"]["final"], parsed.content["route"]["final"]);
+            for invalid in [
+                input.replace("[B,A]", "[missing,A]"),
+                input.replace("name: G", "name: A"),
+                input.replace("[B,A]", "[T,B,A]"),
+                input.replace("dialer-proxy: A", "dialer-proxy: B"),
+            ] {
+                let (rejected, warning) = inventory(&invalid).unwrap();
+                assert!(warning.is_some());
+                assert!(rejected.content.get("_blocked_source").is_some());
+            }
         }
     }
 
