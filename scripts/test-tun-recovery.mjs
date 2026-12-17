@@ -125,6 +125,7 @@ test('source TUN declarations do not block cancelling client intent', async () =
 function storeHarness({ status, desired = true, restart = async () => ({}) }) {
   const notifications = [];
   const { guiState } = loadService('gui-state.svelte.ts', {
+    './store.svelte': { store: { interactionSurface: { features: new Map([['tun', { operable: true }]]) } } },
     './core': { getAppConfig: async () => ({ systemProxy: { tun: { enabled: desired } } }), restartCoreProcess: restart, trayUpdateStatus: async () => {} },
     './tun': { getGuiTunStatus: status },
     './toast.svelte': Object.fromEntries(['error', 'success', 'warning'].map((level) => [level, (message) => notifications.push({ level, message })])),

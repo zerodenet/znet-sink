@@ -122,16 +122,22 @@ async function testRetiredIpcConnectionsRotateEventSubscriptions() {
 }
 
 async function testWatchdogUsesIndependentIpc() {
-  const [monitor, health, protocol] = await Promise.all([
+  const [monitor, health, adapter, protocol] = await Promise.all([
     readFile(new URL('../src-tauri/src/runtime_host/monitor.rs', import.meta.url), 'utf8'),
     readFile(new URL('../src-tauri/src/runtime_host/monitor/health.rs', import.meta.url), 'utf8'),
+    readFile(new URL('../src-tauri/src/kernel/zero/adapter.rs', import.meta.url), 'utf8'),
     readFile(new URL('../src-tauri/src/kernel/protocol.rs', import.meta.url), 'utf8'),
   ]);
   assert.ok(monitor.includes('managed_ipc(state.inner())'));
-  assert.ok(health.includes('protocol::ping(Some(options(endpoint, timeout)))'));
-  assert.ok(protocol.includes('request_single_shot(json!({ "type": "ping" }), options)'));
+  const check = health.slice(health.indexOf('fn check('), health.indexOf('fn options('));
+  assert.ok(check.includes('state.active_kernel()'));
+  assert.ok(check.includes('adapter.probe_watchdog_liveness(options(endpoint, timeout))'));
+  const probe = adapter.match(/fn probe_watchdog_liveness[\s\S]*?\n    \}/)?.[0];
+  assert.ok(probe?.includes('protocol::ping(Some(options))'));
+  const ping = protocol.match(/pub async fn ping\([\s\S]*?\n\}/)?.[0];
+  assert.ok(ping?.includes('request_single_shot(json!({ "type": "ping" }), options)'));
   for (const shared of ['get_or_connect', 'ensure_healthy', 'subscribe_events', 'has_pending_requests']) {
-    assert.equal((monitor + health).includes(shared), false);
+    assert.equal((monitor + health + probe + ping).includes(shared), false);
   }
 }
 

@@ -47,7 +47,8 @@ async function harness(environment = {}, { ready = true } = {}) {
   };
   const stateRune = Object.assign(value => value, { raw: value => value });
   const context = createContext({ $state:stateRune,console:{warn(){}},Date,Set,Map,setTimeout,clearTimeout,setInterval,clearInterval,...environment });
-  const adapters = { './core':core, './tun':tun, './toast.svelte':{error(message){state.notifications.push(['error',message]);},success(message){state.notifications.push(['success',message]);},warning(message){state.notifications.push(['warning',message]);}}, './telemetry':{tracedOperation:async(_area,_name,action)=>action()} };
+  const features = new Map([['tun', { operable: true }], ['traffic', { operable: true }]]);
+  const adapters = { './store.svelte': { store: { interactionSurface: { features } } }, './core':core, './tun':tun, './toast.svelte':{error(message){state.notifications.push(['error',message]);},success(message){state.notifications.push(['success',message]);},warning(message){state.notifications.push(['warning',message]);}}, './telemetry':{tracedOperation:async(_area,_name,action)=>action()} };
   const cache=new Map();
   async function load(url) {
     if(cache.has(url))return cache.get(url);
@@ -76,8 +77,21 @@ async function harness(environment = {}, { ready = true } = {}) {
   }
   const tray=await load(new URL('../src/lib/services/tray-actions.ts',import.meta.url).href);
   await tray.evaluate();
-  return {state,gui,handleTrayAction:tray.namespace.handleTrayAction};
+  return {state,gui,features,handleTrayAction:tray.namespace.handleTrayAction};
 }
+
+test('lite connects through the system proxy alone when the kernel lacks tun support', async t => {
+  const { gui, state, features } = await harness();
+  t.after(() => gui.destroy());
+  features.set('tun', { operable: false, reason: 'kernel fixture does not support tun' });
+  state.connection.systemProxyEnabled = false;
+  state.tun = null;
+  await gui.refreshAll();
+  assert.equal(gui.canConnect, true);
+  await gui.connect();
+  assert.equal(gui.isConnected, true);
+  assert.deepEqual(state.calls, ['connect']);
+});
 
 test('startup unlocks the shell while runtime observations continue in the background', async t => {
   const {gui,state}=await harness({}, {ready:false});t.after(()=>gui.destroy());
