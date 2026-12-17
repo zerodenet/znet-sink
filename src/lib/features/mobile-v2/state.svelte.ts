@@ -5444,9 +5444,10 @@ class MobileV2AppStore {
     if (current?.revision != null && config.revision < current.revision) return;
     this.profileReceiptEpoch++;
     const row = projectMobileProfile(config, activeId);
-    const exists = this.profiles.some(p => p.id === row.id);
     const next = this.profiles.map(p => p.id === row.id ? row : { ...p, active: p.id === activeId });
-    this.profiles = exists ? next : [row, ...next];
+    // The host assigns new configs the next position; updates keep their slot.
+    if (!current) next.push(row);
+    this.profiles = next;
     this.reconcilePreview([config]);
   }
 

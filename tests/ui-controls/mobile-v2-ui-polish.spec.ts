@@ -92,7 +92,7 @@ async function openUiPolishFixture(
     gridFixture?: 'group' | 'flat' | 'groups';
     subscriptionAvatars?: boolean;
     probeFixture?: boolean;
-    profileOrderFixture?: boolean;
+    profileOrderFixture?: boolean | 'imports';
     forceGuide?: boolean;
     nullBootstrap?: boolean;
     dnsSettingsFixture?: boolean;
@@ -124,7 +124,7 @@ async function openUiPolishFixture(
     gridFixture?: 'group' | 'flat' | 'groups';
     subscriptionAvatars?: boolean;
     probeFixture?: boolean;
-    profileOrderFixture?: boolean;
+    profileOrderFixture?: boolean | 'imports';
     dnsSettingsFixture?: boolean;
     clientReleases?: FixtureClientRelease[];
   }) => {
@@ -166,7 +166,7 @@ async function openUiPolishFixture(
     const orderNodes = ['ALPHA-01', 'BETA-02', 'GAMMA-03', 'DELTA-04', 'EPSILON-05', 'ZETA-06'].map((tag, index) => ({
       tag, type: ['vless', 'trojan', 'shadowsocks', 'hysteria2'][index % 4],
     }));
-    let orderActiveId = 'order-2';
+    let orderActiveId: string | null = 'order-2';
     let orderGeneration = 0;
     const orderProfiles = [
       ['order-1', '测试订阅甲'],
@@ -179,7 +179,17 @@ async function openUiPolishFixture(
       subscription: { url: `https://example.test/${id}`, enabled: true, nodeCount: orderNodes.length },
       content: { outbounds: orderNodes.map(({ tag, type }) => ({ tag, protocol: { type } })) },
     }));
-    if (opts.profileOrderFixture) {
+    // Persist the simulated host across reloads, not the mobile store.
+    const incremental = opts.profileOrderFixture === 'imports';
+    const persistHost = () => {
+      if (incremental) sessionStorage.setItem('fixture-host', JSON.stringify({ orderProfiles, orderActiveId, orderGeneration }));
+    };
+    if (incremental) {
+      const saved = JSON.parse(sessionStorage.getItem('fixture-host') ?? 'null');
+      orderProfiles.splice(0, orderProfiles.length, ...(saved?.orderProfiles ?? []));
+      orderActiveId = saved?.orderActiveId ?? null;
+      orderGeneration = saved?.orderGeneration ?? 0;
+    } else if (opts.profileOrderFixture) {
       // A blocked receipt can still carry saved groups, but has no usable route.
       Object.assign(orderProfiles[0].subscription, { routingState: 'blocked', lastErrorReason: 'rule_provider_format' });
       Object.assign(orderProfiles[0].content, { outbound_groups: [
@@ -603,6 +613,7 @@ async function openUiPolishFixture(
               orderGeneration += 1;
             }
             opts.app.activeProxyConfigId = orderActiveId;
+            persistHost();
             return { trigger: 'switch-config', profileId: id, status: 'not-submitted' };
           }
           case 'proxy_config_sync_subscription': {
@@ -612,11 +623,12 @@ async function openUiPolishFixture(
             if (!target) throw { code: 'not_found' };
             target.revision += 1;
             target.updatedAtUnixMs = Date.now();
+            persistHost();
             return {
               config: structuredClone({ ...target, active: target.id === orderActiveId }),
               contentUpdated: true,
               ruleSetsUpdated: 0,
-              applyOutcome: { trigger: 'subscription-updated', profileId: id, status: 'not-submitted' },
+              applyOutcome: id === orderActiveId ? { trigger: 'subscription-updated', profileId: id, status: 'not-submitted' } : null,
             };
           }
           case 'subscriptions_list':
@@ -686,7 +698,27 @@ async function openUiPolishFixture(
               (window as any).__finishFixturePaste = resolve;
             });
           case 'proxy_config_add_subscription':
+            if (incremental) {
+              const { url, name } = args?.input as { url: string; name: string };
+              const config = {
+                id: name, name, position: orderProfiles.length, format: 'zero', revision: 1, active: false,
+                createdAtUnixMs: Date.now(), updatedAtUnixMs: Date.now(),
+                subscription: { url, enabled: true, nodeCount: orderNodes.length },
+                content: { outbounds: orderNodes.map(({ tag, type }) => ({ tag, protocol: { type } })) },
+              };
+              orderProfiles.push(config);
+              persistHost();
+              return { config: structuredClone(config), contentUpdated: true, ruleSetsUpdated: 0, applyOutcome: null };
+            }
             throw { code: 'permission_denied', message: '测试拒绝添加配置' };
+          case 'proxy_config_remove': {
+            const { id } = args?.input as { id: string };
+            const index = orderProfiles.findIndex(profile => profile.id === id);
+            if (!incremental || index < 0 || orderActiveId === id) throw { code: 'conflict' };
+            orderProfiles.splice(index, 1);
+            persistHost();
+            return { removedId: id, wasActive: false, nextActiveId: orderActiveId, stoppedRuntime: false };
+          }
           case 'gui_probe_history':
             if (opts.profileOrderFixture) {
               const active = orderProfiles.find(profile => profile.id === orderActiveId);
@@ -1753,6 +1785,47 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await current.getByRole('button', { name: '返回当前配置：测试订阅乙' }).click();
     await expect(current).toHaveAttribute('aria-label', '当前配置 测试订阅乙');
     expect(await activeChoice.getAttribute('title')).toBe(before);
+  });
+
+  test('Incremental subscription receipts keep host order before and after full reads', async ({ page }) => {
+    await openUiPolishFixture(page, 'shell-toast', { profileOrderFixture: 'imports' });
+    type Fixture = Window & { __probePerfFixture: { app: typeof import('../../src/lib/features/mobile-v2/state.svelte').mobileApp } };
+    const nodes = page.getByRole('button', { name: '节点', exact: true });
+    const cards = page.locator('[data-profile-card]');
+    const order = () => cards.evaluateAll(rows => rows.map(row => row.getAttribute('data-profile-card')).join(''));
+    const current = (id: string) => expect(page.locator(`[data-profile-card="${id}"]`)).toHaveAttribute('aria-label', `当前配置 ${id}`);
+    await nodes.click();
+    const receipts = [];
+    for (const id of 'ABCD') {
+      expect(await page.evaluate(id => (window as unknown as Fixture).__probePerfFixture.app.importSubscriptionLink(
+        `https://example.invalid/${id}`, id), id)).toBe(true);
+      receipts.push(await order());
+      // A full read after B, then only single-row receipts for C and D.
+      if (id === 'B') await page.evaluate(() => (window as unknown as Fixture).__probePerfFixture.app.refreshAll());
+    }
+    await current('A');
+    expect.soft(receipts).toEqual(['A', 'AB', 'ABC', 'ABCD']);
+    await page.getByRole('button', { name: '刷新订阅 B' }).click();
+    await expect(page.locator('[data-slot="mobile-status-toast"]')).toContainText('订阅更新成功');
+    await current('A');
+    expect.soft(await order()).toBe('ABCD');
+    await page.getByRole('button', { name: '预选节点：C' }).click();
+    await expect(page.getByRole('button', { name: '返回当前配置：A' })).toBeVisible();
+    expect.soft(await order()).toBe('ABCD');
+    await page.getByRole('button', { name: '切换到此配置' }).click();
+    await current('C');
+    expect(await order()).toBe('ABCD');
+    await page.getByRole('button', { name: '刷新订阅 C' }).click();
+    await expect(page.locator('[data-slot="mobile-status-toast"]')).toContainText('订阅更新成功');
+    expect(await order()).toBe('ABCD');
+    await page.goto('/mobile-v2-ui-polish.html?view=shell-toast&cold-start');
+    await expect(page.locator('[data-fixture-ready="true"]')).toBeVisible();
+    await nodes.click();
+    await current('C');
+    expect(await order()).toBe('ABCD');
+    expect(await page.evaluate(() => (window as unknown as Fixture).__probePerfFixture.app.deleteProfile('B'))).toBe(true);
+    await current('C');
+    expect(await order()).toBe('ACD');
   });
 
   test('Node profile cards keep persisted order through activation, expansion, refresh and re-entry', async ({ page }) => {
