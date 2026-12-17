@@ -24,6 +24,9 @@ function tunService({
   status, stop, start = () => {}, recover = () => {}, profile = {},
   settings = { systemProxy: { tun: { enabled: true } }, dns: { servers: { upstream: { type: 'udp', host: '1.1.1.1' } } } },
   readEffective = () => settings,
+  connectionStatus = () => ({ coreAvailable: true, processState: 'running' }),
+  coreHealth = () => ({ healthy: true }),
+  startCore = () => { calls.push('start_core'); },
 }) {
   const config = settings;
   const calls = [];
@@ -42,8 +45,9 @@ function tunService({
       async getAppConfig() { return config; },
       async getClientSettings() { return readEffective(); },
       async getGuiZeroCapabilities() { return null; },
-      async getGuiConnectionStatus() { return { coreAvailable: true }; },
-      async getGuiCoreHealth() { return { healthy: true }; },
+      async getGuiConnectionStatus() { return connectionStatus(); },
+      async getGuiCoreHealth() { return coreHealth(); },
+      async startCoreProcess() { return startCore(); },
       async updateAppConfig(patch) { calls.push(`save:${patch.systemProxy.tun.enabled}`); Object.assign(config.systemProxy.tun, patch.systemProxy.tun); },
     },
     '$lib/services/kernel-capabilities': { projectClientKernelFeatures: () => ({
@@ -275,4 +279,36 @@ test('destroyed runtime owner rejects delayed TUN reads and saved-intent fallbac
   await read;
   assert.equal(state.tunStatus, previous);
   assert.equal(state.isTunEnabled, false);
+});
+
+test('TUN enable works on a degraded-but-reachable kernel without starting a duplicate process', async () => {
+  let enabled = false;
+  const { service, calls } = tunService({
+    status: () => ({ ...snapshot(enabled), healthy: enabled }),
+    start: () => { enabled = true; },
+    connectionStatus: () => ({ coreAvailable: true, processState: 'running', healthy: false, forwardingReady: false }),
+    coreHealth: () => ({ healthy: false, healthStatus: 'degraded', forwardingReady: false }),
+  });
+  const confirmed = await service.enableGuiTun();
+  assert.equal(confirmed.enabled, true);
+  assert.equal(confirmed.healthy, true);
+  assert.ok(!calls.includes('start_core'), 'must not spawn duplicate kernel when IPC is reachable');
+  assert.deepEqual(calls, ['save:true', 'start']);
+});
+
+test('TUN enable refuses to start a duplicate kernel when process is alive but IPC is unreachable', async () => {
+  const { service, calls } = tunService({
+    status: () => ({ ...snapshot(false), healthy: false }),
+    connectionStatus: () => ({
+      coreAvailable: false,
+      processState: 'running',
+      healthProbeErrorCode: 'timeout',
+      healthProbeError: 'IPC request timed out',
+    }),
+  });
+  await assert.rejects(
+    service.enableGuiTun(),
+    (err) => String(err?.message ?? err).includes('未重复启动内核'),
+  );
+  assert.ok(!calls.includes('start_core'), 'must not call startCoreProcess when processState === running');
 });

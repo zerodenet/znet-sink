@@ -14,7 +14,18 @@
   let mode = $state<ProxyMode>('rule');
   let updatedAt = $state(Date.now());
   let connectionError = $state<string | null>(scenario === 'proxy-unknown' ? '状态查询失败' : null);
-  let connection = $state<ConnectionStatus>({ state:'connected', processState:'running', coreAvailable:true, systemProxyEnabled:scenario !== 'partial', processPid:321, localProxyHost:'127.0.0.1', localProxyPort:7890 });
+  let connection = $state<ConnectionStatus>({
+    state: scenario === 'kernel-degraded' ? 'disconnected' : 'connected',
+    processState:'running',
+    coreAvailable:true,
+    healthy: scenario === 'kernel-degraded' ? false : true,
+    healthStatus: scenario === 'kernel-degraded' ? 'degraded' : 'healthy',
+    forwardingReady: scenario === 'kernel-degraded' ? false : true,
+    systemProxyEnabled:scenario !== 'partial',
+    processPid:321,
+    localProxyHost:'127.0.0.1',
+    localProxyPort:7890,
+  });
   let tun = $state<GuiManagedTunStatus>({ key:'tun', supported:true, enabled:scenario !== 'desired', desiredEnabled:true, healthy:!['desired','failure','recovery-rejected','recovery-error'].includes(scenario), state:scenario === 'desired' ? 'stopped' : 'running', addresses:[], lastError:['failure','recovery-rejected','recovery-error'].includes(scenario) ? '出口恢复失败' : undefined,
     autoRoute:true,dualStack:true,strictRoute:true,dnsHijack:false,fakeIpEnabled:false,dnsHijackedQueries:0,networkGeneration:1,ipv6ToIpv4Fallbacks:0,managedByConfig:false,ipv4Egress:{availability:'available'},addressFamilyPolicy:scenario === 'ipv6-required' ? 'ipv6_only' : 'prefer_ipv4',ipv6Egress:{availability:scenario === 'ipv4-only-network' || scenario === 'ipv6-required' ? 'unavailable' : 'available'},
   });
@@ -67,7 +78,27 @@
     overviewData.applyTrafficRateSample({ sampledAtUnixMs:at, stable:true, uploadBytesPerSec:80000, downloadBytesPerSec:500000, totalUploadBytes:12000000, totalDownloadBytes:320000000, connectionCount:4 });
   }
   $effect(() => {
-    Object.assign(guiState, { connection, connectionUpdatedAt:updatedAt, connectionError, coreOverview:{coreState:'running'},
+    Object.assign(guiState, { connection, connectionUpdatedAt:updatedAt, connectionError, coreOverview: scenario === 'kernel-degraded'
+      ? {
+          coreState: 'running',
+          processAlive: true,
+          healthy: false,
+          healthStatus: 'degraded',
+          forwardingReady: false,
+          degradedReasons: ['last_config_apply_failed:prepare'],
+          isolatedComponents: 1,
+          isolatedInbounds: 2,
+          pendingCleanup: true,
+          lastConfigApply: {
+            succeeded: false,
+            stage: 'prepare',
+            retryable: true,
+            rollbackStatus: 'not_needed',
+            error: 'bind conflict on 127.0.0.1:7890',
+            recordedAtUnixMs: updatedAt,
+          },
+        }
+      : {coreState:'running'},
       selfTest, selfTestUpdatedAt:updatedAt, tunStatus:tun, tunStatusError:null,
       proxyMode:{currentMode:mode,availableModes:scenario === 'limited' ? ['rule','direct'] : ['rule','global','direct']},
       policyGroups:groups, policyGroupsUpdatedAt:updatedAt, policyGroupsError:null, configNodes:[],

@@ -1,5 +1,6 @@
 import type {
   ConnectionStatus,
+  CoreHealthStatus,
   CoreOverview,
   GuiDeviceLoadSnapshot,
   GuiOutboundDeviceHealth,
@@ -10,6 +11,14 @@ import type {
   SelfTestSnapshot,
 } from '$lib/types/gui-api';
 import type { GuiManagedTunStatus } from '$lib/types/tun';
+import {
+  configApplyStageLabel,
+  degradedReasonLabel,
+  effectiveForwardingReady,
+  healthProbeErrorSummary,
+  resolveHealthStatus,
+  rollbackStatusLabel,
+} from '$lib/services/kernel-health';
 
 export type Destination = 'core' | 'tun' | 'dns' | 'network' | 'logs' | 'nodes' | 'profiles' | 'connections' | 'endpoints';
 export interface Finding { title: string; detail: string; target: Destination; severity: 'error' | 'warning' }
@@ -296,7 +305,10 @@ export function buildOverview(input: OverviewInput) {
   if (input.connectionError) add('运行状态更新失败', input.connectionError, 'logs');
   else if (stale) add('运行状态尚未确认', '等待新的状态响应，保留的信息不能证明当前网络可用。', 'core');
   if (c?.processState === 'failed') add('内核进程异常退出', c.processExitReason || c.message || '查看退出原因和内核日志。', 'logs', 'error');
-  else if (running && !c?.coreAvailable) add('进程存在，控制接口未就绪', '请检查内核启动和控制接口错误；进程运行不代表代理可用。', 'logs', 'error');
+  else if (running && !c?.coreAvailable) {
+    const probe = healthProbeErrorSummary(c?.healthProbeErrorCode, c?.healthProbeError);
+    add(probe.title, probe.detail, 'logs', 'error');
+  }
   if (!stale && proxyEnabled && c?.systemProxyEnabled === false) add('系统代理仍在开启', '此代理未由本应用接管，仍可能改变出口 IP。点击“处理系统代理”可接管或清除。', 'network');
   if (!stale && !c?.coreAvailable && c?.systemProxyEnabled) add('系统代理已开启但内核未就绪', '代理请求可能无法转发；请启动内核或在代理设置中关闭系统代理。', 'network', 'error');
   if (input.tunError) add('TUN 状态无法确认', input.tunError, 'tun');
@@ -348,10 +360,66 @@ export function buildOverview(input: OverviewInput) {
       'warning',
     );
   }
-  const isolatedComponents = ready ? (input.core?.isolatedComponents ?? 0) : 0;
-  const isolatedInbounds = ready ? (input.core?.isolatedInbounds ?? 0) : 0;
-  const pendingCleanup = ready && input.core?.pendingCleanup === true;
-  const lastConfigApply = ready ? input.core?.lastConfigApply : undefined;
+  // Preserve kernel health/isolation/apply diagnostics whenever the snapshot
+  // is fresh and either control IPC responded OR a health payload is present.
+  // Never drop degraded diagnostics just because `healthy === false`.
+  const hasCoreDiagnostics = !stale && (
+    ready
+    || (!!input.core && (
+      input.core.isolatedComponents != null
+      || input.core.isolatedInbounds != null
+      || input.core.pendingCleanup === true
+      || input.core.lastConfigApply != null
+      || (input.core.degradedReasons?.length ?? 0) > 0
+      || input.core.forwardingReady !== undefined
+      || input.core.healthy !== undefined
+      || input.core.healthStatus !== undefined
+    ))
+  );
+  const healthStatus: CoreHealthStatus = ready
+    ? resolveHealthStatus(input.core, c)
+    : hasCoreDiagnostics
+      ? resolveHealthStatus(input.core, c)
+      : 'unknown';
+  const forwardingReady = hasCoreDiagnostics
+    ? effectiveForwardingReady(input.core, c)
+    : undefined;
+  const degradedReasons = hasCoreDiagnostics ? (input.core?.degradedReasons ?? []) : [];
+  const isolatedComponents = hasCoreDiagnostics ? (input.core?.isolatedComponents ?? 0) : 0;
+  const isolatedInbounds = hasCoreDiagnostics ? (input.core?.isolatedInbounds ?? 0) : 0;
+  const pendingCleanup = hasCoreDiagnostics && input.core?.pendingCleanup === true;
+  const lastConfigApply = hasCoreDiagnostics ? input.core?.lastConfigApply : undefined;
+  const probeSource = hasCoreDiagnostics ? input.core?.probeSource : undefined;
+  const coreInstanceId = hasCoreDiagnostics ? (input.core?.coreInstanceId ?? c?.coreInstanceId) : undefined;
+  const configGeneration = hasCoreDiagnostics ? (input.core?.configGeneration ?? c?.configGeneration) : undefined;
+  const kernelDegraded = hasCoreDiagnostics && (
+    healthStatus === 'degraded'
+    || forwardingReady === false
+    || isolatedComponents > 0
+    || isolatedInbounds > 0
+    || pendingCleanup
+    || degradedReasons.length > 0
+  );
+  if (ready && forwardingReady === false) {
+    const reasonSummary = degradedReasons.length
+      ? `（${degradedReasons.map(degradedReasonLabel).join('；')}）`
+      : '';
+    if (c?.systemProxyEnabled) {
+      add(
+        '系统代理已开启，但内核转发未就绪',
+        `控制接口仍可操作，但当前转发能力受限${reasonSummary}；请查看诊断详情或重新应用有效配置。`,
+        'logs',
+        'error',
+      );
+    } else {
+      add(
+        '内核转发能力未就绪',
+        `控制接口可通信，仍可管理 TUN 与配置${reasonSummary}；请检查降级原因或重新应用配置。`,
+        'logs',
+        'error',
+      );
+    }
+  }
   if (pendingCleanup) {
     add(
       '内核正在清理旧资源',
@@ -367,25 +435,73 @@ export function buildOverview(input: OverviewInput) {
     ].filter(Boolean);
     add(
       '部分内核组件已隔离',
-      `内核已隔离 ${parts.join('、')}，其余流量不受影响；可查看日志或重新应用配置恢复。`,
+      `内核已隔离 ${parts.join('、')}，${forwardingReady === false ? '当前转发能力受限' : '其余流量不受影响'}；可查看日志或重新应用配置恢复。`,
       'logs',
-      'warning',
+      forwardingReady === false ? 'error' : 'warning',
     );
   }
   if (lastConfigApply && !lastConfigApply.succeeded) {
-    const stageLabels: Record<string, string> = {
-      prepare: '准备校验',
-      reconcile: '运行切换',
-      rollback: '回滚恢复',
-      complete: '已完成',
-    };
-    const stageText = lastConfigApply.stage ? (stageLabels[lastConfigApply.stage] ?? lastConfigApply.stage) : '未知阶段';
+    const stageText = configApplyStageLabel(lastConfigApply.stage);
+    const rollback = lastConfigApply.rollbackStatus;
     const retryText = lastConfigApply.retryable ? '可安全重试' : '请等待清理完成后再重试';
+    if (rollback === 'restored') {
+      add(
+        '新配置未能应用，已恢复原配置',
+        `阶段：${stageText} · 已确认恢复原运行配置，${lastConfigApply.retryable ? '可修改后安全重新提交' : '请等待清理完成后再重试'}。`,
+        'profiles',
+        lastConfigApply.retryable && forwardingReady !== false ? 'warning' : 'error',
+      );
+    } else if (rollback === 'not_needed') {
+      add(
+        '新配置未生效，原运行状态未受影响',
+        `阶段：${stageText} · 原运行配置保持不变，${lastConfigApply.retryable ? '可修改后安全重新提交' : '请等待清理完成后再重试'}。`,
+        'profiles',
+        lastConfigApply.retryable && forwardingReady !== false ? 'warning' : 'error',
+      );
+    } else if (rollback === 'failed') {
+      add(
+        '配置应用与回滚均未成功',
+        `阶段：${stageText} · 回滚失败，不建议重复提交配置；请查看日志或重启内核恢复。`,
+        'logs',
+        'error',
+      );
+    } else if (rollback === 'unconfirmed') {
+      add(
+        '配置应用失败，恢复结果待确认',
+        `阶段：${stageText} · 回滚结果尚无法确认，暂不建议重复提交；请重新检查运行状态或重启内核。`,
+        'logs',
+        'error',
+      );
+    } else {
+      add(
+        '最近一次配置应用未成功',
+        `阶段：${stageText} · ${rollbackStatusLabel(rollback)} · ${retryText}。`,
+        'profiles',
+        lastConfigApply.retryable ? 'warning' : 'error',
+      );
+    }
+  }
+  if (
+    ready
+    && healthStatus === 'degraded'
+    && forwardingReady !== false
+    && !pendingCleanup
+    && isolatedComponents === 0
+    && isolatedInbounds === 0
+    && !(lastConfigApply && !lastConfigApply.succeeded)
+  ) {
+    const reasonSummary = degradedReasons.length
+      ? degradedReasons.map(degradedReasonLabel).join('；')
+      : '旧版内核未上报详细降级原因，控制接口仍可管理，请查看日志确认状态。';
+    add('内核局部运行降级', reasonSummary, 'logs', 'warning');
+  } else if (ready && healthStatus === 'unknown') {
     add(
-      '最近一次配置应用未成功',
-      `阶段：${stageText} · ${retryText}。`,
-      'profiles',
-      lastConfigApply.retryable ? 'warning' : 'error',
+      '内核健康状态待确认',
+      probeSource === 'ping_fallback'
+        ? '控制接口可通信，但旧版内核不支持健康详情查询，转发与组件健康待确认。'
+        : '控制接口可通信，但内核未上报完整健康状态。',
+      'logs',
+      'warning',
     );
   }
   // Self-test is a separate observation: only fresh failures affect the header.
@@ -493,6 +609,13 @@ export function buildOverview(input: OverviewInput) {
         : String(tun.networkGeneration),
     outboundDevices,
     controlLink: ready ? input.core?.controlLink : undefined,
+    healthStatus,
+    forwardingReady,
+    degradedReasons,
+    kernelDegraded,
+    probeSource,
+    coreInstanceId,
+    configGeneration,
     isolatedComponents,
     isolatedInbounds,
     pendingCleanup,
@@ -568,18 +691,20 @@ export function capturePresentation(model: OverviewModel, systemProxy: boolean, 
   const powerOn = systemProxy || tunEnabled || tunDesired;
   const stopError = model.tunConfirmed && !tunEnabled && !!model.tunSnapshot?.lastError;
   const tunFailed = model.tunSnapshot?.healthy === false || !!model.egress.issue || model.tunSnapshot?.hostDns?.state === 'error';
-  const healthy = model.ready && model.tunConfirmed && (!tunDesired || tunEnabled) && (systemProxy || tunEnabled && model.tunSnapshot?.autoRoute === true) && (!tunEnabled || model.tunSnapshot?.healthy === true && !tunFailed);
+  const forwardingBlocked = model.ready && model.forwardingReady === false;
+  const healthy = model.ready && !forwardingBlocked && model.tunConfirmed && (!tunDesired || tunEnabled) && (systemProxy || tunEnabled && model.tunSnapshot?.autoRoute === true) && (!tunEnabled || model.tunSnapshot?.healthy === true && !tunFailed);
   const label = busy ? '正在更新代理状态'
     : model.stale || (model.ready && !model.tunConfirmed) ? '运行状态待确认'
     : stopError ? 'TUN 停止后仍有错误'
     : powerOn && !model.ready ? '内核未就绪'
+    : forwardingBlocked ? '内核转发受限'
     : tunEnabled && (model.tunSnapshot?.healthy !== true || tunFailed) ? 'TUN 运行异常'
     : healthy && systemProxy && tunEnabled ? '系统代理与 TUN 已开启'
     : systemProxy && tunDesired ? '系统代理已开启 · TUN 已停止'
     : systemProxy ? '仅系统代理已开启'
     : tunEnabled ? '仅 TUN 已开启'
     : tunDesired ? 'TUN 等待恢复' : '代理已关闭';
-  return { powerOn, healthy, label, warning: !busy && (model.stale || stopError || powerOn && !healthy), failed: stopError || model.tunConfirmed && tunEnabled && tunFailed };
+  return { powerOn, healthy, label, warning: !busy && (model.stale || stopError || forwardingBlocked || powerOn && !healthy), failed: stopError || forwardingBlocked || model.tunConfirmed && tunEnabled && tunFailed };
 }
 
 

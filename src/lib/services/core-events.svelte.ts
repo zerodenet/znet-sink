@@ -468,9 +468,9 @@ class CoreEventsService {
       return;
     }
 
-    // ── 内核状态变化（引擎启动/停止）──
+    // ── 内核状态变化（引擎启动/停止/降级）──
     if (eventType === 'core.statusChanged') {
-      this._handleCoreStatus(data);
+      this._handleCoreStatus(data, event.sourceEventType);
       return;
     }
 
@@ -605,18 +605,26 @@ class CoreEventsService {
     // actionable response.
   }
 
-  private _handleCoreStatus(data: unknown) {
+  private _handleCoreStatus(data: unknown, sourceEventType?: string) {
     const obj = data && typeof data === 'object' ? data as Record<string, unknown> : null;
     if (!obj) return;
 
     const healthy = typeof obj['healthy'] === 'boolean' ? obj['healthy'] : false;
-    overviewData.isLive = healthy;
+    const processStopped = sourceEventType === 'engine.stopped'
+      || obj['processAlive'] === false
+      || obj['process_alive'] === false
+      || (!healthy && sourceEventType === undefined && obj['healthStatus'] !== 'degraded' && obj['health_status'] !== 'degraded');
 
-    // 引擎恢复 → 触发状态更新，下游组件可依此对账
     if (healthy) {
+      overviewData.isLive = true;
       awaitIgnore(this._fetchInitialState());
-    } else {
+    } else if (processStopped) {
+      overviewData.isLive = false;
       runtimeSignals.resetAll();
+    } else {
+      // Degraded-but-alive kernel keeps IPC and telemetry alive; only trigger
+      // downstream status reconciliation without wiping live observations.
+      overviewData.isLive = true;
     }
     this.statusTick++;
   }

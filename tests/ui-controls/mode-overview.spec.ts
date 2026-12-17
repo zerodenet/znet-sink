@@ -329,3 +329,26 @@ test('Pro inspect dialog offers immediate TUN retry when TUN is running but unhe
   await retry.click();
   await expect(page.getByLabel('模式操作')).toHaveText('tun-recover');
 });
+
+test('degraded reachable kernel keeps controls operable and exposes isolation and config-apply details in Lite and Pro', async ({page}) => {
+  await page.goto('/?panel=mode-overview&mode=kernel-degraded');
+  await expect(page.getByRole('status', { name: '代理运行状态' })).toContainText('内核转发受限');
+  await expect(page.locator('.lite-capture-detail')).toContainText('内核转发');
+  await expect(page.getByRole('radio', { name: '全局', exact: true })).toBeEnabled();
+
+  await page.getByRole('button', { name: '专业视图', exact: true }).click();
+  await expect(page.locator('.core-state-text')).toHaveText('转发受限');
+  await expect(page.getByRole('region', { name: '需要处理' })).toContainText('系统代理已开启，但内核转发未就绪');
+  await expect(page.getByRole('region', { name: '需要处理' })).not.toContainText('控制接口未就绪');
+  const tunCard = page.getByRole('region', { name: 'TUN 与网络栈' });
+  await expect(tunCard.getByRole('switch')).toBeChecked();
+  await expect(tunCard.getByRole('switch')).toBeEnabled();
+
+  await page.getByRole('region', { name: '需要处理' }).getByRole('button', { name: '查看原因' }).click();
+  const dialog = page.getByRole('dialog', { name: '网络检查' });
+  await expect(dialog).toContainText('控制接口可通信 · 转发未就绪');
+  await expect(dialog).toContainText('已隔离组件 1 个');
+  await expect(dialog).toContainText('已隔离入站 2 个');
+  await expect(dialog).toContainText('旧资源清理中');
+  await expect(dialog).toContainText('原运行状态未受影响');
+});

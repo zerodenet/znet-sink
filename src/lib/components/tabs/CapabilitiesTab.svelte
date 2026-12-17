@@ -2,7 +2,7 @@
   import { RefreshCw } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import { getAppErrorMessage, getGuiCapabilitiesSnapshot, getGuiZeroCapabilities, getGuiCoreHealth } from '$lib/services/core';
-  import { configApplyHealthSummary, configApplyStageLabel, controlLinkBackoffLabel, controlLinkPhaseLabel, healthAgeLabel, outboundDeviceStateLabel } from '$lib/services/kernel-health';
+  import { configApplyHealthSummary, configApplyStageLabel, controlLinkBackoffLabel, controlLinkPhaseLabel, degradedReasonLabel, healthAgeLabel, outboundDeviceStateLabel, rollbackStatusLabel } from '$lib/services/kernel-health';
   import type { GuiCapabilitySnapshot } from '$lib/types/capability';
   import type { GuiCapabilityState, GuiZeroCapabilities, GuiCoreHealth } from '$lib/types/gui-api';
 
@@ -155,15 +155,21 @@
         </div>
       {/if}
 
-      {#if health && (health.lastConfigApply || health.pendingCleanup || (health.isolatedComponents ?? 0) > 0 || (health.isolatedInbounds ?? 0) > 0)}
+      {#if health && (!health.healthy || health.forwardingReady === false || health.healthStatus === 'unknown' || (health.degradedReasons?.length ?? 0) > 0 || health.lastConfigApply || health.pendingCleanup || (health.isolatedComponents ?? 0) > 0 || (health.isolatedInbounds ?? 0) > 0)}
         <div>
-          <h4 class="text-xs font-medium text-foreground mb-2">内核配置应用与运行隔离</h4>
+          <h4 class="text-xs font-medium text-foreground mb-2">内核运行健康与配置应用</h4>
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px]">
+            <div class="rounded-md border border-card-border px-2.5 py-1.5">
+              <div class="text-muted-foreground">运行健康 / 转发</div>
+              <div class="font-medium {health.forwardingReady === false ? 'text-destructive' : (!health.healthy || health.healthStatus === 'unknown') ? 'text-warning' : 'text-foreground'}">
+                {health.healthStatus === 'unknown' ? '待确认' : health.healthy ? '健康' : '降级'} · {health.forwardingReady === true ? '转发就绪' : health.forwardingReady === false ? '转发受限' : '转发待确认'}
+              </div>
+            </div>
             {#if health.lastConfigApply}
               <div class="rounded-md border border-card-border px-2.5 py-1.5">
                 <div class="text-muted-foreground">最近应用结果</div>
                 <div class="font-medium {health.lastConfigApply.succeeded ? 'text-foreground' : 'text-destructive'}">
-                  {health.lastConfigApply.succeeded ? '已生效' : '未成功'}
+                  {health.lastConfigApply.succeeded ? '已生效' : `未成功 · ${rollbackStatusLabel(health.lastConfigApply.rollbackStatus)}`}
                 </div>
               </div>
               <div class="rounded-md border border-card-border px-2.5 py-1.5">
@@ -183,6 +189,11 @@
               <div class="rounded-md border border-card-border px-2.5 py-1.5">
                 <div class="text-muted-foreground">资源清理</div>
                 <div class="font-medium text-warning">旧资源清理中</div>
+              </div>
+            {/if}
+            {#if health.degradedReasons?.length}
+              <div class="col-span-full rounded-md border border-card-border bg-muted/20 px-2.5 py-1.5 text-foreground">
+                降级原因：{health.degradedReasons.map(degradedReasonLabel).join('；')}
               </div>
             {/if}
             {#if health.lastConfigApply && !health.lastConfigApply.succeeded && health.lastConfigApply.error}

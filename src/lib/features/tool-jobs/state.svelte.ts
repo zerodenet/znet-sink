@@ -94,7 +94,7 @@ export class ToolJobsState {
     if (snapshot && snapshot.revision < this.revision) return;
     if (snapshot) this.revision = snapshot.revision;
     const next = snapshot?.scope ?? null;
-    const ready = this.observing && snapshot?.sourceStatus === 'ready';
+    const ready = this.observing && (snapshot?.sourceStatus === 'ready' || snapshot?.sourceStatus === 'degraded');
     const generationChanged = !!snapshot && this.scopeGeneration !== snapshot.scopeGeneration;
     if (!sameToolScope(this.scope, next) || this.ready !== ready || generationChanged) {
       // A confirmed different scope revokes known IDs permanently for this

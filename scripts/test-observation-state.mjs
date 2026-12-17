@@ -26,7 +26,7 @@ async function harness() {
     '@tauri-apps/api/core':{invoke:async()=>null},
     '@tauri-apps/api/event':{listen:async(name,callback)=>{state.callbacks.set(name,callback);return ()=>state.callbacks.delete(name);}},
     '$lib/services/core':core,
-    '$lib/services/overview-data.svelte':{overviewData:{applyStatsEvent:value=>state.stats.push(copy(value)),applyRuntimeEvent:value=>state.runtimes.push(copy(value)),applyPolicyEvent(){},applyTrafficRateSample:value=>state.rates.push(copy(value)),refreshPolicyNodes:noOp}},
+    '$lib/services/overview-data.svelte':{overviewData:{isLive:false,applyStatsEvent:value=>state.stats.push(copy(value)),applyRuntimeEvent:value=>state.runtimes.push(copy(value)),applyPolicyEvent(){},applyTrafficRateSample:value=>state.rates.push(copy(value)),refreshPolicyNodes:noOp}},
     '$lib/services/gui-state.svelte':{guiState:{get hostRuntimeStateActive(){return state.hostRuntimeStateActive;},applyRuntimeStateSnapshot:(snap)=>{state.hostRuntimeStateActive=true;state.runtimeStates.push(copy(snap));return true;},refreshPolicyGroups:async()=>{state.policyRefreshes++;if(state.policyGate)await state.policyGate;},refreshTunStatus:async()=>{state.tunRefreshes++;},refreshNodeStateAfterConfigChange:noOp,applyPolicyProbeCompleted(){},probeNetwork:noOp,refreshSelfTest:noOp,setEventStreamLive(){},noteEventStreamHeartbeat(){}}},
     '$lib/services/toast.svelte':{warning(message){state.warnings.push(message);}},
   };
@@ -49,9 +49,9 @@ async function harness() {
   const service=await load(new URL('../src/lib/services/core-events.svelte.ts',import.meta.url).href);
   await service.evaluate();
   const feature=modules.get(new URL('../src/lib/features/observations/connections.svelte.ts',import.meta.url).href).namespace;
-  return {state,service:service.namespace.coreEvents,feature,
+  return {state,adapters,service:service.namespace.coreEvents,feature,
     status:(status,response,generation=state.generation)=>state.callbacks.get('gui:event-status')?.({payload:{generation,status,response}}),
-    event:(eventType,data,generation=state.generation)=>state.callbacks.get('gui:event')?.({payload:{generation,event:{eventType,sourceEventType:eventType,payload:{data}}}}),
+    event:(eventType,data,generation=state.generation,sourceEventType=eventType)=>state.callbacks.get('gui:event')?.({payload:{generation,event:{eventType,sourceEventType,payload:{data}}}}),
   };
 }
 
@@ -228,4 +228,18 @@ test('runtime:state host pushes hydrate guiState and suppress redundant policy/T
   h.event('tun.statusChanged',{state:'started'});
   assert.equal(h.state.policyRefreshes,0);
   assert.equal(h.state.tunRefreshes,0);
+});
+
+test('degraded core.statusChanged preserves live telemetry while engine.stopped clears it', async () => {
+  const h=await harness();
+  await h.service.start();
+  h.status('subscribed',snapshot());
+  h.event('core.statusChanged',{healthy:true},h.state.generation,'engine.started');
+  assert.equal(h.adapters['$lib/services/overview-data.svelte'].overviewData.isLive,true);
+
+  h.event('core.statusChanged',{healthy:false,healthStatus:'degraded',processAlive:true},h.state.generation,'engine.health');
+  assert.equal(h.adapters['$lib/services/overview-data.svelte'].overviewData.isLive,true);
+
+  h.event('core.statusChanged',{healthy:false},h.state.generation,'engine.stopped');
+  assert.equal(h.adapters['$lib/services/overview-data.svelte'].overviewData.isLive,false);
 });

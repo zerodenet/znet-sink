@@ -415,6 +415,11 @@
         ? (model.globalDelay !== '—' ? model.globalDelay : null)
         : (model.groups[0]?.delay && model.groups[0].delay !== '—' ? model.groups[0].delay : null),
   );
+  const liteKernelNotice = $derived(
+    model.findings.find(
+      (f) => f.target === 'profiles' || f.title.includes('配置') || f.title.includes('隔离') || f.title.includes('清理') || f.title.includes('转发') || f.title.includes('降级'),
+    ) ?? null,
+  );
   const liteBlockingReason = $derived(
     !powerOn && !isPowerBusy && !guiState.canConnect && !model.stale
       ? (guiState.blockingIssues[0] ?? null)
@@ -553,7 +558,12 @@
       {:else if capture.warning}
         <small class="lite-capture-detail" class:failed={capture.failed}>
           <CircleAlert class="h-3.5 w-3.5" />
-          <span>{guiState.connectionError || guiState.tunStatusError || guiState.tunStatus?.lastError || model.egress.issue?.detail || `系统代理：${model.proxy} · TUN：${model.tunLabel}`}</span>
+          <span>{guiState.connectionError || guiState.tunStatusError || guiState.tunStatus?.lastError || model.egress.issue?.detail || (liteKernelNotice ? `${liteKernelNotice.title}：${liteKernelNotice.detail}` : `系统代理：${model.proxy} · TUN：${model.tunLabel}`)}</span>
+        </small>
+      {:else if liteKernelNotice}
+        <small class="lite-capture-detail" class:failed={liteKernelNotice.severity === 'error'}>
+          <CircleAlert class="h-3.5 w-3.5" />
+          <span>{liteKernelNotice.title}：{liteKernelNotice.detail}</span>
         </small>
       {:else if liteBlockingReason}
         <small class="lite-blocking-hint">

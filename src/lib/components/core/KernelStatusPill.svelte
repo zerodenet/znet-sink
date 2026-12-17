@@ -1,5 +1,6 @@
 <script lang="ts">
   import { guiState } from '$lib/services/gui-state.svelte';
+  import { effectiveForwardingReady, resolveHealthStatus } from '$lib/services/kernel-health';
   import { store } from '$lib/services/store.svelte';
 
   // Derived connection / process state
@@ -9,6 +10,10 @@
   const isProcessStarting = $derived(c?.processState === 'starting');
   const isProcessFailed = $derived(c?.processState === 'failed');
   const isCrashed = $derived(c?.processExitReason === 'crashed');
+  const healthStatus = $derived(c?.coreAvailable ? resolveHealthStatus(guiState.coreOverview, c) : 'unknown');
+  const forwardingReady = $derived(c?.coreAvailable ? effectiveForwardingReady(guiState.coreOverview, c) : undefined);
+  const kernelDegraded = $derived(c?.coreAvailable === true && (healthStatus === 'degraded' || forwardingReady === false));
+  const healthUnknown = $derived(c?.coreAvailable === true && healthStatus === 'unknown');
   const tunCapturing = $derived(!guiState.connectionError && !guiState.tunStatusError && guiState.connection?.coreAvailable === true && guiState.tunStatus?.enabled === true && guiState.tunStatus.healthy && guiState.tunStatus.autoRoute && guiState.tunStatus.hostDns?.state !== 'error');
   const tunDegraded = $derived(
     !guiState.connectionError
@@ -34,11 +39,32 @@
       return { tone: 'busy', label: '初始化', title: '正在加载应用状态' };
     }
     if (isSystemProxyEnabled && c?.coreAvailable && !guiState.connectionError || tunCapturing) {
+      if (forwardingReady === false) {
+        return {
+          tone: 'error',
+          label: '转发受限',
+          title: '控制接口可通信，但当前内核转发能力受限，点击查看详情',
+        };
+      }
       if (tunDegraded) {
         return {
           tone: 'listening',
           label: '接管异常',
           title: guiState.isTunEnabled ? 'TUN 运行异常，点击查看详情并重试' : '系统代理运行中，但 TUN 已停止，点击重新开启或取消自动恢复',
+        };
+      }
+      if (kernelDegraded) {
+        return {
+          tone: 'listening',
+          label: '运行降级',
+          title: '内核局部组件降级，主要转发仍可用，点击查看详情',
+        };
+      }
+      if (healthUnknown) {
+        return {
+          tone: 'listening',
+          label: '服务待确认',
+          title: '控制接口可通信，旧版内核健康状态待确认',
         };
       }
       return { tone: 'on', label: '服务中', title: tunCapturing ? 'TUN 自动路由已开启，系统代理可保持关闭' : '系统代理已开启，内核运行中' };
@@ -58,7 +84,17 @@
     }
     if (isCoreAvailable || isProcessStarting) {
       if (isProcessRunning && !c?.coreAvailable && !isProcessStarting) {
-        return { tone: 'error', label: '控制未就绪', title: '内核进程存活，但控制通道未就绪' };
+        return {
+          tone: 'error',
+          label: '控制未就绪',
+          title: c?.healthProbeError ? `内核进程存活，但控制通道未就绪：${c.healthProbeError}` : '内核进程存活，但控制通道未就绪',
+        };
+      }
+      if (forwardingReady === false) {
+        return { tone: 'error', label: '转发受限', title: '控制接口可通信，但当前内核转发能力受限' };
+      }
+      if (kernelDegraded) {
+        return { tone: 'listening', label: '运行降级', title: '控制接口可通信，内核部分组件运行降级' };
       }
       return { tone: 'listening', label: '内核监听', title: '内核运行中，系统代理未开启' };
     }

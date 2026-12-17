@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { formatOverviewBytes, formatOverviewSpeed, overviewTrafficTotals } from '../src/lib/services/overview-traffic.ts';
 import { flagTextParts } from '../src/lib/services/flag-text.ts';
 import { buildOverview, capturePresentation, trafficUnavailableReason, presentTrafficObservation, formatUptime } from '../src/lib/components/overview/model.ts';
+import { mapConnectionStatus, mapCoreOverview } from '../src/lib/services/core.ts';
 import { ForegroundRecovery } from '../src/lib/services/foreground-recovery.ts';
 import {
   DEFAULT_OVERVIEW_WIDGETS,
@@ -810,4 +811,179 @@ test('Zero 55c7c951 health fields surface component isolation, pending cleanup, 
   assert.ok(degraded.findings.some((f) => f.title === '内核正在清理旧资源'));
   assert.ok(degraded.findings.some((f) => f.title === '部分内核组件已隔离' && f.detail.includes('1 个组件') && f.detail.includes('2 个入站')));
   assert.ok(degraded.findings.some((f) => f.title === '最近一次配置应用未成功' && f.detail.includes('运行切换') && f.detail.includes('请等待清理完成后再重试')));
+});
+
+test('joint-acceptance degraded health snapshots stay IPC-ready and preserve all diagnostics end-to-end', () => {
+  // Real backend payload from joint acceptance (port conflict prepare rejection):
+  // healthy=false, forwarding_ready=false, process_alive=true, IPC reachable.
+  const rawHealth = {
+    process_alive: true,
+    healthy: false,
+    health_status: 'degraded',
+    forwarding_ready: false,
+    degraded_reasons: ['last_config_apply_failed:prepare'],
+    isolated_components: 1,
+    isolated_inbounds: 2,
+    pending_cleanup: true,
+    last_config_apply: {
+      succeeded: false,
+      stage: 'prepare',
+      retryable: true,
+      rollback_status: 'not_needed',
+      error: 'inbound bind conflict on 127.0.0.1:7890',
+      recorded_at_unix_ms: now,
+    },
+  };
+  const connection = mapConnectionStatus({
+    connected: false,
+    stage: 'status',
+    core_available: true,
+    process: { state: 'running', pid: 4242, started_at_unix_ms: now - 5_000 },
+    system_proxy: { enabled: true, host: '127.0.0.1', port: 7890 },
+    system_proxy_owned: true,
+    health: rawHealth,
+  });
+  const core = mapCoreOverview({
+    available: true,
+    process: { state: 'running', pid: 4242, started_at_unix_ms: now - 5_000 },
+    health: rawHealth,
+  });
+
+  assert.equal(connection.coreAvailable, true);
+  assert.equal(connection.healthy, false);
+  assert.equal(connection.forwardingReady, false);
+
+  const model = buildOverview({
+    ...baseline(),
+    connection,
+    core,
+    tun: { enabled: true, desiredEnabled: true, supported: true, healthy: true, autoRoute: true, dnsHijack: false, fakeIpEnabled: false, dnsHijackedQueries: 0, ipv6ToIpv4Fallbacks: 0, networkGeneration: 1 },
+  });
+
+  // Control plane is reachable — NEVER falsely claim IPC is unready!
+  assert.equal(model.ready, true);
+  assert.equal(model.tunConfirmed, true);
+  assert.equal(model.isolatedComponents, 1);
+  assert.equal(model.isolatedInbounds, 2);
+  assert.equal(model.pendingCleanup, true);
+  assert.equal(model.forwardingReady, false);
+  assert.equal(model.lastConfigApply?.succeeded, false);
+  assert.equal(model.lastConfigApply?.rollbackStatus, 'not_needed');
+  assert.ok(!model.findings.some((f) => f.title.includes('控制接口未就绪')));
+  assert.ok(!model.findings.some((f) => f.title === '系统代理已开启但内核未就绪'));
+  assert.ok(model.findings.some((f) => f.title === '系统代理已开启，但内核转发未就绪'));
+  assert.ok(model.findings.some((f) => f.title === '部分内核组件已隔离' && f.detail.includes('1 个组件') && f.detail.includes('2 个入站')));
+  assert.ok(model.findings.some((f) => f.title === '新配置未生效，原运行状态未受影响'));
+
+  // Lite capture presentation reflects forwarding degradation without pretending IPC is down.
+  const lite = capturePresentation(model, true, true, true, false);
+  assert.equal(lite.healthy, false);
+  assert.equal(lite.label, '内核转发受限');
+  assert.equal(lite.failed, true);
+});
+
+test('unified contract scenarios B, D (forwarding ok), E, F, G, and H map accurately', () => {
+  // Scenario B: failed apply, restored old config, service healthy + forwarding_ready=true.
+  const bModel = buildOverview({
+    ...baseline(),
+    connection: { ...baseline().connection, systemProxyEnabled: true, healthy: true, healthStatus: 'healthy', forwardingReady: true },
+    core: {
+      coreState: 'running',
+      healthy: true,
+      healthStatus: 'healthy',
+      forwardingReady: true,
+      lastConfigApply: { succeeded: false, stage: 'reconcile', retryable: true, rollbackStatus: 'restored', recordedAtUnixMs: now },
+    },
+    tun: { enabled: true, desiredEnabled: true, supported: true, healthy: true, autoRoute: true, dnsHijack: false, fakeIpEnabled: false, dnsHijackedQueries: 0, ipv6ToIpv4Fallbacks: 0, networkGeneration: 1 },
+  });
+  assert.equal(bModel.ready, true);
+  assert.equal(bModel.tone, 'warning');
+  assert.ok(bModel.findings.some((f) => f.title === '新配置未能应用，已恢复原配置' && f.detail.includes('安全重新提交')));
+  const bLite = capturePresentation(bModel, true, true, true, false);
+  assert.equal(bLite.healthy, true);
+
+  // Scenario D (localized isolation, forwarding still ready): IPC controllable, non-blocking warning.
+  const dOk = buildOverview({
+    ...baseline(),
+    core: {
+      coreState: 'running',
+      healthy: false,
+      healthStatus: 'degraded',
+      forwardingReady: true,
+      isolatedComponents: 1,
+      degradedReasons: ['isolated_components:1'],
+    },
+  });
+  assert.equal(dOk.ready, true);
+  assert.equal(dOk.forwardingReady, true);
+  assert.equal(dOk.tone, 'warning');
+  assert.ok(dOk.findings.some((f) => f.title === '部分内核组件已隔离' && f.detail.includes('其余流量不受影响')));
+
+  // Scenario E: rollback failed/unconfirmed & non-retryable warns against blind resubmit.
+  for (const rollbackStatus of ['failed', 'unconfirmed']) {
+    const eModel = buildOverview({
+      ...baseline(),
+      core: {
+        coreState: 'running',
+        healthy: false,
+        healthStatus: 'degraded',
+        forwardingReady: false,
+        lastConfigApply: { succeeded: false, stage: 'rollback', retryable: false, rollbackStatus, recordedAtUnixMs: now },
+      },
+    });
+    assert.equal(eModel.tone, 'error');
+    assert.ok(eModel.findings.some((f) => f.detail.includes('不建议重复提交')));
+  }
+
+  // Scenario F: subsequent succeeded config apply clears historical error completely.
+  const fModel = buildOverview({
+    ...baseline(),
+    core: {
+      coreState: 'running',
+      healthy: true,
+      healthStatus: 'healthy',
+      forwardingReady: true,
+      lastConfigApply: { succeeded: true, stage: 'complete', retryable: true, recordedAtUnixMs: now },
+    },
+  });
+  assert.equal(fModel.tone, 'good');
+  assert.deepEqual(fModel.findings, []);
+
+  // Scenario G: process alive + real IPC failure differentiates timeout / disconnect / permission / parse.
+  for (const [code, expectedTitle] of [
+    ['timeout', '进程存活，控制接口响应超时'],
+    ['connection_closed', '进程存活，控制接口连接已断开'],
+    ['permission_denied', '进程存活，控制接口访问权限不足'],
+    ['invalid_response', '控制接口响应解析失败'],
+  ]) {
+    const gModel = buildOverview({
+      ...baseline(),
+      connection: {
+        processState: 'running',
+        coreAvailable: false,
+        healthProbeErrorCode: code,
+        healthProbeError: `simulated ${code}`,
+        systemProxyEnabled: false,
+        processPid: 42,
+      },
+    });
+    assert.equal(gModel.ready, false);
+    assert.equal(gModel.tone, 'error');
+    assert.ok(gModel.findings.some((f) => f.title === expectedTitle), `expected ${expectedTitle} for ${code}`);
+  }
+
+  // Scenario H: legacy ping fallback keeps IPC controllable while reporting health as unknown.
+  const hPing = buildOverview({
+    ...baseline(),
+    core: {
+      coreState: 'running',
+      healthy: false,
+      healthStatus: 'unknown',
+      probeSource: 'ping_fallback',
+    },
+  });
+  assert.equal(hPing.ready, true);
+  assert.equal(hPing.healthStatus, 'unknown');
+  assert.equal(hPing.forwardingReady, undefined);
+  assert.ok(hPing.findings.some((f) => f.title === '内核健康状态待确认' && f.detail.includes('旧版内核')));
 });

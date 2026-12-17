@@ -994,11 +994,29 @@ class GuiStateStore {
   private stopPeriodicNetworkProbe() { this.networkState.stop(); }
 
   moduleDiagnostics() {
+    const coreAvailable = this.connection?.coreAvailable === true;
+    const forwardingReady = this.coreOverview?.forwardingReady ?? this.connection?.forwardingReady;
+    const healthStatus = this.coreOverview?.healthStatus ?? this.connection?.healthStatus;
+    const summary = !coreAvailable
+      ? (this.connection?.processState === 'running' ? '进程存活，控制接口未就绪' : '尚未确认内核控制接口')
+      : forwardingReady === false
+        ? '控制接口可用 · 转发受限'
+        : healthStatus === 'degraded'
+          ? '控制接口可用 · 运行降级'
+          : healthStatus === 'unknown'
+            ? '控制接口可用 · 健康待确认'
+            : '控制接口可用';
     return [
       {id: 'observation', title: '连接与接管观测', state: this.connectionError || this.tunStatusError ? 'error' : this.connectionUpdatedAt ? 'ready' : 'idle',
-        summary: this.connection?.coreAvailable ? '内核可用' : '尚未确认内核可用',
-        error: this.connectionError || this.tunStatusError, updatedAt: this.connectionUpdatedAt,
-        facts: [{label: '系统代理', value: this.isSystemProxyEnabled ? '开启' : '关闭'}, {label: 'TUN 保存意图', value: this.savedTunEnabled === undefined ? '未设置' : this.savedTunEnabled ? '开启' : '关闭'}]},
+        summary,
+        error: this.connectionError || this.tunStatusError || (!coreAvailable ? (this.connection?.healthProbeError ?? null) : null),
+        updatedAt: this.connectionUpdatedAt,
+        facts: [
+          {label: '控制接口', value: coreAvailable ? '可通信' : '未就绪'},
+          {label: '转发状态', value: !coreAvailable ? '—' : forwardingReady === true ? '就绪' : forwardingReady === false ? '受限' : '待确认'},
+          {label: '系统代理', value: this.isSystemProxyEnabled ? '开启' : '关闭'},
+          {label: 'TUN 保存意图', value: this.savedTunEnabled === undefined ? '未设置' : this.savedTunEnabled ? '开启' : '关闭'},
+        ]},
       {id: 'policies', title: '策略与配置节点', state: this.isSelectingPolicy || this.isSwitchingMode ? 'busy' : this.policyState.lastError ? 'error' : this.policyGroupsUpdatedAt ? 'ready' : 'idle',
         summary: `${this.policyGroups.length} 个运行策略组 · ${this.configNodes.length} 个配置节点`, error: this.policyState.lastError, updatedAt: this.policyGroupsUpdatedAt, facts: []},
       {id: 'network-probe', title: '网络探测', state: this.networkProbeLoading ? 'busy' : this.networkProbeError ? 'error' : this.networkState.updatedAt ? 'ready' : 'idle',

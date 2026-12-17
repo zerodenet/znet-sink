@@ -89,7 +89,22 @@ async function waitForTunStateAfterTransientIpcError(
 
 async function ensureCoreReady(): Promise<void> {
   const current = await getGuiConnectionStatus().catch(() => null);
-  if (!current?.coreAvailable) {
+  // Control-plane IPC is already reachable — do not start a duplicate kernel
+  // and do not block TUN control waiting for `health.healthy === true` when
+  // the kernel is merely degraded.
+  if (current?.coreAvailable) {
+    return;
+  }
+  // Never spawn a second kernel process when our managed process is already
+  // running but IPC is transiently unreachable.
+  if (current?.processState === 'running') {
+    throw new Error(
+      current.healthProbeError
+        ? `内核进程仍在运行，但控制接口暂不可用（${current.healthProbeError}）；未重复启动内核`
+        : '内核进程仍在运行，但控制接口暂不可用；未重复启动内核，请稍后重试或重启内核',
+    );
+  }
+  if (current?.processState !== 'starting') {
     await startCoreProcess();
   }
 
@@ -97,11 +112,13 @@ async function ensureCoreReady(): Promise<void> {
   let lastError: unknown = null;
   while (Date.now() < deadline) {
     try {
-      const health = await getGuiCoreHealth();
-      if (health.healthy) return;
+      await getGuiCoreHealth();
+      return;
     } catch (error) {
       lastError = error;
     }
+    const status = await getGuiConnectionStatus().catch(() => null);
+    if (status?.coreAvailable) return;
     await new Promise((resolve) => setTimeout(resolve, CORE_READY_INTERVAL_MS));
   }
 

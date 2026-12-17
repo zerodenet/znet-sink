@@ -7,7 +7,7 @@
   import { guiState } from '$lib/services/gui-state.svelte';
   import { runtimeSignals } from '$lib/features/observations/runtime-signals.svelte';
   import { setDetailStreams } from '$lib/features/observations/overview-digest.svelte';
-  import { configApplyHealthSummary, controlLinkBackoffLabel, controlLinkPhaseLabel, healthAgeLabel, outboundDeviceStateLabel } from '$lib/services/kernel-health';
+  import { configApplyHealthSummary, controlLinkBackoffLabel, controlLinkPhaseLabel, degradedReasonLabel, healthAgeLabel, outboundDeviceStateLabel } from '$lib/services/kernel-health';
   import { formatOverviewSpeed } from '$lib/services/overview-traffic';
   import { formatBinaryBytes, passiveRelayStateLabel, type OverviewModel } from './model';
   import type { OverviewActions, OverviewFeedback, OverviewNetwork } from './types';
@@ -246,10 +246,25 @@
           {/if}
         {:else}
           <div><dt>检查时间</dt><dd>{model.selfTestAge}{model.selfTestStale ? ' · 结果待刷新' : ''}</dd></div>
+          {#if model.ready && (model.kernelDegraded || model.healthStatus === 'unknown')}
+            <div>
+              <dt>运行健康</dt>
+              <dd class:danger={model.forwardingReady === false} class:warning={model.forwardingReady !== false}>
+                {model.healthStatus === 'unknown'
+                  ? (model.probeSource === 'ping_fallback' ? '控制接口可通信 · 旧版内核健康待确认' : '控制接口可通信 · 健康待确认')
+                  : model.forwardingReady === false
+                    ? '控制接口可通信 · 转发未就绪'
+                    : '控制接口可通信 · 局部降级（主要转发正常）'}
+                {#if model.degradedReasons.length > 0}
+                  <span class="obs-meta"> · {model.degradedReasons.map(degradedReasonLabel).join('；')}</span>
+                {/if}
+              </dd>
+            </div>
+          {/if}
           {#if model.lastConfigApply}
             <div>
               <dt>配置应用</dt>
-              <dd class:danger={!model.lastConfigApply.succeeded}>
+              <dd class:danger={!model.lastConfigApply.succeeded && !model.lastConfigApply.retryable} class:warning={!model.lastConfigApply.succeeded && model.lastConfigApply.retryable}>
                 {configApplyHealthSummary(model.lastConfigApply)}
                 {#if !model.lastConfigApply.succeeded && model.lastConfigApply.error}
                   <span class="obs-meta"> · {model.lastConfigApply.error}</span>

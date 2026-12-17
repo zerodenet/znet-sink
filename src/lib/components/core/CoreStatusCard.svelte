@@ -2,6 +2,7 @@
   import { Button } from '$lib/components/ui/button';
   import SystemProxyRecovery from './SystemProxyRecovery.svelte';
   import { guiState } from '$lib/services/gui-state.svelte';
+  import { effectiveForwardingReady, resolveHealthStatus } from '$lib/services/kernel-health';
   import { store } from '$lib/services/store.svelte';
   let { busy = false, stateUnknown = false, onToggleSystemProxy = () => { void guiState.toggleSystemProxy(); } }: {
     busy?: boolean; stateUnknown?: boolean; onToggleSystemProxy?: () => void;
@@ -15,6 +16,10 @@
   const isProcessFailed = $derived(c?.processState === 'failed');
   const isCrashed = $derived(c?.processExitReason === 'crashed');
   const isStopped = $derived(c?.processExitReason === 'stopped');
+  const healthStatus = $derived(c?.coreAvailable ? resolveHealthStatus(guiState.coreOverview, c) : 'unknown');
+  const forwardingReady = $derived(c?.coreAvailable ? effectiveForwardingReady(guiState.coreOverview, c) : undefined);
+  const kernelDegraded = $derived(c?.coreAvailable === true && (healthStatus === 'degraded' || forwardingReady === false));
+  const healthUnknown = $derived(c?.coreAvailable === true && healthStatus === 'unknown');
   const tunCapturing = $derived(!guiState.connectionError && !guiState.tunStatusError && guiState.connection?.coreAvailable === true && guiState.tunStatus?.enabled === true && guiState.tunStatus.healthy && guiState.tunStatus.autoRoute && guiState.tunStatus.hostDns?.state !== 'error');
   const tunDegraded = $derived(
     !guiState.connectionError
@@ -48,9 +53,13 @@
             : guiState.isStoppingCore
               ? '停止中'
               : isSystemProxyEnabled || tunCapturing
-                ? c?.coreAvailable ? (tunDegraded ? '部分异常' : '服务中') : '未就绪'
+                ? c?.coreAvailable
+                  ? (forwardingReady === false ? '转发受限' : tunDegraded ? '部分异常' : kernelDegraded ? '运行降级' : healthUnknown ? '服务中 · 待确认' : '服务中')
+                  : '未就绪'
                 : isCoreAvailable
-                  ? (c?.coreAvailable ? '监听中' : '控制未就绪')
+                  ? (c?.coreAvailable
+                    ? (forwardingReady === false ? '转发受限' : kernelDegraded ? '监听 · 降级' : healthUnknown ? '监听 · 待确认' : '监听中')
+                    : '控制未就绪')
                   : isProcessStarting
                     ? '启动中'
                     : isProcessFailed
@@ -62,9 +71,9 @@
 
   const dotColor = $derived(
     stateUnknown ? '#F59E0B' : (isSystemProxyEnabled || tunCapturing) && c?.coreAvailable
-      ? (tunDegraded ? '#F59E0B' : '#22C55E')
+      ? (forwardingReady === false ? '#EF4444' : (tunDegraded || kernelDegraded || healthUnknown) ? '#F59E0B' : '#22C55E')
       : isCoreAvailable
-        ? (c?.coreAvailable ? '#F59E0B' : '#EF4444')
+        ? (c?.coreAvailable ? (forwardingReady === false ? '#EF4444' : '#F59E0B') : '#EF4444')
         : (guiState.isConnecting || guiState.isStartingCore || isProcessStarting)
           ? '#F59E0B'
           : (isProcessFailed || isCrashed)

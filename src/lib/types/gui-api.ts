@@ -231,7 +231,24 @@ export interface ConnectionStatus {
   uptimeMs?: number;
   startedAtUnixMs?: number;
   activeConnections?: number;
+  /** Control-plane (IPC) reachability; independent of runtime forwarding health. */
   coreAvailable?: boolean;
+  /** Last control-plane health probe error when IPC failed. */
+  healthProbeError?: string;
+  /** Machine-readable probe failure code (`timeout`, `connection_closed`, `permission_denied`, etc.). */
+  healthProbeErrorCode?: string;
+  /** Kernel-reported process liveness when present on `query.health`. */
+  processAlive?: boolean;
+  /** Kernel-reported overall health (`query.health`). */
+  healthy?: boolean;
+  /** Distinguished health state (`healthy` | `degraded` | `unknown`). */
+  healthStatus?: CoreHealthStatus;
+  /** Kernel-reported forwarding readiness (`query.health`). */
+  forwardingReady?: boolean;
+  /** Active kernel instance identity reported by `query.health`. */
+  coreInstanceId?: string;
+  /** Active kernel configuration generation reported by `query.health`. */
+  configGeneration?: number;
   systemProxyEnabled?: boolean;
   /** OS state is separate from the client's guarded proxy ownership. */
   systemProxyActualEnabled?: boolean;
@@ -260,6 +277,18 @@ export interface CoreOverview {
   uptimeMs?: number;
   memoryUsageBytes?: number;
   cpuUsagePercent?: number;
+  /** Kernel-reported process liveness when present. */
+  processAlive?: boolean;
+  /** Kernel-reported overall health when present. */
+  healthy?: boolean;
+  /** Distinguished health state (`healthy` | `degraded` | `unknown`). */
+  healthStatus?: CoreHealthStatus;
+  /** Source of the health snapshot (`health_query` | `ping_fallback`). */
+  probeSource?: 'health_query' | 'ping_fallback' | string;
+  /** Active kernel instance identity when reported. */
+  coreInstanceId?: string;
+  /** Active kernel configuration generation when reported. */
+  configGeneration?: number;
   /** Outbound device health snapshots when reported by Zero `query.health`. */
   outboundDevices?: GuiOutboundDeviceHealth[];
   /** Control link status when reported by Zero `query.health`. */
@@ -388,18 +417,28 @@ export interface GuiControlLinkHealth {
   lastError?: string;
 }
 
+export type CoreHealthStatus = 'healthy' | 'degraded' | 'unknown';
+export type ConfigApplyRollbackStatus = 'not_needed' | 'restored' | 'failed' | 'unconfirmed' | string;
+
 export interface GuiConfigApplyHealth {
   succeeded: boolean;
   stage?: string;
   retryable: boolean;
+  /** Rollback confirmation state; omitted on older kernels (treat as unknown). */
+  rollbackStatus?: ConfigApplyRollbackStatus;
   error?: string;
   recordedAtUnixMs: number;
 }
 
 export interface GuiCoreHealth {
+  processAlive?: boolean;
   healthy: boolean;
+  healthStatus?: CoreHealthStatus;
+  probeSource?: 'health_query' | 'ping_fallback' | string;
   engineVersion?: string;
   startedAtUnixMs?: number;
+  coreInstanceId?: string;
+  configGeneration?: number;
   forwardingReady?: boolean;
   degradedReasons?: string[];
   isolatedComponents?: number;

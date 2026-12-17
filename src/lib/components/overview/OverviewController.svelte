@@ -176,6 +176,9 @@
       ]);
       const errors = [guiState.connectionError, guiState.tunStatusError, guiState.policyGroupsError, guiState.networkProbeError, profilesError, !guiState.selfTest ? '未取得就绪检查结果' : null].filter(Boolean);
       if (errors.length) throw new Error(errors.join('；'));
+      if (guiState.connection?.coreAvailable && model.forwardingReady === false) {
+        return { message: '已检查，控制接口可通信，但当前内核转发能力受限，请查看异常原因。', tone: 'warning' };
+      }
       if (guiState.isTunDesiredEnabled && !guiState.isTunEnabled) {
         return { message: '已检查，TUN 仍处于停止状态。请点击“重新开启”启动。', tone: 'warning' };
       }

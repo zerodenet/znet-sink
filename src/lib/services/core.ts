@@ -710,13 +710,27 @@ export async function getGuiDiagnostics(): Promise<unknown> {
   return invoke('gui_diagnostics');
 }
 
-function mapConnectionStatus(raw: Record<string, unknown>): ConnectionStatus {
+export function mapConnectionStatus(raw: Record<string, unknown>): ConnectionStatus {
   const connected = boolFrom(raw, ['connected']) ?? false;
   const stage = stringFrom(raw, ['stage']) ?? 'disconnected';
-  const coreAvailable = boolFrom(raw, ['core_available', 'coreAvailable']) ?? connected;
+  const health = objectFrom(raw, ['health']);
+  const hasHealth = Object.keys(health).length > 0;
+  const explicitCoreAvailable = boolFrom(raw, ['core_available', 'coreAvailable']);
+  const coreAvailable = explicitCoreAvailable ?? (hasHealth ? true : connected);
   const process = objectFrom(raw, ['process']);
   const stats = objectFrom(raw, ['stats']);
   const systemProxy = objectFrom(raw, ['system_proxy', 'systemProxy']);
+  const rawHealthStatus = stringFrom(health, ['healthStatus', 'health_status']);
+  const healthy = hasHealth ? boolFrom(health, ['healthy']) : undefined;
+  const healthStatus = (rawHealthStatus === 'healthy' || rawHealthStatus === 'degraded' || rawHealthStatus === 'unknown')
+    ? rawHealthStatus
+    : healthy === true
+      ? 'healthy'
+      : healthy === false
+        ? 'degraded'
+        : hasHealth
+          ? 'unknown'
+          : undefined;
 
   return {
     state: connected ? 'connected' : stageToState(stage),
@@ -725,6 +739,14 @@ function mapConnectionStatus(raw: Record<string, unknown>): ConnectionStatus {
     startedAtUnixMs: numberFrom(process, ['started_at_unix_ms', 'startedAtUnixMs']),
     activeConnections: numberFrom(stats, ['active_sessions', 'activeSessions']) ?? 0,
     coreAvailable,
+    healthProbeError: stringFrom(raw, ['health_probe_error', 'healthProbeError']),
+    healthProbeErrorCode: stringFrom(raw, ['health_probe_error_code', 'healthProbeErrorCode']),
+    processAlive: hasHealth ? boolFrom(health, ['processAlive', 'process_alive']) : undefined,
+    healthy,
+    healthStatus,
+    forwardingReady: hasHealth ? boolFrom(health, ['forwardingReady', 'forwarding_ready']) : undefined,
+    coreInstanceId: hasHealth ? stringFrom(health, ['coreInstanceId', 'core_instance_id']) : undefined,
+    configGeneration: hasHealth ? numberFrom(health, ['configGeneration', 'config_generation']) : undefined,
     systemProxyEnabled: boolFrom(raw, ['system_proxy_owned', 'systemProxyOwned']) ?? boolFrom(systemProxy, ['enabled']) ?? false,
     systemProxyActualEnabled: boolFrom(systemProxy, ['enabled']) ?? undefined,
     systemProxyHost: stringFrom(systemProxy, ['host']),
@@ -748,11 +770,12 @@ function mapProxyModeStatus(raw: Record<string, unknown>): ProxyModeStatus {
   };
 }
 
-function mapCoreOverview(raw: Record<string, unknown>): CoreOverview {
+export function mapCoreOverview(raw: Record<string, unknown>): CoreOverview {
   const process = objectFrom(raw, ['process']);
   const health = objectFrom(raw, ['health']);
+  const hasHealth = Object.keys(health).length > 0;
   const stats = objectFrom(raw, ['stats']);
-  const available = boolFrom(raw, ['available']) ?? false;
+  const available = boolFrom(raw, ['available']) ?? hasHealth;
   const rawDevices = valuesFromContainer(health ?? {}, ['outboundDevices', 'outbound_devices']);
   const outboundDevices = rawDevices.reduce<GuiOutboundDeviceHealth[]>((acc, item) => {
     if (!item || typeof item !== 'object') return acc;
@@ -787,6 +810,21 @@ function mapCoreOverview(raw: Record<string, unknown>): CoreOverview {
       }
     : undefined;
 
+  const processAlive = hasHealth ? boolFrom(health, ['processAlive', 'process_alive']) : undefined;
+  const healthy = hasHealth ? boolFrom(health, ['healthy']) : undefined;
+  const rawHealthStatus = hasHealth ? stringFrom(health, ['healthStatus', 'health_status']) : undefined;
+  const healthStatus = (rawHealthStatus === 'healthy' || rawHealthStatus === 'degraded' || rawHealthStatus === 'unknown')
+    ? rawHealthStatus
+    : healthy === true
+      ? 'healthy'
+      : healthy === false
+        ? 'degraded'
+        : hasHealth
+          ? 'unknown'
+          : undefined;
+  const probeSource = hasHealth ? stringFrom(health, ['probeSource', 'probe_source']) : undefined;
+  const coreInstanceId = hasHealth ? stringFrom(health, ['coreInstanceId', 'core_instance_id']) : undefined;
+  const configGeneration = hasHealth ? numberFrom(health, ['configGeneration', 'config_generation']) : undefined;
   const forwardingReady = boolFrom(health ?? {}, ['forwardingReady', 'forwarding_ready']);
   const rawDegradedReasons = valuesFromContainer(health ?? {}, ['degradedReasons', 'degraded_reasons']);
   const degradedReasons = rawDegradedReasons.filter(
@@ -801,17 +839,24 @@ function mapCoreOverview(raw: Record<string, unknown>): CoreOverview {
         succeeded: boolFrom(rawLastApply, ['succeeded']) ?? false,
         stage: stringFrom(rawLastApply, ['stage']),
         retryable: boolFrom(rawLastApply, ['retryable']) ?? false,
+        rollbackStatus: stringFrom(rawLastApply, ['rollbackStatus', 'rollback_status']),
         error: stringFrom(rawLastApply, ['error']),
         recordedAtUnixMs: numberFrom(rawLastApply, ['recordedAtUnixMs', 'recorded_at_unix_ms']) ?? 0,
       }
     : undefined;
 
   return {
-    coreState: available ? 'running' : processStateToCoreState(stringFrom(process, ['state'])),
+    coreState: (available || processAlive === true) ? 'running' : processStateToCoreState(stringFrom(process, ['state'])),
     version: stringFrom(health, ['engine_version', 'engineVersion', 'version']),
     uptimeMs: uptimeFromProcess(process),
     memoryUsageBytes: numberFrom(stats, ['memory_usage_bytes', 'memoryUsageBytes']),
     cpuUsagePercent: numberFrom(stats, ['cpu_usage_percent', 'cpuUsagePercent']),
+    processAlive,
+    healthy,
+    healthStatus,
+    probeSource,
+    coreInstanceId,
+    configGeneration,
     outboundDevices: outboundDevices.length > 0 ? outboundDevices : undefined,
     controlLink,
     forwardingReady,

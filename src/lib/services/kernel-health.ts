@@ -1,10 +1,25 @@
-import type { ControlLinkPhase, GuiConfigApplyHealth, GuiOutboundDeviceHealth } from '$lib/types/gui-api';
+import type {
+  ConfigApplyRollbackStatus,
+  ConnectionStatus,
+  ControlLinkPhase,
+  CoreHealthStatus,
+  CoreOverview,
+  GuiConfigApplyHealth,
+  GuiOutboundDeviceHealth,
+} from '$lib/types/gui-api';
 
 const configApplyStages: Record<string, string> = {
   prepare: '准备校验',
   reconcile: '运行切换',
   rollback: '回滚恢复',
   complete: '已完成',
+};
+
+const rollbackStatuses: Record<string, string> = {
+  not_needed: '原运行状态未受影响',
+  restored: '已确认恢复原配置',
+  failed: '回滚失败',
+  unconfirmed: '回滚结果待确认',
 };
 
 const deviceStates: Record<string, string> = {
@@ -51,9 +66,94 @@ export function configApplyStageLabel(stage: string | null | undefined): string 
   return configApplyStages[stage] ?? stage;
 }
 
+export function rollbackStatusLabel(status: ConfigApplyRollbackStatus | null | undefined): string {
+  if (!status) return '回滚状态未知';
+  return rollbackStatuses[status] ?? status;
+}
+
 export function configApplyHealthSummary(apply: GuiConfigApplyHealth): string {
   if (apply.succeeded) return '最近一次配置应用已生效';
   const stage = configApplyStageLabel(apply.stage);
-  const retryText = apply.retryable ? '可安全重试' : '请等待清理完成后再重试';
-  return `阶段：${stage} · ${retryText}`;
+  const rollback = rollbackStatusLabel(apply.rollbackStatus);
+  const retryText = apply.retryable ? '可安全重新提交' : '暂不建议重复提交，请等待恢复或重启内核';
+  return `阶段：${stage} · ${rollback} · ${retryText}`;
+}
+
+export function degradedReasonLabel(reason: string): string {
+  const trimmed = reason.trim();
+  if (!trimmed) return '未知降级原因';
+  if (trimmed === 'pending_resource_cleanup') return '旧组件资源正在清理';
+  if (trimmed.startsWith('isolated_components:')) {
+    const count = trimmed.slice('isolated_components:'.length);
+    return `已有 ${count} 个内核组件被隔离`;
+  }
+  if (trimmed.startsWith('isolated_inbounds:')) {
+    const count = trimmed.slice('isolated_inbounds:'.length);
+    return `已有 ${count} 个入站监听被隔离`;
+  }
+  if (trimmed.startsWith('last_config_apply_failed:')) {
+    const stage = trimmed.slice('last_config_apply_failed:'.length);
+    return `最近配置应用在${configApplyStageLabel(stage)}阶段失败`;
+  }
+  return trimmed;
+}
+
+export function healthProbeErrorSummary(code?: string | null, rawMessage?: string | null): {
+  title: string;
+  detail: string;
+} {
+  switch (code) {
+    case 'timeout':
+      return {
+        title: '进程存活，控制接口响应超时',
+        detail: '控制通道暂时无响应；未重复启动内核，请稍后重新检查或重启内核。',
+      };
+    case 'connection_closed':
+      return {
+        title: '进程存活，控制接口连接已断开',
+        detail: '控制连接意外中断；未重复启动内核，请重新检查或重启内核。',
+      };
+    case 'permission_denied':
+      return {
+        title: '进程存活，控制接口访问权限不足',
+        detail: '当前用户无权访问内核控制接口，请检查运行权限或控制通道配置。',
+      };
+    case 'invalid_response':
+      return {
+        title: '控制接口响应解析失败',
+        detail: '收到无法识别的健康状态数据，当前运行状态待确认，请检查内核版本兼容性。',
+      };
+    default:
+      return {
+        title: '进程存在，控制接口未就绪',
+        detail: rawMessage
+          ? `控制接口暂时无法通信（${rawMessage}）；未重复启动内核，请检查日志或稍后重试。`
+          : '请检查内核启动和控制接口错误；进程运行不代表代理可用。',
+      };
+  }
+}
+
+export function resolveHealthStatus(
+  core?: CoreOverview | null,
+  connection?: ConnectionStatus | null,
+): CoreHealthStatus {
+  const explicit = core?.healthStatus ?? connection?.healthStatus;
+  if (explicit === 'healthy' || explicit === 'degraded' || explicit === 'unknown') {
+    return explicit;
+  }
+  const healthy = core?.healthy ?? connection?.healthy;
+  if (healthy === true) return 'healthy';
+  if (healthy === false) return 'degraded';
+  return connection?.coreAvailable ? 'healthy' : 'unknown';
+}
+
+export function effectiveForwardingReady(
+  core?: CoreOverview | null,
+  connection?: ConnectionStatus | null,
+): boolean | undefined {
+  const explicit = core?.forwardingReady ?? connection?.forwardingReady;
+  if (typeof explicit === 'boolean') return explicit;
+  const status = resolveHealthStatus(core, connection);
+  if (status === 'unknown') return undefined;
+  return status === 'healthy';
 }
