@@ -1653,9 +1653,44 @@ fn build_http(s: &Map<String, Value>) -> Option<Map<String, Value>> {
         p.insert("password".to_string(), json!(password));
     }
     if s.get("tls").and_then(Value::as_bool) == Some(true) {
-        p.insert("tls".to_string(), json!(true));
+        // HTTP CONNECT needs a ClientTlsConfig, not a boolean. Do not
+        // accept a newly supported TLS profile by ignoring extra options.
+        p.insert("tls".into(), Value::Object(clash_http_tls(s)?));
     }
     Some(p)
+}
+
+fn clash_http_tls(s: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let mut tls = Map::new();
+    for (key, value) in s {
+        let target = match key.as_str() {
+            "name" | "type" | "server" | "port" | "tls" | "dialer-proxy" => continue,
+            "username" | "password" => {
+                let text = value.as_str()?;
+                if text.is_empty() || text.trim() != text {
+                    return None;
+                }
+                continue;
+            }
+            "sni" | "servername" | "server-name" => {
+                let name = value.as_str()?;
+                if name.is_empty() || name.trim() != name {
+                    return None;
+                }
+                "server_name"
+            }
+            "skip-cert-verify" | "skip_cert_verify" | "insecure" if value.is_boolean() => {
+                "insecure"
+            }
+            "disable-sni" | "disable_sni" if value.is_boolean() => "disable_sni",
+            "alpn" if value.as_array()?.iter().all(Value::is_string) => "alpn",
+            _ => return None,
+        };
+        if tls.insert(target.to_string(), value.clone()).is_some() {
+            return None;
+        }
+    }
+    Some(tls)
 }
 
 fn build_hysteria2(s: &Map<String, Value>) -> Option<Map<String, Value>> {
@@ -2633,6 +2668,78 @@ mod clash_protocol_tests {
             json!({"host":false}),
         ] {
             assert!(build_ws(opts.as_object().unwrap()).is_none());
+        }
+    }
+
+    #[test]
+    fn clash_http_explicit_tls_preserves_typed_options_and_group_targets() {
+        let plain = json!({"name":"A","type":"http","server":"example.invalid","port":8080});
+        let secure =
+            json!({"name":"B","type":"http","server":"example.invalid","port":443,"tls":true});
+        let mut configured = secure.clone();
+        configured["name"] = json!("C");
+        configured["sni"] = json!("test.invalid");
+        configured["skip-cert-verify"] = json!(false);
+        configured["alpn"] = json!(["http/1.1"]);
+        let input = format!(
+            "proxies: {}\nproxy-groups: [{{name: G, proxies: [B,A,C]}}]\nrules: ['MATCH,G']",
+            json!([plain, secure, configured])
+        );
+        let (parsed, issue) = parse_remote_inventory(&input, Auto, true, vec![]).unwrap();
+        assert_eq!(parsed.node_count, 3);
+        assert!(issue.is_none());
+        assert_eq!(
+            parsed.content["outbound_groups"][0]["outbounds"],
+            json!(["B", "A", "C"])
+        );
+        assert_eq!(parsed.content["route"]["final"]["outbound"], "G");
+        let doc = checked_group(&[plain, secure.clone(), configured.clone()]);
+        assert!(protocol(&doc, "A").get("tls").is_none());
+        assert_eq!(protocol(&doc, "B")["tls"], json!({}));
+        assert_eq!(
+            protocol(&doc, "C")["tls"],
+            json!({"server_name":"test.invalid","insecure":false,"alpn":["http/1.1"]})
+        );
+        let runtime = zero_config::RuntimeConfig::parse(&parsed.content.to_string()).unwrap();
+        let zero_config::OutboundProtocolConfig::Http { tls: Some(tls), .. } =
+            &runtime.outbounds[3].protocol
+        else {
+            panic!("expected TLS")
+        };
+        assert!(!tls.insecure);
+        assert!(tls.server_name.is_none());
+        assert!(!tls.disable_sni);
+        let zero_config::OutboundProtocolConfig::Http {
+            tls: Some(named), ..
+        } = &runtime.outbounds[4].protocol
+        else {
+            panic!("expected named TLS")
+        };
+        assert_eq!(named.server_name.as_deref(), Some("test.invalid"));
+        assert!(!named.insecure);
+        assert!(!named.disable_sni);
+        let mut explicit = configured.clone();
+        explicit["skip-cert-verify"] = json!(true);
+        explicit["disable-sni"] = json!(true);
+        let doc = checked_group(&[explicit]);
+        assert_eq!(protocol(&doc, "C")["tls"]["insecure"], true);
+        assert_eq!(protocol(&doc, "C")["tls"]["disable_sni"], true);
+        for (key, value) in [
+            ("sni", json!(false)),
+            ("servername", json!("other.invalid")),
+            ("skip-cert-verify", json!("true")),
+            ("alpn", json!(true)),
+            ("ca-cert-path", json!("PRIVATE")),
+            ("headers", json!({"X-Test":"PRIVATE"})),
+        ] {
+            let mut malformed = configured.clone();
+            malformed[key] = value;
+            let invalid = input.replace(&configured.to_string(), &malformed.to_string());
+            assert_ne!(invalid, input);
+            let (blocked, issue) = parse_remote_inventory(&invalid, Auto, true, vec![]).unwrap();
+            assert!(issue.is_some());
+            assert!(blocked.content.get("_blocked_source").is_some());
+            assert_eq!(blocked.node_count, 2);
         }
     }
 
