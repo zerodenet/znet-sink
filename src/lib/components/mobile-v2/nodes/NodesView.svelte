@@ -32,6 +32,7 @@
 		formatRelativeUpdated,
 		formatSubscriptionTraffic,
 		latencyTone,
+		profileInitial,
 	} from '$lib/features/mobile-v2/helpers';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import { mobileOnboarding } from '$lib/features/mobile-v2/onboarding.svelte';
@@ -530,11 +531,11 @@
 														onclick={() => toggleGroup(group.name, index)}
 													>
 														<span
-															class="size-2 flex-none rounded-full transition-colors {expanded
-																? 'bg-m-blue'
-																: 'bg-m-dim'}"
+															class="grid size-2 flex-none place-content-center text-[16px] font-semibold leading-none transition-colors {expanded
+																? 'text-m-blue'
+																: 'text-m-dim'}"
 															aria-hidden="true"
-														></span>
+														>{profileInitial(group.name)}</span>
 														<span class="min-w-0 flex-1">
 															<span class="flex items-center gap-1.5">
 																<span class="truncate text-[16px] leading-[22px] font-medium tracking-normal text-m-text">
