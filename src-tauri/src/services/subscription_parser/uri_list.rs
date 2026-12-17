@@ -86,7 +86,10 @@ pub(crate) fn parse_raw_uri_list_outbounds(content: &str) -> AppResult<Vec<Value
     parse_lines(content, None)
 }
 
-pub(super) fn parse_lines(content: &str, mut skipped: Option<&mut usize>) -> AppResult<Vec<Value>> {
+pub(super) fn parse_lines(
+    content: &str,
+    mut skipped: Option<&mut dyn FnMut(&str)>,
+) -> AppResult<Vec<Value>> {
     let text = strip_bom(content);
     let mut outbounds = Vec::new();
     let mut used_tags: HashSet<String> = RESERVED_TAGS.iter().map(|s| (*s).to_string()).collect();
@@ -101,10 +104,10 @@ pub(super) fn parse_lines(content: &str, mut skipped: Option<&mut usize>) -> App
         let (base_tag, protocol) = match parse_single_uri(line, line_no) {
             Ok(node) => node,
             Err(error) => {
-                let Some(count) = skipped.as_deref_mut() else {
+                let Some(record) = skipped.as_deref_mut() else {
                     return Err(error);
                 };
-                *count += 1;
+                record(line.split_once("://").map_or("", |(scheme, _)| scheme));
                 continue;
             }
         };

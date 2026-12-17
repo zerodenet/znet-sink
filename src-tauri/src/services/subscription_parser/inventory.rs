@@ -1,7 +1,9 @@
 //! Remote-only admission. A partial inventory is data for selection, never a
 //! replacement for a validated routing snapshot. No downloads or cache writes.
 use super::*;
-use crate::models::proxy_config::GroupBinding;
+use crate::models::proxy_config::{
+    GroupBinding, NodeDisposition, NodeIssue, NodeIssues, NodeProtocol, NodeReason, NodeSource,
+};
 use crate::services::proxy_config::subscription_options as options;
 use providers::{provider_error, ClashProxyProvider};
 use std::collections::BTreeMap;
@@ -149,40 +151,159 @@ fn leaf_scope(node: &Value, tag: &str) -> serde_json::Result<String> {
 
 // Check protocol semantics (including credentials, transport and port), not just
 // schema shape. This temporary validation scope never becomes the profile route.
-fn valid_leaf(node: &Value) -> bool {
+fn validate_leaf(node: &Value) -> Result<(), NodeReason> {
     if options::is_builtin_or_special_outbound(node) {
-        return false;
+        return Err(NodeReason::Special);
     }
     let Some(tag) = node["tag"]
         .as_str()
         .filter(|s| !s.is_empty() && s.trim() == *s)
     else {
-        return false;
+        return Err(NodeReason::Identity);
     };
-    let Ok(scope) = leaf_scope(node, tag) else {
-        return false;
+    let scope = leaf_scope(node, tag).map_err(|_| NodeReason::KernelSchema)?;
+    let config = zero_config::RuntimeConfig::parse(&scope).map_err(|error| match error {
+        zero_config::ConfigError::ParseConfig(_) => NodeReason::KernelSchema,
+        zero_config::ConfigError::InvalidOutbound(_) => NodeReason::KernelProtocol,
+        _ => NodeReason::KernelOther,
+    })?;
+    if matches!(
+        config.outbounds[0].protocol,
+        zero_config::OutboundProtocolConfig::VlessReverse
+    ) {
+        return Err(NodeReason::Special);
+    }
+    Ok(())
+}
+
+// Only the existing invalid counter is broken down. Unsupported main
+// protocols and duplicate tags retain their own counters and admission rules.
+#[derive(Default)]
+pub(super) struct InvalidNodes {
+    total: usize,
+    rows: Vec<NodeIssue>,
+    other: usize,
+}
+
+fn protocol_class(raw: &str) -> NodeProtocol {
+    use NodeProtocol::*;
+    let raw = raw.trim();
+    if raw.len() > 16 {
+        return Other;
+    }
+    match raw.to_ascii_lowercase().as_str() {
+        "ss" | "shadowsocks" => Shadowsocks,
+        "ssr" | "shadowsocksr" => Ssr,
+        "vmess" => Vmess,
+        "vless" => Vless,
+        "trojan" => Trojan,
+        "socks" | "socks5" => Socks5,
+        "http" | "https" => Http,
+        "hysteria2" | "hy2" => Hysteria2,
+        "hysteria" => Hysteria,
+        "mieru" => Mieru,
+        _ => Other,
+    }
+}
+
+impl InvalidNodes {
+    pub(super) fn record(&mut self, source: NodeSource, raw: &str, reason: NodeReason) {
+        self.total += 1;
+        let protocol = protocol_class(raw);
+        if let Some(row) = self
+            .rows
+            .iter_mut()
+            .find(|r| (r.source, r.protocol, r.reason) == (source, protocol, reason))
+        {
+            row.count += 1;
+        } else if self.rows.len() < NodeIssues::LIMIT {
+            self.rows.push(NodeIssue {
+                source,
+                protocol,
+                reason,
+                count: 1,
+            });
+        } else {
+            self.other += 1;
+        }
+    }
+
+    pub(super) fn rejected(&mut self, source: NodeSource, raw: &Value, unsupported: bool) {
+        let kind = raw.get("type").and_then(Value::as_str).unwrap_or_default();
+        let reason = if unsupported {
+            NodeReason::Unsupported
+        } else {
+            raw.as_object()
+                .map(|obj| conversion_failure(obj, protocol_class(kind)))
+                .unwrap_or(NodeReason::Shape)
+        };
+        self.record(source, kind, reason);
+    }
+}
+
+// Called only after the original converter rejected this item. Classify
+// stages, never kernel error text, protocol parameters or guessed values.
+fn conversion_failure(obj: &Map<String, Value>, protocol: NodeProtocol) -> NodeReason {
+    use NodeProtocol::*;
+    use NodeReason as R;
+    let has = |key: &str| {
+        obj.get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
     };
-    zero_config::RuntimeConfig::parse(&scope).is_ok_and(|config| {
-        !matches!(
-            config.outbounds[0].protocol,
-            zero_config::OutboundProtocolConfig::VlessReverse
-        )
-    })
+    if obj.contains_key("dialer-proxy") && !has("dialer-proxy") {
+        return R::Dialer;
+    }
+    if !has("name") || !has("type") {
+        return R::Identity;
+    }
+    if protocol == Shadowsocks && has("plugin") {
+        return R::Plugin;
+    }
+    if !has("server")
+        || obj
+            .get("port")
+            .and_then(value_as_u64)
+            .is_none_or(|n| !(1..=65535).contains(&n))
+    {
+        return R::Endpoint;
+    }
+    match protocol {
+        Vmess | Vless if !has("uuid") && !has("id") => R::Authentication,
+        Shadowsocks | Ssr | Trojan | Hysteria2 | Hysteria | Mieru if !has("password") => {
+            R::Authentication
+        }
+        Hysteria2 | Hysteria => R::Obfuscation,
+        Http => R::Tls,
+        Mieru => R::Transport,
+        Vless if obj.contains_key("reality-opts") || obj.contains_key("reality_opts") => R::Reality,
+        Vless | Vmess | Trojan => {
+            let ws = obj.contains_key("ws-opts") || obj.contains_key("ws_opts");
+            let grpc = obj.contains_key("grpc-opts") || obj.contains_key("grpc_opts");
+            match (ws, grpc) {
+                (true, false) => R::WebSocket,
+                (false, true) => R::Grpc,
+                _ => R::Transport,
+            }
+        }
+        _ => R::Option,
+    }
 }
 
 #[derive(Default)]
 struct Nodes {
     tags: BTreeSet<String>,
     leaves: Vec<Value>,
-    invalid: usize,
+    invalid: InvalidNodes,
     unsupported: usize,
     duplicate: usize,
 }
 
 impl Nodes {
-    fn admit(&mut self, node: &Value, independent: bool) -> bool {
-        if !valid_leaf(node) {
-            self.invalid += 1;
+    fn admit(&mut self, node: &Value, independent: bool, source: NodeSource) -> bool {
+        if let Err(reason) = validate_leaf(node) {
+            self.invalid
+                .record(source, resolve_outbound_protocol(node), reason);
             return false;
         }
         if !self.tags.insert(node["tag"].as_str().unwrap().to_owned()) {
@@ -197,9 +318,9 @@ impl Nodes {
     }
 
     fn warning(&self) -> Option<AppError> {
-        (self.invalid + self.duplicate + self.unsupported > 0).then(|| {
+        (self.invalid.total + self.duplicate + self.unsupported > 0).then(|| {
             diagnostic(MainFailure::Nodes {
-                invalid: self.invalid,
+                invalid: self.invalid.total,
                 duplicate: self.duplicate,
                 unsupported: self.unsupported,
             })
@@ -242,10 +363,16 @@ fn clash_inventory(
                 let Some(node) = providers::convert_entry_counted(raw, &mut nodes.unsupported)
                 else {
                     ambiguous |= reserved;
-                    nodes.invalid += usize::from(before == nodes.unsupported);
+                    if before == nodes.unsupported {
+                        nodes.invalid.rejected(NodeSource::Main, raw, false);
+                    }
                     return false;
                 };
-                let valid = nodes.admit(&node.outbound, node.dialer_proxy.is_none());
+                let valid = nodes.admit(
+                    &node.outbound,
+                    node.dialer_proxy.is_none(),
+                    NodeSource::Main,
+                );
                 ambiguous |= !valid && reserved;
                 valid
             });
@@ -253,7 +380,7 @@ fn clash_inventory(
             warning = Some(diagnostic(MainFailure::ProxyList));
         }
     }
-    let inline_invalid = nodes.invalid;
+    let inline_invalid = nodes.invalid.total;
     let mut received = BTreeMap::new();
     for (name, body) in bodies {
         if received.insert(name.clone(), Some(body)).is_some() {
@@ -297,7 +424,13 @@ fn clash_inventory(
                         provider_error(MainFailure::ProviderFilter, Some(index))
                     }
                 })?;
-            items.retain(|item| nodes.admit(&item.outbound, item.dialer_proxy.is_none()));
+            items.retain(|item| {
+                nodes.admit(
+                    &item.outbound,
+                    item.dialer_proxy.is_none(),
+                    NodeSource::Provider,
+                )
+            });
             if items.is_empty() {
                 return Err(provider_error(MainFailure::ProviderEmpty, Some(index)));
             }
@@ -354,12 +487,38 @@ fn clash_inventory(
             && !ambiguous
             && !dynamic
             && nodes.duplicate == 0
-            && nodes.invalid == inline_invalid
+            && nodes.invalid.total == inline_invalid
             && nodes.leaves.len() == nodes.tags.len()
         {
             advisory = Some(error);
         } else {
             warning.get_or_insert(error);
+        }
+        if nodes.invalid.total > 0 {
+            let summary = NodeIssues {
+                disposition: if advisory.is_some() {
+                    NodeDisposition::Advisory
+                } else {
+                    NodeDisposition::Blocking
+                },
+                dynamic,
+                relay: nodes.leaves.len() != nodes.tags.len(),
+                provider: nodes.invalid.total != inline_invalid,
+                ambiguous,
+                duplicates: nodes.duplicate > 0,
+                rows: nodes.invalid.rows,
+                other: nodes.invalid.other,
+            };
+            if summary.total() == Some(nodes.invalid.total) {
+                if let Some(detail) = warning
+                    .as_mut()
+                    .or(advisory.as_mut())
+                    .and_then(|err| err.details.as_mut())
+                    .and_then(Value::as_object_mut)
+                {
+                    detail.insert("node_issues".into(), json!(summary));
+                }
+            }
         }
     }
     let mut source = Value::Null;
@@ -708,10 +867,10 @@ fn other_inventory(
     {
         *observed = Some(branch(ParsedFormat::Uri, wrapped));
         let mut nodes = Nodes::default();
-        let lines = uri_list::parse_lines(raw, Some(&mut nodes.invalid))
+        let lines = uri_list::parse_lines(raw, Some(&mut |_| nodes.invalid.total += 1))
             .map_err(|_| diagnostic(MainFailure::Uri))?;
         for node in lines {
-            nodes.admit(&node, true);
+            nodes.admit(&node, true, NodeSource::Main);
         }
         warning = nodes.warning();
         if nodes.leaves.is_empty() {
@@ -729,7 +888,8 @@ fn other_inventory(
         .as_array_mut()
         .ok_or_else(|| diagnostic(MainFailure::NoUsableNodes))?;
     entries.retain(|n| {
-        matches!(resolve_outbound_protocol(n), "direct" | "block") || nodes.admit(n, false)
+        matches!(resolve_outbound_protocol(n), "direct" | "block")
+            || nodes.admit(n, false, NodeSource::Main)
     });
     if let Some(error) = nodes.warning() {
         warning.get_or_insert(error);
@@ -1062,6 +1222,197 @@ mod tests {
     }
 
     #[test]
+    fn node_conversion_priority_and_admission() {
+        let mut proxies: Vec<_> = (0..154).map(|i|json!({"name":format!("n{i}"),"type":"socks5","server":"example.invalid","port":1080+i})).collect();
+        let mut groups: Vec<_> = (0..61)
+            .map(|i| json!({"name":format!("g{i}"),"type":"select","proxies":["n1","n0"]}))
+            .collect();
+        groups[0]["proxies"] = json!((1..=16).map(|i| format!("g{i}")).collect::<Vec<_>>());
+        groups[1]["type"] = json!("url-test");
+        groups[1]["proxies"] = json!((0..10).map(|i| format!("n{i}")).collect::<Vec<_>>());
+        proxies[1]["dialer-proxy"] = json!("n0");
+        for i in 0..8 {
+            proxies.push(
+                json!({"name":format!("x{i}"),"type":"socks5","server":"example.invalid","port":0}),
+            );
+        }
+        let mut root = json!({"proxies":proxies,"proxy-groups":groups,"rules":["MATCH,g0"]});
+        let inspect = |value: &Value, blocked: bool, kind: Value| {
+            let (parsed, issue) = inventory(&serde_yaml::to_string(value).unwrap()).unwrap();
+            assert_eq!(parsed.node_count, 154);
+            assert_eq!(parsed.content.get("_blocked_source").is_some(), blocked);
+            let detail = issue.unwrap().details.unwrap();
+            assert_eq!(detail["kind"], kind);
+            let stats = &detail["node_issues"];
+            assert_eq!(
+                stats["disposition"],
+                if blocked { "blocking" } else { "advisory" }
+            );
+            assert_eq!(stats["rows"].as_array().unwrap().len(), 1);
+            assert_eq!(stats["rows"][0]["count"], 8);
+            assert_eq!(
+                stats["relay"],
+                value["proxies"][1].get("dialer-proxy").is_some()
+            );
+            assert_eq!(
+                stats["dynamic"],
+                value["proxy-groups"][60]
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .any(|k| k.starts_with("include"))
+            );
+            assert_eq!(stats["provider"], value.get("proxy-providers").is_some());
+            assert_eq!(
+                stats["rows"][0]["reason"],
+                if stats["provider"] == true {
+                    "unsupported"
+                } else {
+                    "endpoint"
+                }
+            );
+            assert_eq!(
+                json!(serde_json::from_value::<SubscriptionDiagnostic>(detail.clone()).unwrap()),
+                detail
+            );
+            parsed.content
+        };
+        let nodes = json!({"nodes":{"invalid":8,"duplicate":0,"unsupported":0}});
+        let chained = inspect(&root, true, nodes.clone());
+        assert_eq!(chained["outbound_groups"].as_array().unwrap().len(), 62);
+        root["proxies"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("dialer-proxy");
+        let independent = inspect(&root, false, nodes.clone());
+        assert_eq!(independent["outbound_groups"].as_array().unwrap().len(), 61);
+        root["proxy-groups"][60]["proxies"] = json!(["n0", "x0"]);
+        inspect(&root, true, json!("group_pruned"));
+        root["rules"] = json!(["MATCH,x0"]);
+        inspect(&root, true, json!("rule_target_missing"));
+        root["rules"] = json!(["MATCH,g0"]);
+        root["proxy-groups"][60] = json!({"name":"g60","include-all-proxies":true});
+        let dynamic = inspect(&root, true, nodes.clone());
+        assert_eq!(dynamic["outbound_groups"].as_array().unwrap().len(), 61);
+        assert_eq!(
+            dynamic["outbound_groups"][60]["outbounds"]
+                .as_array()
+                .unwrap()
+                .len(),
+            154
+        );
+        root["proxy-groups"][60] = json!({"name":"g60","proxies":["n0"],"include-all":false});
+        inspect(&root, true, nodes.clone());
+        root["proxy-groups"][60]
+            .as_object_mut()
+            .unwrap()
+            .remove("include-all");
+        let mut payload = root["proxies"].as_array_mut().unwrap().split_off(153);
+        for entry in payload.iter_mut().skip(1) {
+            entry["type"] = json!("unknown");
+        }
+        root["proxy-providers"] = json!({"p":{"type":"inline","payload":payload}});
+        inspect(&root, true, nodes);
+    }
+
+    #[test]
+    fn node_conversion_protocol_buckets_follow_original_counters() {
+        let base = json!({"name":"X","server":"example.invalid","port":443,"uuid":"PRIVATE","password":"PRIVATE"});
+        for (kind, fields, expected) in [
+            ("trojan", json!({"network":"unknown"}), "transport"),
+            ("vmess", json!({"ws-opts":false}), "web_socket"),
+            ("vless", json!({"grpc-opts":{}}), "grpc"),
+            ("vless", json!({"reality-opts":false}), "reality"),
+            ("hysteria2", json!({"obfs":"PRIVATE"}), "obfuscation"),
+            ("mieru", json!({"transport":"unknown"}), "transport"),
+            ("http", json!({"port":0}), "kernel_protocol"),
+            ("ssr", json!({}), "kernel_schema"),
+        ] {
+            let mut raw = base.clone();
+            raw["type"] = json!(kind);
+            raw.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            let mut root: Value = serde_yaml::from_str(NODE).unwrap();
+            root["proxies"].as_array_mut().unwrap().push(raw);
+            let (_, issue) = inventory(&serde_yaml::to_string(&root).unwrap()).unwrap();
+            let detail = issue.unwrap().details.unwrap();
+            assert_eq!(detail["kind"]["nodes"]["invalid"], 1);
+            assert_eq!(detail["node_issues"]["rows"][0]["reason"], expected);
+            assert!(!detail.to_string().contains("PRIVATE"));
+        }
+        let mut root: Value = serde_yaml::from_str(NODE).unwrap();
+        let duplicate = root["proxies"][0].clone();
+        root["proxies"].as_array_mut().unwrap().extend([
+            duplicate,
+            json!({"name":"PRIVATE","type":"unknown"}),
+            json!({"name":"direct","type":"socks5","port":0}),
+        ]);
+        let (_, issue) = inventory(&serde_yaml::to_string(&root).unwrap()).unwrap();
+        let detail = issue.unwrap().details.unwrap();
+        assert_eq!(
+            detail["kind"]["nodes"],
+            json!({"invalid":1,"unsupported":1,"duplicate":1})
+        );
+        assert_eq!(detail["node_issues"]["duplicates"], true);
+        assert_eq!(detail["node_issues"]["ambiguous"], true);
+        assert_eq!(detail["node_issues"]["rows"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn node_conversion_mixed_sources_are_bounded_and_redacted() {
+        let malformed = json!([false,{"type":"http"},{"name":"X","type":"socks5","dialer-proxy":false},
+            {"name":"X","type":"ss","plugin":"PRIVATE"},{"name":"X","type":"vmess","server":"example.invalid","port":443},
+            {"name":"X","type":"socks5","port":0},{"name":"X","type":"http","server":"example.invalid","port":443,"tls":true,"sni":false},
+            {"name":"X","type":"http","server":"example.invalid","port":70000},
+            {"name":"X","type":"trojan","port":0},false]);
+        let mut root: Value = serde_yaml::from_str(NODE).unwrap();
+        root["proxies"]
+            .as_array_mut()
+            .unwrap()
+            .extend(malformed.as_array().unwrap().clone());
+        let (_, issue) = inventory(&serde_yaml::to_string(&root).unwrap()).unwrap();
+        let detail = issue.unwrap().details.unwrap();
+        assert_eq!(detail["kind"]["nodes"]["invalid"], 10);
+        let summary = &detail["node_issues"];
+        assert_eq!(summary["rows"][0]["count"], 2);
+        assert_eq!(summary["other"], 1);
+        let causes: Vec<_> = summary["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["reason"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            causes,
+            [
+                "shape",
+                "identity",
+                "dialer",
+                "plugin",
+                "authentication",
+                "endpoint",
+                "tls",
+                "kernel_schema"
+            ]
+        );
+        assert!(!detail.to_string().contains("PRIVATE"));
+        let input = format!("{NODE}\n{PLAN}\nrules: ['MATCH,A']");
+        let long = "X".repeat(options::MAX_CLASH_REGEX_INPUT_CHARS + 1);
+        let bodies=vec![("one".into(),format!("proxies: [{{name: {long}, type: socks5, server: example.invalid, port: 1080}}, {{name: C, type: socks5, server: example.invalid, port: 1080}}]")),
+            ("two".into(),"vless://PRIVATE\nvmess://PRIVATE".to_string())];
+        let (parsed, issue) = parse_remote_inventory(&input, Auto, true, bodies).unwrap();
+        assert!(parsed.content.get("_blocked_source").is_some());
+        let detail = issue.unwrap().details.unwrap();
+        assert!(!detail.to_string().contains("PRIVATE"));
+        let rows = &detail["node_issues"]["rows"];
+        assert_eq!(rows[0]["reason"], "prefix_limit");
+        assert_eq!(rows[1]["source"], "provider_uri");
+        assert_eq!(rows[1]["protocol"], "vless");
+        assert_eq!(rows[2]["protocol"], "vmess");
+    }
+
+    #[test]
     fn discovered_inline_tree_matches_fresh_inventory() {
         let snapshot = |result: AppResult<Inventory>| {
             result
@@ -1214,6 +1565,7 @@ rules: ['MATCH,P']"
                 index: Some(1),
                 connect_stage: None,
                 group: None,
+                node_issues: None,
                 declaration: None,
             }))
         );

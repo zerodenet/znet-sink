@@ -18,6 +18,20 @@ type GroupDiagnostic =
   | { cause: 'alignment'; group_index: number; declared_groups: number; converted_groups: number;
       binding: 'explicit' | 'providers' | 'include' | 'mixed' | 'unspecified' };
 
+type NodeIssues = {
+  disposition: 'blocking' | 'advisory';
+  dynamic: boolean; relay: boolean; provider: boolean; ambiguous: boolean; duplicates: boolean;
+  other: number;
+  rows: Array<{
+    source: 'main' | 'provider' | 'provider_uri';
+    protocol: 'shadowsocks' | 'ssr' | 'vmess' | 'vless' | 'trojan' | 'socks5' | 'http' | 'hysteria2' | 'hysteria' | 'mieru' | 'other';
+    reason: 'shape' | 'identity' | 'dialer' | 'unsupported' | 'endpoint' | 'authentication' | 'plugin' | 'transport'
+      | 'web_socket' | 'grpc' | 'reality' | 'obfuscation' | 'tls' | 'option' | 'uri' | 'prefix_limit' | 'special'
+      | 'kernel_schema' | 'kernel_protocol' | 'kernel_other';
+    count: number;
+  }>;
+};
+
 export interface SubscriptionOptions {
   url: string;
   enabled: boolean;
@@ -55,13 +69,13 @@ export interface SubscriptionOptions {
   routingState?: 'pending' | 'blocked' | null;
   nodeWarning?: SubscriptionOptions['lastErrorDetail'];
   lastErrorDetail?:
-    | { source: 'main'; kind: 'group_pruned'; group?: GroupDiagnostic; index?: never }
+    | { source: 'main'; kind: 'group_pruned'; group?: GroupDiagnostic; index?: never; node_issues?: NodeIssues }
     | { source: 'main'; kind: 'transport_connect'; connect_stage?: 'refused' | 'unreachable' | 'tls' | 'unexpected_eof'; index?: never; declaration?: never }
-    | { source: 'main'; kind: 'rule_provider_format'; index: number; declaration: RuleProviderDeclaration }
+    | { source: 'main'; kind: 'rule_provider_format'; index: number; declaration: RuleProviderDeclaration; node_issues?: NodeIssues }
     | { source: 'main'; kind: string | { http: { status: number } } | {
         nodes: { unsupported: number; invalid: number; duplicate: number };
-      }; index?: number; declaration?: never; connect_stage?: never }
-    | { source: 'rule'; kind: string; index: number; category: string; fields: number }
+      }; index?: number; declaration?: never; connect_stage?: never; node_issues?: NodeIssues }
+    | { source: 'rule'; kind: string; index: number; category: string; fields: number; node_issues?: NodeIssues }
     | { source: 'rules'; index: number; total: number; failure: string | {
         classical: { kind: string; rule: string; index: number; arguments: number };
       } }

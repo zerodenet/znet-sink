@@ -1192,22 +1192,9 @@ pub(crate) async fn sync_tracked(
     }
     // Only an explicitly classified node warning can coexist with a complete
     // candidate. Other diagnostics still require a fresh, successful parse.
-    let node_warning = warning.as_ref().and_then(|(error, reason)| {
-        if *reason != Reason::SubscriptionParse || parsed.content.get("_blocked_source").is_some() {
-            return None;
-        }
-        serde_json::from_value::<SubscriptionDiagnostic>(error.details.clone()?)
-            .ok()
-            .filter(|d| {
-                matches!(
-                    d,
-                    SubscriptionDiagnostic::Main {
-                        kind: MainFailure::Nodes { .. },
-                        ..
-                    }
-                )
-            })
-    });
+    let node_warning = warning
+        .as_ref()
+        .and_then(|(error, reason)| advisory_node_warning(&parsed.content, error, *reason));
     if node_warning.is_some() {
         warning = None;
     }
@@ -1366,6 +1353,28 @@ pub(crate) async fn sync_tracked(
     })
 }
 
+// Diagnostic extensions are intentionally not admission inputs.
+fn advisory_node_warning(
+    content: &Value,
+    error: &AppError,
+    reason: Reason,
+) -> Option<SubscriptionDiagnostic> {
+    if reason != Reason::SubscriptionParse || content.get("_blocked_source").is_some() {
+        return None;
+    }
+    serde_json::from_value::<SubscriptionDiagnostic>(error.details.clone()?)
+        .ok()
+        .filter(|d| {
+            matches!(
+                d,
+                SubscriptionDiagnostic::Main {
+                    kind: MainFailure::Nodes { .. },
+                    ..
+                }
+            )
+        })
+}
+
 async fn fetch_subscription_providers(
     state: &AppState,
     token: std::sync::Weak<crate::state::sync_registry::SyncToken>,
@@ -1469,6 +1478,7 @@ async fn fetch_subscription_providers(
                             index: Some(offset + 1),
                             connect_stage: None,
                             group: None,
+                            node_issues: None,
                             declaration: None,
                         },
                     }));
@@ -2947,6 +2957,7 @@ fn main_failure_with_stage(
         declaration: None,
         connect_stage,
         group: None,
+        node_issues: None,
     }));
     error
 }
@@ -3425,6 +3436,103 @@ mod tests {
         assert!(serde_json::from_value::<MainDownload>(json!({"source":{
             "parsedFormat":"auto", "base64Wrapped":false}}))
         .is_err());
+    }
+
+    #[test]
+    fn node_conversion_sqlite_preserves_primary_and_advisory_separately() {
+        let input = "proxies: [{name: A, type: socks5, server: example.invalid, port: 1080},{name: PRIVATE, type: socks5, server: example.invalid, port: 0}]";
+        for (suffix, primary) in [
+            ("proxy-groups: [{name: G, proxies: [A]}]", "advisory"),
+            (
+                "proxy-groups: [{name: G, proxies: [A], include-all: false}]",
+                "nodes",
+            ),
+            (
+                "proxy-groups: [{name: G, proxies: [A, PRIVATE]}]",
+                "group_pruned",
+            ),
+            ("rules: ['MATCH,PRIVATE']", "rule_target_missing"),
+        ] {
+            let (parsed, issue) = subscription_parser::parse_remote_inventory(
+                &format!("{input}\n{suffix}"),
+                SubscriptionFormat::Auto,
+                true,
+                vec![],
+            )
+            .unwrap();
+            let error = issue.unwrap();
+            let advisory = primary == "advisory";
+            assert_eq!(parsed.content.get("_blocked_source").is_none(), advisory);
+            let mut cfg: ProxyConfig = serde_json::from_value(json!({
+                "id":"fixture", "name":"fixture", "revision":1,"createdAtUnixMs":1, "updatedAtUnixMs":1,
+                "subscription":{"url":"https://example.invalid/fixture"}
+            })).unwrap();
+            let sub = cfg.subscription.as_mut().unwrap();
+            sub.node_warning =
+                advisory_node_warning(&parsed.content, &error, Reason::SubscriptionParse);
+            assert_eq!(sub.node_warning.is_some(), advisory);
+            assert!(advisory_node_warning(&parsed.content, &error, Reason::ProviderHttp).is_none());
+            if !advisory {
+                inventory::record_warning(sub, error, Reason::SubscriptionParse);
+            }
+            cfg.content = Some(parsed.content);
+            let state = AppState::with_test_configs(Default::default(), vec![cfg], None);
+            let reopened = AppState::open_in_dir(state.db().data_dir()).unwrap();
+            let visible = get(&reopened, "fixture").unwrap();
+            assert_eq!(require_routing_ready(&visible).is_ok(), advisory);
+            assert!(reopened.get_active_proxy_config().unwrap().is_none());
+            let receipt = json!(visible);
+            assert!(!receipt.to_string().contains("PRIVATE"));
+            let sub = &receipt["subscription"];
+            assert_eq!(sub["routingState"] == "blocked", !advisory);
+            let detail = &sub[if advisory {
+                "nodeWarning"
+            } else {
+                "lastErrorDetail"
+            }];
+            assert_eq!(
+                detail["node_issues"]["disposition"],
+                if advisory { "advisory" } else { "blocking" }
+            );
+            assert_eq!(
+                detail["node_issues"]["rows"],
+                json!([{"source":"main","protocol":"socks5","reason":"endpoint","count":1}])
+            );
+            match primary {
+                "group_pruned" => assert_eq!(detail["group"]["cause"], "member_reference"),
+                "rule_target_missing" => assert_eq!(detail["index"], 1),
+                _ => assert_eq!(detail["kind"]["nodes"]["invalid"], 1),
+            }
+        }
+    }
+
+    #[test]
+    fn node_conversion_unknown_extension_preserves_existing_diagnostic() {
+        let base =
+            json!({"source":"main","kind":{"nodes":{"unsupported":0,"invalid":1,"duplicate":0}}});
+        let row = json!({"source":"main","protocol":"socks5","reason":"endpoint","count":1});
+        let stats = json!({"disposition":"blocking","dynamic":true,"relay":false,"provider":false,"ambiguous":false,"duplicates":false,"rows":[row],"other":0});
+        let roundtrip = |v| json!(serde_json::from_value::<SubscriptionDiagnostic>(v).unwrap());
+        assert_eq!(roundtrip(base.clone()), base);
+        for (pointer, value) in [
+            ("/dynamic", json!("PRIVATE")),
+            ("/rows", json!([])),
+            ("/rows", json!([row, row])),
+            ("/rows/0/count", json!(65536)),
+            ("/rows/0/count", json!(0)),
+            ("/rows/0/count", json!(2)),
+            ("/rows/0/protocol", json!("PRIVATE")),
+            ("/rows/0/source", json!("PRIVATE")),
+            ("/rows/0/reason", json!("PRIVATE")),
+            ("/disposition", json!("advisory")),
+            ("/other", json!(1)),
+        ] {
+            let mut invalid = stats.clone();
+            *invalid.pointer_mut(pointer).unwrap() = value;
+            let mut raw = base.clone();
+            raw["node_issues"] = invalid;
+            assert_eq!(roundtrip(raw), base);
+        }
     }
 
     #[test]

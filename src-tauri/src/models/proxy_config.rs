@@ -301,12 +301,152 @@ impl GroupDiagnostic {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeSource {
+    Main,
+    Provider,
+    ProviderUri,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeProtocol {
+    Shadowsocks,
+    Ssr,
+    Vmess,
+    Vless,
+    Trojan,
+    Socks5,
+    Http,
+    Hysteria2,
+    Hysteria,
+    Mieru,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeReason {
+    Shape,
+    Identity,
+    Dialer,
+    Unsupported,
+    Endpoint,
+    Authentication,
+    Plugin,
+    Transport,
+    WebSocket,
+    Grpc,
+    Reality,
+    Obfuscation,
+    Tls,
+    Option,
+    Uri,
+    PrefixLimit,
+    Special,
+    KernelSchema,
+    KernelProtocol,
+    KernelOther,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeDisposition {
+    Blocking,
+    Advisory,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct NodeIssue {
+    pub source: NodeSource,
+    pub protocol: NodeProtocol,
+    pub reason: NodeReason,
+    pub count: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct NodeIssues {
+    pub disposition: NodeDisposition,
+    pub dynamic: bool,
+    pub relay: bool,
+    pub provider: bool,
+    pub ambiguous: bool,
+    pub duplicates: bool,
+    pub rows: Vec<NodeIssue>,
+    pub other: usize,
+}
+
+impl NodeIssues {
+    pub const LIMIT: usize = 8;
+
+    pub fn total(&self) -> Option<usize> {
+        let bounded = |n| n <= usize::from(u16::MAX);
+        if self.rows.is_empty()
+            || self.rows.len() > Self::LIMIT
+            || !bounded(self.other)
+            || (self.other > 0 && self.rows.len() != Self::LIMIT)
+            || (self.provider
+                && self.other == 0
+                && self.rows.iter().all(|row| row.source == NodeSource::Main))
+            || (self.disposition == NodeDisposition::Advisory
+                && (self.dynamic
+                    || self.relay
+                    || self.provider
+                    || self.ambiguous
+                    || self.duplicates))
+        {
+            return None;
+        }
+        let mut total = self.other;
+        for (i, row) in self.rows.iter().enumerate() {
+            if row.count == 0
+                || !bounded(row.count)
+                || !bounded(total + row.count)
+                || (row.source != NodeSource::Main && !self.provider)
+                || (row.reason == NodeReason::Uri) != (row.source == NodeSource::ProviderUri)
+                || (matches!(
+                    row.reason,
+                    NodeReason::PrefixLimit | NodeReason::Unsupported
+                ) && row.source != NodeSource::Provider)
+                || self.rows[..i].iter().any(|old| {
+                    (old.source, old.protocol, old.reason) == (row.source, row.protocol, row.reason)
+                })
+            {
+                return None;
+            }
+            total += row.count;
+        }
+        Some(total)
+    }
+
+    fn decode(value: Value) -> Option<Self> {
+        if value.get("rows")?.as_array()?.len() > Self::LIMIT {
+            return None;
+        }
+        let issues: Self = serde_json::from_value(value.clone()).ok()?;
+        issues.total()?;
+        (serde_json::to_value(&issues).ok()? == value).then_some(issues)
+    }
+}
+
+fn rule_node_issues<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<NodeIssues>, D::Error> {
+    Ok(Option::<Value>::deserialize(d)?
+        .and_then(NodeIssues::decode)
+        .filter(|s| s.disposition == NodeDisposition::Blocking))
+}
+
 type MainDiagnosticFields = (
     MainFailure,
     Option<usize>,
     Option<DeclarationDiagnostic>,
     Option<ConnectStage>,
     Option<GroupDiagnostic>,
+    Option<NodeIssues>,
 );
 
 // A malformed optional extension must neither erase the original reason nor
@@ -322,6 +462,7 @@ fn read_main_diagnostic<'de, D: serde::Deserializer<'de>>(
         declaration: Option<Value>,
         connect_stage: Option<Value>,
         group: Option<Value>,
+        node_issues: Option<Value>,
     }
     let Fields {
         kind,
@@ -329,7 +470,14 @@ fn read_main_diagnostic<'de, D: serde::Deserializer<'de>>(
         declaration,
         connect_stage,
         group,
+        node_issues,
     } = Fields::deserialize(deserializer)?;
+    let node_issues = node_issues
+        .and_then(NodeIssues::decode)
+        .filter(|s| match kind {
+            MainFailure::Nodes { invalid, .. } => s.total() == Some(invalid),
+            _ => s.disposition == NodeDisposition::Blocking,
+        });
     let group = group
         .filter(|_| {
             kind == MainFailure::GroupPruned
@@ -352,7 +500,7 @@ fn read_main_diagnostic<'de, D: serde::Deserializer<'de>>(
                     DeclarationBehavior::Classical | DeclarationBehavior::IpCidr
                 )
         });
-    Ok((kind, index, declaration, connect_stage, group))
+    Ok((kind, index, declaration, connect_stage, group, node_issues))
 }
 
 /// Saved diagnostics contain only closed categories and one-based positions.
@@ -370,6 +518,8 @@ pub enum SubscriptionDiagnostic {
         connect_stage: Option<ConnectStage>,
         #[serde(skip_serializing_if = "Option::is_none")]
         group: Option<GroupDiagnostic>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        node_issues: Option<NodeIssues>,
     },
     Rule {
         kind: MainFailure,
@@ -384,6 +534,12 @@ pub enum SubscriptionDiagnostic {
         /// Closed classification of the unsupported nested condition.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         condition: Option<ClassicalKind>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "rule_node_issues"
+        )]
+        node_issues: Option<NodeIssues>,
     },
     Rules {
         index: usize,
@@ -806,6 +962,19 @@ fn read_subscription<'de, D: serde::Deserializer<'de>>(
 
 impl SubscriptionOptions {
     pub(crate) fn restrict_diagnostic_context(&mut self) {
+        if let Some(
+            SubscriptionDiagnostic::Main { node_issues, .. }
+            | SubscriptionDiagnostic::Rule { node_issues, .. },
+        ) = &mut self.last_error_detail
+        {
+            if self.last_error_reason != Some(SubscriptionFailureReason::SubscriptionParse)
+                || node_issues
+                    .as_ref()
+                    .is_some_and(|s| s.disposition != NodeDisposition::Blocking)
+            {
+                *node_issues = None;
+            }
+        }
         if self.last_error_reason != Some(SubscriptionFailureReason::SubscriptionParse) {
             if let Some(SubscriptionDiagnostic::Main { group, .. }) = &mut self.last_error_detail {
                 *group = None;
@@ -821,11 +990,22 @@ impl SubscriptionOptions {
         if let Some(SubscriptionDiagnostic::Main {
             connect_stage,
             group,
+            node_issues,
             ..
         }) = &mut self.node_warning
         {
+            if node_issues
+                .as_ref()
+                .is_some_and(|s| s.disposition != NodeDisposition::Advisory)
+            {
+                *node_issues = None;
+            }
             *group = None;
             *connect_stage = None;
+        } else if let Some(SubscriptionDiagnostic::Rule { node_issues, .. }) =
+            &mut self.node_warning
+        {
+            *node_issues = None;
         }
     }
 }

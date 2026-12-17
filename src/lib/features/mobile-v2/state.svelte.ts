@@ -1,6 +1,6 @@
 import { browser } from '$app/environment';
 import { SvelteMap } from 'svelte/reactivity';
-import { mainDownloadLabel, nodeWarningLabel, subscriptionDetail } from './subscription-detail';
+import { mainDownloadLabel, nodeIssueLabel, nodeWarningLabel, subscriptionDetail } from './subscription-detail';
 import { mobileConnectFailureDetail, mobileConnectStatusDetail } from './connect-diagnostic';
 import { listenConfigurationSources } from '$lib/services/configuration-catalog-events';
 import { invoke } from '@tauri-apps/api/core';
@@ -2329,7 +2329,9 @@ export function projectMobileProfile(config: ProxyConfig, activeId: string | nul
     mainDownload: mainDownloadLabel(source?.lastMainDownload, source?.lastError ? undefined : source?.lastParsedSource),
     syncFailure: [source?.lastError && (knownSyncFailure(source.lastErrorReason) || source.lastErrorReason === 'refresh_rollback') &&
       syncFailureLabel(source.lastErrorReason, source.lastErrorDetail),
-      source?.nodeWarning && nodeWarningLabel(source.nodeWarning)].filter(Boolean).join(' ') || undefined,
+      source?.lastError && source.lastErrorReason === 'subscription_parse' && nodeIssueLabel(source.lastErrorDetail, 'blocking'),
+      source?.nodeWarning && nodeWarningLabel(source.nodeWarning),
+      source?.nodeWarning && nodeIssueLabel(source.nodeWarning, 'advisory')].filter(Boolean).join(' ') || undefined,
     nodeCount: source?.nodeCount ?? countProfileProxyNodes(config.content) ?? 0,
     autoUpdateHours: source?.enabled && source.updateIntervalSecs > 0 ? Math.round(source.updateIntervalSecs / 3600) : undefined,
     autoUpdatePaused: source?.enabled === false,

@@ -53,6 +53,47 @@ test('only a main subscription connect failure displays a closed connection stag
   }
 });
 
+test('node conversion summaries are bounded, closed and additive only on saved details', () => {
+  const row = { source: 'main', protocol: 'socks5', reason: 'endpoint', count: 8 };
+  const summary = { disposition: 'blocking', dynamic: true, relay: false, provider: false,
+    ambiguous: false, duplicates: false, rows: [row], other: 0 };
+  const nodes = { source: 'main', kind: { nodes: { invalid: 8, unsupported: 0, duplicate: 0 } } };
+  const group = { source: 'main', kind: 'group_pruned', group: { cause: 'member_reference', group_index: 2, member_index: 4 } };
+  const rule = { source: 'rule', kind: 'rule_target_missing', index: 2, fields: 3 };
+  const render = (info, main = nodes, reason = 'subscription_parse', advisory = false) => projection({
+    id: 'fixture', content: {}, subscription: advisory ? { nodeWarning: { ...main, node_issues: info } }
+      : { lastErrorReason: reason, lastError: 'PRIVATE', lastErrorDetail: { ...main, node_issues: info } },
+  }, null).syncFailure;
+  const legacy = render(undefined);
+  assert.equal(legacy, '主订阅节点转换：节点字段或选项无法转换 8。');
+  assert.equal(render(summary), legacy + ' 本次候选受阻：主文 SOCKS5 端点格式 ×8。保守校验条件：动态字段。');
+  assert.match(render(summary, group), /原第 2 组第 4 个显式成员.*本次候选受阻/);
+  assert.match(render(summary, rule), /第 2 条规则.*本次候选受阻/);
+  const advice = { ...summary, disposition: 'advisory', dynamic: false };
+  assert.match(render(advice, nodes, undefined, true), /部分节点未导入.*节点仅提示/);
+  assert.equal(render(advice), legacy);
+  assert.equal(render(summary, nodes, undefined, true), render(undefined, nodes, undefined, true));
+  assert.equal(render(summary, nodes, 'subscription_download'), render(undefined, nodes, 'subscription_download'));
+  assert.match(render({ ...summary, provider: true, relay: true, rows: [
+    { source: 'provider', protocol: 'vmess', reason: 'web_socket', count: 6 },
+    { source: 'provider_uri', protocol: 'other', reason: 'uri', count: 2 },
+  ] }), /提供者 VMess WebSocket 组合 ×6.*链接解析 ×2.*中转.*提供者无效项/);
+  const rows = ['http','vmess','vless','hysteria2','shadowsocks','socks5','trojan','mieru'].map(protocol => ({ ...row, protocol, count: 1 }));
+  assert.match(render({ ...summary, rows, other: 4 }, group), /其余 4 项/);
+  for (const value of [null, [], {}, 'PRIVATE', { ...summary, raw: 'PRIVATE' }, { ...summary, other: 1 },
+    { ...summary, rows: [] }, { ...summary, rows: [...rows, row] }, { ...summary, rows: [row, row] },
+    { ...summary, dynamic: 'PRIVATE' }, { ...summary, disposition: 'PRIVATE' },
+    ...[{ source: 'PRIVATE' }, { protocol: '__proto__' }, { reason: 'PRIVATE' }, { extra: 'PRIVATE' },
+      { reason: 'uri' }, { source: 'provider' }, { count: -1 }, { count: 0 }, { count: '8' }, { count: 1.5 }, { count: 65536 }]
+      .map(change => ({ ...summary, rows: [{ ...row, ...change }] })),
+  ]) {
+    assert.equal(render(value), legacy);
+    assert.equal(render(value, group), render(undefined, group));
+  }
+  const ordinary = new Function(stripTypeScriptTypes(diagnostics) + '\nreturn subscriptionDetail;')();
+  assert.equal(ordinary('subscription_parse', { ...nodes, node_issues: summary }, false), legacy);
+});
+
 test('group preservation detail only renders bounded source positions and closed causes', () => {
   const summary = (group, overrides = {}, lastErrorReason = 'subscription_parse') => projection({
     id: 'pending', content: {}, subscription: {

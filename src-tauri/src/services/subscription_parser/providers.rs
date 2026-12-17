@@ -1,11 +1,13 @@
 //! Pure, budgeted provider parsing and group expansion. The proxy-config
 //! service owns all network I/O and durable publication.
+use super::inventory::InvalidNodes;
 use super::{
     decode_base64, is_base64_budget_exceeded_error, normalize_outbound_ref, string_field, uri_list,
     ConvertedClashProxy,
 };
 use crate::errors::{AppError, AppResult};
 use crate::models::proxy_config::{MainFailure, SubscriptionDiagnostic};
+use crate::models::proxy_config::{NodeReason, NodeSource};
 use crate::services::proxy_config::subscription_options as advanced;
 use serde_json::{json, Map, Value};
 
@@ -27,10 +29,6 @@ fn valid_http_url(url: &str) -> bool {
             && u.username().is_empty()
             && u.password().is_none()
     })
-}
-
-fn convert_clash_proxy_entry(raw: &Value) -> Option<ConvertedClashProxy> {
-    convert_entry_counted(raw, &mut 0)
 }
 
 pub(super) fn convert_entry_counted(
@@ -62,6 +60,7 @@ pub(super) fn provider_error(kind: MainFailure, index: Option<usize>) -> AppErro
         index,
         connect_stage: None,
         group: None,
+        node_issues: None,
         declaration: None
     }));
     error
@@ -273,6 +272,7 @@ proxy-providers: {{Z: *d, PRIVATE: {entry}}}"
                 index: Some(2),
                 connect_stage: None,
                 group: None,
+                node_issues: None,
                 declaration: None,
             }))
         );
@@ -403,7 +403,7 @@ pub(super) fn filter_inventory(
     provider: &ClashProxyProvider,
     mut proxies: Vec<ConvertedClashProxy>,
     budget: &mut usize,
-    invalid: &mut usize,
+    invalid: &mut InvalidNodes,
 ) -> AppResult<Vec<ConvertedClashProxy>> {
     if proxies.len() > MAX_CLASH_PROVIDER_PROXIES {
         return Err(provider_error(MainFailure::ProviderLimit, None));
@@ -414,10 +414,17 @@ pub(super) fn filter_inventory(
         .unwrap_or_default()
         .chars()
         .count();
-    let before = proxies.len();
-    proxies
-        .retain(|node| node.tag.chars().count() + prefix <= advanced::MAX_CLASH_REGEX_INPUT_CHARS);
-    *invalid += before - proxies.len();
+    proxies.retain(|node| {
+        let fits = node.tag.chars().count() + prefix <= advanced::MAX_CLASH_REGEX_INPUT_CHARS;
+        if !fits {
+            invalid.record(
+                NodeSource::Provider,
+                super::resolve_outbound_protocol(&node.outbound),
+                NodeReason::PrefixLimit,
+            );
+        }
+        fits
+    });
     apply_proxy_provider_filters_and_prefix(provider, proxies, budget)
 }
 
@@ -493,7 +500,7 @@ pub(super) fn parse_clash_proxy_provider_payload(
 pub(super) fn payload(
     content: &str,
     index: usize,
-    mut skipped: Option<&mut usize>,
+    mut skipped: Option<&mut InvalidNodes>,
 ) -> AppResult<Vec<ConvertedClashProxy>> {
     let invalid = |kind| provider_error(kind, Some(index));
     let trimmed = super::normalized_text(content);
@@ -526,7 +533,7 @@ pub(super) fn payload(
 
     // 3. Base64-encoded URI list (e.g., edgetunnel `&b64`).
     if let Some(decoded_uri_text) = uri_list::decode_base64_uri_list_text(trimmed)? {
-        let outbounds = uri_list::parse_lines(&decoded_uri_text, skipped)
+        let outbounds = provider_uri_lines(&decoded_uri_text, skipped)
             .map_err(|_| invalid(MainFailure::ProviderBase64Uri))?;
         return Ok(outbounds
             .into_iter()
@@ -539,8 +546,8 @@ pub(super) fn payload(
         || (skipped.is_some()
             && uri_list::looks_like_uri_line(trimmed.lines().next().unwrap_or_default()))
     {
-        let outbounds = uri_list::parse_lines(trimmed, skipped)
-            .map_err(|_| invalid(MainFailure::ProviderUri))?;
+        let outbounds =
+            provider_uri_lines(trimmed, skipped).map_err(|_| invalid(MainFailure::ProviderUri))?;
         return Ok(outbounds
             .into_iter()
             .filter_map(converted_proxy_from_zero_outbound)
@@ -550,9 +557,21 @@ pub(super) fn payload(
     Err(invalid(failure))
 }
 
+fn provider_uri_lines(text: &str, skipped: Option<&mut InvalidNodes>) -> AppResult<Vec<Value>> {
+    match skipped {
+        None => uri_list::parse_lines(text, None),
+        Some(stats) => uri_list::parse_lines(
+            text,
+            Some(&mut |scheme| {
+                stats.record(NodeSource::ProviderUri, scheme, NodeReason::Uri);
+            }),
+        ),
+    }
+}
+
 fn try_parse_clash_yaml_proxy_list(
     raw: &str,
-    skipped: Option<&mut usize>,
+    skipped: Option<&mut InvalidNodes>,
 ) -> Result<Vec<ConvertedClashProxy>, MainFailure> {
     let yaml: Value = serde_yaml::from_str(raw).map_err(|_| MainFailure::ProviderFormat)?;
     if super::is_response_envelope(&yaml) {
@@ -572,14 +591,22 @@ fn try_parse_clash_yaml_proxy_list(
 
 pub(super) fn convert_items(
     items: &[Value],
-    skipped: Option<&mut usize>,
+    mut skipped: Option<&mut InvalidNodes>,
 ) -> Vec<ConvertedClashProxy> {
-    let converted: Vec<ConvertedClashProxy> =
-        items.iter().filter_map(convert_clash_proxy_entry).collect();
+    let converted: Vec<ConvertedClashProxy> = items
+        .iter()
+        .filter_map(|raw| {
+            let mut unsupported = 0;
+            let node = convert_entry_counted(raw, &mut unsupported);
+            if node.is_none() {
+                if let Some(stats) = skipped.as_deref_mut() {
+                    stats.rejected(NodeSource::Provider, raw, unsupported != 0);
+                }
+            }
+            node
+        })
+        .collect();
     if converted.len() < items.len() {
-        if let Some(count) = skipped {
-            *count += items.len() - converted.len();
-        }
         crate::services::file_logger::emit(
             "warn",
             "subscription",

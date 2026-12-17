@@ -658,6 +658,7 @@ pub(crate) fn parse_failure(mut error: AppError, fallback: MainFailure) -> AppEr
             index: None,
             connect_stage: None,
             group: None,
+            node_issues: None,
             declaration: None
         }));
     }
@@ -903,6 +904,7 @@ fn group_failure(mut error: AppError, detail: GroupDiagnostic) -> AppError {
         declaration: None,
         connect_stage: None,
         group: detail.valid().then_some(detail),
+        node_issues: None,
     }));
     error
 }
@@ -972,6 +974,7 @@ impl ClashImport {
             index,
             connect_stage: None,
             group: None,
+            node_issues: None,
             declaration
         }));
         error
@@ -1072,6 +1075,7 @@ fn compose_clash_inner(
                 index: None,
                 connect_stage: None,
                 group: None,
+                node_issues: None,
                 declaration: None,
             }));
         }
@@ -1203,6 +1207,7 @@ fn compose_clash_route(
                     option,
                     path,
                     condition,
+                    node_issues: None,
                 }));
                 error
             };

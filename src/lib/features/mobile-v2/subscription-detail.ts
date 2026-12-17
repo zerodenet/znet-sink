@@ -173,6 +173,63 @@ function nodeCounts(kind: unknown) {
   ].filter(Boolean).join('，');
 }
 
+const nodeSources = { main: '主文', provider: '提供者', provider_uri: '提供者链接' };
+const nodeProtocols = {
+  shadowsocks: 'SS', ssr: 'SSR', vmess: 'VMess', vless: 'VLESS', trojan: 'Trojan', socks5: 'SOCKS5',
+  http: 'HTTP', hysteria2: 'Hysteria 2', hysteria: 'Hysteria', mieru: 'Mieru', other: '其他协议',
+};
+const nodeReasons = {
+  shape: '条目结构', identity: '标识或协议缺失', dialer: '中转声明', unsupported: '协议不支持',
+  endpoint: '端点格式', authentication: '认证信息', plugin: '插件不支持', transport: '传输选项',
+  web_socket: 'WebSocket 组合', grpc: 'gRPC 组合', reality: 'REALITY 组合', obfuscation: '混淆选项',
+  tls: 'TLS 配置组合', option: '参数组合', uri: '链接解析', prefix_limit: '标识长度超限',
+  special: '特殊出站', kernel_schema: '内核结构校验', kernel_protocol: '内核协议校验', kernel_other: '内核其他校验',
+};
+
+// Profile detail only. Conditions describe the admission policy, not proven causes.
+export function nodeIssueLabel(detail: unknown, expected: 'blocking' | 'advisory'): string {
+  const data = detail as { source?: unknown; kind?: unknown; index?: unknown; node_issues?: unknown } | null;
+  if (!data || (data.source !== 'main' && data.source !== 'rule')) return '';
+  const invalid = (data.kind as { nodes?: { invalid?: unknown } } | null)?.nodes?.invalid;
+  if (invalid !== undefined) {
+    if (data.source !== 'main' || !position(invalid)) return '';
+  } else if (expected === 'advisory' || (!label(main, data.kind) && !label(providerFailures, data.kind))
+      || (data.source === 'rule' && !position(data.index))) return '';
+  const exact = (value: unknown, keys: string[]): value is Record<string, unknown> =>
+    !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === keys.length
+      && keys.every(key => Object.prototype.hasOwnProperty.call(value, key));
+  const info = data.node_issues;
+  const flags = ['dynamic', 'relay', 'provider', 'ambiguous', 'duplicates'];
+  if (!exact(info, ['disposition', 'rows', 'other', ...flags]) || info.disposition !== expected
+      || !Array.isArray(info.rows) || !info.rows.length || info.rows.length > 8
+      || flags.some(key => typeof info[key] !== 'boolean' || (expected === 'advisory' && info[key]))
+      || !(info.other === 0 || (position(info.other) && info.rows.length === 8))) return '';
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  let total = info.other;
+  for (const row of info.rows) {
+    if (!exact(row, ['source', 'protocol', 'reason', 'count']) || !position(row.count)) return '';
+    const source = label(nodeSources, row.source);
+    const protocol = label(nodeProtocols, row.protocol);
+    const reason = label(nodeReasons, row.reason);
+    if (!source || !protocol || !reason || (row.source !== 'main' && !info.provider)
+        || (row.source === 'provider_uri') !== (row.reason === 'uri')
+        || ((row.reason === 'prefix_limit' || row.reason === 'unsupported') && row.source !== 'provider')) return '';
+    const key = source + ' ' + protocol + ' ' + reason;
+    total += row.count;
+    if (seen.has(key) || total > 65535) return '';
+    seen.add(key);
+    parts.push(key + ' ×' + row.count);
+  }
+  if (invalid !== undefined && total !== invalid) return '';
+  if (info.provider && !info.other && info.rows.every(row => row.source === 'main')) return '';
+  if (info.other) parts.push('其余 ' + info.other + ' 项');
+  const conditions = [info.dynamic && '动态字段', info.relay && '中转', info.provider && '提供者无效项',
+    info.ambiguous && '保留标识', info.duplicates && '重复标识'].filter(Boolean);
+  return (expected === 'blocking' ? '本次候选受阻' : '节点仅提示') + '：' + parts.join('，') + '。'
+    + (conditions.length ? '保守校验条件：' + conditions.join('、') + '。' : '');
+}
+
 export function nodeWarningLabel(detail: unknown) {
   const data = detail as { source?: unknown; kind?: unknown } | null;
   const counts = data?.source === 'main' && nodeCounts(data.kind);
@@ -200,7 +257,7 @@ export function subscriptionDetail(reason: unknown, detail: unknown, ruleFailure
   }
   if (data?.source === 'main' && !ruleFailure) {
     if (reason === 'subscription_parse' && data.kind === 'group_pruned') {
-      const detail = Object.keys(data).every(key => ['source', 'kind', 'group'].includes(key)) ? groupLabel(data.group) : '';
+      const detail = Object.keys(data).every(key => ['source', 'kind', 'group', 'node_issues'].includes(key)) ? groupLabel(data.group) : '';
       return '主订阅解析：分组无法保留' + (detail ? '（' + detail + '）' : '') + '。';
     }
     if (reason === 'subscription_download' && data.kind === 'transport_connect') {
