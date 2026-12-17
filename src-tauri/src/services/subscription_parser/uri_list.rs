@@ -310,8 +310,8 @@ fn parse_single_uri(
     }
 }
 
-// A bare web URL is ambiguous. Require the proxy-specific Base64 user:pass
-// form, explicit port and tag. Never interpret paths, query options or HTTPS
+// A bare web URL is ambiguous. Require paired credentials, explicit port
+// and tag. Never interpret paths, query options or HTTPS
 // (the reference clients disable verification) as a plain CONNECT proxy.
 fn provider_http(rest: &str) -> Option<(String, Map<String, Value>)> {
     let (authority, fragment) = rest.split_once('#')?;
@@ -319,10 +319,22 @@ fn provider_http(rest: &str) -> Option<(String, Map<String, Value>)> {
     if authority.contains(['/', '?']) || fragment.contains('#') {
         return None;
     }
-    let decoded = general_purpose::STANDARD
-        .decode(encoded)
-        .or_else(|_| general_purpose::STANDARD_NO_PAD.decode(encoded))
-        .ok()?;
+    // Concord emits individually escaped user:pass, not Base64. Require a
+    // literal delimiter; decoded extra colons would be ambiguous there.
+    let decoded = if encoded.contains(':') {
+        if !encoded
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~$&+,;=:%".contains(&b))
+        {
+            return None;
+        }
+        percent_bytes(encoded, true)?
+    } else {
+        general_purpose::STANDARD
+            .decode(encoded)
+            .or_else(|_| general_purpose::STANDARD_NO_PAD.decode(encoded))
+            .ok()?
+    };
     let pair = std::str::from_utf8(&decoded).ok()?;
     let (user, pass) = pair.split_once(':')?;
     if pass.contains(':')

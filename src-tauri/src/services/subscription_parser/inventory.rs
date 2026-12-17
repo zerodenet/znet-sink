@@ -1451,6 +1451,73 @@ mod tests {
     }
 
     #[test]
+    fn provider_uri_concord_http_preserves_selection_and_route() {
+        let input = "proxy-providers: {p: {type: http, url: 'https://example.invalid/p'}}\nproxy-groups: [{name: G, type: select, use: [p]}]\nrules: ['DOMAIN,one.invalid,G','MATCH,G']";
+        let first = "ss://YWVzLTEyOC1nY206dGVzdA@192.0.2.1:443#S";
+        let link = "http://u:p%40ss+%25@proxy.invalid:8080#North%201";
+        assert!(uri_list::parse_raw_uri_list(link).is_err());
+        let text = format!("{first}\n# comment\n{link}");
+        for body in [general_purpose::STANDARD.encode(&text), text] {
+            let (parsed, issue) =
+                parse_remote_inventory(input, Auto, true, vec![("p".into(), body)]).unwrap();
+            assert!(issue.is_none());
+            assert_eq!(parsed.node_count, 2);
+            assert_eq!(
+                parsed.content["outbound_groups"][0]["outbounds"],
+                json!(["S", "North 1"])
+            );
+            check_saved_projection(&parsed.content, None, 1);
+            let profile = serde_json::from_value(json!({
+                "id":"fixture", "name":"fixture", "createdAtUnixMs":1, "updatedAtUnixMs":1,
+                "content":parsed.content, "selections":{"G":"North 1"},
+                "subscription":{"url":"https://example.invalid/fixture"}
+            }))
+            .unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let bundle = crate::configuration::compose::build_runtime_config(
+                &Default::default(),
+                &profile,
+                dir.path(),
+                None,
+            )
+            .unwrap();
+            crate::configuration::compose::validate_kernel_candidate(&bundle).unwrap();
+            let config = &bundle.kernel_config;
+            assert_eq!(config["route"]["final"]["outbound"], "G");
+            assert_eq!(config["outbound_groups"][0]["selected"], "North 1");
+            let leaf = config["outbounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["tag"] == "North 1")
+                .unwrap();
+            assert_eq!(
+                leaf["protocol"],
+                json!({"type":"http","server":"proxy.invalid","port":8080,"username":"u","password":"p@ss+%"})
+            );
+        }
+        for extra in [
+            "unknown://x#X",
+            "https://u:p@proxy.invalid:443#T",
+            "http://u:p@proxy.invalid:80#S",
+        ] {
+            let (parsed, issue) = parse_remote_inventory(
+                input,
+                Auto,
+                true,
+                vec![("p".into(), format!("{first}\n{link}\n{extra}"))],
+            )
+            .unwrap();
+            assert!(issue.is_some());
+            assert!(parsed.content.get("_blocked_source").is_some());
+            assert_eq!(
+                parsed.content["outbound_groups"][0]["outbounds"],
+                json!(["S", "North 1"])
+            );
+        }
+    }
+
+    #[test]
     fn provider_uri_comments_and_explicit_proxy_survive_reparse() {
         let input = "proxy-providers: {p: {type: http, url: 'https://example.invalid/p', prefix: 'P-'}}\nproxy-groups: [{name: G, use: [p]}]\nrules: ['MATCH,G']";
         let link = "http://dTpw@proxy.invalid:8080#North%201";
