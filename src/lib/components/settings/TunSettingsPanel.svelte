@@ -64,7 +64,20 @@
 
   onDestroy(() => { alive = false; readGeneration++; });
 
-  const locked = $derived(saving || guiState.isSwitchingTun);
+  const locked = $derived(saving || guiState.isSwitchingTun || guiState.isCoreBusy || guiState.isConnecting || guiState.isDisconnecting);
+  const tunConfirmed = $derived(guiState.connection?.coreAvailable === true && !!guiState.tunStatus && !guiState.tunStatusError && !guiState.connectionError);
+  const tunStoppedWithIntent = $derived(tunConfirmed && guiState.isTunDesiredEnabled && !guiState.isTunEnabled);
+  const tunRunningUnhealthy = $derived(tunConfirmed && guiState.isTunEnabled && (!guiState.tunStatus?.healthy || guiState.tunStatus?.hostDns?.state === 'error'));
+  const tunRuntimeSummary = $derived.by(() => {
+    if (guiState.connectionError || guiState.tunStatusError) return '运行状态待确认，请重新检查';
+    if (!guiState.connection?.coreAvailable) return '内核未就绪';
+    if (!guiState.tunStatus) return '尚未读取 TUN 运行状态';
+    if (!guiState.tunStatus.supported) return '当前内核不支持 TUN';
+    if (tunStoppedWithIntent) return '已保存开启设置，但 TUN 当前已停止';
+    if (tunRunningUnhealthy) return guiState.tunStatus.lastError || guiState.tunStatus.hostDns?.error || 'TUN 运行异常';
+    if (guiState.isTunEnabled) return `TUN 运行中${guiState.tunStatus.name ? `（${guiState.tunStatus.name}）` : ''}`;
+    return 'TUN 未开启';
+  });
   const dualStackUnsupported = $derived(dnsReadiness?.features?.tunDualStack.state === 'unsupported');
   const dnsHijackUnsupported = $derived(dnsReadiness?.features?.tunDnsHijack.state === 'unsupported');
 
@@ -174,6 +187,24 @@
 
 <MobileSettingsDraftGuard {dirty} busy={saving} label="VPN 与接管设置" onDiscard={discardDraft} />
 {#if readNotice}<p role="status">{readNotice}</p>{/if}
+
+<div class="tun-runtime-bar" class:warning={tunStoppedWithIntent || tunRunningUnhealthy || !!guiState.tunStatusError} role="status">
+  <div class="tun-runtime-copy">
+    <span class="tun-runtime-title">运行状态</span>
+    <span class="tun-runtime-value">{tunRuntimeSummary}</span>
+  </div>
+  <div class="tun-runtime-actions">
+    {#if tunStoppedWithIntent}
+      <Button variant="outline" size="sm" disabled={locked || !guiState.canEnableTun} onclick={() => void guiState.enableTun()}>重新开启 TUN</Button>
+      <Button variant="ghost" size="sm" disabled={locked || !guiState.canDisableTun} onclick={() => void guiState.disableTun()}>取消自动恢复</Button>
+    {:else if tunRunningUnhealthy}
+      <Button variant="outline" size="sm" disabled={locked || !guiState.canRecoverTun} onclick={() => void guiState.recoverTun()}>立即重试</Button>
+      <Button variant="ghost" size="sm" disabled={locked || !guiState.canDisableTun} onclick={() => void guiState.disableTun()}>关闭 TUN</Button>
+    {:else if guiState.tunStatusError || guiState.connectionError}
+      <Button variant="outline" size="sm" disabled={locked} onclick={() => void guiState.refreshTunStatus()}>重新检查</Button>
+    {/if}
+  </div>
+</div>
 
 {#if guiState.isTunEnabled}
   <div class="settings-notice" role="status">
@@ -325,6 +356,12 @@
   .label-desc { max-width: 620px; color: var(--muted-foreground); font-size: 11.5px; line-height: 1.5; opacity: 0.8; }
   .field-control { width: 220px; min-width: 0; flex-shrink: 0; }
   .field-control.narrow { width: 104px; }
+  .tun-runtime-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+  .tun-runtime-bar.warning { border-color: color-mix(in srgb, var(--warning) 35%, var(--border)); background: color-mix(in srgb, var(--warning) 6%, var(--card)); }
+  .tun-runtime-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .tun-runtime-title { font-size: 11px; font-weight: 600; color: var(--muted-foreground); }
+  .tun-runtime-value { font-size: 12px; color: var(--foreground); overflow-wrap: anywhere; }
+  .tun-runtime-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .settings-notice { margin-bottom: 16px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--muted); color: var(--muted-foreground); font-size: 11.5px; line-height: 1.45; }
   .readiness-note { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 9px 10px; border: 1px solid var(--border); border-radius: 7px; color: var(--muted-foreground); font-size: 11px; }
   .readiness-note span { flex: 1; }

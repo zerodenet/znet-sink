@@ -150,6 +150,84 @@ fn unavailable_proxy_observation_is_not_reported_as_managed_or_off() {
 }
 
 #[test]
+fn tray_tun_context_surfaces_stopped_intent_unhealthy_and_unconfirmed_states() {
+    use super::presentation::{tray_presentation_with_tun, TrayTunContext};
+
+    // Saved ON but runtime stopped -> clear status & clickable enable label, unchecked
+    let stopped_intent = tray_presentation_with_tun(
+        "pro",
+        true,
+        true,
+        TrayTunContext {
+            enabled: false,
+            desired: true,
+            healthy: false,
+            confirmed: true,
+        },
+        true,
+        true,
+        Some("rule"),
+    );
+    assert_eq!(stopped_intent.status_label, "系统代理 · TUN 已停止");
+    assert_eq!(stopped_intent.tun_label, "TUN 模式（已停止，点击开启）");
+    assert!(stopped_intent.tun_control_enabled);
+
+    // Running but unhealthy -> clear anomaly status (both with and without system proxy)
+    let unhealthy_both = tray_presentation_with_tun(
+        "pro",
+        true,
+        true,
+        TrayTunContext {
+            enabled: true,
+            desired: true,
+            healthy: false,
+            confirmed: true,
+        },
+        true,
+        true,
+        Some("rule"),
+    );
+    assert_eq!(unhealthy_both.status_label, "系统代理 + TUN（异常）");
+    assert_eq!(unhealthy_both.tun_label, "TUN 模式（运行异常）");
+    assert!(unhealthy_both.tun_control_enabled);
+
+    let unhealthy_tun_only = tray_presentation_with_tun(
+        "pro",
+        true,
+        false,
+        TrayTunContext {
+            enabled: true,
+            desired: true,
+            healthy: false,
+            confirmed: true,
+        },
+        false,
+        true,
+        Some("rule"),
+    );
+    assert_eq!(unhealthy_tun_only.status_label, "TUN 运行异常");
+    assert_eq!(unhealthy_tun_only.tun_label, "TUN 模式（运行异常）");
+
+    // Unconfirmed TUN status -> disables TUN toggle so user cannot blindly mutate
+    let unconfirmed = tray_presentation_with_tun(
+        "pro",
+        true,
+        true,
+        TrayTunContext {
+            enabled: false,
+            desired: true,
+            healthy: false,
+            confirmed: false,
+        },
+        true,
+        true,
+        Some("rule"),
+    );
+    assert_eq!(unconfirmed.tun_label, "TUN 模式（待确认）");
+    assert!(!unconfirmed.tun_control_enabled);
+}
+
+#[test]
 fn tray_rate_format_uses_compact_unified_precision_without_trailing_zeros() {
     assert_eq!(format_tray_rate(0), "0 B/s");
     assert_eq!(format_tray_rate(143), "143 B/s");

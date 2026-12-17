@@ -10,6 +10,13 @@
   const isProcessFailed = $derived(c?.processState === 'failed');
   const isCrashed = $derived(c?.processExitReason === 'crashed');
   const tunCapturing = $derived(!guiState.connectionError && !guiState.tunStatusError && guiState.connection?.coreAvailable === true && guiState.tunStatus?.enabled === true && guiState.tunStatus.healthy && guiState.tunStatus.autoRoute && guiState.tunStatus.hostDns?.state !== 'error');
+  const tunDegraded = $derived(
+    !guiState.connectionError
+    && !guiState.tunStatusError
+    && guiState.connection?.coreAvailable === true
+    && ((guiState.isTunDesiredEnabled && !guiState.isTunEnabled)
+      || (guiState.isTunEnabled && (!guiState.tunStatus?.healthy || guiState.tunStatus?.hostDns?.state === 'error'))),
+  );
   const isSystemProxyEnabled = $derived(c?.systemProxyEnabled === true);
   const isBusy = $derived(
     guiState.isConnecting
@@ -27,6 +34,13 @@
       return { tone: 'busy', label: '初始化', title: '正在加载应用状态' };
     }
     if (isSystemProxyEnabled && c?.coreAvailable && !guiState.connectionError || tunCapturing) {
+      if (tunDegraded) {
+        return {
+          tone: 'listening',
+          label: '接管异常',
+          title: guiState.isTunEnabled ? 'TUN 运行异常，点击查看详情并重试' : '系统代理运行中，但 TUN 已停止，点击重新开启或取消自动恢复',
+        };
+      }
       return { tone: 'on', label: '服务中', title: tunCapturing ? 'TUN 自动路由已开启，系统代理可保持关闭' : '系统代理已开启，内核运行中' };
     }
     if (isBusy) {
@@ -43,6 +57,9 @@
       return { tone: 'error', label: '异常', title: c?.message ?? '内核异常退出' };
     }
     if (isCoreAvailable || isProcessStarting) {
+      if (isProcessRunning && !c?.coreAvailable && !isProcessStarting) {
+        return { tone: 'error', label: '控制未就绪', title: '内核进程存活，但控制通道未就绪' };
+      }
       return { tone: 'listening', label: '内核监听', title: '内核运行中，系统代理未开启' };
     }
     return { tone: 'off', label: '已停止', title: '内核未运行' };

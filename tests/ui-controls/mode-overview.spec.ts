@@ -290,8 +290,14 @@ test('a quiet traffic stream expires before the overview clock and resumes on a 
   await expect(rate).toContainText('193 KB/s');
 });
 
-test('stopped TUN with saved intent offers start and cancellation separately', async ({page}, testInfo) => {
+test('stopped TUN with saved intent offers start and cancellation separately in both Pro and Lite', async ({page}, testInfo) => {
   await page.goto('/?panel=mode-overview&mode=desired');
+  // Lite view: must show stopped TUN status + explicit re-enable and cancel-restore buttons
+  await expect(page.getByRole('status', { name: '代理运行状态' })).toContainText('TUN 已停止');
+  await expect(page.getByRole('button', { name: '重新开启 TUN' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: '取消自动恢复' })).toBeEnabled();
+  await page.screenshot({ path: testInfo.outputPath('lite-tun-stopped.png') });
+
   await page.getByRole('button', { name: '专业视图' }).click();
   const card = page.getByRole('region', { name: 'TUN 与网络栈' });
   await expect(card.getByRole('switch')).not.toBeChecked();
@@ -310,4 +316,16 @@ test('stopped TUN with saved intent offers start and cancellation separately', a
   await expect(page.getByLabel('模式操作')).toHaveText('tun-disable');
   await expect(card.getByRole('switch')).not.toBeChecked();
   await expect(card.getByRole('button', { name: '重新开启 TUN' })).toHaveCount(0);
+});
+
+test('Pro inspect dialog offers immediate TUN retry when TUN is running but unhealthy', async ({page}) => {
+  await page.goto('/?panel=mode-overview&mode=failure');
+  await page.getByRole('button', { name: '专业视图' }).click();
+  const card = page.getByRole('region', { name: 'TUN 与网络栈' });
+  await card.getByRole('button', { name: '查看 TUN 接管详情' }).click();
+  const dialog = page.getByRole('dialog', { name: '网络检查' });
+  const retry = dialog.getByRole('button', { name: '立即重试 TUN', exact: true });
+  await expect(retry).toBeEnabled();
+  await retry.click();
+  await expect(page.getByLabel('模式操作')).toHaveText('tun-recover');
 });

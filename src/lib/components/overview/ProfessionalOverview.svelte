@@ -57,6 +57,7 @@
     refreshing = false,
     canEnableTun = false,
     canDisableTun = false,
+    canRecoverTun = canDisableTun,
     widgets = [...DEFAULT_OVERVIEW_WIDGETS],
     pluginWidgets = [],
     widgetData = EMPTY_WIDGET_DATA,
@@ -75,6 +76,7 @@
     refreshing?: boolean;
     canEnableTun?: boolean;
     canDisableTun?: boolean;
+    canRecoverTun?: boolean;
     widgets?: readonly OverviewWidgetId[];
     pluginWidgets?: readonly OverviewWidgetMeta[];
     widgetData?: OverviewWidgetData;
@@ -271,7 +273,7 @@
   {/if}
 </div>
 
-<OverviewDialogs {model} {network} {feedback} {actions} {busy} {refreshing} {canEnableTun} {canDisableTun} bind:inspect bind:policies bind:version bind:detailTab />
+<OverviewDialogs {model} {network} {feedback} {actions} {busy} {refreshing} {canEnableTun} {canDisableTun} {canRecoverTun} bind:inspect bind:policies bind:version bind:detailTab />
 
 {#if onSaveWidgets}
   <OverviewWidgetEditorDialog

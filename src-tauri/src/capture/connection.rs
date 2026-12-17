@@ -184,8 +184,7 @@ async fn build_status(
     };
     let active_proxy_config_id = active_proxy_config_id(state).ok().flatten();
     let (local_proxy_host, local_proxy_port) = local_proxy_endpoint(state)?;
-    let core_available = process.state == CoreProcessState::Running
-        || health.as_ref().is_some_and(|health| health.healthy);
+    let core_available = health.as_ref().is_some_and(|health| health.healthy);
     let mut system_proxy = system_proxy::status_async().await.ok();
     let mut system_proxy_owned =
         tauri::async_runtime::spawn_blocking(system_proxy_guard::is_enabled_by_guard)

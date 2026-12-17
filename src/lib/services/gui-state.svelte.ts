@@ -922,8 +922,17 @@ class GuiStateStore {
   }
 
   async toggleTun({ notify = true }: CommandOptions = {}) {
-    if (this.isTunSwitchOn) return this.disableTun({ notify });
-    else return this.enableTun({ notify });
+    if (this.isTunEnabled || (this.tunStatusError !== null && this.isTunDesiredEnabled)) {
+      return this.disableTun({ notify });
+    }
+    if (!this.canEnableTun) {
+      const message = this.tunStatusError
+        ? 'TUN 状态尚未确认，请先重新检查'
+        : '当前无法开启 TUN，请检查内核、配置与权限';
+      if (notify) toastWarning(message);
+      return { ok: false, message };
+    }
+    return this.enableTun({ notify });
   }
 
   async setProxyMode(mode: ProxyMode, { notify = true, globalOutbound, expectedScope }: CommandOptions & { globalOutbound?: string; expectedScope?: ClientScope } = {}): Promise<CommandResult> {
@@ -1051,8 +1060,8 @@ class GuiStateStore {
   }
 
   get canConnect(): boolean {
-    if (!this.connection || !this.selfTest) return false;
-    if (this.supportsTunManagement && this.isProcessRunning && !this.tunStatus) return false;
+    if (!this.connection || !this.selfTest || this.connectionError) return false;
+    if (this.supportsTunManagement && this.isProcessRunning && (!this.tunStatus || this.tunStatusError)) return false;
     const selfTestBlocking = this.selfTest !== null && !this.selfTest.ready;
     const missingProxyConfig = this.selfTest !== null && !this.selfTest.activeProxyConfigId;
     return (!selfTestBlocking || this.isProcessRunning)
@@ -1122,7 +1131,9 @@ class GuiStateStore {
   }
 
   get canEnableTun(): boolean {
-    if (!this.connection || !this.selfTest || !this.tunStatus) return false;
+    if (!this.connection || !this.tunStatus || this.connectionError || this.tunStatusError) return false;
+    if (!this.supportsTunManagement || this.tunStatus.supported === false) return false;
+    if (!this.selfTest && !this.isProcessRunning) return false;
     const selfTestBlocking = this.selfTest !== null && !this.selfTest.ready;
     return (!selfTestBlocking || this.isProcessRunning)
       && !this.isCoreBusy
@@ -1130,6 +1141,19 @@ class GuiStateStore {
       && !this.isConnecting
       && !this.isDisconnecting
       && !this.isTunEnabled;
+  }
+
+  get canRecoverTun(): boolean {
+    return this.isProcessRunning
+      && !!this.tunStatus
+      && !this.connectionError
+      && !this.tunStatusError
+      && this.supportsTunManagement
+      && this.isTunEnabled
+      && !this.isCoreBusy
+      && !this.isSwitchingTun
+      && !this.isConnecting
+      && !this.isDisconnecting;
   }
 
   get canDisableTun(): boolean {

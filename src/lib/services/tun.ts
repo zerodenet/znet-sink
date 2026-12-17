@@ -252,8 +252,12 @@ export async function enableGuiTun(): Promise<GuiManagedTunStatus> {
 export async function recoverGuiTun(): Promise<GuiManagedTunStatus> {
   await invoke('gui_tun_recover');
   const confirmed = await getGuiTunStatus();
-  if (!confirmed.enabled || !confirmed.healthy || confirmed.lastError) {
-    throw { code: 'tun_recovery_unconfirmed', message: confirmed.lastError || '网络重检已完成，但 TUN 尚未恢复；自动恢复将继续尝试' };
+  if (!confirmed.enabled || !confirmed.healthy || confirmed.lastError || confirmed.hostDns?.state === 'error') {
+    const detail = confirmed.lastError || confirmed.hostDns?.error;
+    throw {
+      code: 'tun_recovery_unconfirmed',
+      message: detail || '网络重检已完成，但 TUN 尚未恢复，请检查权限、路由或 DNS 设置后重试',
+    };
   }
   return confirmed;
 }

@@ -152,7 +152,13 @@ async fn cached_or_query_kernel_features(state: &AppState) -> Vec<String> {
             .map(|process| process.state == crate::models::core_process::CoreProcessState::Running)
             .unwrap_or(false);
 
-        if !core_running {
+        let has_explicit_external_socket = state
+            .get_app_config()
+            .ok()
+            .and_then(|cfg| cfg.core.socket)
+            .is_some_and(|socket| !socket.trim().is_empty());
+
+        if !core_running && !has_explicit_external_socket {
             crate::services::logs::znet_log(
                 Some(state),
                 crate::models::logs::LogLevel::Debug,

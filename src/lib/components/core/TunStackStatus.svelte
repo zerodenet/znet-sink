@@ -137,10 +137,10 @@
         {/if}
       </div>
       <Switch
-        checked={guiState.isTunSwitchOn}
+        checked={guiState.isTunEnabled}
         onCheckedChange={() => guiState.toggleTun()}
-        disabled={guiState.isTunSwitchOn ? !guiState.canDisableTun : !guiState.canEnableTun}
-        aria-label={guiState.isTunSwitchOn ? '关闭 TUN 并取消自动恢复' : '开启 TUN'}
+        disabled={guiState.isTunEnabled ? !guiState.canDisableTun : !guiState.canEnableTun}
+        aria-label={guiState.isTunEnabled ? '关闭 TUN 并取消自动恢复' : '开启 TUN'}
       />
     </div>
 

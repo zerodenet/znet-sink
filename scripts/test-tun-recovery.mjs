@@ -241,9 +241,26 @@ test('manual recovery waits for the command and preserves desired TUN state', as
   assert.deepEqual(calls, ['recover']);
 });
 
-test('manual recovery cannot claim success while egress remains unhealthy', async () => {
+test('manual recovery cannot claim success while egress or host DNS remains unhealthy', async () => {
   const { service } = tunService({ status: () => ({ ...snapshot(true), healthy: false, lastError: 'no default route' }) });
   await assert.rejects(service.recoverGuiTun(), error => error.message === 'no default route');
+  const { service: dnsBroken } = tunService({
+    status: () => ({ ...snapshot(true), healthy: true, hostDns: { state: 'error', error: 'dns hijack failed' } }),
+  });
+  await assert.rejects(dnsBroken.recoverGuiTun(), error => error.message === 'dns hijack failed');
+});
+
+test('confirmed stopped TUN with saved intent toggles ON instead of silently disabling', async () => {
+  const { state } = storeHarness({ status: async () => snapshot(false, true) });
+  await state.refreshTunStatus();
+  assert.equal(state.tunStatusError, null);
+  assert.equal(state.isTunEnabled, false);
+  assert.equal(state.isTunDesiredEnabled, true);
+  let enabled = false;
+  state.enableTun = async () => { enabled = true; return { ok: true }; };
+  state.disableTun = () => assert.fail('confirmed stopped TUN must enable when toggled');
+  await state.toggleTun();
+  assert.equal(enabled, true);
 });
 
 test('destroyed runtime owner rejects delayed TUN reads and saved-intent fallback', async () => {

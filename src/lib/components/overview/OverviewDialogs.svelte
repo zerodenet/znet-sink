@@ -14,9 +14,9 @@
   import OperationFeedback from './OperationFeedback.svelte';
   import FlaggedText from '$lib/components/FlaggedText.svelte';
 
-  let { model, network, feedback, actions, busy, refreshing, canEnableTun, canDisableTun, inspect = $bindable(false), policies = $bindable(false), version = $bindable(false), detailTab = $bindable('capture') }: {
+  let { model, network, feedback, actions, busy, refreshing, canEnableTun, canDisableTun, canRecoverTun = canDisableTun, inspect = $bindable(false), policies = $bindable(false), version = $bindable(false), detailTab = $bindable('capture') }: {
     model: OverviewModel; network: OverviewNetwork; feedback: OverviewFeedback; actions: OverviewActions;
-    busy: boolean; refreshing: boolean; canEnableTun: boolean; canDisableTun: boolean; inspect?: boolean; policies?: boolean; version?: boolean; detailTab?: string;
+    busy: boolean; refreshing: boolean; canEnableTun: boolean; canDisableTun: boolean; canRecoverTun?: boolean; inspect?: boolean; policies?: boolean; version?: boolean; detailTab?: string;
   } = $props();
 
   let refreshingDnsQueries = $state(false);
@@ -31,7 +31,8 @@
   }
 
   const tun = $derived(model.tunSnapshot);
-  const tunIssue = $derived(model.findings.find((finding) => finding.target === 'tun'));
+  const tunIssue = $derived(model.findings.find((finding) => finding.target === 'tun' || (finding.target === 'dns' && tun?.hostDns?.state === 'error')));
+  const tunNeedsRecover = $derived(model.tunConfirmed && tun?.enabled === true && (!tun.healthy || !!model.egress.issue || tun.hostDns?.state === 'error'));
   const source = $derived(tun?.configSource === 'profile' ? `配置：${tun.configSourceName ?? '当前配置'}` : tun?.configSource === 'app' ? 'ZNet-Sink 缺省' : tun?.configSource === 'runtime' ? '临时运行态' : '尚未取得');
   const probeSummary = $derived(!model.ready ? '等待内核确认' : !model.groups.length ? '没有运行策略组' : model.groups.some((group) => group.failed) ? `${model.groups.filter((group) => group.failed).length} 个已选出口探测失败` : model.groups.every((group) => group.health === '最近探测成功') ? '已选出口有近期成功探测' : '部分已选出口尚无近期探测');
   const hostSnapshot = $derived(model.hostLoad?.snapshot ?? null);
@@ -138,6 +139,8 @@
           <div><dt>TUN 状态</dt><dd class:danger={!!tunIssue}>{model.tunLabel}{model.tunConfirmed && tun?.desiredEnabled && !tun.enabled ? ' · 期望开启' : ''}</dd></div>
           {#if model.tunConfirmed && tun?.desiredEnabled && !tun.enabled}
             <div><dt>流量接管</dt><dd><Button variant="outline" size="sm" disabled={busy || !canEnableTun} onclick={() => actions.setTun(true)}>重新开启 TUN</Button></dd></div>
+          {:else if tunNeedsRecover}
+            <div><dt>恢复操作</dt><dd><Button variant="outline" size="sm" disabled={busy || !canRecoverTun} onclick={actions.recoverTun}>立即重试 TUN</Button></dd></div>
           {/if}
           {#if model.tunLifecyclePhase}<div><dt>生命周期阶段</dt><dd>{model.tunLifecyclePhase}</dd></div>{/if}
           <div><dt>接管参数</dt><dd>{model.tunDetails}</dd></div>
@@ -298,7 +301,7 @@
     <Dialog.Footer>
       <Button variant="ghost" onclick={() => navigate(relatedSettingsTarget())}>相关设置</Button>
       {#if tunIssue && canDisableTun}<Button variant="outline" disabled={busy} onclick={() => actions.setTun(false)}>{model.tunConfirmed && !model.tunSnapshot?.enabled ? '取消自动恢复' : '关闭 TUN'}</Button>{/if}
-      <Button variant="outline" disabled={refreshing || busy || network.loading} onclick={actions.refresh}>{refreshing ? '检查中…' : '重新检查'}</Button><Button onclick={() => inspect = false}>完成</Button>
+      <Button variant="outline" disabled={refreshing || busy} onclick={actions.refresh}>{refreshing ? '检查中…' : '重新检查'}</Button><Button onclick={() => inspect = false}>完成</Button>
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>

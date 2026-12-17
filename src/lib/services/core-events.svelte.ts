@@ -287,6 +287,10 @@ class CoreEventsService {
     this._activeGeneration = null;
     this.isSubscribed = false;
     this.status = 'idle';
+    this.stackState = 'idle';
+    this.stackMode = null;
+    this.tunState = 'idle';
+    this.tunStateMessage = null;
     this._unlistenEvent?.();
     this._unlistenStatus?.();
     this._unlistenProcess?.();
@@ -338,6 +342,10 @@ class CoreEventsService {
       runtimeSignals.resetAll();
       overviewDigest.reset();
       guiState.setEventStreamLive(false);
+      this.stackState = 'idle';
+      this.stackMode = null;
+      this.tunState = 'idle';
+      this.tunStateMessage = null;
     }
 
     switch (status.status) {

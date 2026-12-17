@@ -264,11 +264,8 @@ async fn restore_runtime(
         core_process::start(start_app.clone(), state).map(|_| ())
     })
     .await?;
-    crate::commands::core_process::restore_app_tun_after_core_transition_with_desired(
-        state,
-        Some(tun),
-    )
-    .await?;
+    // Restore system proxy first so a slow/cancelled TUN prompt cannot leave
+    // the user offline or force rolling back a healthy kernel upgrade.
     if proxy {
         let host = previous.system_proxy.local_proxy.host.clone();
         let port = previous.system_proxy.local_proxy.port;
@@ -278,6 +275,20 @@ async fn restore_runtime(
             system_proxy_guard::enable_with_guard_and_bypass(&host, port, &bypass)
         })
         .await?;
+    }
+    if tun {
+        if let Err(error) =
+            crate::commands::core_process::restore_app_tun_after_core_transition_with_desired(
+                state,
+                Some(true),
+            )
+            .await
+        {
+            crate::services::file_logger::line(&format!(
+                "kernel upgrade: TUN restore warning after healthy kernel start: {}",
+                error.message
+            ));
+        }
     }
     Ok(())
 }

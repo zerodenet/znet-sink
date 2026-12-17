@@ -318,21 +318,15 @@ fn check_internet_sharing(connection: &GuiConnectionStatus) -> Option<GuiSelfTes
 }
 
 async fn check_core_health(state: &AppState, connection: &GuiConnectionStatus) -> GuiSelfTestCheck {
-    if connection.process.state != CoreProcessState::Running {
-        return warn(
-            "coreHealth",
-            "core is not running yet; call gui_connect during self-test",
-            Some(json!({ "process": connection.process })),
-        );
-    }
-
+    // Honor a healthy external kernel before warning that no managed child is running.
     if let Some(health) = connection.health.as_ref() {
         return if health.healthy {
-            pass(
-                "coreHealth",
-                "core health check is healthy",
-                Some(json!(health)),
-            )
+            let message = if connection.process.state == CoreProcessState::Running {
+                "core health check is healthy"
+            } else {
+                "external core health check is healthy"
+            };
+            pass("coreHealth", message, Some(json!(health)))
         } else {
             warn(
                 "coreHealth",
@@ -340,6 +334,14 @@ async fn check_core_health(state: &AppState, connection: &GuiConnectionStatus) -
                 Some(json!(health)),
             )
         };
+    }
+
+    if connection.process.state != CoreProcessState::Running {
+        return warn(
+            "coreHealth",
+            "core is not running yet; call gui_connect during self-test",
+            Some(json!({ "process": connection.process })),
+        );
     }
 
     let opts = core_config::ipc_options_from_app_config(

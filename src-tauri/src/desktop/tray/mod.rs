@@ -8,7 +8,8 @@ pub(crate) mod rate;
 
 use crate::state::app_state::AppState;
 pub(crate) use menu::install;
-use presentation::{format_tray_status_summary, tray_presentation};
+pub(crate) use presentation::TrayTunContext;
+use presentation::{format_tray_status_summary, tray_presentation_with_tun};
 use rate::{apply_live_diff, update_style, TrayLiveState};
 pub(crate) use rate::{clear_rate, update_rate};
 use std::sync::{
@@ -87,8 +88,9 @@ pub(crate) fn sync_from_host(
     app: &tauri::AppHandle,
     domain: &AppState,
     running: bool,
+    managed_running: bool,
     system_proxy_enabled: bool,
-    tun_enabled: bool,
+    tun: TrayTunContext,
     system_proxy_owned: bool,
     proxy_status_known: bool,
     proxy_mode: Option<String>,
@@ -101,8 +103,9 @@ pub(crate) fn sync_from_host(
         menu.inner(),
         domain,
         running,
+        managed_running,
         system_proxy_enabled,
-        tun_enabled,
+        tun,
         system_proxy_owned,
         proxy_status_known,
         proxy_mode,
@@ -121,13 +124,18 @@ pub(crate) fn tray_update_status(
     proxy_status_known: bool,
     proxy_mode: Option<String>,
 ) {
+    let managed_running = domain
+        .runtime_host()
+        .try_process_status()
+        .is_some_and(|p| p.state == crate::models::core_process::CoreProcessState::Running);
     apply_tray_status(
         &app,
         menu.inner(),
         domain.inner(),
         running,
+        managed_running,
         system_proxy_enabled,
-        tun_enabled,
+        TrayTunContext::from_enabled(tun_enabled),
         system_proxy_owned,
         proxy_status_known,
         proxy_mode,
@@ -140,8 +148,9 @@ fn apply_tray_status(
     menu: &TrayMenuItems,
     domain: &AppState,
     running: bool,
+    managed_running: bool,
     system_proxy_enabled: bool,
-    tun_enabled: bool,
+    tun: TrayTunContext,
     system_proxy_owned: bool,
     proxy_status_known: bool,
     proxy_mode: Option<String>,
@@ -155,11 +164,11 @@ fn apply_tray_status(
         .ok()
         .flatten()
         .map(|profile| profile.name);
-    let presentation = tray_presentation(
+    let presentation = tray_presentation_with_tun(
         &ui_mode,
         running,
         system_proxy_enabled,
-        tun_enabled,
+        tun,
         system_proxy_owned,
         proxy_status_known,
         proxy_mode.as_deref(),
@@ -191,16 +200,15 @@ fn apply_tray_status(
     );
     let _ = menu.system_proxy.set_text(presentation.system_proxy_label);
     let _ = menu.system_proxy.set_checked(system_proxy_enabled);
-    let _ = menu.tun.set_checked(tun_enabled);
+    let _ = menu.tun.set_text(presentation.tun_label);
+    let _ = menu.tun.set_checked(tun.enabled);
     // Lite mode treats system proxy + TUN as one transaction. Individual
     // switches are advanced controls and stay available only in Pro mode.
     let _ = menu.system_proxy.set_enabled(
         presentation.individual_controls_enabled || presentation.proxy_recovery_required,
     );
-    let _ = menu
-        .tun
-        .set_enabled(presentation.individual_controls_enabled);
-    let _ = menu.restart_core.set_enabled(running);
+    let _ = menu.tun.set_enabled(presentation.tun_control_enabled);
+    let _ = menu.restart_core.set_enabled(managed_running);
 }
 
 /// Update the base tray icon when the frontend switches between light and dark

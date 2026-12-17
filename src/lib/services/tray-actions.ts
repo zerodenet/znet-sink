@@ -45,6 +45,6 @@ export async function handleTrayAction(state: TrayState, uiMode: string, action?
     }
   } finally {
     // Native check items toggle before dispatch, even if the command is blocked.
-    state.syncTrayStatus();
+    state.syncTrayStatus(true);
   }
 }

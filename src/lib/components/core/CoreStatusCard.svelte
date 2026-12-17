@@ -16,6 +16,13 @@
   const isCrashed = $derived(c?.processExitReason === 'crashed');
   const isStopped = $derived(c?.processExitReason === 'stopped');
   const tunCapturing = $derived(!guiState.connectionError && !guiState.tunStatusError && guiState.connection?.coreAvailable === true && guiState.tunStatus?.enabled === true && guiState.tunStatus.healthy && guiState.tunStatus.autoRoute && guiState.tunStatus.hostDns?.state !== 'error');
+  const tunDegraded = $derived(
+    !guiState.connectionError
+    && !guiState.tunStatusError
+    && guiState.connection?.coreAvailable === true
+    && ((guiState.isTunDesiredEnabled && !guiState.isTunEnabled)
+      || (guiState.isTunEnabled && (!guiState.tunStatus?.healthy || guiState.tunStatus?.hostDns?.state === 'error'))),
+  );
   const isSystemProxyEnabled = $derived(guiState.isSystemProxyEnabled);
   const unmanagedProxy = $derived(isSystemProxyEnabled && c?.systemProxyEnabled === false);
   const missingActiveConfig = $derived(
@@ -41,9 +48,9 @@
             : guiState.isStoppingCore
               ? '停止中'
               : isSystemProxyEnabled || tunCapturing
-                ? c?.coreAvailable ? '服务中' : '未就绪'
+                ? c?.coreAvailable ? (tunDegraded ? '部分异常' : '服务中') : '未就绪'
                 : isCoreAvailable
-                  ? '监听中'
+                  ? (c?.coreAvailable ? '监听中' : '控制未就绪')
                   : isProcessStarting
                     ? '启动中'
                     : isProcessFailed
@@ -55,9 +62,9 @@
 
   const dotColor = $derived(
     stateUnknown ? '#F59E0B' : (isSystemProxyEnabled || tunCapturing) && c?.coreAvailable
-      ? '#22C55E'
+      ? (tunDegraded ? '#F59E0B' : '#22C55E')
       : isCoreAvailable
-        ? '#F59E0B'
+        ? (c?.coreAvailable ? '#F59E0B' : '#EF4444')
         : (guiState.isConnecting || guiState.isStartingCore || isProcessStarting)
           ? '#F59E0B'
           : (isProcessFailed || isCrashed)

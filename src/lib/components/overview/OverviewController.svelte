@@ -28,7 +28,7 @@
   import TunControl from './TunControl.svelte';
   import type { OverviewModel, Destination } from './model';
   import { networkLocation } from '$lib/services/network-location';
-  import { OverviewOperations } from './operations.svelte';
+  import { OverviewOperations, type OverviewOperationResult } from './operations.svelte';
   import type { OverviewActions } from './types';
 
   const operations = new OverviewOperations();
@@ -60,6 +60,7 @@
   const network = $derived({ ...networkLocation(guiState.networkProbe), ip: guiState.networkProbe?.ip ?? '', description: [guiState.networkProbe?.country, guiState.networkProbe?.region, guiState.networkProbe?.city, guiState.networkProbe?.isp ?? guiState.networkProbe?.org].filter(Boolean).join(' · '), loading: guiState.networkProbeLoading, error: guiState.networkProbeError });
   const canEnableTun = $derived(model.tunConfirmed && guiState.canEnableTun);
   const canDisableTun = $derived(guiState.isTunSwitchOn && guiState.canDisableTun);
+  const canRecoverTun = $derived(model.tunConfirmed && guiState.canRecoverTun);
   const stackReady = $derived(model.ready && coreEvents.stackState === 'started');
   const stackLabel = $derived(!model.ready ? '待确认'
     : stackReady ? coreEvents.stackMode ?? '已启动'
@@ -162,7 +163,7 @@
     if (target === 'nodes' || target === 'profiles' || target === 'connections' || target === 'endpoints') store.activeTab = target;
     else store.openSettings(target);
   }
-  function run(target: string, action: () => Promise<string>) { if (!busy) void operations.run(target, action); }
+  function run(target: string, action: () => Promise<OverviewOperationResult>) { if (!busy) void operations.run(target, action); }
   const actions: OverviewActions = {
     navigate,
     refresh: () => run('checks', async () => {
@@ -176,7 +177,10 @@
       const errors = [guiState.connectionError, guiState.tunStatusError, guiState.policyGroupsError, guiState.networkProbeError, profilesError, !guiState.selfTest ? '未取得就绪检查结果' : null].filter(Boolean);
       if (errors.length) throw new Error(errors.join('；'));
       if (guiState.isTunDesiredEnabled && !guiState.isTunEnabled) {
-        return '已检查，TUN 仍处于停止状态。请点击“重新开启”启动。';
+        return { message: '已检查，TUN 仍处于停止状态。请点击“重新开启”启动。', tone: 'warning' };
+      }
+      if (guiState.isTunEnabled && (!guiState.tunStatus?.healthy || guiState.tunStatus?.hostDns?.state === 'error')) {
+        return { message: '已检查，TUN 当前运行异常，请点击“立即重试”或查看详情。', tone: 'warning' };
       }
       return '检查已完成，请以最新状态与异常提示为准';
     }),
@@ -217,8 +221,8 @@
   function toggleSystemProxy() { run('system-proxy', async () => { requireCommandSuccess(await guiState.toggleSystemProxy({ notify: false })); return guiState.isSystemProxyEnabled ? '系统代理已开启' : '系统代理已关闭'; }); }
 </script>
 
-<ProfessionalOverview bind:this={view} {model} profiles={profileView} {network} feedback={operations.feedback} {actions} {busy} refreshing={operations.feedback.pending === 'checks'} {canEnableTun} {canDisableTun} widgets={visibleWidgets} pluginWidgets={pluginWidgetMetas} {widgetData} onSaveWidgets={saveOverviewWidgets} onOpenPluginWidgetAction={openPluginWidgetAction}>
+<ProfessionalOverview bind:this={view} {model} profiles={profileView} {network} feedback={operations.feedback} {actions} {busy} refreshing={operations.feedback.pending === 'checks'} {canEnableTun} {canDisableTun} {canRecoverTun} widgets={visibleWidgets} pluginWidgets={pluginWidgetMetas} {widgetData} onSaveWidgets={saveOverviewWidgets} onOpenPluginWidgetAction={openPluginWidgetAction}>
   {#snippet core()}<CoreStatusCard {busy} stateUnknown={model.stale} onToggleSystemProxy={toggleSystemProxy} />{/snippet}
-  {#snippet tun()}<TunControl {model} onInspect={() => view?.showTunDetails()} onToggle={actions.setTun} onRecover={actions.recoverTun} canToggle={!busy && (guiState.isTunEnabled ? canDisableTun : canEnableTun)} switching={guiState.isSwitchingTun} {stackLabel} {stackReady} />{/snippet}
+  {#snippet tun()}<TunControl {model} onInspect={() => view?.showTunDetails()} onToggle={actions.setTun} onRecover={actions.recoverTun} canToggle={!busy && (guiState.isTunEnabled ? canDisableTun : canEnableTun)} canRecover={!busy && canRecoverTun} switching={guiState.isSwitchingTun} {stackLabel} {stackReady} />{/snippet}
   {#snippet traffic()}<TrafficChart history={overviewData.speedHistory} unsupported={!guiState.supportsTrafficStats} unavailableReason={trafficUnavailable} recovering={trafficRecovering} compactHeader={visibleWidgets.includes('kpi_strip')} onOpenConnections={store.isNavVisible('connections') && store.isNavOperable('connections') ? () => store.openTab('connections') : undefined} />{/snippet}
 </ProfessionalOverview>

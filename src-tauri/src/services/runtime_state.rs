@@ -594,10 +594,15 @@ fn json_digest<T: Serialize>(value: &T) -> u64 {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn sync_desktop_tray(app: &AppHandle, state: &AppState, snapshot: &GuiRuntimeStateSnapshot) {
-    let running = snapshot
+    let managed_running = snapshot
         .connection
         .as_ref()
         .is_some_and(|c| c.process.state == CoreProcessState::Running);
+    let core_available = snapshot
+        .connection
+        .as_ref()
+        .is_some_and(|c| c.core_available && snapshot.connection_error.is_none());
+    let running = managed_running || core_available;
     let system_proxy_owned = snapshot
         .connection
         .as_ref()
@@ -608,7 +613,24 @@ fn sync_desktop_tray(app: &AppHandle, state: &AppState, snapshot: &GuiRuntimeSta
         .and_then(|c| c.system_proxy.as_ref())
         .map(|s| s.enabled);
     let system_proxy_enabled = system_proxy_actual.unwrap_or(system_proxy_owned);
+    let tun_confirmed = snapshot.tun.is_some() && snapshot.tun_error.is_none();
     let tun_enabled = snapshot.tun.as_ref().is_some_and(|t| t.enabled);
+    let tun_healthy = snapshot.tun.as_ref().is_some_and(|t| {
+        t.healthy
+            && t.last_error.is_none()
+            && !t
+                .host_dns
+                .as_ref()
+                .is_some_and(|dns| dns.state.eq_ignore_ascii_case("error"))
+    });
+    let tun_context = crate::desktop::tray::TrayTunContext {
+        enabled: tun_enabled,
+        desired: snapshot
+            .saved_tun_enabled
+            .unwrap_or_else(|| snapshot.tun.as_ref().is_some_and(|t| t.enabled)),
+        healthy: tun_healthy,
+        confirmed: tun_confirmed,
+    };
     let proxy_status_known = snapshot.connection.is_some() && snapshot.connection_error.is_none();
     let proxy_mode = snapshot
         .proxy_mode
@@ -624,8 +646,9 @@ fn sync_desktop_tray(app: &AppHandle, state: &AppState, snapshot: &GuiRuntimeSta
         app,
         state,
         running,
+        managed_running,
         system_proxy_enabled,
-        tun_enabled,
+        tun_context,
         system_proxy_owned,
         proxy_status_known,
         proxy_mode,

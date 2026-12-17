@@ -215,6 +215,24 @@ pub fn run() {
                         crate::capture::dns::cleanup_orphans_on_startup();
                     })
                     .await;
+                    // Product invariant: every cold launch starts with TUN off
+                    // until explicitly enabled by the user. If the previous
+                    // session exited uncleanly while TUN was enabled, clear the
+                    // stale persisted flag so startup never opens with a
+                    // contradictory "saved=enabled, runtime=stopped" state.
+                    if let Ok(mut persisted) = state.get_app_config() {
+                        if persisted.system_proxy.tun.enabled {
+                            persisted.system_proxy.tun.enabled = false;
+                            if let Err(error) =
+                                crate::services::app_config::replace(state.inner(), persisted)
+                            {
+                                crate::services::file_logger::line(&format!(
+                                    "cold start: failed to reset stale TUN intent: {}",
+                                    error.message
+                                ));
+                            }
+                        }
+                    }
                     let startup_config = state
                         .get_app_config()
                         .map(|c| c.startup)

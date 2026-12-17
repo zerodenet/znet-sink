@@ -224,6 +224,42 @@
     }
   }
 
+  async function enableStoppedTun() {
+    if (recovering || isPowerBusy || !guiState.canEnableTun) return;
+    recovering = true;
+    recoveryFeedback = null;
+    if (recoveryFeedbackTimer) clearTimeout(recoveryFeedbackTimer);
+    try {
+      const result = await guiState.enableTun({ notify: false });
+      if (disposed) return;
+      recoveryFeedback = { ok: result.ok, message: result.ok ? 'TUN 已重新开启' : result.message || 'TUN 启动未完成，请重试' };
+      if (result.ok) recoveryFeedbackTimer = setTimeout(() => recoveryFeedback = null, 4000);
+    } catch (error) {
+      if (disposed) return;
+      recoveryFeedback = { ok: false, message: getAppErrorMessage(error, '开启 TUN 失败，请重试') };
+    } finally {
+      recovering = false;
+    }
+  }
+
+  async function cancelTunRestore() {
+    if (recovering || isPowerBusy || !guiState.canDisableTun) return;
+    recovering = true;
+    recoveryFeedback = null;
+    if (recoveryFeedbackTimer) clearTimeout(recoveryFeedbackTimer);
+    try {
+      const result = await guiState.disableTun({ notify: false });
+      if (disposed) return;
+      recoveryFeedback = { ok: result.ok, message: result.ok ? '已取消 TUN 自动恢复' : result.message || '取消自动恢复失败，请重试' };
+      if (result.ok) recoveryFeedbackTimer = setTimeout(() => recoveryFeedback = null, 4000);
+    } catch (error) {
+      if (disposed) return;
+      recoveryFeedback = { ok: false, message: getAppErrorMessage(error, '取消自动恢复失败，请重试') };
+    } finally {
+      recovering = false;
+    }
+  }
+
   const PROXY_MODES = [
     { value: 'global', label: '全局' },
     { value: 'rule',   label: '规则' },
@@ -470,11 +506,21 @@
         <div class="lite-hero-actions">
           {#if guiState.isTunEnabled}
             <Button variant="outline" size="sm" class="lite-recovery-button" onclick={recoverNetwork}
-              disabled={isPowerBusy} aria-busy={recovering || guiState.isSwitchingTun}
+              disabled={isPowerBusy || !guiState.canRecoverTun} aria-busy={recovering || guiState.isSwitchingTun}
               aria-label="立即重试 TUN 网络恢复" title="重新检查并恢复 TUN 路由">
               {#if recovering || guiState.isSwitchingTun}<LoaderCircle class="h-3.5 w-3.5 lite-recovery-spin" />
               {:else}<RefreshCw class="h-3.5 w-3.5" />{/if}
               <span>{recovering || guiState.isSwitchingTun ? '恢复中…' : '重试恢复'}</span>
+            </Button>
+          {:else if model.tunConfirmed && guiState.isTunDesiredEnabled && guiState.supportsTunManagement}
+            <Button variant="outline" size="sm" class="lite-recovery-button" onclick={enableStoppedTun}
+              disabled={isPowerBusy || !guiState.canEnableTun} aria-busy={recovering || guiState.isSwitchingTun}
+              aria-label="重新开启 TUN">
+              <span>{recovering || guiState.isSwitchingTun ? '开启中…' : '重新开启 TUN'}</span>
+            </Button>
+            <Button variant="ghost" size="sm" class="lite-recovery-button" onclick={cancelTunRestore}
+              disabled={isPowerBusy || !guiState.canDisableTun} aria-label="取消自动恢复">
+              <span>取消自动恢复</span>
             </Button>
           {/if}
           <SystemProxyRecovery label="重置代理" class="lite-recovery-button" busy={isPowerBusy} />
