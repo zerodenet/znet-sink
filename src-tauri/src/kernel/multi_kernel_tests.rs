@@ -410,8 +410,7 @@ impl KernelAdapter for LoopbackHttpKernelAdapter {
                 healthy: body["healthy"].as_bool().unwrap_or(false),
                 engine_version: body["version"].as_str().map(str::to_owned),
                 started_at_unix_ms: body["uptime_seconds"].as_u64(),
-                outbound_devices: Vec::new(),
-                control_link: None,
+                ..Default::default()
             })
         })
     }

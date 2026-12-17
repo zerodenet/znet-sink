@@ -264,6 +264,18 @@ export interface CoreOverview {
   outboundDevices?: GuiOutboundDeviceHealth[];
   /** Control link status when reported by Zero `query.health`. */
   controlLink?: GuiControlLinkHealth;
+  /** Whether forwarding is free of kernel-reported degraded reasons. */
+  forwardingReady?: boolean;
+  /** Machine-readable degraded reasons from Zero `query.health`. */
+  degradedReasons?: string[];
+  /** Number of catalog components currently isolated by supervision faults. */
+  isolatedComponents?: number;
+  /** Number of inbound sources currently isolated by supervision faults. */
+  isolatedInbounds?: number;
+  /** True when old component or inbound cleanup is still pending confirmation. */
+  pendingCleanup?: boolean;
+  /** Concise status of the most recent configuration apply/reload attempt. */
+  lastConfigApply?: GuiConfigApplyHealth;
 }
 
 /**
@@ -376,10 +388,24 @@ export interface GuiControlLinkHealth {
   lastError?: string;
 }
 
+export interface GuiConfigApplyHealth {
+  succeeded: boolean;
+  stage?: string;
+  retryable: boolean;
+  error?: string;
+  recordedAtUnixMs: number;
+}
+
 export interface GuiCoreHealth {
   healthy: boolean;
   engineVersion?: string;
   startedAtUnixMs?: number;
+  forwardingReady?: boolean;
+  degradedReasons?: string[];
+  isolatedComponents?: number;
+  isolatedInbounds?: number;
+  pendingCleanup?: boolean;
+  lastConfigApply?: GuiConfigApplyHealth;
   /** Absent on older kernels; an empty list is not peer reachability proof. */
   outboundDevices?: GuiOutboundDeviceHealth[];
   /** Absent on older kernels or when control link is not configured. */

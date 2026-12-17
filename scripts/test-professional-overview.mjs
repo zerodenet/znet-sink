@@ -767,3 +767,47 @@ test('ForegroundRecovery coalesces visibilitychange + focus bursts, skips fresh 
     globalThis.window = prevWin;
   }
 });
+
+test('Zero 55c7c951 health fields surface component isolation, pending cleanup, and failed config apply cleanly', () => {
+  // Healthy succeeded config apply adds zero noise.
+  const ok = buildOverview({
+    ...baseline(),
+    core: {
+      coreState: 'running',
+      isolatedComponents: 0,
+      isolatedInbounds: 0,
+      pendingCleanup: false,
+      lastConfigApply: { succeeded: true, stage: 'complete', retryable: true, recordedAtUnixMs: now },
+    },
+  });
+  assert.equal(ok.tone, 'good');
+  assert.equal(ok.isolatedComponents, 0);
+  assert.equal(ok.pendingCleanup, false);
+  assert.equal(ok.lastConfigApply?.succeeded, true);
+  assert.deepEqual(ok.findings, []);
+
+  // Isolated components, pending cleanup, and non-retryable apply failure produce actionable findings.
+  const degraded = buildOverview({
+    ...baseline(),
+    core: {
+      coreState: 'running',
+      isolatedComponents: 1,
+      isolatedInbounds: 2,
+      pendingCleanup: true,
+      lastConfigApply: {
+        succeeded: false,
+        stage: 'reconcile',
+        retryable: false,
+        error: 'bind conflict',
+        recordedAtUnixMs: now,
+      },
+    },
+  });
+  assert.equal(degraded.tone, 'error');
+  assert.equal(degraded.isolatedComponents, 1);
+  assert.equal(degraded.isolatedInbounds, 2);
+  assert.equal(degraded.pendingCleanup, true);
+  assert.ok(degraded.findings.some((f) => f.title === '内核正在清理旧资源'));
+  assert.ok(degraded.findings.some((f) => f.title === '部分内核组件已隔离' && f.detail.includes('1 个组件') && f.detail.includes('2 个入站')));
+  assert.ok(degraded.findings.some((f) => f.title === '最近一次配置应用未成功' && f.detail.includes('运行切换') && f.detail.includes('请等待清理完成后再重试')));
+});

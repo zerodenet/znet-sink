@@ -787,6 +787,25 @@ function mapCoreOverview(raw: Record<string, unknown>): CoreOverview {
       }
     : undefined;
 
+  const forwardingReady = boolFrom(health ?? {}, ['forwardingReady', 'forwarding_ready']);
+  const rawDegradedReasons = valuesFromContainer(health ?? {}, ['degradedReasons', 'degraded_reasons']);
+  const degradedReasons = rawDegradedReasons.filter(
+    (item): item is string => typeof item === 'string' && item.trim().length > 0,
+  );
+  const isolatedComponents = numberFrom(health ?? {}, ['isolatedComponents', 'isolated_components']);
+  const isolatedInbounds = numberFrom(health ?? {}, ['isolatedInbounds', 'isolated_inbounds']);
+  const pendingCleanup = boolFrom(health ?? {}, ['pendingCleanup', 'pending_cleanup']);
+  const rawLastApply = objectFrom(health ?? {}, ['lastConfigApply', 'last_config_apply']);
+  const lastConfigApply = rawLastApply && Object.keys(rawLastApply).length > 0
+    ? {
+        succeeded: boolFrom(rawLastApply, ['succeeded']) ?? false,
+        stage: stringFrom(rawLastApply, ['stage']),
+        retryable: boolFrom(rawLastApply, ['retryable']) ?? false,
+        error: stringFrom(rawLastApply, ['error']),
+        recordedAtUnixMs: numberFrom(rawLastApply, ['recordedAtUnixMs', 'recorded_at_unix_ms']) ?? 0,
+      }
+    : undefined;
+
   return {
     coreState: available ? 'running' : processStateToCoreState(stringFrom(process, ['state'])),
     version: stringFrom(health, ['engine_version', 'engineVersion', 'version']),
@@ -795,6 +814,12 @@ function mapCoreOverview(raw: Record<string, unknown>): CoreOverview {
     cpuUsagePercent: numberFrom(stats, ['cpu_usage_percent', 'cpuUsagePercent']),
     outboundDevices: outboundDevices.length > 0 ? outboundDevices : undefined,
     controlLink,
+    forwardingReady,
+    degradedReasons: degradedReasons.length > 0 ? degradedReasons : undefined,
+    isolatedComponents: isolatedComponents && isolatedComponents > 0 ? isolatedComponents : undefined,
+    isolatedInbounds: isolatedInbounds && isolatedInbounds > 0 ? isolatedInbounds : undefined,
+    pendingCleanup: pendingCleanup || undefined,
+    lastConfigApply,
   };
 }
 

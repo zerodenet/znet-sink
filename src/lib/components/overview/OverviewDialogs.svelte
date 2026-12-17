@@ -7,7 +7,7 @@
   import { guiState } from '$lib/services/gui-state.svelte';
   import { runtimeSignals } from '$lib/features/observations/runtime-signals.svelte';
   import { setDetailStreams } from '$lib/features/observations/overview-digest.svelte';
-  import { controlLinkBackoffLabel, controlLinkPhaseLabel, healthAgeLabel, outboundDeviceStateLabel } from '$lib/services/kernel-health';
+  import { configApplyHealthSummary, controlLinkBackoffLabel, controlLinkPhaseLabel, healthAgeLabel, outboundDeviceStateLabel } from '$lib/services/kernel-health';
   import { formatOverviewSpeed } from '$lib/services/overview-traffic';
   import { formatBinaryBytes, passiveRelayStateLabel, type OverviewModel } from './model';
   import type { OverviewActions, OverviewFeedback, OverviewNetwork } from './types';
@@ -246,6 +246,29 @@
           {/if}
         {:else}
           <div><dt>检查时间</dt><dd>{model.selfTestAge}{model.selfTestStale ? ' · 结果待刷新' : ''}</dd></div>
+          {#if model.lastConfigApply}
+            <div>
+              <dt>配置应用</dt>
+              <dd class:danger={!model.lastConfigApply.succeeded}>
+                {configApplyHealthSummary(model.lastConfigApply)}
+                {#if !model.lastConfigApply.succeeded && model.lastConfigApply.error}
+                  <span class="obs-meta"> · {model.lastConfigApply.error}</span>
+                {/if}
+              </dd>
+            </div>
+          {/if}
+          {#if model.pendingCleanup || model.isolatedComponents > 0 || model.isolatedInbounds > 0}
+            <div>
+              <dt>运行隔离</dt>
+              <dd class="warning">
+                {[
+                  model.isolatedComponents > 0 ? `已隔离组件 ${model.isolatedComponents} 个` : '',
+                  model.isolatedInbounds > 0 ? `已隔离入站 ${model.isolatedInbounds} 个` : '',
+                  model.pendingCleanup ? '旧资源清理中' : '',
+                ].filter(Boolean).join(' · ')}
+              </dd>
+            </div>
+          {/if}
           {#each model.findings as finding}<div><dt>{finding.title}</dt><dd>{finding.detail}<Button variant="link" size="sm" onclick={() => navigate(finding.target)}>去处理</Button></dd></div>{/each}
           {#each model.selfTest?.checks ?? [] as check}<div><dt>{check.status === 'pass' ? '通过' : check.status === 'warn' ? '提醒' : '未通过'} · {check.key}</dt><dd>{check.message || '—'}</dd></div>{/each}
           {#if !model.selfTest}<div><dt>检查状态</dt><dd>尚未取得就绪检查结果，请重新检查。</dd></div>{/if}

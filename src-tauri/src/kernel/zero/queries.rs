@@ -66,9 +66,7 @@ pub async fn core_readiness_health(options: Option<CoreIpcOptions>) -> AppResult
     Ok(GuiCoreHealth {
         healthy: true,
         engine_version: ping_version,
-        started_at_unix_ms: None,
-        outbound_devices: Vec::new(),
-        control_link: None,
+        ..Default::default()
     })
 }
 

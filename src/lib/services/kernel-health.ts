@@ -1,4 +1,11 @@
-import type { ControlLinkPhase, GuiOutboundDeviceHealth } from '$lib/types/gui-api';
+import type { ControlLinkPhase, GuiConfigApplyHealth, GuiOutboundDeviceHealth } from '$lib/types/gui-api';
+
+const configApplyStages: Record<string, string> = {
+  prepare: '准备校验',
+  reconcile: '运行切换',
+  rollback: '回滚恢复',
+  complete: '已完成',
+};
 
 const deviceStates: Record<string, string> = {
   not_started: '未启动',
@@ -37,4 +44,16 @@ export function controlLinkBackoffLabel(ms: number | null | undefined): string {
   if (ms == null || !Number.isFinite(ms) || ms < 0) return '—';
   if (ms < 1_000) return `${Math.round(ms)} ms`;
   return `${(ms / 1_000).toFixed(1)} s`;
+}
+
+export function configApplyStageLabel(stage: string | null | undefined): string {
+  if (!stage) return '未知阶段';
+  return configApplyStages[stage] ?? stage;
+}
+
+export function configApplyHealthSummary(apply: GuiConfigApplyHealth): string {
+  if (apply.succeeded) return '最近一次配置应用已生效';
+  const stage = configApplyStageLabel(apply.stage);
+  const retryText = apply.retryable ? '可安全重试' : '请等待清理完成后再重试';
+  return `阶段：${stage} · ${retryText}`;
 }

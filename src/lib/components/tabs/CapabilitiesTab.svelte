@@ -2,7 +2,7 @@
   import { RefreshCw } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import { getAppErrorMessage, getGuiCapabilitiesSnapshot, getGuiZeroCapabilities, getGuiCoreHealth } from '$lib/services/core';
-  import { controlLinkBackoffLabel, controlLinkPhaseLabel, healthAgeLabel, outboundDeviceStateLabel } from '$lib/services/kernel-health';
+  import { configApplyHealthSummary, configApplyStageLabel, controlLinkBackoffLabel, controlLinkPhaseLabel, healthAgeLabel, outboundDeviceStateLabel } from '$lib/services/kernel-health';
   import type { GuiCapabilitySnapshot } from '$lib/types/capability';
   import type { GuiCapabilityState, GuiZeroCapabilities, GuiCoreHealth } from '$lib/types/gui-api';
 
@@ -151,6 +151,45 @@
                 {/each}
               </tbody>
             </table>
+          </div>
+        </div>
+      {/if}
+
+      {#if health && (health.lastConfigApply || health.pendingCleanup || (health.isolatedComponents ?? 0) > 0 || (health.isolatedInbounds ?? 0) > 0)}
+        <div>
+          <h4 class="text-xs font-medium text-foreground mb-2">内核配置应用与运行隔离</h4>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px]">
+            {#if health.lastConfigApply}
+              <div class="rounded-md border border-card-border px-2.5 py-1.5">
+                <div class="text-muted-foreground">最近应用结果</div>
+                <div class="font-medium {health.lastConfigApply.succeeded ? 'text-foreground' : 'text-destructive'}">
+                  {health.lastConfigApply.succeeded ? '已生效' : '未成功'}
+                </div>
+              </div>
+              <div class="rounded-md border border-card-border px-2.5 py-1.5">
+                <div class="text-muted-foreground">阶段 / 可重试</div>
+                <div class="font-medium text-foreground">
+                  {configApplyStageLabel(health.lastConfigApply.stage)} · {health.lastConfigApply.retryable ? '可重试' : '暂不可重试'}
+                </div>
+              </div>
+            {/if}
+            {#if (health.isolatedComponents ?? 0) > 0 || (health.isolatedInbounds ?? 0) > 0}
+              <div class="rounded-md border border-card-border px-2.5 py-1.5">
+                <div class="text-muted-foreground">已隔离组件 / 入站</div>
+                <div class="font-mono text-warning">{health.isolatedComponents ?? 0} / {health.isolatedInbounds ?? 0}</div>
+              </div>
+            {/if}
+            {#if health.pendingCleanup}
+              <div class="rounded-md border border-card-border px-2.5 py-1.5">
+                <div class="text-muted-foreground">资源清理</div>
+                <div class="font-medium text-warning">旧资源清理中</div>
+              </div>
+            {/if}
+            {#if health.lastConfigApply && !health.lastConfigApply.succeeded && health.lastConfigApply.error}
+              <div class="col-span-full rounded-md border border-destructive/30 bg-destructive/5 px-2.5 py-1.5 text-destructive">
+                {configApplyHealthSummary(health.lastConfigApply)}：{health.lastConfigApply.error}
+              </div>
+            {/if}
           </div>
         </div>
       {/if}

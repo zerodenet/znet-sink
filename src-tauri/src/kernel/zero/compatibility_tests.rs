@@ -239,6 +239,72 @@ fn health_control_link_is_optional_and_preserves_backward_compatibility() {
 }
 
 #[test]
+fn health_isolation_cleanup_and_config_apply_are_optional_and_roundtrip() {
+    // Older kernels omitting the new fields keep clean defaults and omit them on wire.
+    let old = parse_health(&json!({"healthy": true, "engine_version": "0.0.3"}));
+    assert_eq!(old.forwarding_ready, None);
+    assert!(old.degraded_reasons.is_empty());
+    assert_eq!(old.isolated_components, 0);
+    assert_eq!(old.isolated_inbounds, 0);
+    assert!(!old.pending_cleanup);
+    assert!(old.last_config_apply.is_none());
+    let old_wire = serde_json::to_value(&old).unwrap();
+    assert!(old_wire.get("isolatedComponents").is_none());
+    assert!(old_wire.get("isolatedInbounds").is_none());
+    assert!(old_wire.get("pendingCleanup").is_none());
+    assert!(old_wire.get("lastConfigApply").is_none());
+    assert!(old_wire.get("degradedReasons").is_none());
+
+    // Newer Zero kernels (55c7c951+) emit isolation, cleanup, and last_config_apply.
+    let current = parse_health(&json!({
+        "healthy": true,
+        "engine_version": "0.0.3-dev.20261217",
+        "forwarding_ready": false,
+        "degraded_reasons": ["isolated_components:1", "pending_resource_cleanup", "last_config_apply_failed:reconcile"],
+        "isolated_components": 1,
+        "isolated_inbounds": 2,
+        "pending_cleanup": true,
+        "last_config_apply": {
+            "succeeded": false,
+            "stage": "reconcile",
+            "retryable": false,
+            "error": "inbound bind conflict on 127.0.0.1:7890",
+            "recorded_at_unix_ms": 1797400000000u64
+        }
+    }));
+    assert_eq!(current.forwarding_ready, Some(false));
+    assert_eq!(current.isolated_components, 1);
+    assert_eq!(current.isolated_inbounds, 2);
+    assert!(current.pending_cleanup);
+    assert_eq!(current.degraded_reasons.len(), 3);
+    let apply = current
+        .last_config_apply
+        .as_ref()
+        .expect("last_config_apply parsed");
+    assert!(!apply.succeeded);
+    assert_eq!(apply.stage.as_deref(), Some("reconcile"));
+    assert!(!apply.retryable);
+    assert_eq!(
+        apply.error.as_deref(),
+        Some("inbound bind conflict on 127.0.0.1:7890")
+    );
+    assert_eq!(apply.recorded_at_unix_ms, 1_797_400_000_000);
+
+    let wire = serde_json::to_value(&current).unwrap();
+    assert_eq!(wire["forwardingReady"], false);
+    assert_eq!(wire["isolatedComponents"], 1);
+    assert_eq!(wire["isolatedInbounds"], 2);
+    assert_eq!(wire["pendingCleanup"], true);
+    assert_eq!(wire["lastConfigApply"]["succeeded"], false);
+    assert_eq!(wire["lastConfigApply"]["stage"], "reconcile");
+    assert_eq!(wire["lastConfigApply"]["retryable"], false);
+    assert_eq!(
+        wire["lastConfigApply"]["recordedAtUnixMs"],
+        1_797_400_000_000u64
+    );
+}
+
+#[test]
 fn flow_source_mac_and_process_uid_are_optional_and_normalized() {
     let old = parse_connection(&json!({
         "flow_id": "101",

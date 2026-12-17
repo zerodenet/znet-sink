@@ -348,6 +348,46 @@ export function buildOverview(input: OverviewInput) {
       'warning',
     );
   }
+  const isolatedComponents = ready ? (input.core?.isolatedComponents ?? 0) : 0;
+  const isolatedInbounds = ready ? (input.core?.isolatedInbounds ?? 0) : 0;
+  const pendingCleanup = ready && input.core?.pendingCleanup === true;
+  const lastConfigApply = ready ? input.core?.lastConfigApply : undefined;
+  if (pendingCleanup) {
+    add(
+      '内核正在清理旧资源',
+      '旧组件或入站资源尚未完成释放，清理完成前请稍候再变更配置。',
+      'logs',
+      'warning',
+    );
+  }
+  if (isolatedComponents > 0 || isolatedInbounds > 0) {
+    const parts = [
+      isolatedComponents > 0 ? `${isolatedComponents} 个组件` : '',
+      isolatedInbounds > 0 ? `${isolatedInbounds} 个入站` : '',
+    ].filter(Boolean);
+    add(
+      '部分内核组件已隔离',
+      `内核已隔离 ${parts.join('、')}，其余流量不受影响；可查看日志或重新应用配置恢复。`,
+      'logs',
+      'warning',
+    );
+  }
+  if (lastConfigApply && !lastConfigApply.succeeded) {
+    const stageLabels: Record<string, string> = {
+      prepare: '准备校验',
+      reconcile: '运行切换',
+      rollback: '回滚恢复',
+      complete: '已完成',
+    };
+    const stageText = lastConfigApply.stage ? (stageLabels[lastConfigApply.stage] ?? lastConfigApply.stage) : '未知阶段';
+    const retryText = lastConfigApply.retryable ? '可安全重试' : '请等待清理完成后再重试';
+    add(
+      '最近一次配置应用未成功',
+      `阶段：${stageText} · ${retryText}。`,
+      'profiles',
+      lastConfigApply.retryable ? 'warning' : 'error',
+    );
+  }
   // Self-test is a separate observation: only fresh failures affect the header.
   if (input.selfTestAt && now - input.selfTestAt <= 60_000) {
     for (const detail of input.selfTest?.blockingIssues ?? []) add('就绪检查未通过', detail, input.selfTest?.activeProxyConfigId ? 'logs' : 'profiles', 'error');
@@ -453,6 +493,10 @@ export function buildOverview(input: OverviewInput) {
         : String(tun.networkGeneration),
     outboundDevices,
     controlLink: ready ? input.core?.controlLink : undefined,
+    isolatedComponents,
+    isolatedInbounds,
+    pendingCleanup,
+    lastConfigApply,
     passiveRelayAlerts,
     hostLoad: presentHostLoad(input.deviceLoad, ready, input.deviceLoadAt, now),
     selfTest: input.selfTest,

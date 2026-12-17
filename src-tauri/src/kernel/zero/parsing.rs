@@ -124,6 +124,45 @@ pub fn parse_health(value: &Value) -> GuiCoreHealth {
             value,
             &["started_at_unix_ms", "startedAtUnixMs", "started_at"],
         ),
+        forwarding_ready: bool_at(value, &["forwarding_ready", "forwardingReady"]),
+        degraded_reasons: value
+            .get("degraded_reasons")
+            .or_else(|| value.get("degradedReasons"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        isolated_components: u64_at(value, &["isolated_components", "isolatedComponents"])
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(0),
+        isolated_inbounds: u64_at(value, &["isolated_inbounds", "isolatedInbounds"])
+            .and_then(|v| usize::try_from(v).ok())
+            .unwrap_or(0),
+        pending_cleanup: bool_at(value, &["pending_cleanup", "pendingCleanup"]).unwrap_or(false),
+        last_config_apply: value
+            .get("last_config_apply")
+            .or_else(|| value.get("lastConfigApply"))
+            .and_then(|apply| {
+                let obj = apply.as_object()?;
+                if obj.is_empty() {
+                    return None;
+                }
+                Some(crate::models::gui_core::GuiConfigApplyHealth {
+                    succeeded: bool_at(apply, &["succeeded"]).unwrap_or(false),
+                    stage: string_at(apply, &["stage"]),
+                    retryable: bool_at(apply, &["retryable"]).unwrap_or(false),
+                    error: string_at(apply, &["error"]),
+                    recorded_at_unix_ms: u64_at(
+                        apply,
+                        &["recorded_at_unix_ms", "recordedAtUnixMs"],
+                    )
+                    .unwrap_or(0),
+                })
+            }),
         outbound_devices: value
             .get("outbound_devices")
             .or_else(|| value.get("outboundDevices"))

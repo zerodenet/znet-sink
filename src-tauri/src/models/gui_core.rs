@@ -102,12 +102,40 @@ pub enum GuiSelfTestCheckStatus {
     Fail,
 }
 
-#[derive(Clone, Debug, Serialize)]
+fn is_zero_usize(value: &usize) -> bool {
+    *value == 0
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GuiConfigApplyHealth {
+    pub succeeded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    pub retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub recorded_at_unix_ms: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GuiCoreHealth {
     pub healthy: bool,
     pub engine_version: Option<String>,
     pub started_at_unix_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forwarding_ready: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub degraded_reasons: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub isolated_components: usize,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub isolated_inbounds: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_cleanup: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_config_apply: Option<GuiConfigApplyHealth>,
     pub outbound_devices: Vec<GuiOutboundDeviceHealth>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub control_link: Option<GuiControlLinkHealth>,
