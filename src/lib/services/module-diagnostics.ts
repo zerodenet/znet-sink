@@ -1,8 +1,8 @@
 import { toolDiagnostics } from 'virtual:znet-tool-diagnostics';
 import { moduleCatalog, productName } from 'virtual:znet-product-metadata';
 import { readRegisteredModules } from '$lib/features/diagnostics/registry';
-import { getAppConfig, getCoreProcessStatus } from './core';
-import { guiState } from './gui-state.svelte';
+import { getAppConfig, getCoreProcessStatus } from '$lib/services/core';
+import { guiState } from '$lib/services/gui-state.svelte';
 import { collectModules, type ModuleStatus } from '$lib/features/diagnostics/model';
 
 export function getModuleDiagnostics() {

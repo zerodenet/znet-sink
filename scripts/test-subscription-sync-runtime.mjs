@@ -7,12 +7,21 @@ function harness(reply, failure) {
   const calls = [];
   const changes = [];
   let tunWrites = 0;
+  const configErrors = {};
+  const compiledErrors = ts.transpileModule(
+    readFileSync(new URL('../src/lib/services/config-errors.ts', import.meta.url), 'utf8'),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
+  );
+  new Function('exports', compiledErrors.outputText)(configErrors);
   const outcome = {};
   const compiled = ts.transpileModule(
     readFileSync(new URL('../src/lib/services/apply-outcome.ts', import.meta.url), 'utf8'),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
   );
-  new Function('exports', compiled.outputText)(outcome);
+  new Function('require', 'exports', compiled.outputText)((name) => {
+    assert.equal(name, './config-errors');
+    return configErrors;
+  }, outcome);
   const deps = {
     './apply-outcome': outcome,
     '@tauri-apps/api/core': {

@@ -40,9 +40,9 @@ test(`node batch keeps layout when starting and stopping at ${width} in ${theme}
   await expect(page.getByRole('status',{name:'节点测速进度 0/6'})).toBeVisible();
   await expect.poll(geometry).toEqual(idle);
   await page.screenshot({animations:'disabled',path:testInfo.outputPath('probe-running.png')});
-  await expect(stop).toHaveAttribute('title', /已发送请求等待内核返回或超时/);
+  await expect(stop).toHaveAttribute('title', '停止批量测速');
   await stop.click();
-  await expect(page.getByRole('button',{name:'正在停止节点测速'})).toBeDisabled();
+  await expect(page.locator('.node-toolbar').getByRole('button',{name:'正在停止节点测速'})).toBeDisabled();
   await expect(page.getByLabel('保存结果')).toContainText('"jobId":1');
   await page.evaluate(() => window.dispatchEvent(new Event('fixture-probe-cancel-response')));
   await expect(stop).toHaveCount(0);
