@@ -532,7 +532,7 @@ pub(super) fn payload(
     }
 
     // 3. Base64-encoded URI list (e.g., edgetunnel `&b64`).
-    if let Some(decoded_uri_text) = uri_list::decode_base64_uri_list_text(trimmed)? {
+    if let Some(decoded_uri_text) = uri_list::decode_list(trimmed, uri_list::ListKind::Provider)? {
         let outbounds = provider_uri_lines(&decoded_uri_text, skipped)
             .map_err(|_| invalid(MainFailure::ProviderBase64Uri))?;
         return Ok(outbounds
@@ -542,10 +542,7 @@ pub(super) fn payload(
     }
 
     // 4. Plaintext URI list.
-    if uri_list::looks_like_uri_list_text(trimmed)
-        || (skipped.is_some()
-            && uri_list::looks_like_uri_line(trimmed.lines().next().unwrap_or_default()))
-    {
+    if uri_list::looks_like_provider_list(trimmed, skipped.is_some()) {
         let outbounds =
             provider_uri_lines(trimmed, skipped).map_err(|_| invalid(MainFailure::ProviderUri))?;
         return Ok(outbounds
@@ -559,13 +556,64 @@ pub(super) fn payload(
 
 fn provider_uri_lines(text: &str, skipped: Option<&mut InvalidNodes>) -> AppResult<Vec<Value>> {
     match skipped {
-        None => uri_list::parse_lines(text, None),
-        Some(stats) => uri_list::parse_lines(
+        None => uri_list::parse_list(text, uri_list::ListKind::Provider, None),
+        Some(stats) => uri_list::parse_list(
             text,
+            uri_list::ListKind::Provider,
             Some(&mut |scheme| {
                 stats.record(NodeSource::ProviderUri, scheme, NodeReason::Uri);
             }),
         ),
+    }
+}
+
+#[test]
+fn provider_uri_distinguishes_comments_links_and_structured_data() {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let node = "ss://YWVzLTEyOC1nY206dGVzdA@192.0.2.1:443#B";
+    for (text, tag) in [
+        (format!("{node}\n# help: https://example.invalid"), "B"),
+        ("HTTP://dTpw@[2001:db8::1]:8080#West".into(), "West"),
+        ("http://dTpwYQ==@192.0.2.2:80#East".into(), "East"),
+        ("site: https://example.invalid\nproxies: [{name: C, type: http, server: proxy.invalid, port: 80}]".into(), "C"),
+    ] {
+        for body in [STANDARD.encode(&text), text] {
+            let nodes = parse_clash_proxy_provider_payload(&body, 1).unwrap();
+            assert_eq!(nodes.len(), 1);
+            assert_eq!(nodes[0].tag, tag);
+        }
+    }
+    assert!(parse_clash_proxy_provider_payload("# comment only", 1).is_err());
+    for bad in [
+        "#!directive",
+        "notice",
+        "site: https://example.invalid",
+        "ss://broken",
+        "http://example.invalid:80#tag",
+        "https://dTpw@example.invalid:443#tag",
+        "http://dTpw@example.invalid:80",
+        "http://dTpw@example.invalid:80/abc#tag",
+        "http://dTpw@example.invalid:80?tls=true#tag",
+        "http://dTpw@example.invalid:0#tag",
+        "http://dTpw@example.invalid:65536#tag",
+        "http://dTpw@example.invalid#tag",
+        "http://dTpw@[bad]:80#tag",
+        "http://dTpw@a@b:80#tag",
+        "http://bad@x:80#tag",
+        "http://dTo=@x:80#tag",
+        "http://dTpwOg==@x:80#tag",
+        "http://dTpw@x:80#%FF",
+        "http://dTpw@x:80#%ZZ",
+        "http://dTpw@x:80#%0A",
+        "http://dTpw@x:80#",
+    ] {
+        let mixed = format!("{node}\n{bad}");
+        for body in [STANDARD.encode(&mixed), mixed] {
+            assert!(
+                parse_clash_proxy_provider_payload(&body, 1).is_err(),
+                "{bad}"
+            );
+        }
     }
 }
 

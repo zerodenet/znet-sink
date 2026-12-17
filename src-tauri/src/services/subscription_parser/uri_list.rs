@@ -40,6 +40,47 @@ enum Base64DecodeError {
 /// unsupported URI lines still produce a specific URI parse error rather than a
 /// generic format mismatch). Propagates an explicit 8 MiB Base64 budget error.
 pub(crate) fn decode_base64_uri_list_text(content: &str) -> AppResult<Option<String>> {
+    decode_list(content, ListKind::Subscription)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ListKind {
+    Subscription,
+    Provider,
+}
+
+impl ListKind {
+    fn lines(self, text: &str) -> impl Iterator<Item = (usize, &str)> {
+        strip_bom(text)
+            .lines()
+            .enumerate()
+            .filter_map(move |(idx, raw)| {
+                let line = raw.trim();
+                // Only a standalone hash or hash + whitespace is a comment. Don't
+                // swallow directives, arbitrary prose, or a URI's tag fragment.
+                let comment = self == Self::Provider
+                    && line
+                        .strip_prefix('#')
+                        .is_some_and(|s| s.is_empty() || s.starts_with([' ', '\t']));
+                (!line.is_empty() && !comment).then_some((idx + 1, line))
+            })
+    }
+}
+
+pub(super) fn looks_like_provider_list(text: &str, inventory: bool) -> bool {
+    ListKind::Provider
+        .lines(text)
+        .next()
+        .is_some_and(|(_, line)| {
+            starts_with_supported_scheme(line)
+                || line
+                    .split_once("://")
+                    .is_some_and(|(s, _)| s.eq_ignore_ascii_case("http"))
+                || (inventory && looks_like_uri_line(line))
+        })
+}
+
+pub(super) fn decode_list(content: &str, kind: ListKind) -> AppResult<Option<String>> {
     let decoded = match decode_flexible_base64(content) {
         Ok(bytes) => bytes,
         Err(Base64DecodeError::PayloadTooLarge) => {
@@ -50,11 +91,7 @@ pub(crate) fn decode_base64_uri_list_text(content: &str) -> AppResult<Option<Str
     let Ok(text) = String::from_utf8(decoded) else {
         return Ok(None);
     };
-    let Some(first) = strip_bom(&text)
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-    else {
+    let Some((_, first)) = kind.lines(&text).next() else {
         return Ok(None);
     };
     if looks_like_uri_line(first) {
@@ -88,20 +125,23 @@ pub(crate) fn parse_raw_uri_list_outbounds(content: &str) -> AppResult<Vec<Value
 
 pub(super) fn parse_lines(
     content: &str,
+    skipped: Option<&mut dyn FnMut(&str)>,
+) -> AppResult<Vec<Value>> {
+    parse_list(content, ListKind::Subscription, skipped)
+}
+
+pub(super) fn parse_list(
+    content: &str,
+    kind: ListKind,
     mut skipped: Option<&mut dyn FnMut(&str)>,
 ) -> AppResult<Vec<Value>> {
-    let text = strip_bom(content);
     let mut outbounds = Vec::new();
     let mut used_tags: HashSet<String> = RESERVED_TAGS.iter().map(|s| (*s).to_string()).collect();
     let mut next_suffix_by_base: HashMap<String, usize> = HashMap::new();
+    let mut http_slots = Vec::new();
 
-    for (line_idx, raw_line) in text.lines().enumerate() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let line_no = line_idx + 1;
-        let (base_tag, protocol) = match parse_single_uri(line, line_no) {
+    for (line_no, line) in kind.lines(content) {
+        let (base_tag, protocol) = match parse_single_uri(line, line_no, kind) {
             Ok(node) => node,
             Err(error) => {
                 let Some(record) = skipped.as_deref_mut() else {
@@ -111,13 +151,35 @@ pub(super) fn parse_lines(
                 continue;
             }
         };
-        let tag = disambiguate_tag(base_tag, &mut used_tags, &mut next_suffix_by_base);
+        // Reserve existing members (including generated suffixes) first. A new
+        // HTTP link must not silently take over a saved selection by tag.
+        let tag = if kind == ListKind::Provider
+            && protocol.get("type").and_then(Value::as_str) == Some("http")
+        {
+            http_slots.push((outbounds.len(), line_no));
+            base_tag
+        } else {
+            disambiguate_tag(base_tag, &mut used_tags, &mut next_suffix_by_base)
+        };
         let mut outbound = Map::new();
         outbound.insert("tag".to_string(), Value::String(tag));
         outbound.insert("protocol".to_string(), Value::Object(protocol));
         outbounds.push(Value::Object(outbound));
     }
 
+    if !http_slots.is_empty() {
+        for (slot, line_no) in http_slots {
+            let tag = outbounds[slot]["tag"].as_str().unwrap();
+            if !used_tags.insert(tag.to_owned()) {
+                let Some(record) = skipped.as_deref_mut() else {
+                    return Err(line_error(line_no, "ambiguous HTTP proxy tag"));
+                };
+                record("http");
+                outbounds[slot] = Value::Null;
+            }
+        }
+        outbounds.retain(|node| !node.is_null());
+    }
     if outbounds.is_empty() {
         return Err(AppError::invalid_argument(
             "subscription URI list contains no proxy nodes",
@@ -226,12 +288,19 @@ fn line_error(line_no: usize, detail: &str) -> AppError {
     AppError::invalid_argument(format!("subscription URI line {line_no}: {detail}"))
 }
 
-fn parse_single_uri(line: &str, line_no: usize) -> AppResult<(String, Map<String, Value>)> {
+fn parse_single_uri(
+    line: &str,
+    line_no: usize,
+    kind: ListKind,
+) -> AppResult<(String, Map<String, Value>)> {
     let Some((scheme_raw, rest)) = line.split_once("://") else {
         return Err(line_error(line_no, "missing URI scheme"));
     };
     let scheme = scheme_raw.trim().to_ascii_lowercase();
     match scheme.as_str() {
+        "http" if kind == ListKind::Provider && scheme_raw.eq_ignore_ascii_case("http") => {
+            provider_http(rest).ok_or_else(|| line_error(line_no, "invalid HTTP proxy share link"))
+        }
         "vmess" => parse_vmess_uri(rest, line_no),
         "ss" => parse_ss_uri(rest, line_no),
         "trojan" => parse_trojan_uri(rest, line_no),
@@ -239,6 +308,71 @@ fn parse_single_uri(line: &str, line_no: usize) -> AppResult<(String, Map<String
         "hysteria2" | "hy2" => parse_hysteria2_uri(rest, line_no),
         _ => Err(line_error(line_no, "unsupported proxy URI scheme")),
     }
+}
+
+// A bare web URL is ambiguous. Require the proxy-specific Base64 user:pass
+// form, explicit port and tag. Never interpret paths, query options or HTTPS
+// (the reference clients disable verification) as a plain CONNECT proxy.
+fn provider_http(rest: &str) -> Option<(String, Map<String, Value>)> {
+    let (authority, fragment) = rest.split_once('#')?;
+    let (encoded, endpoint) = authority.split_once('@')?;
+    if authority.contains(['/', '?']) || fragment.contains('#') {
+        return None;
+    }
+    let decoded = general_purpose::STANDARD
+        .decode(encoded)
+        .or_else(|_| general_purpose::STANDARD_NO_PAD.decode(encoded))
+        .ok()?;
+    let pair = std::str::from_utf8(&decoded).ok()?;
+    let (user, pass) = pair.split_once(':')?;
+    if pass.contains(':')
+        || [user, pass]
+            .iter()
+            .any(|v| v.is_empty() || v.trim() != *v || v.chars().any(char::is_control))
+    {
+        return None;
+    }
+    let (host, port) = endpoint.rsplit_once(':')?;
+    if !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port = port.parse::<u16>().ok().filter(|p| *p != 0)?;
+    let host = if let Some(ip) = host.strip_prefix('[') {
+        let ip = ip.strip_suffix(']')?;
+        ip.parse::<std::net::Ipv6Addr>().ok()?;
+        ip
+    } else {
+        if host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            host.parse::<std::net::Ipv4Addr>().ok()?;
+        }
+        if host.len() > 253
+            || host.split('.').any(|label| {
+                label.is_empty()
+                    || label.len() > 63
+                    || label.starts_with('-')
+                    || label.ends_with('-')
+                    || !label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        {
+            return None;
+        }
+        host
+    };
+    let tag = String::from_utf8(percent_bytes(fragment, true)?).ok()?;
+    if tag.is_empty()
+        || tag.trim() != tag
+        || tag.chars().any(char::is_control)
+        || matches!(
+            tag.to_ascii_lowercase().as_str(),
+            "direct" | "block" | "pass" | "reject"
+        )
+    {
+        return None;
+    }
+    let fields = json!({"server":host,"port":port,"username":user,"password":pass});
+    Some((tag, super::build_http(fields.as_object()?)?))
 }
 
 // ── vmess:// ──
@@ -982,6 +1116,14 @@ fn query_bool(params: &[(String, String)], keys: &[&str]) -> bool {
 }
 
 fn percent_decode(input: &str) -> String {
+    let out = percent_bytes(input, false).expect("permissive decoding preserves malformed escapes");
+    match String::from_utf8(out) {
+        Ok(valid) => valid,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    }
+}
+
+fn percent_bytes(input: &str, strict: bool) -> Option<Vec<u8>> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut idx = 0;
@@ -993,13 +1135,13 @@ fn percent_decode(input: &str) -> String {
                 continue;
             }
         }
+        if strict && bytes[idx] == b'%' {
+            return None;
+        }
         out.push(bytes[idx]);
         idx += 1;
     }
-    match String::from_utf8(out) {
-        Ok(valid) => valid,
-        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
-    }
+    Some(out)
 }
 
 fn hex_nibble(byte: u8) -> Option<u8> {

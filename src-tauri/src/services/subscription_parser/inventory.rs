@@ -1413,6 +1413,112 @@ mod tests {
     }
 
     #[test]
+    fn provider_uri_class_is_not_a_protocol_or_a_download_request() {
+        let input =
+            format!("{PLAN}\nproxy-groups: [{{name: G, use: [one,two]}}]\nrules: ['MATCH,G']");
+        let good = "ss://YWVzLTEyOC1nY206dGVzdA@192.0.2.1:443#B";
+        for extra in [
+            "notice",
+            "site: https://site.invalid",
+            "unknown://x",
+            "socks5h://x:1080",
+        ] {
+            let body = format!(
+                "{good}\nhttp://site.invalid/path\nhttps://site.invalid\nHTTP://bad\n{extra}"
+            );
+            let (parsed, issue) = parse_remote_inventory(
+                &input,
+                Auto,
+                true,
+                vec![("one".into(), NODE.into()), ("two".into(), body)],
+            )
+            .unwrap();
+            assert_eq!(
+                parsed.content["outbound_groups"][0]["outbounds"],
+                json!(["A", "B"])
+            );
+            assert!(parsed.content.get("_blocked_source").is_some());
+            let detail = issue.unwrap().details.unwrap();
+            assert_eq!(
+                detail["node_issues"]["rows"],
+                json!([
+                    {"source":"provider_uri","protocol":"http","reason":"uri","count":3},
+                    {"source":"provider_uri","protocol":"other","reason":"uri","count":1}
+                ])
+            );
+            assert!(!detail.to_string().contains("invalid/path"));
+        }
+    }
+
+    #[test]
+    fn provider_uri_comments_and_explicit_proxy_survive_reparse() {
+        let input = "proxy-providers: {p: {type: http, url: 'https://example.invalid/p', prefix: 'P-'}}\nproxy-groups: [{name: G, use: [p]}]\nrules: ['MATCH,G']";
+        let link = "http://dTpw@proxy.invalid:8080#North%201";
+        let other = "ss://YWVzLTEyOC1nY206dGVzdA@192.0.2.1:443#B";
+        assert!(uri_list::parse_raw_uri_list(link).is_err());
+        let mut inline = None;
+        assert_eq!(
+            remote_provider_requests(input, Auto, &mut inline).unwrap(),
+            vec![("p".into(), "https://example.invalid/p".into())]
+        );
+        assert!(inline.is_none());
+        let mut source = None;
+        let mut parse = |body: String| {
+            parse_remote_inventory_diagnosed(
+                input,
+                Auto,
+                true,
+                vec![("p".into(), body)],
+                &mut source,
+            )
+            .unwrap()
+        };
+        let text = format!("# https://site.invalid\r\n{link}\n # notes\n{other}");
+        for body in [text.clone(), general_purpose::STANDARD.encode(&text)] {
+            let (parsed, issue) = parse(body.clone());
+            assert!(issue.is_none(), "{issue:?}");
+            let content = &parsed.content;
+            assert_eq!(
+                content["outbound_groups"][0]["outbounds"],
+                json!(["P-North 1", "P-B"])
+            );
+            assert_eq!(
+                content["outbounds"][2]["protocol"],
+                json!({"type":"http","server":"proxy.invalid","port":8080,"username":"u","password":"p"})
+            );
+            assert_eq!(content["route"]["final"]["outbound"], "G");
+            assert!(zero_config::RuntimeConfig::parse(&content.to_string()).is_ok());
+            check_saved_projection(content, None, 1);
+            let strict = parse_provider_source(input, Auto)
+                .unwrap()
+                .unwrap()
+                .resolve(vec![("p".into(), body)], true)
+                .unwrap();
+            assert_eq!(
+                strict.content["outbound_groups"],
+                content["outbound_groups"]
+            );
+        }
+        for bad in [
+            "http://dTpw@proxy.invalid:8080?unknown#North",
+            "http://dTpw@proxy.invalid:8080#B",
+        ] {
+            let (blocked, warning) = parse(format!("{bad}\n# comment\n{other}"));
+            assert!(warning.is_some());
+            assert_eq!(
+                blocked.content["outbound_groups"][0]["outbounds"],
+                json!(["P-B"])
+            );
+            assert!(blocked.content.get("_blocked_source").is_some());
+            assert_eq!(
+                blocked.content["outbounds"][2]["protocol"]["type"],
+                "shadowsocks"
+            );
+            check_saved_projection(&blocked.content, Some("blocked"), 1);
+        }
+    }
+
+    #[test]
     fn discovered_inline_tree_matches_fresh_inventory() {
         let snapshot = |result: AppResult<Inventory>| {
             result
