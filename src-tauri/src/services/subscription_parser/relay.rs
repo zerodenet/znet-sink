@@ -1,4 +1,3 @@
-use super::normalize_outbound_ref;
 use crate::errors::{AppError, AppResult};
 use serde_json::{json, Value};
 
@@ -144,18 +143,23 @@ pub(super) fn apply_dialer_proxy_chains(
                 ));
                 continue;
             }
-            let Some(transit_tag) = normalize_outbound_ref_with_skipped(
-                trimmed_transit,
-                &valid_targets,
-                skipped_outbound_tags,
-            ) else {
+            // Built-ins, skipped names and case conflicts were handled above.
+            if !is_active_target {
+                crate::services::file_logger::emit(
+                    "warn",
+                    "subscription",
+                    "subscription.unknown_outbound_ref",
+                    None,
+                );
                 invalid_this_round.push((
                     proxy.tag.clone(),
                     trimmed_transit.to_string(),
                     "dialer-proxy target not found",
                 ));
                 continue;
-            };
+            }
+            let transit_tag = trimmed_transit.to_owned();
+
             if transit_tag == proxy.tag {
                 invalid_this_round.push((
                     proxy.tag.clone(),
@@ -354,43 +358,6 @@ fn warn_skipped_dialer_proxy() {
         "subscription.dialer_proxy.skipped",
         None,
     );
-}
-
-fn normalize_outbound_ref_with_skipped(
-    tag: &str,
-    known_tags: &std::collections::BTreeSet<String>,
-    skipped_outbound_tags: &std::collections::BTreeSet<String>,
-) -> Option<String> {
-    let trimmed = tag.trim();
-    if trimmed.is_empty() || skipped_outbound_tags.contains(trimmed) {
-        return None;
-    }
-    if known_tags.contains(trimmed) {
-        return Some(trimmed.to_string());
-    }
-    if skipped_outbound_tags
-        .iter()
-        .any(|skipped| skipped.eq_ignore_ascii_case(trimmed))
-        || known_tags.iter().any(|known| {
-            known != "direct" && known != "block" && known.eq_ignore_ascii_case(trimmed)
-        })
-    {
-        return None;
-    }
-
-    match trimmed.to_ascii_uppercase().as_str() {
-        "DIRECT" | "PASS" => Some("direct".to_string()),
-        "REJECT" => Some("block".to_string()),
-        _ => {
-            crate::services::file_logger::emit(
-                "warn",
-                "subscription",
-                "subscription.unknown_outbound_ref",
-                None,
-            );
-            None
-        }
-    }
 }
 
 pub(super) fn fold_ws_max_early_data(path: &str, max_early_data: u64) -> String {

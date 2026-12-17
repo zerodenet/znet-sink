@@ -2,8 +2,8 @@
 //! service owns all network I/O and durable publication.
 use super::inventory::InvalidNodes;
 use super::{
-    decode_base64, is_base64_budget_exceeded_error, normalize_outbound_ref, string_field, uri_list,
-    ConvertedClashProxy,
+    clash_target, decode_base64, is_base64_budget_exceeded_error, string_field, uri_list,
+    ClashTarget, ConvertedClashProxy, GroupDiagnostic,
 };
 use crate::errors::{AppError, AppResult};
 use crate::models::proxy_config::{MainFailure, SubscriptionDiagnostic};
@@ -690,9 +690,15 @@ fn converted_proxy_from_zero_outbound(outbound: Value) -> Option<ConvertedClashP
     })
 }
 
+pub(super) struct GroupTargets<'a> {
+    pub known: &'a std::collections::BTreeSet<String>,
+    pub group_index: usize,
+    pub problem: &'a mut Option<GroupDiagnostic>,
+}
+
 pub(super) fn convert_clash_proxy_group(
     group: &Value,
-    known_tags: &std::collections::BTreeSet<String>,
+    targets: GroupTargets<'_>,
     provider_tags: &std::collections::BTreeMap<String, Vec<String>>,
     inline_proxy_tags: &[String],
     total_regex_steps: &mut usize,
@@ -704,6 +710,21 @@ pub(super) fn convert_clash_proxy_group(
     let Some(tag) = string_field(source, "name") else {
         return Ok(None);
     };
+    let GroupTargets {
+        known,
+        group_index,
+        problem,
+    } = targets;
+    if tag == "PASS" {
+        problem.get_or_insert(GroupDiagnostic::GroupConflict { group_index });
+    }
+    for key in ["default-selected", "empty-fallback"] {
+        if let Some(raw) = source.get(key).and_then(Value::as_str) {
+            if clash_target(raw, known).blocks_routing() {
+                problem.get_or_insert(GroupDiagnostic::GraphTarget {});
+            }
+        }
+    }
     let group_type = string_field(source, "type")
         .unwrap_or_else(|| "select".to_string())
         .to_ascii_lowercase();
@@ -730,17 +751,32 @@ pub(super) fn convert_clash_proxy_group(
     let mut seen = std::collections::BTreeSet::new();
 
     if let Some(proxies) = source.get("proxies").and_then(Value::as_array) {
-        for raw_member in proxies.iter().filter_map(Value::as_str) {
-            if let Some(normalized) = normalize_outbound_ref(raw_member, known_tags) {
-                if seen.insert(normalized.clone()) {
-                    members.push(Value::String(normalized));
+        for (index, member) in proxies.iter().enumerate() {
+            let Some(raw) = member.as_str() else { continue };
+            match clash_target(raw, known) {
+                ClashTarget::Outbound(name) => {
+                    if seen.insert(name.to_owned()) {
+                        members.push(Value::String(name.to_owned()));
+                    }
                 }
+                action @ (ClashTarget::Pass | ClashTarget::UnboundPass) => {
+                    problem.get_or_insert(GroupDiagnostic::MemberReference {
+                        group_index,
+                        member_index: index + 1,
+                    });
+                    // Preserve the position of a real built-in in the blocked
+                    // preview. Never expose an unknown reference as a built-in.
+                    if action == ClashTarget::Pass {
+                        members.push(json!("PASS"));
+                    }
+                }
+                ClashTarget::Missing => {}
             }
         }
     }
 
     let mut consider_candidate = |node_tag: &str| -> AppResult<()> {
-        if seen.contains(node_tag) || !known_tags.contains(node_tag) {
+        if seen.contains(node_tag) || !known.contains(node_tag) {
             return Ok(());
         }
         group_expansions += 1;

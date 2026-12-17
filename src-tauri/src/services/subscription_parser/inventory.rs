@@ -553,6 +553,40 @@ fn clash_inventory(
     Ok((parsed, blocked.or(advisory)))
 }
 
+/// Project only names, group kinds and ordered members. Discard ambiguous
+/// identities rather than making an ambiguous reference a selectable node.
+pub(super) fn preview_groups(groups: &mut Vec<Value>, nodes: &mut BTreeSet<String>) {
+    let mut names = nodes.clone();
+    let mut conflicts = BTreeSet::new();
+    for group in groups.iter() {
+        if let Some(name) = group["tag"].as_str() {
+            if name == "PASS" || !names.insert(name.to_owned()) {
+                conflicts.insert(name.to_owned());
+            }
+        }
+    }
+    if !nodes.insert("PASS".to_owned()) {
+        conflicts.insert("PASS".to_owned());
+    }
+    groups.retain_mut(|group| {
+        if group["tag"]
+            .as_str()
+            .is_none_or(|tag| conflicts.contains(tag))
+        {
+            return false;
+        }
+        let Some(row) = group.as_object_mut() else {
+            return false;
+        };
+        row.retain(|key, _| matches!(key.as_str(), "tag" | "type" | "outbounds" | "proxies"));
+        for members in row.values_mut().filter_map(Value::as_array_mut) {
+            members.retain(|item| item.as_str().is_some_and(|name| !conflicts.contains(name)));
+        }
+        true
+    });
+    prune_empty_clash_groups(groups, nodes, &mut BTreeSet::new());
+}
+
 fn pruned(detail: GroupDiagnostic) -> AppError {
     group_failure(AppError::invalid_argument(CLASH), detail)
 }
@@ -691,7 +725,7 @@ fn group_issue(
                         group_index,
                         member_index,
                     },
-                    Some(s) if normalize_outbound_ref(s, &tags).is_none() => {
+                    Some(s) if !matches!(clash_target(s, &tags), ClashTarget::Outbound(_)) => {
                         GroupDiagnostic::MemberReference {
                             group_index,
                             member_index,
@@ -999,6 +1033,51 @@ mod tests {
             assert_eq!(group["type"], row.kind);
             let members: Vec<_> = row.outbounds.into_iter().map(|m| m.tag).collect();
             assert_eq!(group["outbounds"], json!(members));
+        }
+    }
+
+    #[test]
+    fn subscription_clash_pass_preview_is_ordered_and_never_runnable() {
+        let text = format!(
+            "{NODE}\nproxy-groups:
+  - {{name: Good, type: select, proxies: [A]}}
+  - {{name: Mixed, type: url-test, proxies: [A,PASS,DIRECT,Good], url: 'https://private.invalid/test'}}
+  - {{name: Parent, type: select, proxies: [Mixed,Good]}}
+rules: ['MATCH,Parent']"
+        );
+        let (parsed, issue) = inventory(&text).unwrap();
+        assert_eq!(issue.unwrap().details.unwrap()["group"]["member_index"], 2);
+        assert!(parsed.content.get("route").is_none());
+        assert!(parsed.content.get("_blocked_source").is_some());
+        let groups = &parsed.content["outbound_groups"];
+        assert_eq!(groups[0]["outbounds"], json!(["A"]));
+        assert_eq!(
+            groups[1]["outbounds"],
+            json!(["A", "PASS", "direct", "Good"])
+        );
+        assert_eq!(groups[2]["outbounds"], json!(["Mixed", "Good"]));
+        assert!(!groups.to_string().contains("private.invalid"));
+        check_saved_projection(&parsed.content, Some("blocked"), 3);
+    }
+
+    #[test]
+    fn subscription_clash_provider_pass_requires_exact_identity() {
+        let source = "proxy-providers: {Pool: {type: http, url: 'https://example.invalid/feed'}}
+proxy-groups: [{name: G, type: select, proxies: [PaSs,DIRECT], use: [Pool]}]
+rules: ['MATCH,G']";
+        let parse = |text: &str| {
+            let body = NODE.replace("name: A", "name: PaSs");
+            parse_remote_inventory(text, Auto, true, vec![("Pool".into(), body)]).unwrap()
+        };
+        for (target, expected, blocked) in [
+            ("PaSs", json!(["PaSs", "direct"]), false),
+            ("PASS", json!(["PASS", "direct", "PaSs"]), true),
+            ("pass", json!(["direct", "PaSs"]), true),
+        ] {
+            let (parsed, warning) = parse(&source.replace("PaSs", target));
+            assert_eq!(warning.is_some(), blocked);
+            assert_eq!(parsed.content.get("route").is_none(), blocked);
+            assert_eq!(parsed.content["outbound_groups"][0]["outbounds"], expected);
         }
     }
 
