@@ -16,8 +16,8 @@
   const now = Date.now();
   let input = $state<OverviewInput>({
     now, connectionAt: scenario === 'stale' ? now - 20000 : now, connectionError: null,
-    connection: { state: 'connected', processState: scenario === 'stopped' || scenario === 'external' ? 'stopped' : 'running', coreAvailable: scenario !== 'stopped', processPid: 321, startedAtUnixMs: now - 3800000, systemProxyEnabled: true, localProxyHost: '127.0.0.1', localProxyPort: 7890 },
-    core: { coreState: 'running', version: '0.0.16-rc.202609051609' },
+    connection: { state: 'connected', processState: scenario === 'stopped' || scenario === 'external' ? 'stopped' : 'running', coreAvailable: scenario !== 'stopped', healthy: scenario !== 'stopped', healthStatus: scenario === 'stopped' ? 'unknown' : 'healthy', forwardingReady: scenario === 'stopped' ? undefined : true, processPid: 321, startedAtUnixMs: now - 3800000, systemProxyEnabled: true, localProxyHost: '127.0.0.1', localProxyPort: 7890 },
+    core: { coreState: 'running', version: '0.0.16-rc.202609051609', healthy: scenario !== 'stopped', healthStatus: scenario === 'stopped' ? 'unknown' : 'healthy', forwardingReady: scenario === 'stopped' ? undefined : true },
     tun: { key: 'tun', supported: true, enabled: true, state: 'running', healthy: scenario !== 'failure', desiredEnabled: true, name: 'tun0', mtu: 1500, addresses: ['10.66.0.1/24'], autoRoute: true, dualStack: true, strictRoute: false, dnsHijack: false, fakeIpEnabled: false, dnsHijackedQueries: 0, ipv4Egress: { availability: 'available', interface: 'eth0' }, ipv6Egress: { availability: 'available', interface: 'eth0' }, addressFamilyPolicy: 'prefer_ipv4', networkGeneration: 4, ipv6ToIpv4Fallbacks: 0, managedByConfig: false, lastError: scenario === 'failure' ? '默认路由已变化，出口恢复失败' : undefined },
     tunError: null, mode: { currentMode: 'rule', availableModes: ['rule', 'global', 'direct'] },
     selfTestAt: now, selfTest: { ready: true, blockingIssues: [], warningCount: 0, activeProxyConfigId: 'main', activeProxyConfigName: '日常网络配置', suggestedFlow: 'ready', checks: [{ key: 'control', status: 'pass', message: '控制接口已响应' }] },
