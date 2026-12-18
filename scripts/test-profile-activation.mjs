@@ -92,7 +92,7 @@ test('kernel receive failure identifies the apply phase without exposing the int
   });
   assert.equal(suffixed.phase, 'runtime_apply_rejected');
   assert.equal(suffixed.rolledBack, true);
-  assert.match(suffixed.summary, /已自动保留原配置/);
+  assert.match(suffixed.summary, /本地与内核均已恢复原配置/);
   assert.doesNotMatch(suffixed.summary, /Receive|Unknown/);
 
   // HTTP 502 and unknown apply outcomes must classify accurately
