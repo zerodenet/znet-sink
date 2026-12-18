@@ -188,11 +188,8 @@ pub async fn gui_user_endpoints_save(
         crate::services::app_config::commit_and_apply_locked(state.inner(), previous, next).await?;
     if let Some(outcome) = outcome {
         if outcome.status == ApplyStatus::Failed {
-            return Err(AppError::internal(
-                outcome
-                    .message
-                    .unwrap_or_else(|| "应用本地端点失败，已恢复原保存配置".into()),
-            ));
+            let fallback = outcome.describe_local_restore("应用本地端点失败");
+            return Err(AppError::internal(outcome.message.unwrap_or(fallback)));
         }
     }
     user_endpoint_library(saved.user_endpoints, state.db().data_dir())

@@ -232,9 +232,7 @@ pub async fn update(
                 sub.etag = None;
                 sub.last_modified = None;
                 sub.content_sha256 = None;
-                sub.last_error = None;
-                sub.last_error_phase = None;
-                sub.last_error_rolled_back = None;
+                sub.clear_error_state();
             }
         }
         if let Some(enabled) = patch.enabled {
@@ -248,9 +246,7 @@ pub async fn update(
             let parsed_format = SubscriptionFormat::parse(Some(&format));
             if sub.format != parsed_format {
                 sub.format = parsed_format;
-                sub.last_error = None;
-                sub.last_error_phase = None;
-                sub.last_error_rolled_back = None;
+                sub.clear_error_state();
             }
         }
         if let Some(ua) = patch.user_agent {
@@ -272,12 +268,16 @@ pub async fn update(
     let is_active =
         state.get_app_config()?.active_proxy_config_id.as_deref() == Some(config.id.as_str());
     let apply_outcome = if is_active && content_changed {
-        let outcome = if _operation.is_some() {
+        let mut outcome = if _operation.is_some() {
             runtime_apply::apply_active_locked(state, ApplyTrigger::ConfigEdited).await?
         } else {
             runtime_apply::apply_active(state, ApplyTrigger::ConfigEdited).await?
         };
         if outcome.status == crate::configuration::runtime_apply::ApplyStatus::Failed {
+            let reason = outcome
+                .message
+                .clone()
+                .unwrap_or_else(|| "内核拒绝应用修改后的配置".to_string());
             let rolled_back = state
                 .db()
                 .update_proxy_config_tx(&config.id, |cfg| {
@@ -290,6 +290,8 @@ pub async fn update(
                 })?
                 .unwrap_or(previous);
             let _ = state.sync_memory_from_db();
+            outcome.local_rolled_back = Some(true);
+            outcome.message = Some(outcome.describe_local_restore(&reason));
             return Ok((redact_for_ui(rolled_back), Some(outcome)));
         }
         Some(outcome)
@@ -338,6 +340,9 @@ pub async fn add_subscription(
             last_error: None,
             last_error_phase: None,
             last_error_rolled_back: None,
+            last_error_local_rolled_back: None,
+            last_error_runtime_rollback_status: None,
+            last_error_retryable: None,
             node_count: None,
             upload_bytes: None,
             download_bytes: None,
@@ -556,13 +561,17 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
         state.sync_memory_from_db()?;
 
         if rule_sets_updated > 0 && is_active_config(state, id)? {
-            let outcome = if _apply_guard.is_some() {
+            let mut outcome = if _apply_guard.is_some() {
                 runtime_apply::apply_active_locked(state, ApplyTrigger::RuleSetUpdated).await?
             } else {
                 runtime_apply::apply_active(state, ApplyTrigger::RuleSetUpdated).await?
             };
             if outcome.status == crate::configuration::runtime_apply::ApplyStatus::Failed {
-                let err_msg = outcome.message.clone();
+                let raw_reason = outcome
+                    .message
+                    .clone()
+                    .unwrap_or_else(|| "内核拒绝应用更新后的规则集".to_string());
+                outcome.local_rolled_back = Some(true);
                 let rolled_back = state
                     .db()
                     .update_proxy_config_tx(id, |cfg| {
@@ -570,15 +579,19 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
                             cfg.rule_sets = prev_rs.clone();
                         }
                         if let Some(s) = cfg.subscription.as_mut() {
-                            s.last_error = err_msg.clone();
-                            s.last_error_phase = Some("runtime_apply_rejected".to_string());
-                            s.last_error_rolled_back = Some(true);
+                            apply_runtime_failure_to_subscription(
+                                s,
+                                &outcome,
+                                true,
+                                raw_reason.clone(),
+                            );
                         }
                         cfg.updated_at_unix_ms = now_unix_ms();
                         Ok(true)
                     })?
                     .unwrap_or(updated_cfg);
                 let _ = state.sync_memory_from_db();
+                outcome.message = Some(outcome.describe_local_restore(&raw_reason));
                 return Ok(SyncProxyConfigOutcome {
                     config: redact_for_ui(rolled_back),
                     content_updated: false,
@@ -595,9 +608,12 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
                     .db()
                     .update_proxy_config_tx(id, |cfg| {
                         if let Some(s) = cfg.subscription.as_mut() {
-                            s.last_error = Some(err_msg.clone());
-                            s.last_error_phase = Some("runtime_apply_unknown".to_string());
-                            s.last_error_rolled_back = Some(false);
+                            apply_runtime_failure_to_subscription(
+                                s,
+                                &outcome,
+                                false,
+                                err_msg.clone(),
+                            );
                         }
                         cfg.updated_at_unix_ms = now_unix_ms();
                         Ok(true)
@@ -711,9 +727,7 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
             s.content_sha256 = Some(body_sha256.clone());
             s.last_checked_at_unix_ms = Some(now);
             s.last_updated_at_unix_ms = Some(now);
-            s.last_error = None;
-            s.last_error_phase = None;
-            s.last_error_rolled_back = None;
+            s.clear_error_state();
             s.node_count = Some(parsed.node_count);
             if let Some(info) = &userinfo {
                 s.upload_bytes = info.upload;
@@ -736,13 +750,18 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
     state.sync_memory_from_db()?;
 
     let apply_outcome = if is_active_config(state, id)? {
-        let outcome = if _apply_guard.is_some() {
+        let mut outcome = if _apply_guard.is_some() {
             runtime_apply::apply_active_locked(state, ApplyTrigger::SubscriptionUpdated).await?
         } else {
             runtime_apply::apply_active(state, ApplyTrigger::SubscriptionUpdated).await?
         };
         if outcome.status == crate::configuration::runtime_apply::ApplyStatus::Failed {
-            let err_msg = outcome.message.clone();
+            let raw_reason = outcome
+                .message
+                .clone()
+                .unwrap_or_else(|| "内核拒绝应用更新后的订阅配置".to_string());
+            let local_restored = previous_snapshot.is_some();
+            outcome.local_rolled_back = Some(local_restored);
             let rolled_back = if let Some(prev) = previous_snapshot {
                 state
                     .db()
@@ -759,18 +778,39 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
                             curr_sub.last_updated_at_unix_ms = prev_sub.last_updated_at_unix_ms;
                             curr_sub.node_count = prev_sub.node_count;
                             curr_sub.last_checked_at_unix_ms = Some(now);
-                            curr_sub.last_error = err_msg.clone();
-                            curr_sub.last_error_phase = Some("runtime_apply_rejected".to_string());
-                            curr_sub.last_error_rolled_back = Some(true);
+                            apply_runtime_failure_to_subscription(
+                                curr_sub,
+                                &outcome,
+                                true,
+                                raw_reason.clone(),
+                            );
                         }
                         cfg.updated_at_unix_ms = now_unix_ms();
                         Ok(true)
                     })?
                     .unwrap_or(updated_cfg)
             } else {
-                updated_cfg
+                state
+                    .db()
+                    .update_proxy_config_tx(id, |cfg| {
+                        if let Some(curr_sub) = cfg.subscription.as_mut() {
+                            curr_sub.last_checked_at_unix_ms = Some(now);
+                            apply_runtime_failure_to_subscription(
+                                curr_sub,
+                                &outcome,
+                                false,
+                                raw_reason.clone(),
+                            );
+                        }
+                        cfg.updated_at_unix_ms = now_unix_ms();
+                        Ok(true)
+                    })?
+                    .unwrap_or(updated_cfg)
             };
             let _ = state.sync_memory_from_db();
+            if local_restored {
+                outcome.message = Some(outcome.describe_local_restore(&raw_reason));
+            }
             return Ok(SyncProxyConfigOutcome {
                 config: redact_for_ui(rolled_back),
                 content_updated: false,
@@ -787,9 +827,7 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
                 .db()
                 .update_proxy_config_tx(id, |cfg| {
                     if let Some(s) = cfg.subscription.as_mut() {
-                        s.last_error = Some(err_msg.clone());
-                        s.last_error_phase = Some("runtime_apply_unknown".to_string());
-                        s.last_error_rolled_back = Some(false);
+                        apply_runtime_failure_to_subscription(s, &outcome, false, err_msg.clone());
                     }
                     cfg.updated_at_unix_ms = now_unix_ms();
                     Ok(true)
@@ -1306,6 +1344,9 @@ where
                 last_error: None,
                 last_error_phase: None,
                 last_error_rolled_back: None,
+                last_error_local_rolled_back: None,
+                last_error_runtime_rollback_status: None,
+                last_error_retryable: None,
                 node_count: Some(parsed.node_count),
                 upload_bytes: None,
                 download_bytes: None,
@@ -1356,9 +1397,7 @@ where
             s.format = format;
             s.last_checked_at_unix_ms = Some(now);
             s.last_updated_at_unix_ms = Some(now);
-            s.last_error = None;
-            s.last_error_phase = None;
-            s.last_error_rolled_back = None;
+            s.clear_error_state();
             s.node_count = Some(parsed.node_count);
             s.used_bytes = input.used_bytes.or(s.used_bytes);
             s.total_bytes = input.total_bytes.or(s.total_bytes);
@@ -1390,8 +1429,27 @@ where
                     &id,
                     previous_snapshot.as_ref(),
                     now,
-                    outcome.message.as_deref(),
+                    &outcome,
                 );
+            } else if outcome.status == crate::configuration::runtime_apply::ApplyStatus::Unknown {
+                let raw_reason = outcome
+                    .message
+                    .clone()
+                    .unwrap_or_else(|| "配置应用结果尚未确认".to_string());
+                let _ = state.db().update_proxy_config_tx(&id, |cfg| {
+                    if let Some(sub) = cfg.subscription.as_mut() {
+                        sub.last_checked_at_unix_ms = Some(now);
+                        apply_runtime_failure_to_subscription(
+                            sub,
+                            &outcome,
+                            false,
+                            raw_reason.clone(),
+                        );
+                    }
+                    cfg.updated_at_unix_ms = now_unix_ms();
+                    Ok(true)
+                });
+                let _ = state.sync_memory_from_db();
             }
             return Err(err);
         }
@@ -1410,8 +1468,12 @@ fn rollback_managed_config_after_rejection(
     id: &str,
     previous: Option<&ProxyConfig>,
     checked_at_unix_ms: u64,
-    error_message: Option<&str>,
+    outcome: &runtime_apply::ApplyOutcome,
 ) {
+    let raw_reason = outcome
+        .message
+        .clone()
+        .unwrap_or_else(|| "内核拒绝应用托管订阅配置".to_string());
     match previous {
         Some(prev) => {
             let _ = state.db().update_proxy_config_tx(id, |cfg| {
@@ -1431,7 +1493,12 @@ fn rollback_managed_config_after_rejection(
                     curr_sub.total_bytes = prev_sub.total_bytes;
                     curr_sub.expire_at_unix_ms = prev_sub.expire_at_unix_ms;
                     curr_sub.last_checked_at_unix_ms = Some(checked_at_unix_ms);
-                    curr_sub.last_error = error_message.map(str::to_string);
+                    apply_runtime_failure_to_subscription(
+                        curr_sub,
+                        outcome,
+                        true,
+                        raw_reason.clone(),
+                    );
                 }
                 cfg.updated_at_unix_ms = now_unix_ms();
                 Ok(true)
@@ -1678,9 +1745,10 @@ pub(crate) fn collect_due_config_ids(state: &AppState, now_ms: u64) -> AppResult
         if !sub.enabled || sub.update_interval_secs < 60 {
             continue;
         }
-        // Do not auto-retry while the previous runtime apply outcome is still
-        // unconfirmed; require explicit user reconciliation first.
-        if sub.last_error_phase.as_deref() == Some("runtime_apply_unknown") {
+        // Pause scheduled auto-retries whenever the previous runtime apply
+        // outcome is uncertain, runtime rollback failed/unconfirmed, or the
+        // kernel explicitly reported that safe retry is not permitted.
+        if subscription_blocks_auto_sync(sub) {
             continue;
         }
         if let Some(retry) = retries.get(&cfg.id) {
@@ -1751,14 +1819,82 @@ fn record_sync_error_with_phase(
         }
         if let Some(sub) = cfg.subscription.as_mut() {
             sub.last_checked_at_unix_ms = Some(now);
+            sub.clear_error_state();
             sub.last_error = Some(message.to_string());
             sub.last_error_phase = Some(phase.to_string());
-            sub.last_error_rolled_back = None;
         }
         cfg.updated_at_unix_ms = now;
         Ok(true)
     });
     let _ = state.sync_memory_from_db();
+}
+
+/// Record correlated runtime-apply failure metadata on a subscription without
+/// conflating local DB restore with kernel runtime rollback.
+pub(crate) fn apply_runtime_failure_to_subscription(
+    sub: &mut SubscriptionOptions,
+    outcome: &runtime_apply::ApplyOutcome,
+    local_rolled_back: bool,
+    raw_reason: String,
+) {
+    sub.last_error = Some(raw_reason);
+    sub.last_error_phase = Some(outcome.subscription_error_phase().to_string());
+    sub.last_error_local_rolled_back = Some(local_rolled_back);
+    sub.last_error_runtime_rollback_status = outcome
+        .runtime_rollback_status
+        .map(|status| status.as_str().to_string());
+    sub.last_error_retryable = outcome.retryable;
+    sub.last_error_rolled_back = Some(local_rolled_back && outcome.runtime_rollback_proven_safe());
+}
+
+/// Returns `true` when scheduled auto-sync MUST pause until the user completes
+/// an explicit recovery (uncertain outcome, rollback failed/unconfirmed, or
+/// kernel explicitly marked the state non-retryable).
+pub(crate) fn subscription_blocks_auto_sync(sub: &SubscriptionOptions) -> bool {
+    if sub.last_error_retryable == Some(false) {
+        return true;
+    }
+    matches!(
+        sub.last_error_phase.as_deref(),
+        Some(
+            "runtime_apply_unknown"
+                | "runtime_apply_rollback_failed"
+                | "runtime_apply_rollback_unconfirmed"
+                | "runtime_apply_non_retryable"
+        )
+    ) || matches!(
+        sub.last_error_runtime_rollback_status.as_deref(),
+        Some("failed" | "unconfirmed")
+    )
+}
+
+/// Lift persisted `runtime_apply_*` error restrictions and scheduler backoff on
+/// a profile once a subsequent runtime apply (e.g. kernel restart, edit,
+/// manual sync, or profile re-activation) succeeds cleanly.
+pub(crate) fn clear_runtime_apply_errors_for_profile(state: &AppState, config_id: &str) {
+    let mut cleared = false;
+    let _ = state.db().update_proxy_config_tx(config_id, |cfg| {
+        let Some(sub) = cfg.subscription.as_mut() else {
+            return Ok(false);
+        };
+        let is_runtime_apply_error = sub
+            .last_error_phase
+            .as_deref()
+            .is_some_and(|phase| phase.starts_with("runtime_apply_"))
+            || sub.last_error_runtime_rollback_status.is_some()
+            || sub.last_error_retryable == Some(false);
+        if !is_runtime_apply_error {
+            return Ok(false);
+        }
+        sub.clear_error_state();
+        cfg.updated_at_unix_ms = now_unix_ms();
+        cleared = true;
+        Ok(true)
+    });
+    if cleared {
+        let _ = state.db().clear_scheduler_state(config_id);
+        let _ = state.sync_memory_from_db();
+    }
 }
 
 fn is_active_config(state: &AppState, id: &str) -> AppResult<bool> {
@@ -2018,6 +2154,9 @@ mod tests {
                 last_error: None,
                 last_error_phase: None,
                 last_error_rolled_back: None,
+                last_error_local_rolled_back: None,
+                last_error_runtime_rollback_status: None,
+                last_error_retryable: None,
                 node_count: Some(1),
                 upload_bytes: None,
                 download_bytes: None,
@@ -2146,6 +2285,9 @@ mod tests {
                 last_error: None,
                 last_error_phase: None,
                 last_error_rolled_back: None,
+                last_error_local_rolled_back: None,
+                last_error_runtime_rollback_status: None,
+                last_error_retryable: None,
                 node_count: Some(1),
                 upload_bytes: None,
                 download_bytes: None,
@@ -2192,12 +2334,20 @@ mod tests {
             .unwrap();
         state.sync_memory_from_db().unwrap();
 
+        let mut failed_outcome = runtime_apply::ApplyOutcome::from_error(
+            ApplyTrigger::SubscriptionUpdated,
+            Some(id.clone()),
+            &AppError::internal("kernel rejected v2"),
+        );
+        failed_outcome.runtime_rollback_status =
+            Some(runtime_apply::RuntimeRollbackStatus::Restored);
+        failed_outcome.retryable = Some(true);
         rollback_managed_config_after_rejection(
             &state,
             &id,
             Some(&original),
             now + 5000,
-            Some("kernel rejected v2"),
+            &failed_outcome,
         );
 
         // Memory, DB, and a fresh reopen all match the original V1 content & user preferences.
@@ -2246,6 +2396,9 @@ mod tests {
                 last_error: Some("配置已保存，但内核应用状态尚未确认".into()),
                 last_error_phase: Some("runtime_apply_unknown".into()),
                 last_error_rolled_back: Some(false),
+                last_error_local_rolled_back: None,
+                last_error_runtime_rollback_status: None,
+                last_error_retryable: None,
                 node_count: None,
                 upload_bytes: None,
                 download_bytes: None,
@@ -2314,6 +2467,9 @@ mod tests {
                 last_error: Some("subscription server returned HTTP 502".into()),
                 last_error_phase: Some("download".into()),
                 last_error_rolled_back: Some(false),
+                last_error_local_rolled_back: None,
+                last_error_runtime_rollback_status: None,
+                last_error_retryable: None,
                 node_count: None,
                 upload_bytes: None,
                 download_bytes: None,
@@ -2364,5 +2520,206 @@ mod tests {
         assert_eq!(sub.last_error_phase, None);
         assert_eq!(sub.last_error_rolled_back, None);
         assert_eq!(sub.etag, None);
+    }
+
+    #[test]
+    fn local_db_restore_never_masquerades_as_kernel_rollback_and_blocks_unsafe_auto_sync() {
+        use crate::configuration::runtime_apply::{
+            ApplyOutcome, ApplyStatus, RuntimeRollbackStatus,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let now = now_unix_ms();
+
+        let make_sub = |id: &str| ProxyConfig {
+            id: id.into(),
+            name: id.into(),
+            position: 0,
+            content: Some(serde_json::json!({"outbounds": []})),
+            subscription: Some(SubscriptionOptions {
+                url: "https://example.test/sub".into(),
+                enabled: true,
+                update_interval_secs: 60,
+                format: SubscriptionFormat::Auto,
+                user_agent: None,
+                etag: None,
+                last_modified: None,
+                content_sha256: None,
+                last_updated_at_unix_ms: Some(now - 3_600_000),
+                last_checked_at_unix_ms: Some(now - 3_600_000),
+                last_error: None,
+                last_error_phase: None,
+                last_error_rolled_back: None,
+                last_error_local_rolled_back: None,
+                last_error_runtime_rollback_status: None,
+                last_error_retryable: None,
+                node_count: Some(3),
+                upload_bytes: None,
+                download_bytes: None,
+                used_bytes: None,
+                total_bytes: None,
+                expire_at_unix_ms: None,
+            }),
+            selections: BTreeMap::new(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: BTreeMap::new(),
+            dns_preference: Default::default(),
+            proxy_mode: None,
+            content_redacted: None,
+            managed_source: None,
+            revision: 1,
+            created_at_unix_ms: now - 3_600_000,
+            updated_at_unix_ms: now - 3_600_000,
+            capabilities: Default::default(),
+        };
+
+        // Scenario 3 & 5 & 8: local DB restored, but kernel rollback FAILED & retryable=false.
+        let mut sub_failed = make_sub("sub-rollback-failed");
+        let outcome_failed = ApplyOutcome {
+            status: ApplyStatus::Failed,
+            trigger: ApplyTrigger::SubscriptionUpdated,
+            profile_id: Some("sub-rollback-failed".into()),
+            core_instance_id: None,
+            config_revision: None,
+            message: Some("proxy rollback failed".into()),
+            stage: Some("rollback".into()),
+            runtime_rollback_status: Some(RuntimeRollbackStatus::Failed),
+            retryable: Some(false),
+            local_rolled_back: Some(true),
+        };
+        apply_runtime_failure_to_subscription(
+            sub_failed.subscription.as_mut().unwrap(),
+            &outcome_failed,
+            true,
+            "proxy rollback failed".into(),
+        );
+        let sub_meta = sub_failed.subscription.as_ref().unwrap();
+        assert_eq!(
+            sub_meta.last_error_phase.as_deref(),
+            Some("runtime_apply_rollback_failed")
+        );
+        assert_eq!(sub_meta.last_error_local_rolled_back, Some(true));
+        assert_eq!(sub_meta.last_error_rolled_back, Some(false));
+        assert_eq!(
+            sub_meta.last_error_runtime_rollback_status.as_deref(),
+            Some("failed")
+        );
+        assert_eq!(sub_meta.last_error_retryable, Some(false));
+        assert!(subscription_blocks_auto_sync(sub_meta));
+
+        state
+            .db()
+            .upsert_proxy_config(&mut sub_failed, None, true)
+            .unwrap();
+        state.sync_memory_from_db().unwrap();
+        assert!(
+            collect_due_config_ids(&state, now).unwrap().is_empty(),
+            "rollback_failed + retryable=false MUST pause scheduled auto-sync"
+        );
+
+        // Scenario 4: rollback_unconfirmed also pauses auto-sync.
+        let mut sub_unconfirmed = make_sub("sub-unconfirmed");
+        let outcome_unconfirmed = ApplyOutcome {
+            status: ApplyStatus::Failed,
+            trigger: ApplyTrigger::SubscriptionUpdated,
+            profile_id: Some("sub-unconfirmed".into()),
+            core_instance_id: None,
+            config_revision: None,
+            message: Some("rollback unconfirmed".into()),
+            stage: Some("rollback".into()),
+            runtime_rollback_status: Some(RuntimeRollbackStatus::Unconfirmed),
+            retryable: Some(false),
+            local_rolled_back: Some(true),
+        };
+        apply_runtime_failure_to_subscription(
+            sub_unconfirmed.subscription.as_mut().unwrap(),
+            &outcome_unconfirmed,
+            true,
+            "rollback unconfirmed".into(),
+        );
+        assert_eq!(
+            sub_unconfirmed
+                .subscription
+                .as_ref()
+                .unwrap()
+                .last_error_rolled_back,
+            Some(false)
+        );
+        assert!(subscription_blocks_auto_sync(
+            sub_unconfirmed.subscription.as_ref().unwrap()
+        ));
+
+        // Scenario 1: kernel confirmed restored + retryable=true -> safe rejection, scheduler stays eligible.
+        let mut sub_restored = make_sub("sub-restored");
+        let outcome_restored = ApplyOutcome {
+            status: ApplyStatus::Failed,
+            trigger: ApplyTrigger::SubscriptionUpdated,
+            profile_id: Some("sub-restored".into()),
+            core_instance_id: None,
+            config_revision: None,
+            message: Some("port conflict".into()),
+            stage: Some("reconcile".into()),
+            runtime_rollback_status: Some(RuntimeRollbackStatus::Restored),
+            retryable: Some(true),
+            local_rolled_back: Some(true),
+        };
+        apply_runtime_failure_to_subscription(
+            sub_restored.subscription.as_mut().unwrap(),
+            &outcome_restored,
+            true,
+            "port conflict".into(),
+        );
+        assert_eq!(
+            sub_restored
+                .subscription
+                .as_ref()
+                .unwrap()
+                .last_error_rolled_back,
+            Some(true)
+        );
+        assert!(!subscription_blocks_auto_sync(
+            sub_restored.subscription.as_ref().unwrap()
+        ));
+
+        // Scenario 9: effective recovery clears runtime_apply_* restriction & resumes auto-sync.
+        clear_runtime_apply_errors_for_profile(&state, "sub-rollback-failed");
+        let recovered = state
+            .get_proxy_config("sub-rollback-failed")
+            .unwrap()
+            .unwrap();
+        let rec_sub = recovered.subscription.as_ref().unwrap();
+        assert_eq!(rec_sub.last_error, None);
+        assert_eq!(rec_sub.last_error_phase, None);
+        assert_eq!(rec_sub.last_error_retryable, None);
+        assert_eq!(rec_sub.last_error_runtime_rollback_status, None);
+        assert_eq!(
+            collect_due_config_ids(&state, now).unwrap(),
+            vec!["sub-rollback-failed".to_string()]
+        );
+
+        // Unrelated download errors are NOT cleared by runtime apply recovery.
+        state
+            .db()
+            .update_proxy_config_tx("sub-rollback-failed", |c| {
+                let s = c.subscription.as_mut().unwrap();
+                s.last_error = Some("HTTP 502".into());
+                s.last_error_phase = Some("download".into());
+                Ok(true)
+            })
+            .unwrap();
+        state.sync_memory_from_db().unwrap();
+        clear_runtime_apply_errors_for_profile(&state, "sub-rollback-failed");
+        assert_eq!(
+            state
+                .get_proxy_config("sub-rollback-failed")
+                .unwrap()
+                .unwrap()
+                .subscription
+                .unwrap()
+                .last_error_phase
+                .as_deref(),
+            Some("download")
+        );
     }
 }

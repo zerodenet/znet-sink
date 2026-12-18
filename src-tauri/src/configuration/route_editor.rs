@@ -236,12 +236,16 @@ pub async fn save(state: &AppState, input: SaveRoutesInput) -> AppResult<SaveRou
         state.get_app_config()?.active_proxy_config_id.as_deref() == Some(config.id.as_str());
 
     let apply_outcome = if is_active {
-        let outcome = if _apply_guard.is_some() {
+        let mut outcome = if _apply_guard.is_some() {
             runtime_apply::apply_active_locked(state, ApplyTrigger::RouteEdited).await?
         } else {
             runtime_apply::apply_active(state, ApplyTrigger::RouteEdited).await?
         };
         if outcome.status == runtime_apply::ApplyStatus::Failed {
+            let reason = outcome
+                .message
+                .clone()
+                .unwrap_or_else(|| "内核拒绝应用修改后的路由规则".to_string());
             let rolled_back = state
                 .db()
                 .update_proxy_config_tx(&config.id, |cfg| {
@@ -253,6 +257,8 @@ pub async fn save(state: &AppState, input: SaveRoutesInput) -> AppResult<SaveRou
                 })?
                 .unwrap_or(config);
             let _ = state.sync_memory_from_db();
+            outcome.local_rolled_back = Some(true);
+            outcome.message = Some(outcome.describe_local_restore(&reason));
             return Ok(SaveRoutesOutcome {
                 config_id: rolled_back.id,
                 revision: rolled_back.revision,

@@ -20,6 +20,9 @@ export interface SubscriptionOptions {
   lastError?: string | null;
   lastErrorPhase?: string | null;
   lastErrorRolledBack?: boolean | null;
+  lastErrorLocalRolledBack?: boolean | null;
+  lastErrorRuntimeRollbackStatus?: RuntimeRollbackStatus | string | null;
+  lastErrorRetryable?: boolean | null;
 
   nodeCount?: number | null;
   uploadBytes?: number | null;
@@ -178,6 +181,13 @@ export type ApplyTrigger =
   | 'route-edited'
   | 'startup';
 
+export type RuntimeRollbackStatus =
+  | 'not_needed'
+  | 'restored'
+  | 'failed'
+  | 'unconfirmed'
+  | 'unknown';
+
 export interface ApplyOutcome {
   status: ApplyStatus;
   trigger: ApplyTrigger;
@@ -185,6 +195,10 @@ export interface ApplyOutcome {
   coreInstanceId?: string | null;
   configRevision?: string | null;
   message?: string | null;
+  stage?: string | null;
+  runtimeRollbackStatus?: RuntimeRollbackStatus | null;
+  retryable?: boolean | null;
+  localRolledBack?: boolean | null;
 }
 
 export interface SyncProxyConfigOutcome {

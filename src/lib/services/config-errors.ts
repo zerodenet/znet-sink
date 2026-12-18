@@ -1,4 +1,4 @@
-import type { ApplyOutcome, SubscriptionOptions } from '../types/domain';
+import type { ApplyOutcome, RuntimeRollbackStatus, SubscriptionOptions } from '../types/domain';
 
 export type ConfigFailurePhase =
   | 'download'
@@ -6,6 +6,9 @@ export type ConfigFailurePhase =
   | 'rule_set'
   | 'validation'
   | 'runtime_apply_rejected'
+  | 'runtime_apply_rollback_failed'
+  | 'runtime_apply_rollback_unconfirmed'
+  | 'runtime_apply_non_retryable'
   | 'runtime_apply_unknown'
   | 'unknown';
 
@@ -13,6 +16,9 @@ export interface ConfigFailureInput {
   message?: string | null;
   phase?: string | null;
   rolledBack?: boolean | null;
+  localRolledBack?: boolean | null;
+  runtimeRollbackStatus?: RuntimeRollbackStatus | string | null;
+  retryable?: boolean | null;
   status?: ApplyOutcome['status'] | string | null;
   code?: string | null;
 }
@@ -24,6 +30,10 @@ export interface FormattedConfigFailure {
   technicalDetails: string | null;
   isUnknown: boolean;
   rolledBack: boolean;
+  localRolledBack?: boolean;
+  runtimeRollbackStatus?: RuntimeRollbackStatus | null;
+  retryable?: boolean | null;
+  blocksAutoRetry?: boolean;
 }
 
 /**
@@ -48,8 +58,26 @@ function normalizePhase(phase: string | null | undefined): ConfigFailurePhase | 
     case 'rule_set':
     case 'validation':
     case 'runtime_apply_rejected':
+    case 'runtime_apply_rollback_failed':
+    case 'runtime_apply_rollback_unconfirmed':
+    case 'runtime_apply_non_retryable':
     case 'runtime_apply_unknown':
       return phase;
+    default:
+      return null;
+  }
+}
+
+function normalizeRollbackStatus(
+  status: RuntimeRollbackStatus | string | null | undefined,
+): RuntimeRollbackStatus | null {
+  switch (status) {
+    case 'not_needed':
+    case 'restored':
+    case 'failed':
+    case 'unconfirmed':
+    case 'unknown':
+      return status;
     default:
       return null;
   }
@@ -58,12 +86,60 @@ function normalizePhase(phase: string | null | undefined): ConfigFailurePhase | 
 export function formatConfigFailure(input: ConfigFailureInput): FormattedConfigFailure | null {
   const raw = input.message?.trim() ?? '';
   const explicitPhase = normalizePhase(input.phase);
-  if (!raw && !explicitPhase && !input.status) return null;
+  const runtimeRollback = normalizeRollbackStatus(input.runtimeRollbackStatus);
+  const retryable = typeof input.retryable === 'boolean' ? input.retryable : null;
+  if (!raw && !explicitPhase && !input.status && !runtimeRollback) return null;
 
-  const rolledBack = input.rolledBack === true || /已恢复原配置|旧配置已保留|已回滚/.test(raw);
+  const localRolledBack =
+    input.localRolledBack === true || /已恢复本地保存配置/.test(raw);
   const details = sanitizeTechnicalDetail(raw);
 
-  // 1. Apply outcome unknown — never encourage automatic blind retry.
+  // 1. Kernel runtime rollback explicitly failed — never claim runtime restored
+  //    or invite blind resubmission, even when local DB reverted.
+  if (
+    explicitPhase === 'runtime_apply_rollback_failed'
+    || runtimeRollback === 'failed'
+    || /内核运行时回滚失败|proxy rollback failed|config_rollback_failed/i.test(raw)
+  ) {
+    return {
+      phase: 'runtime_apply_rollback_failed',
+      chipLabel: '回滚失败 · 需恢复',
+      summary: localRolledBack
+        ? '本地配置已恢复，但内核运行时回滚失败，当前运行态异常且不建议重复提交；请查看概览或重启内核恢复。'
+        : '配置应用与内核运行时回滚均未成功，不建议重复提交；请查看概览或重启内核恢复。',
+      technicalDetails: details,
+      isUnknown: false,
+      rolledBack: false,
+      localRolledBack,
+      runtimeRollbackStatus: 'failed',
+      retryable: false,
+      blocksAutoRetry: true,
+    };
+  }
+
+  // 2. Kernel runtime rollback unconfirmed — pause auto-retry and direct to overview.
+  if (
+    explicitPhase === 'runtime_apply_rollback_unconfirmed'
+    || runtimeRollback === 'unconfirmed'
+    || /内核恢复结果尚无法确认|未能确认恢复原状态|config_rollback_unconfirmed/i.test(raw)
+  ) {
+    return {
+      phase: 'runtime_apply_rollback_unconfirmed',
+      chipLabel: '恢复待确认',
+      summary: localRolledBack
+        ? '本地配置已恢复，但内核恢复结果尚无法确认，暂不建议重复提交；请核对运行状态或重启内核。'
+        : '配置应用失败，内核恢复结果尚无法确认，暂不建议重复提交；请核对运行状态或重启内核。',
+      technicalDetails: details,
+      isUnknown: true,
+      rolledBack: false,
+      localRolledBack,
+      runtimeRollbackStatus: 'unconfirmed',
+      retryable: false,
+      blocksAutoRetry: true,
+    };
+  }
+
+  // 3. Apply outcome unknown — never encourage automatic blind retry.
   if (
     explicitPhase === 'runtime_apply_unknown'
     || input.status === 'unknown'
@@ -78,42 +154,119 @@ export function formatConfigFailure(input: ConfigFailureInput): FormattedConfigF
       technicalDetails: details,
       isUnknown: true,
       rolledBack: false,
+      localRolledBack: false,
+      runtimeRollbackStatus: runtimeRollback ?? 'unconfirmed',
+      retryable: false,
+      blocksAutoRetry: true,
     };
   }
 
-  // 2. Kernel component / IPC receive failure (e.g. Zero `Receive: Io (Component, Unknown)`).
+  // 4. Kernel explicitly reported non-retryable (e.g. pending cleanup or prior impairment).
+  if (explicitPhase === 'runtime_apply_non_retryable' || retryable === false) {
+    return {
+      phase: 'runtime_apply_non_retryable',
+      chipLabel: '应用失败 · 暂不可重试',
+      summary: localRolledBack
+        ? '本地配置已恢复，但内核当前不具备安全重试条件；请先检查运行状态或等待恢复完成后再试。'
+        : '内核未能应用配置，且当前不具备安全重试条件；请先检查运行状态或重启内核恢复。',
+      technicalDetails: details,
+      isUnknown: false,
+      rolledBack: false,
+      localRolledBack,
+      runtimeRollbackStatus: runtimeRollback,
+      retryable: false,
+      blocksAutoRetry: true,
+    };
+  }
+
+  // Only treat runtime rollback as confirmed when explicitly proven (`restored`
+  // or `not_needed`) or carried by legacy `rolledBack: true` without conflicting
+  // `runtimeRollbackStatus: 'unknown'`.
+  const runtimeConfirmedRestored =
+    runtimeRollback === 'restored'
+    || (runtimeRollback === null && (input.rolledBack === true || /已恢复原配置|旧配置已保留|已回滚/.test(raw)));
+  const runtimeUntouched = runtimeRollback === 'not_needed';
+  const rolledBack = runtimeConfirmedRestored || runtimeUntouched;
+
+  // 5. Kernel component / IPC receive failure (e.g. Zero `Receive: Io (Component, Unknown)`).
   if (/Receive:\s*Io|Send:\s*Io|core IPC|connection closed/i.test(raw)) {
     return {
       phase: 'runtime_apply_rejected',
-      chipLabel: rolledBack ? '应用失败 · 已回滚' : '应用失败',
-      summary: rolledBack
-        ? '内核组件接收数据失败，未能应用配置，已自动保留原配置。请查看内核日志后再重试。'
-        : '内核组件接收数据失败，未能应用配置。请查看内核日志，再重试。',
+      chipLabel: runtimeConfirmedRestored
+        ? '应用失败 · 已回滚'
+        : runtimeUntouched
+          ? '未生效 · 原配置未变'
+          : localRolledBack
+            ? '应用失败 · 恢复待确认'
+            : '应用失败',
+      summary: runtimeConfirmedRestored
+        ? '内核组件接收数据失败，未能应用配置，本地与内核均已恢复原配置。请查看内核日志后再重试。'
+        : runtimeUntouched
+          ? '内核组件接收数据失败，新配置未生效，原运行状态未受影响。请查看内核日志后再重试。'
+          : localRolledBack
+            ? '内核组件接收数据失败，本地配置已恢复，但未能确认内核运行时恢复状态；请核对概览或日志。'
+            : '内核组件接收数据失败，未能应用配置。请查看内核日志，再重试。',
       technicalDetails: details,
-      isUnknown: false,
+      isUnknown: !rolledBack && localRolledBack,
       rolledBack,
+      localRolledBack,
+      runtimeRollbackStatus: runtimeRollback,
+      retryable,
+      blocksAutoRetry: false,
     };
   }
 
-  // 3. Explicit kernel apply rejection.
+  // 6. Explicit kernel apply rejection.
   if (
     explicitPhase === 'runtime_apply_rejected'
     || input.status === 'failed'
     || /内核拒绝应用配置|未能应用配置/.test(raw)
   ) {
+    if (runtimeUntouched) {
+      return {
+        phase: 'runtime_apply_rejected',
+        chipLabel: '未生效 · 原配置未变',
+        summary: '新配置未通过内核校验，原运行状态未受影响，本地已保留原配置；可修改后重试。',
+        technicalDetails: details,
+        isUnknown: false,
+        rolledBack: true,
+        localRolledBack: localRolledBack || true,
+        runtimeRollbackStatus: 'not_needed',
+        retryable: retryable ?? true,
+        blocksAutoRetry: false,
+      };
+    }
+    if (runtimeConfirmedRestored) {
+      return {
+        phase: 'runtime_apply_rejected',
+        chipLabel: '应用失败 · 已回滚',
+        summary: '订阅已获取，但内核未能应用新配置，本地与内核均已确认恢复原配置。请查看内核日志后再重试。',
+        technicalDetails: details,
+        isUnknown: false,
+        rolledBack: true,
+        localRolledBack: localRolledBack || true,
+        runtimeRollbackStatus: runtimeRollback ?? 'restored',
+        retryable: retryable ?? true,
+        blocksAutoRetry: false,
+      };
+    }
     return {
       phase: 'runtime_apply_rejected',
-      chipLabel: rolledBack ? '应用失败 · 已回滚' : '应用失败',
-      summary: rolledBack
-        ? '订阅已获取，但内核未能应用新配置，已自动保留原配置。请查看内核日志后再重试。'
-        : '内核未能应用配置，请查看内核日志后再重试。',
+      chipLabel: localRolledBack ? '应用失败 · 恢复待确认' : '应用失败',
+      summary: localRolledBack
+        ? '新配置未能应用，本地配置已恢复，但未能确认内核运行时恢复状态；请查看概览或内核日志确认。'
+        : '内核未能应用配置，请查看概览或内核日志确认当前运行状态。',
       technicalDetails: details,
-      isUnknown: false,
-      rolledBack,
+      isUnknown: localRolledBack,
+      rolledBack: false,
+      localRolledBack,
+      runtimeRollbackStatus: runtimeRollback ?? 'unknown',
+      retryable,
+      blocksAutoRetry: false,
     };
   }
 
-  // 4. Rule-set refresh failure.
+  // 7. Rule-set refresh failure.
   if (explicitPhase === 'rule_set' || /rule set|规则集/.test(raw)) {
     return {
       phase: 'rule_set',
@@ -125,7 +278,7 @@ export function formatConfigFailure(input: ConfigFailureInput): FormattedConfigF
     };
   }
 
-  // 5. HTTP status error during download.
+  // 8. HTTP status error during download.
   const httpStatus = /(?:subscription|rule set [^ ]+)?\s*server returned HTTP (\d{3})/i.exec(raw)
     ?? /\bHTTP\s+(\d{3})\b/.exec(raw);
   if (httpStatus) {
@@ -139,7 +292,7 @@ export function formatConfigFailure(input: ConfigFailureInput): FormattedConfigF
     };
   }
 
-  // 6. Download timeout / access policy / transport error.
+  // 9. Download timeout / access policy / transport error.
   if (/超时|timeout|timed out|Deadline/i.test(raw)) {
     return {
       phase: 'download',
@@ -181,7 +334,7 @@ export function formatConfigFailure(input: ConfigFailureInput): FormattedConfigF
     };
   }
 
-  // 7. Parse or validation failure.
+  // 10. Parse or validation failure.
   if (
     explicitPhase === 'parse'
     || explicitPhase === 'validation'
@@ -203,17 +356,31 @@ export function formatConfigFailure(input: ConfigFailureInput): FormattedConfigF
     summary: '订阅更新失败，请检查订阅地址和内核日志。',
     technicalDetails: details,
     isUnknown: false,
-    rolledBack,
+    rolledBack: false,
   };
 }
 
 export function formatSubscriptionFailure(
-  sub: Pick<SubscriptionOptions, 'lastError' | 'lastErrorPhase' | 'lastErrorRolledBack'> | null | undefined,
+  sub:
+    | Pick<
+        SubscriptionOptions,
+        | 'lastError'
+        | 'lastErrorPhase'
+        | 'lastErrorRolledBack'
+        | 'lastErrorLocalRolledBack'
+        | 'lastErrorRuntimeRollbackStatus'
+        | 'lastErrorRetryable'
+      >
+    | null
+    | undefined,
 ): FormattedConfigFailure | null {
-  if (!sub?.lastError) return null;
+  if (!sub?.lastError && !sub?.lastErrorPhase) return null;
   return formatConfigFailure({
     message: sub.lastError,
     phase: sub.lastErrorPhase,
     rolledBack: sub.lastErrorRolledBack,
+    localRolledBack: sub.lastErrorLocalRolledBack,
+    runtimeRollbackStatus: sub.lastErrorRuntimeRollbackStatus,
+    retryable: sub.lastErrorRetryable,
   });
 }

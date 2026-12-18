@@ -557,8 +557,20 @@ export const addSubscriptionConfig = async (input: AddSubscriptionInput): Promis
   return { config: created, contentUpdated: true, ruleSetsUpdated: 0, applyOutcome: null };
 };
 export const syncSubscriptionConfig = async (id: string): Promise<SyncProxyConfigOutcome> => {
-  if (new URLSearchParams(location.search).get('mode') === 'sync-rejected') {
+  const mode = new URLSearchParams(location.search).get('mode');
+  if (mode === 'sync-rejected') {
     checkApply({ status: 'failed', trigger: 'subscription-updated', message: 'Receive: Io (Component, Unknown)' });
+  }
+  if (mode === 'sync-rollback-failed') {
+    checkApply({
+      status: 'failed',
+      trigger: 'subscription-updated',
+      message: 'inbound bind conflict; proxy rollback failed',
+      stage: 'rollback',
+      runtimeRollbackStatus: 'failed',
+      retryable: false,
+      localRolledBack: true,
+    });
   }
   return { config: await getProxyConfig(id), contentUpdated: true, ruleSetsUpdated: 0, applyOutcome: null };
 };

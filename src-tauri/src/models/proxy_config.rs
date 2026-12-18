@@ -150,13 +150,27 @@ pub struct SubscriptionOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
     /// Failure phase for `last_error`: `"download"` | `"parse"` | `"validation"`
-    /// | `"rule_set"` | `"runtime_apply_rejected"` | `"runtime_apply_unknown"`.
+    /// | `"rule_set"` | `"runtime_apply_rejected"` | `"runtime_apply_rollback_failed"`
+    /// | `"runtime_apply_rollback_unconfirmed"` | `"runtime_apply_non_retryable"`
+    /// | `"runtime_apply_unknown"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error_phase: Option<String>,
-    /// Whether the previous working configuration was automatically restored
-    /// after a runtime apply rejection.
+    /// Whether BOTH local storage and kernel runtime were confirmed restored
+    /// (or runtime was untouched) after an apply rejection. Never `true` when
+    /// kernel runtime rollback failed, is unconfirmed, or could not be proven.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error_rolled_back: Option<bool>,
+    /// Whether the client reverted its locally persisted `ProxyConfig` record
+    /// after an apply failure (independent of kernel runtime rollback).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error_local_rolled_back: Option<bool>,
+    /// Correlated kernel runtime rollback status (`"not_needed"` | `"restored"`
+    /// | `"failed"` | `"unconfirmed"` | `"unknown"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error_runtime_rollback_status: Option<String>,
+    /// Whether the kernel confirmed that resubmitting a valid config is safe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error_retryable: Option<bool>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node_count: Option<u32>,
@@ -170,6 +184,17 @@ pub struct SubscriptionOptions {
     pub total_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expire_at_unix_ms: Option<u64>,
+}
+
+impl SubscriptionOptions {
+    pub fn clear_error_state(&mut self) {
+        self.last_error = None;
+        self.last_error_phase = None;
+        self.last_error_rolled_back = None;
+        self.last_error_local_rolled_back = None;
+        self.last_error_runtime_rollback_status = None;
+        self.last_error_retryable = None;
+    }
 }
 
 /// Plugin ownership metadata attached to a `ProxyConfig`.

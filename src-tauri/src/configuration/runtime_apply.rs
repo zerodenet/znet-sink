@@ -49,6 +49,45 @@ pub enum ApplyTrigger {
     PluginProtectedLoad,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeRollbackStatus {
+    /// No runtime mutation occurred (e.g. prepare/validation rejection before side effect).
+    NotNeeded,
+    /// Kernel explicitly confirmed restoring the previous working runtime state
+    /// for this exact operation via correlated post-failure evidence.
+    Restored,
+    /// Kernel explicitly reported that runtime rollback failed.
+    Failed,
+    /// Kernel or capture layer reported rollback/recovery outcome is unconfirmed.
+    Unconfirmed,
+    /// Runtime rollback could not be proven (legacy kernel, overwritten health,
+    /// instance change, or missing correlated evidence).
+    Unknown,
+}
+
+impl RuntimeRollbackStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::NotNeeded => "not_needed",
+            Self::Restored => "restored",
+            Self::Failed => "failed",
+            Self::Unconfirmed => "unconfirmed",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "not_needed" => Self::NotNeeded,
+            "restored" => Self::Restored,
+            "failed" => Self::Failed,
+            "unconfirmed" => Self::Unconfirmed,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ApplyOutcome {
@@ -58,6 +97,14 @@ pub struct ApplyOutcome {
     pub core_instance_id: Option<String>,
     pub config_revision: Option<String>,
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_rollback_status: Option<RuntimeRollbackStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retryable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_rolled_back: Option<bool>,
 }
 
 impl ApplyOutcome {
@@ -91,6 +138,10 @@ impl ApplyOutcome {
             core_instance_id: None,
             config_revision: None,
             message: Some(reason.into()),
+            stage: None,
+            runtime_rollback_status: None,
+            retryable: None,
+            local_rolled_back: None,
         }
     }
 
@@ -107,6 +158,31 @@ impl ApplyOutcome {
             core_instance_id: Some(identity.core_instance_id.clone()),
             config_revision: client_config_revision.map(|r| r.to_string()),
             message: None,
+            stage: Some("complete".to_string()),
+            runtime_rollback_status: Some(RuntimeRollbackStatus::NotNeeded),
+            retryable: Some(true),
+            local_rolled_back: None,
+        }
+    }
+
+    /// Rejection detected strictly before submitting any mutation to the live
+    /// kernel runtime (e.g. `config.validate` failed or hot reload unsupported).
+    pub fn pre_apply_failed(
+        trigger: ApplyTrigger,
+        profile_id: Option<String>,
+        error: &AppError,
+    ) -> Self {
+        Self {
+            status: ApplyStatus::Failed,
+            trigger,
+            profile_id,
+            core_instance_id: None,
+            config_revision: None,
+            message: Some(error.message.clone()),
+            stage: Some("prepare".to_string()),
+            runtime_rollback_status: Some(RuntimeRollbackStatus::NotNeeded),
+            retryable: Some(true),
+            local_rolled_back: None,
         }
     }
 
@@ -118,6 +194,7 @@ impl ApplyOutcome {
         } else {
             ApplyStatus::Failed
         };
+        let (stage, runtime_rollback_status, retryable) = extract_error_rollback_evidence(error);
         Self {
             status,
             trigger,
@@ -125,8 +202,160 @@ impl ApplyOutcome {
             core_instance_id: None,
             config_revision: None,
             message: Some(error.message.clone()),
+            stage,
+            runtime_rollback_status: Some(runtime_rollback_status),
+            retryable,
+            local_rolled_back: None,
         }
     }
+
+    /// True ONLY when runtime rollback is explicitly proven safe (`not_needed`
+    /// or `restored`) and the kernel did not forbid safe resubmission.
+    pub fn runtime_rollback_proven_safe(&self) -> bool {
+        matches!(
+            self.runtime_rollback_status,
+            Some(RuntimeRollbackStatus::NotNeeded | RuntimeRollbackStatus::Restored)
+        ) && self.retryable != Some(false)
+    }
+
+    /// True when automatic/scheduled retries must pause until the user inspects
+    /// or completes recovery (uncertain outcome, rollback failed/unconfirmed, or
+    /// explicit `retryable == false`).
+    pub fn blocks_auto_retry(&self) -> bool {
+        matches!(self.status, ApplyStatus::Unknown | ApplyStatus::InProgress)
+            || matches!(
+                self.runtime_rollback_status,
+                Some(RuntimeRollbackStatus::Failed | RuntimeRollbackStatus::Unconfirmed)
+            )
+            || self.retryable == Some(false)
+    }
+
+    /// Map this failed/unknown outcome to the persisted subscription failure phase.
+    pub fn subscription_error_phase(&self) -> &'static str {
+        if matches!(self.status, ApplyStatus::Unknown | ApplyStatus::InProgress) {
+            return "runtime_apply_unknown";
+        }
+        match self.runtime_rollback_status {
+            Some(RuntimeRollbackStatus::Failed) => "runtime_apply_rollback_failed",
+            Some(RuntimeRollbackStatus::Unconfirmed) => "runtime_apply_rollback_unconfirmed",
+            _ if self.retryable == Some(false) => "runtime_apply_non_retryable",
+            _ => "runtime_apply_rejected",
+        }
+    }
+
+    /// Produce an accurate user-facing summary after the client reverted its
+    /// local persisted configuration, without conflating local DB restore with
+    /// kernel runtime rollback.
+    pub fn describe_local_restore(&self, reason: &str) -> String {
+        match self.runtime_rollback_status {
+            Some(RuntimeRollbackStatus::Failed) => format!(
+                "应用失败，已恢复本地保存配置，但内核运行时回滚失败，不建议重复提交：{reason}"
+            ),
+            Some(RuntimeRollbackStatus::Unconfirmed) => format!(
+                "应用失败，已恢复本地保存配置，但内核恢复结果尚无法确认，暂不建议重复提交：{reason}"
+            ),
+            Some(RuntimeRollbackStatus::NotNeeded) if self.retryable != Some(false) => {
+                format!("应用失败，已恢复本地保存配置，原运行状态未受影响：{reason}")
+            }
+            Some(RuntimeRollbackStatus::Restored) if self.retryable != Some(false) => {
+                format!("应用失败，已恢复本地保存配置，内核已确认恢复原运行配置：{reason}")
+            }
+            _ if self.retryable == Some(false) => {
+                format!("应用失败，已恢复本地保存配置，但内核当前不具备安全重试条件：{reason}")
+            }
+            _ => format!("应用失败，已恢复本地保存配置，但未能确认内核运行时恢复状态：{reason}"),
+        }
+    }
+}
+
+fn extract_error_rollback_evidence(
+    error: &AppError,
+) -> (Option<String>, RuntimeRollbackStatus, Option<bool>) {
+    if let Some(details) = error.details.as_ref() {
+        // 1. Capture-layer TUN/config recovery wrapper from `capture_apply.rs`.
+        if let Some(capture) = details.get("captureRollback") {
+            let capture_ok = capture
+                .get("succeeded")
+                .and_then(serde_json::Value::as_bool);
+            if capture_ok == Some(false) {
+                return (
+                    Some("capture_rollback".to_string()),
+                    RuntimeRollbackStatus::Unconfirmed,
+                    Some(false),
+                );
+            }
+            if let Some(cause) = details.get("cause") {
+                if let Some(inner) = parse_apply_evidence_object(cause) {
+                    if matches!(
+                        inner.1,
+                        RuntimeRollbackStatus::Failed | RuntimeRollbackStatus::Unconfirmed
+                    ) || inner.2 == Some(false)
+                    {
+                        return inner;
+                    }
+                }
+            }
+            if capture_ok == Some(true) {
+                return (
+                    Some("capture_rollback".to_string()),
+                    RuntimeRollbackStatus::Restored,
+                    Some(true),
+                );
+            }
+        }
+
+        // 2. Correlated kernel evidence attached by `configuration::apply` or an adapter.
+        if let Some(evidence) = parse_apply_evidence_object(details) {
+            return evidence;
+        }
+    }
+
+    // 3. Proven pre-side-effect errors (before any live runtime mutation).
+    if capture_apply::is_proven_pre_side_effect(error) {
+        return (
+            Some("prepare".to_string()),
+            RuntimeRollbackStatus::NotNeeded,
+            Some(true),
+        );
+    }
+
+    // 4. Uncertain transport/commit errors cannot claim rollback succeeded.
+    if error.code == "config_apply_uncertain" || error.message.contains("configuration committed;")
+    {
+        return (None, RuntimeRollbackStatus::Unconfirmed, Some(false));
+    }
+
+    // 5. Fallback when no correlated runtime evidence exists: stay honest (`unknown`).
+    (None, RuntimeRollbackStatus::Unknown, None)
+}
+
+fn parse_apply_evidence_object(
+    value: &serde_json::Value,
+) -> Option<(Option<String>, RuntimeRollbackStatus, Option<bool>)> {
+    let evidence = value.get("applyEvidence").unwrap_or(value);
+    let raw_status = evidence
+        .get("runtimeRollbackStatus")
+        .or_else(|| evidence.get("rollbackStatus"))
+        .or_else(|| evidence.get("rollback_status"))
+        .and_then(serde_json::Value::as_str);
+    let stage = evidence
+        .get("stage")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    let retryable = evidence
+        .get("retryable")
+        .and_then(serde_json::Value::as_bool);
+    if raw_status.is_none() && stage.is_none() && retryable.is_none() {
+        return None;
+    }
+    let rollback = raw_status
+        .map(RuntimeRollbackStatus::parse)
+        .unwrap_or(RuntimeRollbackStatus::Unknown);
+    let effective_retryable = match rollback {
+        RuntimeRollbackStatus::Failed | RuntimeRollbackStatus::Unconfirmed => Some(false),
+        _ => retryable,
+    };
+    Some((stage, rollback, effective_retryable))
 }
 
 /// Apply the current active `ProxyConfig` (derived with the singleton `AppConfig`)
@@ -274,7 +503,7 @@ async fn submit(
                 .validate_config(rendered_config.clone(), options.clone())
                 .await
             {
-                return Ok(ApplyOutcome::from_error(
+                return Ok(ApplyOutcome::pre_apply_failed(
                     trigger,
                     Some(active_cfg.id),
                     &error,
@@ -287,7 +516,7 @@ async fn submit(
                 "当前内核「{}」不支持运行时配置热重载，请重启内核以生效",
                 descriptor.display_name
             ));
-            return Ok(ApplyOutcome::from_error(
+            return Ok(ApplyOutcome::pre_apply_failed(
                 trigger,
                 Some(active_cfg.id),
                 &error,
@@ -331,6 +560,10 @@ async fn submit(
                 details: None,
             });
         }
+        crate::services::proxy_config::clear_runtime_apply_errors_for_profile(
+            state,
+            &active_cfg.id,
+        );
         return Ok(ApplyOutcome::succeeded(
             trigger,
             Some(active_cfg.id),
@@ -352,7 +585,7 @@ async fn submit(
             .validate_config(bundle.kernel_config.clone(), options.clone())
             .await
         {
-            return Ok(ApplyOutcome::from_error(
+            return Ok(ApplyOutcome::pre_apply_failed(
                 trigger,
                 Some(active_cfg.id),
                 &error,
@@ -365,7 +598,7 @@ async fn submit(
             "当前内核「{}」不支持运行时配置热重载，请重启内核以生效",
             descriptor.display_name
         ));
-        return Ok(ApplyOutcome::from_error(
+        return Ok(ApplyOutcome::pre_apply_failed(
             trigger,
             Some(active_cfg.id),
             &error,
@@ -433,6 +666,7 @@ async fn submit(
         });
     }
 
+    crate::services::proxy_config::clear_runtime_apply_errors_for_profile(state, &active_cfg.id);
     Ok(ApplyOutcome::succeeded(
         trigger,
         Some(active_cfg.id),

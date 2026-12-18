@@ -15,9 +15,10 @@ function load(file, deps = {}) {
   return exports;
 }
 
+const configErrors = load('src/lib/services/config-errors.ts');
 const model = load('src/lib/features/configuration/catalog.ts', {
   '$lib/features/mobile/subscription-usage': load('src/lib/features/mobile/subscription-usage.ts', {
-    '../../services/config-errors': load('src/lib/services/config-errors.ts'),
+    '../../services/config-errors': configErrors,
   }),
 });
 
@@ -76,4 +77,75 @@ test('configurationOptions disables configs whose initial content has not been f
     { value: 'ready', label: '就绪', disabled: false },
     { value: 'pending', label: '待同步 · 待更新', disabled: true },
   ]);
+});
+
+test('formatSubscriptionFailure separates local DB restore from kernel runtime rollback outcomes (scenarios 1-6)', () => {
+  // Scenario 1: kernel confirmed restored -> safe rejection
+  const s1 = configErrors.formatSubscriptionFailure({
+    lastError: 'bind conflict',
+    lastErrorPhase: 'runtime_apply_rejected',
+    lastErrorRolledBack: true,
+    lastErrorLocalRolledBack: true,
+    lastErrorRuntimeRollbackStatus: 'restored',
+    lastErrorRetryable: true,
+  });
+  assert.equal(s1.chipLabel, '应用失败 · 已回滚');
+  assert.equal(s1.rolledBack, true);
+  assert.equal(s1.blocksAutoRetry, false);
+
+  // Scenario 2: prepare rejection (not_needed)
+  const s2 = configErrors.formatSubscriptionFailure({
+    lastError: 'invalid outbound',
+    lastErrorPhase: 'runtime_apply_rejected',
+    lastErrorRolledBack: true,
+    lastErrorLocalRolledBack: true,
+    lastErrorRuntimeRollbackStatus: 'not_needed',
+    lastErrorRetryable: true,
+  });
+  assert.equal(s2.chipLabel, '未生效 · 原配置未变');
+  assert.equal(s2.rolledBack, true);
+  assert.equal(s2.blocksAutoRetry, false);
+
+  // Scenario 3 & 5: local DB restored, but kernel rollback FAILED -> NEVER claim "已回滚"
+  const s3 = configErrors.formatSubscriptionFailure({
+    lastError: 'proxy rollback failed',
+    lastErrorPhase: 'runtime_apply_rollback_failed',
+    lastErrorRolledBack: false,
+    lastErrorLocalRolledBack: true,
+    lastErrorRuntimeRollbackStatus: 'failed',
+    lastErrorRetryable: false,
+  });
+  assert.equal(s3.chipLabel, '回滚失败 · 需恢复');
+  assert.equal(s3.rolledBack, false);
+  assert.equal(s3.localRolledBack, true);
+  assert.equal(s3.blocksAutoRetry, true);
+  assert.match(s3.summary, /本地配置已恢复，但内核运行时回滚失败/);
+  assert.match(s3.summary, /不建议重复提交/);
+
+  // Scenario 4: kernel rollback unconfirmed
+  const s4 = configErrors.formatSubscriptionFailure({
+    lastError: 'rollback unconfirmed',
+    lastErrorPhase: 'runtime_apply_rollback_unconfirmed',
+    lastErrorRolledBack: false,
+    lastErrorLocalRolledBack: true,
+    lastErrorRuntimeRollbackStatus: 'unconfirmed',
+    lastErrorRetryable: false,
+  });
+  assert.equal(s4.chipLabel, '恢复待确认');
+  assert.equal(s4.rolledBack, false);
+  assert.equal(s4.isUnknown, true);
+  assert.equal(s4.blocksAutoRetry, true);
+
+  // Scenario 6: overwritten/uncorrelated health -> runtimeRollbackStatus='unknown' must NOT claim "已回滚"
+  const s6 = configErrors.formatSubscriptionFailure({
+    lastError: 'bind conflict',
+    lastErrorPhase: 'runtime_apply_rejected',
+    lastErrorRolledBack: false,
+    lastErrorLocalRolledBack: true,
+    lastErrorRuntimeRollbackStatus: 'unknown',
+    lastErrorRetryable: null,
+  });
+  assert.equal(s6.chipLabel, '应用失败 · 恢复待确认');
+  assert.equal(s6.rolledBack, false);
+  assert.match(s6.summary, /未能确认内核运行时恢复状态/);
 });

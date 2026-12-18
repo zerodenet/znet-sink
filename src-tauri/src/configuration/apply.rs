@@ -1,15 +1,25 @@
 use znet_engine_client::configuration::{self, ApplyFailure, ConfigBackend as Backend};
 
+use crate::configuration::runtime_apply::RuntimeRollbackStatus;
 use crate::errors::{AppError, AppResult};
 use crate::kernel::{configuration::BoundControl, zero::queries};
-use crate::models::core::CoreIpcOptions;
-use serde_json::Value;
+use crate::models::{core::CoreIpcOptions, gui_core::GuiCoreHealth};
+use serde_json::{json, Value};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
     sync::{atomic::AtomicBool, Arc},
     time::Duration,
 };
 use znet_client_core::capability::{Budget, Lease, Manager, Permission};
+
+/// Correlated runtime rollback evidence derived from pre/post health snapshots
+/// on the same bound kernel instance after a failed `config.apply_runtime`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CorrelatedApplyEvidence {
+    pub(crate) stage: Option<String>,
+    pub(crate) runtime_rollback_status: RuntimeRollbackStatus,
+    pub(crate) retryable: Option<bool>,
+}
 
 pub(crate) async fn apply(
     manager: &Manager,
@@ -150,6 +160,7 @@ async fn apply_authorized_source(
                     lease,
                     permission: permission.clone(),
                     expected,
+                    bound_instance_id: target.core_instance_id.clone(),
                 })
                 .await
             }
@@ -176,6 +187,7 @@ struct Live<'a> {
     control: BoundControl,
     permission: Permission,
     expected: Option<queries::KernelRuntimeIdentity>,
+    bound_instance_id: String,
 }
 
 impl Backend for Live<'_> {
@@ -189,11 +201,216 @@ impl Backend for Live<'_> {
             .map_err(|error| AppError::invalid_argument(format!("配置提交授权失效：{error}")))?;
         // Do not adopt a new instance/revision as a fresh baseline after the
         // caller's plan. The check and command still are separate wire calls.
-        if self.expected.is_some() {
-            ensure_expected_identity(self.expected.as_ref(), &self.control.identity().await?)?;
+        let current_identity = if self.expected.is_some() {
+            let id = self.control.identity().await?;
+            ensure_expected_identity(self.expected.as_ref(), &id)?;
+            id.core_instance_id
+        } else {
+            self.bound_instance_id.clone()
+        };
+        let before_health = self.control.health().await.ok();
+        match self.control.apply(self.config.clone()).await {
+            Ok(identity) => Ok(identity),
+            Err(mut error) => {
+                // Only inspect post-failure health on explicit kernel rejection;
+                // transport/disconnect/timeout failures stay uncertain.
+                if !error.is_unavailable()
+                    && error.code != "invalid_response"
+                    && error.code != "config_apply_uncertain"
+                {
+                    let after_health = self.control.health().await.ok();
+                    let evidence = correlate_post_failure_health(
+                        &current_identity,
+                        before_health.as_ref(),
+                        after_health.as_ref(),
+                        &error,
+                    );
+                    attach_apply_evidence(&mut error, &evidence);
+                }
+                Err(error)
+            }
         }
-        self.control.apply(self.config.clone()).await
     }
+}
+
+pub(crate) fn attach_apply_evidence(error: &mut AppError, evidence: &CorrelatedApplyEvidence) {
+    let payload = json!({
+        "stage": evidence.stage,
+        "runtimeRollbackStatus": evidence.runtime_rollback_status.as_str(),
+        "retryable": evidence.retryable,
+    });
+    match &mut error.details {
+        Some(Value::Object(map)) => {
+            map.insert("applyEvidence".to_string(), payload);
+        }
+        Some(existing) => {
+            let cause = existing.take();
+            *existing = json!({ "cause": cause, "applyEvidence": payload });
+        }
+        None => {
+            error.details = Some(json!({ "applyEvidence": payload }));
+        }
+    }
+}
+
+/// Correlate a post-failure `query.health` snapshot against the pre-apply
+/// baseline on the SAME kernel instance.
+///
+/// Strict rules:
+/// - Instance identity (`core_instance_id`) MUST match `expected_instance_id`.
+/// - `config_generation` MUST NOT have advanced (another apply committed).
+/// - `last_config_apply` MUST exist, have `succeeded == false`, and must NOT be
+///   unchanged from before this apply or overwritten by an unrelated failure.
+/// - A `not_needed` rejection NEVER clears a live unrecovered impairment
+///   (`config_rollback_failed`, `forwarding_ready == false`, `pending_cleanup`).
+/// - Whenever evidence is missing, legacy, overwritten, or cross-instance,
+///   return `RuntimeRollbackStatus::Unknown` — never fabricate `Restored`.
+pub(crate) fn correlate_post_failure_health(
+    expected_instance_id: &str,
+    before_health: Option<&GuiCoreHealth>,
+    after_health: Option<&GuiCoreHealth>,
+    apply_error: &AppError,
+) -> CorrelatedApplyEvidence {
+    let Some(after) = after_health else {
+        return CorrelatedApplyEvidence {
+            stage: None,
+            runtime_rollback_status: RuntimeRollbackStatus::Unknown,
+            retryable: None,
+        };
+    };
+
+    // Rule A: Instance identity must match our bound instance.
+    if after.core_instance_id.as_deref() != Some(expected_instance_id) {
+        return CorrelatedApplyEvidence {
+            stage: None,
+            runtime_rollback_status: RuntimeRollbackStatus::Unknown,
+            retryable: None,
+        };
+    }
+
+    let live_impairment = after.pending_cleanup
+        || after.forwarding_ready == Some(false)
+        || after.degraded_reasons.iter().any(|reason| {
+            reason == "config_rollback_failed" || reason == "config_rollback_unconfirmed"
+        });
+
+    // Rule B: If config_generation changed, another operation mutated runtime.
+    if let (Some(before_gen), Some(after_gen)) = (
+        before_health.and_then(|h| h.config_generation),
+        after.config_generation,
+    ) {
+        if after_gen != before_gen {
+            return CorrelatedApplyEvidence {
+                stage: None,
+                runtime_rollback_status: RuntimeRollbackStatus::Unknown,
+                retryable: live_impairment.then_some(false),
+            };
+        }
+    }
+
+    // Rule C: Inspect `last_config_apply` for causality & non-overwrite.
+    let Some(after_apply) = after.last_config_apply.as_ref() else {
+        return CorrelatedApplyEvidence {
+            stage: None,
+            runtime_rollback_status: RuntimeRollbackStatus::Unknown,
+            retryable: live_impairment.then_some(false),
+        };
+    };
+
+    // Overwritten by a later successful operation.
+    if after_apply.succeeded {
+        return CorrelatedApplyEvidence {
+            stage: None,
+            runtime_rollback_status: RuntimeRollbackStatus::Unknown,
+            retryable: live_impairment.then_some(false),
+        };
+    }
+
+    // Unchanged stale `last_config_apply` from before this operation.
+    if let Some(before_apply) = before_health.and_then(|h| h.last_config_apply.as_ref()) {
+        if after_apply == before_apply
+            || (before_apply.recorded_at_unix_ms > 0
+                && after_apply.recorded_at_unix_ms < before_apply.recorded_at_unix_ms)
+        {
+            return CorrelatedApplyEvidence {
+                stage: None,
+                runtime_rollback_status: RuntimeRollbackStatus::Unknown,
+                retryable: live_impairment.then_some(false),
+            };
+        }
+    }
+
+    // Guard against another unrelated failed operation overwriting `last_config_apply`
+    // with a benign `restored` or `not_needed` outcome.
+    if let Some(health_err) = after_apply.error.as_deref() {
+        if !errors_plausibly_related(&apply_error.message, health_err) {
+            return CorrelatedApplyEvidence {
+                stage: None,
+                runtime_rollback_status: RuntimeRollbackStatus::Unknown,
+                retryable: live_impairment.then_some(false),
+            };
+        }
+    }
+
+    // Rule D: Map explicit rollback_status; missing field stays Unknown.
+    let runtime_rollback_status = after_apply
+        .rollback_status
+        .as_deref()
+        .map(RuntimeRollbackStatus::parse)
+        .unwrap_or(RuntimeRollbackStatus::Unknown);
+
+    // Rule E: Compute safe retryability.
+    let retryable = if matches!(
+        runtime_rollback_status,
+        RuntimeRollbackStatus::Failed | RuntimeRollbackStatus::Unconfirmed
+    ) || live_impairment
+        || !after_apply.retryable
+    {
+        Some(false)
+    } else if runtime_rollback_status == RuntimeRollbackStatus::Unknown {
+        None
+    } else {
+        Some(true)
+    };
+
+    CorrelatedApplyEvidence {
+        stage: after_apply.stage.clone(),
+        runtime_rollback_status,
+        retryable,
+    }
+}
+
+fn errors_plausibly_related(apply_msg: &str, health_msg: &str) -> bool {
+    let a = significant_tokens(apply_msg);
+    let b = significant_tokens(health_msg);
+    if a.is_empty() || b.is_empty() {
+        return true;
+    }
+    a.intersection(&b).next().is_some()
+}
+
+fn significant_tokens(text: &str) -> HashSet<String> {
+    const STOPWORDS: &[&str] = &[
+        "the",
+        "and",
+        "for",
+        "with",
+        "from",
+        "into",
+        "that",
+        "this",
+        "failed",
+        "error",
+        "config",
+        "configuration",
+        "apply",
+        "runtime",
+        "redacted",
+    ];
+    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .map(|tok| tok.to_ascii_lowercase())
+        .filter(|tok| tok.len() >= 3 && !STOPWORDS.contains(&tok.as_str()))
+        .collect()
 }
 
 fn ensure_expected_identity(
@@ -240,4 +457,266 @@ async fn confirm(
                 "配置应用期间内核或配置版本发生变化，未提交本地配置，请刷新后重试",
             ),
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::configuration::runtime_apply::{ApplyOutcome, ApplyStatus, ApplyTrigger};
+    use crate::models::gui_core::GuiConfigApplyHealth;
+
+    fn base_health(instance_id: &str, gen: u64) -> GuiCoreHealth {
+        GuiCoreHealth {
+            process_alive: Some(true),
+            healthy: true,
+            health_status: Some("healthy".into()),
+            probe_source: Some("health_query".into()),
+            core_instance_id: Some(instance_id.into()),
+            config_generation: Some(gen),
+            forwarding_ready: Some(true),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn correlates_restored_not_needed_failed_and_unconfirmed_rollback_statuses() {
+        let before = base_health("inst-1", 3);
+        let apply_err = AppError::internal("inbound bind conflict on 127.0.0.1:7890");
+
+        // Scenario 1: kernel confirmed restored
+        let mut after_restored = base_health("inst-1", 3);
+        after_restored.last_config_apply = Some(GuiConfigApplyHealth {
+            succeeded: false,
+            stage: Some("reconcile".into()),
+            retryable: true,
+            rollback_status: Some("restored".into()),
+            error: Some("inbound bind conflict on <redacted>".into()),
+            recorded_at_unix_ms: 2_000,
+        });
+        let ev1 = correlate_post_failure_health(
+            "inst-1",
+            Some(&before),
+            Some(&after_restored),
+            &apply_err,
+        );
+        assert_eq!(ev1.runtime_rollback_status, RuntimeRollbackStatus::Restored);
+        assert_eq!(ev1.retryable, Some(true));
+        assert_eq!(ev1.stage.as_deref(), Some("reconcile"));
+
+        // Scenario 2a: clean prepare-stage rejection (not_needed)
+        let mut after_prepare = base_health("inst-1", 3);
+        after_prepare.last_config_apply = Some(GuiConfigApplyHealth {
+            succeeded: false,
+            stage: Some("prepare".into()),
+            retryable: true,
+            rollback_status: Some("not_needed".into()),
+            error: Some("inbound bind conflict".into()),
+            recorded_at_unix_ms: 2_001,
+        });
+        let ev2a = correlate_post_failure_health(
+            "inst-1",
+            Some(&before),
+            Some(&after_prepare),
+            &apply_err,
+        );
+        assert_eq!(
+            ev2a.runtime_rollback_status,
+            RuntimeRollbackStatus::NotNeeded
+        );
+        assert_eq!(ev2a.retryable, Some(true));
+
+        // Scenario 2b: not_needed MUST NOT lift a live unrecovered rollback impairment
+        let mut after_prepare_impaired = after_prepare.clone();
+        after_prepare_impaired.healthy = false;
+        after_prepare_impaired.forwarding_ready = Some(false);
+        after_prepare_impaired.degraded_reasons = vec!["config_rollback_failed".into()];
+        let ev2b = correlate_post_failure_health(
+            "inst-1",
+            Some(&before),
+            Some(&after_prepare_impaired),
+            &apply_err,
+        );
+        assert_eq!(
+            ev2b.runtime_rollback_status,
+            RuntimeRollbackStatus::NotNeeded
+        );
+        assert_eq!(ev2b.retryable, Some(false));
+
+        // Scenario 3: kernel rollback failed (exact joint-acceptance payload)
+        let mut after_failed = base_health("inst-1", 3);
+        after_failed.healthy = false;
+        after_failed.health_status = Some("degraded".into());
+        after_failed.forwarding_ready = Some(false);
+        after_failed.degraded_reasons = vec!["config_rollback_failed".into()];
+        after_failed.last_config_apply = Some(GuiConfigApplyHealth {
+            succeeded: false,
+            stage: Some("rollback".into()),
+            retryable: false,
+            rollback_status: Some("failed".into()),
+            error: Some("inbound bind conflict; proxy rollback failed".into()),
+            recorded_at_unix_ms: 2_002,
+        });
+        let ev3 =
+            correlate_post_failure_health("inst-1", Some(&before), Some(&after_failed), &apply_err);
+        assert_eq!(ev3.runtime_rollback_status, RuntimeRollbackStatus::Failed);
+        assert_eq!(ev3.retryable, Some(false));
+
+        // Round-trip through attach_apply_evidence -> ApplyOutcome::from_error
+        let mut err_with_ev = apply_err.clone();
+        attach_apply_evidence(&mut err_with_ev, &ev3);
+        let outcome = ApplyOutcome::from_error(
+            ApplyTrigger::SubscriptionUpdated,
+            Some("sub-1".into()),
+            &err_with_ev,
+        );
+        assert_eq!(outcome.status, ApplyStatus::Failed);
+        assert_eq!(
+            outcome.runtime_rollback_status,
+            Some(RuntimeRollbackStatus::Failed)
+        );
+        assert_eq!(outcome.retryable, Some(false));
+        assert!(!outcome.runtime_rollback_proven_safe());
+        assert!(outcome.blocks_auto_retry());
+        assert_eq!(
+            outcome.subscription_error_phase(),
+            "runtime_apply_rollback_failed"
+        );
+        assert!(outcome
+            .describe_local_restore("bind conflict")
+            .contains("内核运行时回滚失败"));
+
+        // Scenario 4: kernel rollback unconfirmed
+        let mut after_unconfirmed = base_health("inst-1", 3);
+        after_unconfirmed.healthy = false;
+        after_unconfirmed.forwarding_ready = Some(false);
+        after_unconfirmed.last_config_apply = Some(GuiConfigApplyHealth {
+            succeeded: false,
+            stage: Some("rollback".into()),
+            retryable: false,
+            rollback_status: Some("unconfirmed".into()),
+            error: Some("inbound bind conflict; rollback unconfirmed".into()),
+            recorded_at_unix_ms: 2_003,
+        });
+        let ev4 = correlate_post_failure_health(
+            "inst-1",
+            Some(&before),
+            Some(&after_unconfirmed),
+            &apply_err,
+        );
+        assert_eq!(
+            ev4.runtime_rollback_status,
+            RuntimeRollbackStatus::Unconfirmed
+        );
+        assert_eq!(ev4.retryable, Some(false));
+    }
+
+    #[test]
+    fn rejects_overwritten_stale_and_cross_instance_health_evidence() {
+        let mut before = base_health("inst-1", 4);
+        before.last_config_apply = Some(GuiConfigApplyHealth {
+            succeeded: false,
+            stage: Some("reconcile".into()),
+            retryable: true,
+            rollback_status: Some("restored".into()),
+            error: Some("previous bind conflict".into()),
+            recorded_at_unix_ms: 1_500,
+        });
+        let apply_err = AppError::internal("inbound bind conflict on 127.0.0.1:7890");
+
+        // Scenario 6a: later unrelated operation succeeded
+        let mut after_succeeded = base_health("inst-1", 5);
+        after_succeeded.last_config_apply = Some(GuiConfigApplyHealth {
+            succeeded: true,
+            stage: Some("complete".into()),
+            retryable: true,
+            rollback_status: Some("not_needed".into()),
+            error: None,
+            recorded_at_unix_ms: 2_000,
+        });
+        let ev6a = correlate_post_failure_health(
+            "inst-1",
+            Some(&before),
+            Some(&after_succeeded),
+            &apply_err,
+        );
+        assert_eq!(ev6a.runtime_rollback_status, RuntimeRollbackStatus::Unknown);
+
+        // Scenario 6b: config_generation advanced concurrently
+        let mut after_gen_bumped = base_health("inst-1", 5);
+        after_gen_bumped.last_config_apply = Some(GuiConfigApplyHealth {
+            succeeded: false,
+            stage: Some("reconcile".into()),
+            retryable: true,
+            rollback_status: Some("restored".into()),
+            error: Some("inbound bind conflict".into()),
+            recorded_at_unix_ms: 2_000,
+        });
+        let ev6b = correlate_post_failure_health(
+            "inst-1",
+            Some(&before),
+            Some(&after_gen_bumped),
+            &apply_err,
+        );
+        assert_eq!(ev6b.runtime_rollback_status, RuntimeRollbackStatus::Unknown);
+
+        // Scenario 6c: stale unchanged record from before this apply
+        let ev6c =
+            correlate_post_failure_health("inst-1", Some(&before), Some(&before), &apply_err);
+        assert_eq!(ev6c.runtime_rollback_status, RuntimeRollbackStatus::Unknown);
+
+        // Scenario 6d: overwritten by a DIFFERENT unrelated failure
+        let mut after_other_failure = base_health("inst-1", 4);
+        after_other_failure.last_config_apply = Some(GuiConfigApplyHealth {
+            succeeded: false,
+            stage: Some("prepare".into()),
+            retryable: true,
+            rollback_status: Some("not_needed".into()),
+            error: Some("invalid wireguard peer preshared key".into()),
+            recorded_at_unix_ms: 2_500,
+        });
+        let ev6d = correlate_post_failure_health(
+            "inst-1",
+            Some(&before),
+            Some(&after_other_failure),
+            &apply_err,
+        );
+        assert_eq!(ev6d.runtime_rollback_status, RuntimeRollbackStatus::Unknown);
+
+        // Scenario 7: kernel instance changed -> must NOT correlate old/new instance evidence
+        let mut other_instance = base_health("inst-2", 4);
+        other_instance.last_config_apply = Some(GuiConfigApplyHealth {
+            succeeded: false,
+            stage: Some("reconcile".into()),
+            retryable: true,
+            rollback_status: Some("restored".into()),
+            error: Some("inbound bind conflict".into()),
+            recorded_at_unix_ms: 2_500,
+        });
+        let ev7 = correlate_post_failure_health(
+            "inst-1",
+            Some(&before),
+            Some(&other_instance),
+            &apply_err,
+        );
+        assert_eq!(ev7.runtime_rollback_status, RuntimeRollbackStatus::Unknown);
+        assert_eq!(ev7.retryable, None);
+
+        // Legacy kernel omitting rollback_status stays Unknown (never guesses Restored)
+        let mut legacy = base_health("inst-1", 4);
+        legacy.last_config_apply = Some(GuiConfigApplyHealth {
+            succeeded: false,
+            stage: Some("reconcile".into()),
+            retryable: true,
+            rollback_status: None,
+            error: Some("inbound bind conflict".into()),
+            recorded_at_unix_ms: 2_600,
+        });
+        let ev_legacy =
+            correlate_post_failure_health("inst-1", Some(&before), Some(&legacy), &apply_err);
+        assert_eq!(
+            ev_legacy.runtime_rollback_status,
+            RuntimeRollbackStatus::Unknown
+        );
+        assert_eq!(ev_legacy.retryable, None);
+    }
 }

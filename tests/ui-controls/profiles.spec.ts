@@ -141,3 +141,16 @@ test('subscription failure stays with the affected card across filters and searc
   await page.getByRole('textbox', {name:'搜索配置'}).fill('不存在的名称');
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
+
+test('subscription sync with local restore and kernel rollback failure never claims runtime rolled back', async ({page}) => {
+  await page.goto('/?panel=profiles&profile-count=2&mode=sync-rollback-failed');
+  const card = page.getByRole('article').filter({ hasText: '日常网络配置' });
+  await card.getByRole('button', { name: '更新订阅', exact: true }).click();
+  await expect(card).toContainText('回滚失败 · 需恢复');
+  await expect(card).not.toContainText('应用失败 · 已回滚');
+  const alert = card.getByRole('alert');
+  await expect(alert.locator('.notice-body')).toContainText('本地配置已恢复，但内核运行时回滚失败');
+  await expect(alert.locator('.notice-body')).toContainText('不建议重复提交');
+  await expect(alert.getByRole('button', { name: '核对运行状态' })).toBeVisible();
+  await expect(alert.getByRole('button', { name: '查看日志' })).toBeVisible();
+});

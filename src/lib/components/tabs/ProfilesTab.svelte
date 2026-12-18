@@ -1,6 +1,7 @@
 <script lang="ts">
   import { selectionMessage, type ApplyCheckError } from '$lib/services/apply-outcome';
   import { formatConfigFailure, formatSubscriptionFailure, type FormattedConfigFailure } from '$lib/services/config-errors';
+  import { effectiveForwardingReady, resolveHealthStatus } from '$lib/services/kernel-health';
   import { onMount, untrack } from 'svelte';
   import ProfileMaterials from '$lib/components/configuration/ProfileMaterials.svelte';
   import {
@@ -122,6 +123,9 @@
         message: raw,
         phase: err?.failurePhase,
         status: err?.applyOutcome?.status,
+        localRolledBack: err?.applyOutcome?.localRolledBack,
+        runtimeRollbackStatus: err?.applyOutcome?.runtimeRollbackStatus,
+        retryable: err?.applyOutcome?.retryable,
       }) ?? {
         phase: 'unknown',
         chipLabel: '操作失败',
@@ -369,7 +373,19 @@
             {@const persistedFailure = formatSubscriptionFailure(sub)}
             {@const cardFailure = operationError?.id === entry.id ? operationError.failure : persistedFailure}
             {@const isExpired = sub?.expireAtUnixMs != null && sub.expireAtUnixMs < Date.now()}
-            {@const activeStatusLabel = guiState.connectionError ? '状态待确认' : guiState.connection?.coreAvailable ? '使用中' : '已选择'}
+            {@const kernelHealthStatus = guiState.connection?.coreAvailable ? resolveHealthStatus(guiState.coreOverview, guiState.connection) : 'unknown'}
+            {@const kernelForwardingReady = guiState.connection?.coreAvailable ? effectiveForwardingReady(guiState.coreOverview, guiState.connection) : undefined}
+            {@const activeStatusLabel = guiState.connectionError
+              ? '状态待确认'
+              : !guiState.connection?.coreAvailable
+                ? '已选择'
+                : kernelForwardingReady === false || cardFailure?.phase === 'runtime_apply_rollback_failed'
+                  ? '运行异常'
+                  : kernelHealthStatus === 'unknown' || kernelForwardingReady === undefined || cardFailure?.isUnknown
+                    ? '状态待确认'
+                    : kernelHealthStatus === 'degraded'
+                      ? '局部降级'
+                      : '使用中'}
             {@const Icon = entryKind === 'local' ? FileJson : entryKind === 'managed' ? Puzzle : CloudDownload}
             <article class="config-card" class:active={isActive} aria-label={`配置 ${entry.name}`}>
               <div class="identity">
@@ -430,9 +446,10 @@
                   <div class="notice-body">
                     <span>{cardFailure.summary}</span>
                     <div class="notice-actions">
-                      {#if cardFailure.isUnknown}
+                      {#if cardFailure.isUnknown || cardFailure.blocksAutoRetry}
                         <button data-slot="surface-button" type="button" class="notice-link" onclick={() => store.openTab('overview')}>核对运行状态</button>
-                      {:else if cardFailure.phase === 'runtime_apply_rejected'}
+                      {/if}
+                      {#if cardFailure.phase === 'runtime_apply_rejected' || cardFailure.phase === 'runtime_apply_rollback_failed' || cardFailure.phase === 'runtime_apply_non_retryable'}
                         <button data-slot="surface-button" type="button" class="notice-link" onclick={() => store.openTab('logs')}>查看日志</button>
                       {/if}
                     </div>

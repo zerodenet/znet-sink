@@ -184,8 +184,8 @@ fn reconcile_post_apply(
                 .unwrap_or_else(|| "内核或接管层拒绝应用候选配置".to_string());
             match replace(state, old.clone()) {
                 Ok(()) => {
-                    outcome.message =
-                        Some(format!("应用失败，已恢复原保存配置与运行状态：{reason}"));
+                    outcome.local_rolled_back = Some(true);
+                    outcome.message = Some(outcome.describe_local_restore(&reason));
                     Ok((old, Some(outcome)))
                 }
                 Err(rollback_err) => Err(AppError {
@@ -622,7 +622,7 @@ mod tests {
         next.system_proxy.bypass_rules = vec!["192.168.0.0/24".into()];
         replace(&state, next.clone()).unwrap();
 
-        // Deterministic Failed -> restores `old` in both memory and SQLite.
+        // Deterministic Failed with confirmed runtime restore -> restores `old` in both memory and SQLite.
         let failed = ApplyOutcome {
             status: ApplyStatus::Failed,
             trigger: ApplyTrigger::AppSettingsChanged,
@@ -630,6 +630,12 @@ mod tests {
             core_instance_id: None,
             config_revision: None,
             message: Some("TUN exclude CIDRs rejected".into()),
+            stage: Some("reconcile".into()),
+            runtime_rollback_status: Some(
+                crate::configuration::runtime_apply::RuntimeRollbackStatus::Restored,
+            ),
+            retryable: Some(true),
+            local_rolled_back: None,
         };
         let (returned, out) = reconcile_post_apply(
             &state,
@@ -642,11 +648,12 @@ mod tests {
         assert_eq!(returned, old);
         assert_eq!(state.get_app_config().unwrap(), old);
         assert_eq!(state.db().load_all().unwrap().app_config, old);
+        let out = out.unwrap();
+        assert_eq!(out.local_rolled_back, Some(true));
         assert!(out
-            .unwrap()
             .message
             .unwrap()
-            .contains("已恢复原保存配置与运行状态"));
+            .contains("已恢复本地保存配置，内核已确认恢复原运行配置"));
 
         // Uncertain Unknown -> does not blindly overwrite persisted candidate.
         replace(&state, next.clone()).unwrap();
@@ -657,6 +664,12 @@ mod tests {
             core_instance_id: None,
             config_revision: None,
             message: Some("IPC timeout".into()),
+            stage: None,
+            runtime_rollback_status: Some(
+                crate::configuration::runtime_apply::RuntimeRollbackStatus::Unconfirmed,
+            ),
+            retryable: Some(false),
+            local_rolled_back: None,
         };
         let (returned_u, _) = reconcile_post_apply(
             &state,

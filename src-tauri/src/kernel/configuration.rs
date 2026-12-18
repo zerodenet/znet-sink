@@ -65,6 +65,20 @@ impl BoundControl {
             .await?;
         queries::parse_runtime_identity(value.get("runtime").unwrap_or(&value))
     }
+    pub(crate) async fn health(&self) -> AppResult<crate::models::gui_core::GuiCoreHealth> {
+        let value = self
+            .call(json!({"type":"query","request":{"health":{}}}))
+            .await?;
+        let health_value = value.get("health").unwrap_or(&value);
+        if !health_value.is_object() {
+            return Err(AppError {
+                code: "invalid_response",
+                message: "core health response is not a JSON object".to_string(),
+                details: None,
+            });
+        }
+        Ok(parsing::parse_health(health_value))
+    }
     pub(crate) async fn tun_status(&self) -> AppResult<crate::models::zero_runtime::GuiTunStatus> {
         let value = self
             .call(json!({"type":"query","request":{"tun_status":{}}}))

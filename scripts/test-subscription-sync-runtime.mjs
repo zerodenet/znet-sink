@@ -113,3 +113,32 @@ test('rejected and uncertain activation never restart capture or announce a swit
     assert.deepEqual(h.changes, []);
   }
 });
+
+test('subscription sync preserves kernel rollback_failed and non-retryable semantics instead of claiming safe rollback', async () => {
+  const reply = {
+    config: { id: 'sub-1' },
+    contentUpdated: false,
+    ruleSetsUpdated: 0,
+    applyOutcome: {
+      status: 'failed',
+      trigger: 'subscription-updated',
+      message: 'proxy rollback failed',
+      stage: 'rollback',
+      runtimeRollbackStatus: 'failed',
+      retryable: false,
+      localRolledBack: true,
+    },
+  };
+  const h = harness(reply);
+  await assert.rejects(
+    h.service.syncSubscriptionConfig('sub-1'),
+    (error) => {
+      assert.equal(error.failurePhase, 'runtime_apply_rollback_failed');
+      assert.match(error.message, /本地配置已恢复，但内核运行时回滚失败/);
+      assert.equal(error.applyOutcome.runtimeRollbackStatus, 'failed');
+      assert.equal(error.applyOutcome.retryable, false);
+      return true;
+    },
+  );
+  assert.equal(h.tunWrites(), 0);
+});

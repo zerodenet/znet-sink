@@ -644,8 +644,8 @@ pub(crate) async fn set_proxy_dns_preference_inner(
                         .clone()
                         .unwrap_or_else(|| "内核拒绝应用候选 DNS 配置".to_string());
                     let restored = rollback_proxy_config(state, previous, &reason)?;
-                    outcome.message =
-                        Some(format!("应用失败，已恢复原保存配置与运行状态：{reason}"));
+                    outcome.local_rolled_back = Some(true);
+                    outcome.message = Some(outcome.describe_local_restore(&reason));
                     return Ok((
                         crate::services::proxy_config::redact_for_ui(restored),
                         Some(outcome),
@@ -776,8 +776,8 @@ pub(crate) async fn save_proxy_dns_inner(
                         .clone()
                         .unwrap_or_else(|| "内核拒绝应用候选 DNS 配置".to_string());
                     let restored = rollback_proxy_config(state, previous, &reason)?;
-                    outcome.message =
-                        Some(format!("应用失败，已恢复原保存配置与运行状态：{reason}"));
+                    outcome.local_rolled_back = Some(true);
+                    outcome.message = Some(outcome.describe_local_restore(&reason));
                     return Ok((
                         crate::services::proxy_config::redact_for_ui(restored),
                         Some(outcome),
