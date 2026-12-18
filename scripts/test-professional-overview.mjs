@@ -20,7 +20,27 @@ import {
   buildSparklinePaths,
 } from '../src/lib/features/overview-widgets/metrics.ts';
 const now = 1000000;
-const baseline = () => ({ now, connectionAt: now, connectionError: null, connection: { processState: 'running', coreAvailable: true, systemProxyEnabled: false, processPid: 42 }, tun: null, tunError: null, core: null, selfTest: null, selfTestAt: 0, mode: null, groups: [] });
+const baseline = () => ({
+  now,
+  connectionAt: now,
+  connectionError: null,
+  connection: {
+    processState: 'running',
+    coreAvailable: true,
+    healthy: true,
+    healthStatus: 'healthy',
+    forwardingReady: true,
+    systemProxyEnabled: false,
+    processPid: 42,
+  },
+  tun: null,
+  tunError: null,
+  core: null,
+  selfTest: null,
+  selfTestAt: 0,
+  mode: null,
+  groups: [],
+});
 test('nested selections display the confirmed path and the selected leaf probe', () => {
   const groups = [
     {name:'Proxy',kind:'selector',selected:'Auto',outbounds:[{tag:'Auto'}]},
@@ -972,18 +992,94 @@ test('unified contract scenarios B, D (forwarding ok), E, F, G, and H map accura
     assert.ok(gModel.findings.some((f) => f.title === expectedTitle), `expected ${expectedTitle} for ${code}`);
   }
 
-  // Scenario H: legacy ping fallback keeps IPC controllable while reporting health as unknown.
+  // Scenario H / 10: legacy ping fallback keeps IPC controllable while reporting health as unknown,
+  // and Lite capture MUST NOT render green confirmed healthy.
+  const pingConnection = mapConnectionStatus({
+    connected: false,
+    stage: 'status',
+    core_available: true,
+    process: { state: 'running', pid: 4242, started_at_unix_ms: now - 5_000 },
+    system_proxy: { enabled: true, host: '127.0.0.1', port: 7890 },
+    system_proxy_owned: true,
+    health: {
+      process_alive: true,
+      healthy: false,
+      health_status: 'unknown',
+      probe_source: 'ping_fallback',
+    },
+  });
+  const pingCore = mapCoreOverview({
+    available: true,
+    process: { state: 'running', pid: 4242, started_at_unix_ms: now - 5_000 },
+    health: {
+      process_alive: true,
+      healthy: false,
+      health_status: 'unknown',
+      probe_source: 'ping_fallback',
+    },
+  });
   const hPing = buildOverview({
     ...baseline(),
-    core: {
-      coreState: 'running',
-      healthy: false,
-      healthStatus: 'unknown',
-      probeSource: 'ping_fallback',
-    },
+    connection: pingConnection,
+    core: pingCore,
+    tun: { enabled: true, desiredEnabled: true, supported: true, healthy: true, autoRoute: true, dnsHijack: false, fakeIpEnabled: false, dnsHijackedQueries: 0, ipv6ToIpv4Fallbacks: 0, networkGeneration: 1 },
   });
   assert.equal(hPing.ready, true);
   assert.equal(hPing.healthStatus, 'unknown');
   assert.equal(hPing.forwardingReady, undefined);
   assert.ok(hPing.findings.some((f) => f.title === '内核健康状态待确认' && f.detail.includes('旧版内核')));
+  const pingLite = capturePresentation(hPing, true, true, true, false);
+  assert.equal(pingLite.powerOn, true);
+  assert.equal(pingLite.healthy, false, 'unknown ping-only health must NEVER render green healthy');
+  assert.equal(pingLite.unconfirmed, true);
+  assert.equal(pingLite.failed, false, 'unknown health must NOT render as a hard failure');
+  assert.equal(pingLite.label, '系统代理与 TUN 已开启 · 健康待确认');
+
+  // Scenario 11: health fields completely omitted while coreAvailable=true -> stays unknown (never green).
+  const missingHealth = buildOverview({
+    ...baseline(),
+    connection: { processState: 'running', coreAvailable: true, systemProxyEnabled: true, processPid: 42 },
+    core: { coreState: 'running' },
+    tun: { enabled: false, desiredEnabled: false, supported: true, healthy: true, autoRoute: true, dnsHijack: false, fakeIpEnabled: false, dnsHijackedQueries: 0, ipv6ToIpv4Fallbacks: 0, networkGeneration: 1 },
+  });
+  assert.equal(missingHealth.ready, true);
+  assert.equal(missingHealth.healthStatus, 'unknown');
+  assert.equal(missingHealth.forwardingReady, undefined);
+  const missingLite = capturePresentation(missingHealth, true, false, false, false);
+  assert.equal(missingLite.healthy, false);
+  assert.equal(missingLite.unconfirmed, true);
+  assert.equal(missingLite.failed, false);
+  assert.equal(missingLite.label, '仅系统代理已开启 · 健康待确认');
+
+  // Scenario 14: IPC disconnect followed by healthy recovery clears error state completely.
+  const disconnected = buildOverview({
+    ...baseline(),
+    connection: {
+      processState: 'running',
+      coreAvailable: false,
+      healthProbeErrorCode: 'connection_closed',
+      healthProbeError: 'broken pipe',
+      systemProxyEnabled: true,
+      processPid: 42,
+    },
+  });
+  assert.equal(disconnected.ready, false);
+  assert.equal(disconnected.tone, 'error');
+  const recovered = buildOverview({
+    ...baseline(),
+    connection: {
+      processState: 'running',
+      coreAvailable: true,
+      healthy: true,
+      healthStatus: 'healthy',
+      forwardingReady: true,
+      systemProxyEnabled: true,
+      processPid: 42,
+    },
+    core: { coreState: 'running', healthy: true, healthStatus: 'healthy', forwardingReady: true },
+    tun: { enabled: true, desiredEnabled: true, supported: true, healthy: true, autoRoute: true, dnsHijack: false, fakeIpEnabled: false, dnsHijackedQueries: 0, ipv6ToIpv4Fallbacks: 0, networkGeneration: 1 },
+  });
+  assert.equal(recovered.ready, true);
+  assert.equal(recovered.tone, 'good');
+  assert.equal(capturePresentation(recovered, true, true, true, false).healthy, true);
 });

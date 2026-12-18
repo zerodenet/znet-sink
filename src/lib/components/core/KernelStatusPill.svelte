@@ -13,7 +13,7 @@
   const healthStatus = $derived(c?.coreAvailable ? resolveHealthStatus(guiState.coreOverview, c) : 'unknown');
   const forwardingReady = $derived(c?.coreAvailable ? effectiveForwardingReady(guiState.coreOverview, c) : undefined);
   const kernelDegraded = $derived(c?.coreAvailable === true && (healthStatus === 'degraded' || forwardingReady === false));
-  const healthUnknown = $derived(c?.coreAvailable === true && healthStatus === 'unknown');
+  const healthUnknown = $derived(c?.coreAvailable === true && (healthStatus === 'unknown' || forwardingReady === undefined));
   const tunCapturing = $derived(!guiState.connectionError && !guiState.tunStatusError && guiState.connection?.coreAvailable === true && guiState.tunStatus?.enabled === true && guiState.tunStatus.healthy && guiState.tunStatus.autoRoute && guiState.tunStatus.hostDns?.state !== 'error');
   const tunDegraded = $derived(
     !guiState.connectionError
@@ -95,6 +95,9 @@
       }
       if (kernelDegraded) {
         return { tone: 'listening', label: '运行降级', title: '控制接口可通信，内核部分组件运行降级' };
+      }
+      if (healthUnknown) {
+        return { tone: 'listening', label: '监听 · 待确认', title: '控制接口可通信，当前内核健康状态待确认' };
       }
       return { tone: 'listening', label: '内核监听', title: '内核运行中，系统代理未开启' };
     }

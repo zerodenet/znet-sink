@@ -15,12 +15,12 @@
   let updatedAt = $state(Date.now());
   let connectionError = $state<string | null>(scenario === 'proxy-unknown' ? '状态查询失败' : null);
   let connection = $state<ConnectionStatus>({
-    state: scenario === 'kernel-degraded' ? 'disconnected' : 'connected',
+    state: scenario === 'kernel-degraded' || scenario === 'health-unknown' ? 'disconnected' : 'connected',
     processState:'running',
     coreAvailable:true,
-    healthy: scenario === 'kernel-degraded' ? false : true,
-    healthStatus: scenario === 'kernel-degraded' ? 'degraded' : 'healthy',
-    forwardingReady: scenario === 'kernel-degraded' ? false : true,
+    healthy: scenario === 'kernel-degraded' || scenario === 'health-unknown' ? false : true,
+    healthStatus: scenario === 'kernel-degraded' ? 'degraded' : scenario === 'health-unknown' ? 'unknown' : 'healthy',
+    forwardingReady: scenario === 'kernel-degraded' ? false : scenario === 'health-unknown' ? undefined : true,
     systemProxyEnabled:scenario !== 'partial',
     processPid:321,
     localProxyHost:'127.0.0.1',
@@ -98,6 +98,14 @@
             recordedAtUnixMs: updatedAt,
           },
         }
+      : scenario === 'health-unknown'
+        ? {
+            coreState: 'running',
+            processAlive: true,
+            healthy: false,
+            healthStatus: 'unknown',
+            probeSource: 'ping_fallback',
+          }
       : {coreState:'running'},
       selfTest, selfTestUpdatedAt:updatedAt, tunStatus:tun, tunStatusError:null,
       proxyMode:{currentMode:mode,availableModes:scenario === 'limited' ? ['rule','direct'] : ['rule','global','direct']},

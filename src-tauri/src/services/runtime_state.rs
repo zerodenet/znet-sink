@@ -685,6 +685,26 @@ fn sync_desktop_tray(app: &AppHandle, state: &AppState, snapshot: &GuiRuntimeSta
             crate::models::gui_core::GuiProxyMode::Direct => "direct".to_string(),
         });
 
+    let kernel_health = if !core_available {
+        crate::desktop::tray::TrayKernelHealth::Unknown
+    } else {
+        match snapshot.connection.as_ref().and_then(|c| c.health.as_ref()) {
+            Some(health) if health.effective_forwarding_ready() == Some(false) => {
+                crate::desktop::tray::TrayKernelHealth::ForwardingBlocked
+            }
+            Some(health)
+                if health.is_health_unknown() || health.effective_forwarding_ready().is_none() =>
+            {
+                crate::desktop::tray::TrayKernelHealth::Unknown
+            }
+            Some(health) if health.is_degraded() => {
+                crate::desktop::tray::TrayKernelHealth::Degraded
+            }
+            Some(_) => crate::desktop::tray::TrayKernelHealth::Healthy,
+            None => crate::desktop::tray::TrayKernelHealth::Unknown,
+        }
+    };
+
     crate::desktop::tray::sync_from_host(
         app,
         state,
@@ -695,6 +715,7 @@ fn sync_desktop_tray(app: &AppHandle, state: &AppState, snapshot: &GuiRuntimeSta
         system_proxy_owned,
         proxy_status_known,
         proxy_mode,
+        kernel_health,
     );
 }
 

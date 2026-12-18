@@ -581,6 +581,7 @@ export async function trayUpdateStatus(
   systemProxyOwned: boolean,
   proxyStatusKnown: boolean,
   proxyMode?: string | null,
+  kernelHealth?: string | null,
 ): Promise<void> {
   return invoke('tray_update_status', {
     running,
@@ -589,6 +590,7 @@ export async function trayUpdateStatus(
     systemProxyOwned,
     proxyStatusKnown,
     proxyMode: proxyMode ?? null,
+    kernelHealth: kernelHealth ?? null,
   });
 }
 

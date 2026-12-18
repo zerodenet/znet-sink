@@ -117,7 +117,7 @@ pub async fn connect(
             return Err(error);
         }
     };
-    if !status.connected {
+    if !capture_operable_for_connect(&status) {
         cleanup_failed_connect(state.clone());
         return Err(AppError::internal(
             status.last_error.clone().unwrap_or_else(|| {
@@ -209,11 +209,8 @@ async fn build_status(
     let (local_proxy_host, local_proxy_port) = local_proxy_endpoint(state)?;
     // `core_available` strictly represents control-plane reachability: a live
     // kernel that answered `query.health` (or legacy ping) is controllable
-    // even when reporting degraded forwarding/component health.
+    // even when reporting degraded forwarding/component health or unknown health.
     let core_available = health.is_some();
-    let forwarding_operational = health
-        .as_ref()
-        .is_some_and(|h| h.effective_forwarding_ready() != Some(false));
     let mut system_proxy = system_proxy::status_async().await.ok();
     let mut system_proxy_owned =
         tauri::async_runtime::spawn_blocking(system_proxy_guard::is_enabled_by_guard)
@@ -255,7 +252,9 @@ async fn build_status(
         }
     }
 
-    let connected = core_available && forwarding_operational && system_proxy_owned;
+    // `connected` requires CONFIRMED forwarding readiness (`Some(true)`), never
+    // treating unknown/legacy ping-only health (`None`) as confirmed healthy.
+    let connected = compute_connected(core_available, health.as_ref(), system_proxy_owned);
 
     Ok(GuiConnectionStatus {
         connected,
@@ -273,6 +272,27 @@ async fn build_status(
         local_proxy_port,
         last_error: error,
     })
+}
+
+pub(crate) fn compute_connected(
+    core_available: bool,
+    health: Option<&GuiCoreHealth>,
+    system_proxy_owned: bool,
+) -> bool {
+    let forwarding_confirmed = health.is_some_and(|h| h.effective_forwarding_ready() == Some(true));
+    core_available && forwarding_confirmed && system_proxy_owned
+}
+
+/// Whether `connect()` succeeded in bringing the managed system proxy online.
+/// Unlike `connected` (which requires confirmed forwarding health), legacy
+/// ping-only kernels with `effective_forwarding_ready() == None` remain
+/// operable as long as forwarding is not explicitly blocked (`Some(false)`).
+pub(crate) fn capture_operable_for_connect(status: &GuiConnectionStatus) -> bool {
+    let forwarding_not_blocked = status
+        .health
+        .as_ref()
+        .is_some_and(|h| h.effective_forwarding_ready() != Some(false));
+    status.core_available && forwarding_not_blocked && status.system_proxy_owned
 }
 
 fn restore_idle_proxy(

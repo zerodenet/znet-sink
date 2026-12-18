@@ -462,3 +462,55 @@ fn cross_platform_badge_icon_composites_scheme_b_v2_and_preserves_theme_swaps() 
         .expect("re-renders active badge on theme swap");
     assert_ne!(after_theme_swap.0, vec![200; 64 * 64 * 4]);
 }
+
+#[test]
+fn tray_reflects_unknown_degraded_and_forwarding_blocked_health_while_keeping_controls_operable() {
+    use super::presentation::{tray_presentation_with_health, TrayKernelHealth, TrayTunContext};
+
+    let tun_on = TrayTunContext::from_enabled(true);
+
+    // Scenario 10/11: unknown / ping-only health -> explicit 待确认, controls remain enabled.
+    let unknown = tray_presentation_with_health(
+        "pro",
+        true,
+        true,
+        tun_on,
+        true,
+        true,
+        Some("rule"),
+        TrayKernelHealth::Unknown,
+    );
+    assert_eq!(unknown.status_label, "系统代理 + TUN（健康待确认）");
+    assert!(unknown.individual_controls_enabled);
+    assert!(unknown.tun_control_enabled);
+
+    // Scenario 12: forwarding blocked -> explicit 转发受限, IPC controls remain enabled.
+    let blocked = tray_presentation_with_health(
+        "pro",
+        true,
+        true,
+        tun_on,
+        true,
+        true,
+        Some("rule"),
+        TrayKernelHealth::ForwardingBlocked,
+    );
+    assert_eq!(blocked.status_label, "系统代理 + TUN（转发受限）");
+    assert!(blocked.individual_controls_enabled);
+    assert!(blocked.tun_control_enabled);
+
+    // Scenario 13: localized degradation with forwarding ready -> 运行降级.
+    let degraded = tray_presentation_with_health(
+        "pro",
+        true,
+        true,
+        tun_on,
+        true,
+        true,
+        Some("rule"),
+        TrayKernelHealth::Degraded,
+    );
+    assert_eq!(degraded.status_label, "系统代理 + TUN（运行降级）");
+    assert!(degraded.individual_controls_enabled);
+    assert!(degraded.tun_control_enabled);
+}

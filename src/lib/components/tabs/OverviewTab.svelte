@@ -318,11 +318,13 @@
       ? '正在切换…'
       : liteConnected
         ? '代理已开启'
-        : capture.warning && capture.powerOn
-          ? '接管部分异常'
-          : capture.failed
-            ? '代理连接异常'
-            : '代理未开启',
+        : capture.unconfirmed
+          ? '代理已开启'
+          : capture.warning && capture.powerOn
+            ? '接管部分异常'
+            : capture.failed
+              ? '代理连接异常'
+              : '代理未开启',
   );
   const hasConfig = $derived(guiState.configNodes.length > 0 || guiState.proxyMode != null);
   const hasNodes = $derived(guiState.policyGroups.length > 0 || guiState.configNodes.length > 0);
@@ -417,7 +419,7 @@
   );
   const liteKernelNotice = $derived(
     model.findings.find(
-      (f) => f.target === 'profiles' || f.title.includes('配置') || f.title.includes('隔离') || f.title.includes('清理') || f.title.includes('转发') || f.title.includes('降级'),
+      (f) => f.target === 'profiles' || f.title.includes('配置') || f.title.includes('隔离') || f.title.includes('清理') || f.title.includes('转发') || f.title.includes('降级') || f.title.includes('健康状态待确认'),
     ) ?? null,
   );
   const liteBlockingReason = $derived(

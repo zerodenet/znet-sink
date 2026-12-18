@@ -38,7 +38,7 @@ pub async fn snapshot(state: State<'_, AppState>) -> AppResult<GuiSelfTestSnapsh
         None
     };
     checks.push(check_system_proxy(&connection));
-    if let Some(check) = check_capture(connection.connected, tun.as_ref()) {
+    if let Some(check) = check_capture(&connection, tun.as_ref()) {
         checks.push(check);
     }
     if let Some(Ok(tun)) = tun.as_ref() {
@@ -229,9 +229,20 @@ fn check_system_proxy(connection: &GuiConnectionStatus) -> GuiSelfTestCheck {
         );
     }
     if connection.core_available && connection.system_proxy_owned && status.enabled {
+        let forwarding = connection
+            .health
+            .as_ref()
+            .and_then(|h| h.effective_forwarding_ready());
+        if forwarding == Some(false) {
+            return warn(
+                "systemProxy",
+                "系统代理已开启，但内核当前处于转发降级状态",
+                Some(json!(status)),
+            );
+        }
         return warn(
             "systemProxy",
-            "系统代理已开启，但内核当前处于转发降级状态",
+            "系统代理已开启，但内核健康与转发状态待确认",
             Some(json!(status)),
         );
     }
@@ -251,16 +262,32 @@ fn check_system_proxy(connection: &GuiConnectionStatus) -> GuiSelfTestCheck {
 }
 
 fn check_capture(
-    proxy_connected: bool,
+    connection: &GuiConnectionStatus,
     tun: Option<&AppResult<crate::models::zero_runtime::GuiTunStatus>>,
 ) -> Option<GuiSelfTestCheck> {
     let tun = tun?;
+    let proxy_confirmed = connection.connected;
+    let proxy_active = crate::capture::connection::capture_operable_for_connect(connection);
+    let health_unknown = connection
+        .health
+        .as_ref()
+        .is_some_and(|h| h.is_health_unknown() || h.effective_forwarding_ready().is_none());
     Some(match tun {
-        Ok(status) if status.enabled && status.healthy && status.auto_route => pass(
-            "trafficCapture",
-            "TUN 已开启并安装自动路由，系统代理可保持关闭",
-            Some(json!(status)),
-        ),
+        Ok(status) if status.enabled && status.healthy && status.auto_route => {
+            if health_unknown {
+                warn(
+                    "trafficCapture",
+                    "TUN 已开启并安装自动路由，但内核健康状态待确认",
+                    Some(json!(status)),
+                )
+            } else {
+                pass(
+                    "trafficCapture",
+                    "TUN 已开启并安装自动路由，系统代理可保持关闭",
+                    Some(json!(status)),
+                )
+            }
+        }
         Ok(status) if status.enabled => warn(
             "trafficCapture",
             status.last_error.clone().unwrap_or_else(|| {
@@ -273,9 +300,14 @@ fn check_capture(
             }),
             Some(json!(status)),
         ),
-        Ok(status) if proxy_connected => pass(
+        Ok(status) if proxy_confirmed => pass(
             "trafficCapture",
             "系统代理已接管请求，TUN 未开启",
+            Some(json!(status)),
+        ),
+        Ok(status) if proxy_active => warn(
+            "trafficCapture",
+            "系统代理已开启，但内核健康状态待确认，TUN 未开启",
             Some(json!(status)),
         ),
         Ok(status) => pass(
@@ -292,14 +324,16 @@ fn check_capture(
 }
 
 fn check_internet_sharing(connection: &GuiConnectionStatus) -> Option<GuiSelfTestCheck> {
+    let proxy_active = connection.connected
+        || crate::capture::connection::capture_operable_for_connect(connection);
     match internet_sharing::is_active() {
         Ok(None) => None,
-        Ok(Some(true)) if connection.connected => Some(warn(
+        Ok(Some(true)) if proxy_active => Some(warn(
             "internetSharing",
             "Windows Internet Connection Sharing or mobile hotspot is active; hotspot clients do not inherit the host system proxy",
             Some(json!({
                 "active": true,
-                "systemProxyConnected": true,
+                "systemProxyConnected": proxy_active,
                 "localProxyHost": connection.local_proxy_host,
                 "localProxyPort": connection.local_proxy_port,
             })),
@@ -313,7 +347,7 @@ fn check_internet_sharing(connection: &GuiConnectionStatus) -> Option<GuiSelfTes
             },
             Some(json!({
                 "active": active,
-                "systemProxyConnected": connection.connected,
+                "systemProxyConnected": proxy_active,
             })),
         )),
         Err(error) => Some(warn(
@@ -469,11 +503,50 @@ fn check(
 #[cfg(test)]
 mod tests {
     use super::{check_active_proxy_config, check_active_proxy_content};
-    use crate::models::gui_core::GuiSelfTestCheckStatus;
+    use crate::models::core_process::{CoreProcessState, CoreProcessStatus};
+    use crate::models::gui_core::{GuiConnectionStatus, GuiSelfTestCheckStatus};
+
+    fn test_process_status() -> CoreProcessStatus {
+        CoreProcessStatus {
+            state: CoreProcessState::Running,
+            pid: Some(42),
+            kernel: "zero".into(),
+            executable_path: None,
+            working_dir: None,
+            config_path: None,
+            endpoint_path: String::new(),
+            started_at_unix_ms: None,
+            exited_at_unix_ms: None,
+            exit_code: None,
+            exit_reason: None,
+            last_error: None,
+        }
+    }
 
     #[test]
     fn healthy_tun_does_not_require_system_proxy_but_failures_remain_visible() {
         use crate::models::zero_runtime::GuiTunStatus;
+        let conn = GuiConnectionStatus {
+            connected: false,
+            stage: "status".into(),
+            core_available: true,
+            process: test_process_status(),
+            system_proxy: None,
+            system_proxy_owned: false,
+            health: Some(crate::models::gui_core::GuiCoreHealth {
+                healthy: true,
+                health_status: Some("healthy".into()),
+                forwarding_ready: Some(true),
+                ..Default::default()
+            }),
+            health_probe_error: None,
+            health_probe_error_code: None,
+            stats: Default::default(),
+            active_proxy_config_id: None,
+            local_proxy_host: "127.0.0.1".into(),
+            local_proxy_port: 7890,
+            last_error: None,
+        };
         let healthy = Ok(GuiTunStatus {
             enabled: true,
             healthy: true,
@@ -481,7 +554,7 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(
-            super::check_capture(false, Some(&healthy)).unwrap().status,
+            super::check_capture(&conn, Some(&healthy)).unwrap().status,
             GuiSelfTestCheckStatus::Pass
         );
         let broken = Ok(GuiTunStatus {
@@ -490,12 +563,12 @@ mod tests {
             last_error: Some("route failed".into()),
             ..Default::default()
         });
-        let check = super::check_capture(false, Some(&broken)).unwrap();
+        let check = super::check_capture(&conn, Some(&broken)).unwrap();
         assert_eq!(check.status, GuiSelfTestCheckStatus::Warn);
         assert_eq!(check.message, "route failed");
         let unknown = Err(crate::errors::AppError::internal("IPC timeout"));
         assert_eq!(
-            super::check_capture(false, Some(&unknown)).unwrap().status,
+            super::check_capture(&conn, Some(&unknown)).unwrap().status,
             GuiSelfTestCheckStatus::Warn
         );
         let manual = Ok(GuiTunStatus {
@@ -505,10 +578,10 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(
-            super::check_capture(false, Some(&manual)).unwrap().status,
+            super::check_capture(&conn, Some(&manual)).unwrap().status,
             GuiSelfTestCheckStatus::Warn
         );
-        assert!(super::check_capture(false, None).is_none());
+        assert!(super::check_capture(&conn, None).is_none());
     }
 
     #[test]
@@ -527,5 +600,61 @@ mod tests {
         assert_eq!(check.key, "activeProxyContent");
         assert_eq!(check.status, GuiSelfTestCheckStatus::Fail);
         assert!(check.message.contains("当前配置"));
+    }
+
+    #[test]
+    fn unknown_kernel_health_warns_instead_of_passing_system_proxy_and_capture_checks() {
+        use crate::models::zero_runtime::GuiTunStatus;
+        use crate::services::system_proxy::SystemProxyStatus;
+
+        let conn = GuiConnectionStatus {
+            connected: false,
+            stage: "status".into(),
+            core_available: true,
+            process: test_process_status(),
+            system_proxy: Some(SystemProxyStatus {
+                enabled: true,
+                host: "127.0.0.1".into(),
+                port: 7890,
+                socks_enabled: false,
+                socks_host: String::new(),
+                socks_port: 0,
+            }),
+            system_proxy_owned: true,
+            health: Some(crate::kernel::zero::queries::health_from_legacy_ping(Some(
+                "0.0.2".into(),
+            ))),
+            health_probe_error: None,
+            health_probe_error_code: None,
+            stats: Default::default(),
+            active_proxy_config_id: Some("p1".into()),
+            local_proxy_host: "127.0.0.1".into(),
+            local_proxy_port: 7890,
+            last_error: None,
+        };
+
+        let proxy_check = super::check_system_proxy(&conn);
+        assert_eq!(proxy_check.status, GuiSelfTestCheckStatus::Warn);
+        assert!(proxy_check.message.contains("待确认"));
+
+        let tun_off = Ok(GuiTunStatus {
+            enabled: false,
+            healthy: true,
+            auto_route: true,
+            ..Default::default()
+        });
+        let capture_proxy_only = super::check_capture(&conn, Some(&tun_off)).unwrap();
+        assert_eq!(capture_proxy_only.status, GuiSelfTestCheckStatus::Warn);
+        assert!(capture_proxy_only.message.contains("待确认"));
+
+        let tun_on = Ok(GuiTunStatus {
+            enabled: true,
+            healthy: true,
+            auto_route: true,
+            ..Default::default()
+        });
+        let capture_tun = super::check_capture(&conn, Some(&tun_on)).unwrap();
+        assert_eq!(capture_tun.status, GuiSelfTestCheckStatus::Warn);
+        assert!(capture_tun.message.contains("待确认"));
     }
 }

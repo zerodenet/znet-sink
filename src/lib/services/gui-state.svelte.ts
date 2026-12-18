@@ -29,6 +29,7 @@ import {
 } from './core';
 import { getAppConfig } from './core';
 import { getGuiTunStatus, enableGuiTun, disableGuiTun, recoverGuiTun } from './tun';
+import { effectiveForwardingReady, resolveHealthStatus } from './kernel-health';
 import { store } from './store.svelte';
 import { error as toastError, success as toastSuccess, warning as toastWarning } from './toast.svelte';
 import { tracedOperation } from './telemetry';
@@ -641,6 +642,16 @@ class GuiStateStore {
 
   syncTrayStatus(force = false) {
     if (this.hostRuntimeStateActive && !force) return;
+    const kernelHealth = !this.connection?.coreAvailable
+      ? 'unknown'
+      : (() => {
+          const forwarding = effectiveForwardingReady(this.coreOverview, this.connection);
+          if (forwarding === false) return 'forwarding_blocked';
+          const status = resolveHealthStatus(this.coreOverview, this.connection);
+          if (status === 'unknown' || forwarding === undefined) return 'unknown';
+          if (status === 'degraded') return 'degraded';
+          return 'healthy';
+        })();
     void trayUpdateStatus(
       this.isProcessRunning,
       this.isSystemProxyEnabled,
@@ -648,6 +659,7 @@ class GuiStateStore {
       this.connection?.systemProxyEnabled === true,
       this.connection !== null && !this.connectionError,
       this.proxyMode?.currentMode ?? null,
+      kernelHealth,
     ).catch(() => {});
   }
 
@@ -995,15 +1007,15 @@ class GuiStateStore {
 
   moduleDiagnostics() {
     const coreAvailable = this.connection?.coreAvailable === true;
-    const forwardingReady = this.coreOverview?.forwardingReady ?? this.connection?.forwardingReady;
-    const healthStatus = this.coreOverview?.healthStatus ?? this.connection?.healthStatus;
+    const healthStatus = coreAvailable ? resolveHealthStatus(this.coreOverview, this.connection) : 'unknown';
+    const forwardingReady = coreAvailable ? effectiveForwardingReady(this.coreOverview, this.connection) : undefined;
     const summary = !coreAvailable
       ? (this.connection?.processState === 'running' ? '进程存活，控制接口未就绪' : '尚未确认内核控制接口')
       : forwardingReady === false
         ? '控制接口可用 · 转发受限'
         : healthStatus === 'degraded'
           ? '控制接口可用 · 运行降级'
-          : healthStatus === 'unknown'
+          : healthStatus === 'unknown' || forwardingReady === undefined
             ? '控制接口可用 · 健康待确认'
             : '控制接口可用';
     return [

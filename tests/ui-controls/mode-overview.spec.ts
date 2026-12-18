@@ -352,3 +352,22 @@ test('degraded reachable kernel keeps controls operable and exposes isolation an
   await expect(dialog).toContainText('旧资源清理中');
   await expect(dialog).toContainText('原运行状态未受影响');
 });
+
+test('unknown legacy ping-only kernel health never renders green healthy in Lite while staying operable in Lite and Pro', async ({page}) => {
+  await page.goto('/?panel=mode-overview&mode=health-unknown');
+  // Lite mode: capture is on, NOT green confirmed healthy, NOT red fault, controls operable
+  await expect(page.locator('.lite-hero')).not.toHaveClass(/\bon\b/);
+  await expect(page.locator('.lite-hero')).not.toHaveClass(/\bfailed\b/);
+  await expect(page.locator('.lite-status-title')).toHaveText('代理已开启');
+  await expect(page.locator('.lite-capture-badge')).not.toHaveClass(/\bhealthy\b/);
+  await expect(page.locator('.lite-capture-badge')).toContainText('健康待确认');
+  await expect(page.getByRole('radio', { name: '全局', exact: true })).toBeEnabled();
+
+  // Pro mode: CoreStatusCard and Overview both reflect unconfirmed health while keeping TUN switch operable
+  await page.getByRole('button', { name: '专业视图', exact: true }).click();
+  await expect(page.locator('.core-state-text')).toHaveText('服务中 · 待确认');
+  await expect(page.getByRole('region', { name: '需要处理' })).toContainText('内核健康状态待确认');
+  const tunCard = page.getByRole('region', { name: 'TUN 与网络栈' });
+  await expect(tunCard.getByRole('switch')).toBeChecked();
+  await expect(tunCard.getByRole('switch')).toBeEnabled();
+});

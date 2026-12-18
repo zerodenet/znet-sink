@@ -415,10 +415,10 @@ test('tray carries actual proxy state, ownership, observation validity and routi
   state.connection.systemProxyEnabled=false;
   state.connection.systemProxyActualEnabled=true;
   await gui.refreshConnectionStatus();
-  assert.deepEqual(Array.from(state.tray), [true,true,true,false,true,'rule']);
+  assert.deepEqual(Array.from(state.tray), [true,true,true,false,true,'rule','unknown']);
   state.connectionReadFailure=true;
   await gui.refreshConnectionStatus();
-  assert.deepEqual(Array.from(state.tray), [true,true,true,false,false,'rule']);
+  assert.deepEqual(Array.from(state.tray), [true,true,true,false,false,'rule','unknown']);
   state.connectionReadFailure=false;
   await gui.refreshConnectionStatus();
   assert.equal((await gui.setProxyMode('global',{notify:false})).ok,true);
@@ -453,7 +453,7 @@ test('tray does not mutate capture after failed observation and respects ongoing
   const reads=state.connectionReads;state.tray=null;
   await handleTrayAction(gui,'pro','toggle_system_proxy');
   assert.equal(state.connectionReads,reads);
-  assert.deepEqual(Array.from(state.tray),[true,true,true,true,false,'rule']);
+  assert.deepEqual(Array.from(state.tray),[true,true,true,true,false,'rule','unknown']);
   assert.equal(gui.systemProxyRecoveryOpen,false);
 });
 

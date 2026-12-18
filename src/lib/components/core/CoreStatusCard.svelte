@@ -19,7 +19,7 @@
   const healthStatus = $derived(c?.coreAvailable ? resolveHealthStatus(guiState.coreOverview, c) : 'unknown');
   const forwardingReady = $derived(c?.coreAvailable ? effectiveForwardingReady(guiState.coreOverview, c) : undefined);
   const kernelDegraded = $derived(c?.coreAvailable === true && (healthStatus === 'degraded' || forwardingReady === false));
-  const healthUnknown = $derived(c?.coreAvailable === true && healthStatus === 'unknown');
+  const healthUnknown = $derived(c?.coreAvailable === true && (healthStatus === 'unknown' || forwardingReady === undefined));
   const tunCapturing = $derived(!guiState.connectionError && !guiState.tunStatusError && guiState.connection?.coreAvailable === true && guiState.tunStatus?.enabled === true && guiState.tunStatus.healthy && guiState.tunStatus.autoRoute && guiState.tunStatus.hostDns?.state !== 'error');
   const tunDegraded = $derived(
     !guiState.connectionError

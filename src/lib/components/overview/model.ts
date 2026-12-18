@@ -692,19 +692,25 @@ export function capturePresentation(model: OverviewModel, systemProxy: boolean, 
   const stopError = model.tunConfirmed && !tunEnabled && !!model.tunSnapshot?.lastError;
   const tunFailed = model.tunSnapshot?.healthy === false || !!model.egress.issue || model.tunSnapshot?.hostDns?.state === 'error';
   const forwardingBlocked = model.ready && model.forwardingReady === false;
-  const healthy = model.ready && !forwardingBlocked && model.tunConfirmed && (!tunDesired || tunEnabled) && (systemProxy || tunEnabled && model.tunSnapshot?.autoRoute === true) && (!tunEnabled || model.tunSnapshot?.healthy === true && !tunFailed);
+  const healthUnknown = model.ready && (model.healthStatus === 'unknown' || model.forwardingReady === undefined);
+  const captureActive = model.ready && !forwardingBlocked && model.tunConfirmed && (!tunDesired || tunEnabled) && (systemProxy || tunEnabled && model.tunSnapshot?.autoRoute === true) && (!tunEnabled || model.tunSnapshot?.healthy === true && !tunFailed);
+  const healthy = captureActive && !healthUnknown;
+  const unconfirmed = !busy && captureActive && healthUnknown;
   const label = busy ? '正在更新代理状态'
     : model.stale || (model.ready && !model.tunConfirmed) ? '运行状态待确认'
     : stopError ? 'TUN 停止后仍有错误'
     : powerOn && !model.ready ? '内核未就绪'
     : forwardingBlocked ? '内核转发受限'
     : tunEnabled && (model.tunSnapshot?.healthy !== true || tunFailed) ? 'TUN 运行异常'
+    : unconfirmed && systemProxy && tunEnabled ? '系统代理与 TUN 已开启 · 健康待确认'
+    : unconfirmed && systemProxy ? '仅系统代理已开启 · 健康待确认'
+    : unconfirmed && tunEnabled ? '仅 TUN 已开启 · 健康待确认'
     : healthy && systemProxy && tunEnabled ? '系统代理与 TUN 已开启'
     : systemProxy && tunDesired ? '系统代理已开启 · TUN 已停止'
     : systemProxy ? '仅系统代理已开启'
     : tunEnabled ? '仅 TUN 已开启'
     : tunDesired ? 'TUN 等待恢复' : '代理已关闭';
-  return { powerOn, healthy, label, warning: !busy && (model.stale || stopError || forwardingBlocked || powerOn && !healthy), failed: stopError || forwardingBlocked || model.tunConfirmed && tunEnabled && tunFailed };
+  return { powerOn, healthy, unconfirmed, label, warning: !busy && (model.stale || stopError || forwardingBlocked || powerOn && !healthy), failed: stopError || forwardingBlocked || model.tunConfirmed && tunEnabled && tunFailed };
 }
 
 

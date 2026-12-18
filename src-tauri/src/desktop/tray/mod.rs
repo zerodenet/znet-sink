@@ -8,8 +8,8 @@ pub(crate) mod rate;
 
 use crate::state::app_state::AppState;
 pub(crate) use menu::install;
-pub(crate) use presentation::TrayTunContext;
-use presentation::{format_tray_status_summary, tray_presentation_with_tun};
+use presentation::{format_tray_status_summary, tray_presentation_with_health};
+pub(crate) use presentation::{TrayKernelHealth, TrayTunContext};
 use rate::{apply_live_diff, update_style, TrayLiveState};
 pub(crate) use rate::{clear_rate, update_rate};
 use std::sync::{
@@ -94,6 +94,7 @@ pub(crate) fn sync_from_host(
     system_proxy_owned: bool,
     proxy_status_known: bool,
     proxy_mode: Option<String>,
+    kernel_health: TrayKernelHealth,
 ) {
     let Some(menu) = app.try_state::<TrayMenuItems>() else {
         return;
@@ -109,10 +110,12 @@ pub(crate) fn sync_from_host(
         system_proxy_owned,
         proxy_status_known,
         proxy_mode,
+        kernel_health,
     );
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn tray_update_status(
     app: tauri::AppHandle,
     menu: tauri::State<'_, TrayMenuItems>,
@@ -123,6 +126,7 @@ pub(crate) fn tray_update_status(
     system_proxy_owned: bool,
     proxy_status_known: bool,
     proxy_mode: Option<String>,
+    kernel_health: Option<String>,
 ) {
     let managed_running = domain
         .runtime_host()
@@ -139,6 +143,7 @@ pub(crate) fn tray_update_status(
         system_proxy_owned,
         proxy_status_known,
         proxy_mode,
+        TrayKernelHealth::parse(kernel_health.as_deref()),
     );
 }
 
@@ -154,6 +159,7 @@ fn apply_tray_status(
     system_proxy_owned: bool,
     proxy_status_known: bool,
     proxy_mode: Option<String>,
+    kernel_health: TrayKernelHealth,
 ) {
     let ui_mode = domain
         .get_app_config()
@@ -164,7 +170,7 @@ fn apply_tray_status(
         .ok()
         .flatten()
         .map(|profile| profile.name);
-    let presentation = tray_presentation_with_tun(
+    let presentation = tray_presentation_with_health(
         &ui_mode,
         running,
         system_proxy_enabled,
@@ -172,6 +178,7 @@ fn apply_tray_status(
         system_proxy_owned,
         proxy_status_known,
         proxy_mode.as_deref(),
+        kernel_health,
     );
     menu.proxy_recovery_required
         .store(presentation.proxy_recovery_required, Ordering::Relaxed);

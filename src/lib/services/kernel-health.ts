@@ -83,6 +83,13 @@ export function degradedReasonLabel(reason: string): string {
   const trimmed = reason.trim();
   if (!trimmed) return '未知降级原因';
   if (trimmed === 'pending_resource_cleanup') return '旧组件资源正在清理';
+  if (trimmed === 'config_rollback_failed') return '配置回滚失败';
+  if (trimmed === 'config_rollback_unconfirmed') return '配置回滚结果待确认';
+  if (trimmed === 'metadata_budget_exhausted') return '内核元数据预算已耗尽';
+  if (trimmed.startsWith('inbound_capacity_waiting:')) {
+    const tag = trimmed.slice('inbound_capacity_waiting:'.length);
+    return `入站 ${tag} 容量等待中`;
+  }
   if (trimmed.startsWith('isolated_components:')) {
     const count = trimmed.slice('isolated_components:'.length);
     return `已有 ${count} 个内核组件被隔离`;
@@ -144,7 +151,7 @@ export function resolveHealthStatus(
   const healthy = core?.healthy ?? connection?.healthy;
   if (healthy === true) return 'healthy';
   if (healthy === false) return 'degraded';
-  return connection?.coreAvailable ? 'healthy' : 'unknown';
+  return 'unknown';
 }
 
 export function effectiveForwardingReady(
