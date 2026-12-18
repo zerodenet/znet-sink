@@ -6,7 +6,7 @@ use crate::kernel::{configuration::BoundControl, zero::queries};
 use crate::models::{core::CoreIpcOptions, gui_core::GuiCoreHealth};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::BTreeSet,
     sync::{atomic::AtomicBool, Arc},
     time::Duration,
 };
@@ -294,62 +294,39 @@ pub(crate) fn correlate_post_failure_health(
             reason == "config_rollback_failed" || reason == "config_rollback_unconfirmed"
         });
 
-    // Rule B: If config_generation changed, another operation mutated runtime.
-    if let (Some(before_gen), Some(after_gen)) = (
-        before_health.and_then(|h| h.config_generation),
-        after.config_generation,
-    ) {
-        if after_gen != before_gen {
-            return CorrelatedApplyEvidence {
-                stage: None,
-                runtime_rollback_status: RuntimeRollbackStatus::Unknown,
-                retryable: live_impairment.then_some(false),
-            };
-        }
-    }
-
-    // Rule C: Inspect `last_config_apply` for causality & non-overwrite.
-    let Some(after_apply) = after.last_config_apply.as_ref() else {
-        return CorrelatedApplyEvidence {
-            stage: None,
-            runtime_rollback_status: RuntimeRollbackStatus::Unknown,
-            retryable: live_impairment.then_some(false),
-        };
+    // Missing or stale observations cannot prove this operation restored the
+    // runtime. A current safety veto still applies, even without correlation.
+    let unknown = CorrelatedApplyEvidence {
+        stage: None,
+        runtime_rollback_status: RuntimeRollbackStatus::Unknown,
+        retryable: (live_impairment
+            || after
+                .last_config_apply
+                .as_ref()
+                .is_some_and(|a| !a.retryable))
+        .then_some(false),
     };
-
-    // Overwritten by a later successful operation.
-    if after_apply.succeeded {
-        return CorrelatedApplyEvidence {
-            stage: None,
-            runtime_rollback_status: RuntimeRollbackStatus::Unknown,
-            retryable: live_impairment.then_some(false),
-        };
-    }
-
-    // Unchanged stale `last_config_apply` from before this operation.
-    if let Some(before_apply) = before_health.and_then(|h| h.last_config_apply.as_ref()) {
-        if after_apply == before_apply
-            || (before_apply.recorded_at_unix_ms > 0
-                && after_apply.recorded_at_unix_ms < before_apply.recorded_at_unix_ms)
-        {
-            return CorrelatedApplyEvidence {
-                stage: None,
-                runtime_rollback_status: RuntimeRollbackStatus::Unknown,
-                retryable: live_impairment.then_some(false),
-            };
-        }
-    }
-
-    // Guard against another unrelated failed operation overwriting `last_config_apply`
-    // with a benign `restored` or `not_needed` outcome.
-    if let Some(health_err) = after_apply.error.as_deref() {
-        if !errors_plausibly_related(&apply_error.message, health_err) {
-            return CorrelatedApplyEvidence {
-                stage: None,
-                runtime_rollback_status: RuntimeRollbackStatus::Unknown,
-                retryable: live_impairment.then_some(false),
-            };
-        }
+    let (Some(before), Some(generation), Some(after_apply)) = (
+        before_health,
+        after.config_generation,
+        after.last_config_apply.as_ref(),
+    ) else {
+        return unknown;
+    };
+    if before.core_instance_id.as_deref() != Some(expected_instance_id)
+        || before.config_generation != Some(generation)
+        || after_apply.succeeded
+        || after_apply.recorded_at_unix_ms == 0
+        || before
+            .last_config_apply
+            .as_ref()
+            .is_some_and(|previous| after_apply.recorded_at_unix_ms <= previous.recorded_at_unix_ms)
+        || !after_apply
+            .error
+            .as_deref()
+            .is_some_and(|message| errors_plausibly_related(&apply_error.message, message))
+    {
+        return unknown;
     }
 
     // Rule D: Map explicit rollback_status; missing field stays Unknown.
@@ -382,14 +359,23 @@ pub(crate) fn correlate_post_failure_health(
 
 fn errors_plausibly_related(apply_msg: &str, health_msg: &str) -> bool {
     let a = significant_tokens(apply_msg);
-    let b = significant_tokens(health_msg);
+    let primary = health_msg
+        .split_once(';')
+        .filter(|(_, suffix)| suffix.contains("rollback"))
+        .map_or(health_msg, |(message, _)| message);
+    let b = significant_tokens(primary);
+    // An error can be shortened by redaction or extended with a rollback
+    // diagnostic. One shared token (e.g. "inbound") is not evidence.
     if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b {
         return true;
     }
-    a.intersection(&b).next().is_some()
+    b.len() >= 2 && a.starts_with(&b)
 }
 
-fn significant_tokens(text: &str) -> HashSet<String> {
+fn significant_tokens(text: &str) -> Vec<String> {
     const STOPWORDS: &[&str] = &[
         "the",
         "and",
@@ -407,7 +393,7 @@ fn significant_tokens(text: &str) -> HashSet<String> {
         "runtime",
         "redacted",
     ];
-    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+    text.split(|c: char| !c.is_alphanumeric() && c != '_')
         .map(|tok| tok.to_ascii_lowercase())
         .filter(|tok| tok.len() >= 3 && !STOPWORDS.contains(&tok.as_str()))
         .collect()
@@ -475,6 +461,39 @@ mod tests {
             config_generation: Some(gen),
             forwarding_ready: Some(true),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn restored_requires_a_matching_baseline_and_correlated_failure() {
+        let error = AppError::internal("inbound bind conflict");
+        let before = base_health("current", 3);
+        let mut after = before.clone();
+        after.last_config_apply = Some(GuiConfigApplyHealth {
+            succeeded: false,
+            stage: Some("reconcile".into()),
+            retryable: true,
+            rollback_status: Some("restored".into()),
+            error: Some("inbound bind conflict".into()),
+            recorded_at_unix_ms: 123,
+        });
+        let mut legacy = before.clone();
+        legacy.config_generation = None;
+        let previous = base_health("previous", 3);
+        for baseline in [None, Some(&previous), Some(&legacy)] {
+            let ev = correlate_post_failure_health("current", baseline, Some(&after), &error);
+            assert_eq!(ev.runtime_rollback_status, RuntimeRollbackStatus::Unknown);
+            assert_ne!(ev.retryable, Some(true));
+        }
+        for message in [
+            None,
+            Some("inbound unrelated policy denied"),
+            Some("配置失败"),
+        ] {
+            after.last_config_apply.as_mut().unwrap().error = message.map(str::to_owned);
+            let ev = correlate_post_failure_health("current", Some(&before), Some(&after), &error);
+            assert_eq!(ev.runtime_rollback_status, RuntimeRollbackStatus::Unknown);
+            assert_ne!(ev.retryable, Some(true));
         }
     }
 

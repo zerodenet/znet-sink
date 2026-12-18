@@ -37,6 +37,11 @@ export const guiState = $state({
     },
   ],
 });
+if (mode === 'profile-ping-only') {
+  Object.assign(guiState, {
+    connection: { coreAvailable: true, healthStatus: 'unknown', probeSource: 'ping_fallback' },
+  });
+}
 window.addEventListener('fixture-mode-changed', event => {
   guiState.proxyMode = {...guiState.proxyMode,currentMode:(event as CustomEvent<string>).detail};
 });

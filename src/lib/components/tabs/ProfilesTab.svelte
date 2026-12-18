@@ -407,7 +407,7 @@
                     {/if}
                   </div>
                 </div>
-                {#if isActive}<span class="in-use" title={guiState.connection?.coreAvailable ? '当前活动配置已在内核运行' : '已设为活动配置，等待内核启动应用'}><Check class="size-3.5" />{activeStatusLabel}</span>{/if}
+                {#if isActive}<span class="in-use" title={activeStatusLabel === '已选择' ? '已设为活动配置，等待内核启动应用' : undefined}><Check class="size-3.5" />{activeStatusLabel}</span>{/if}
               </div>
 
               {#if sub && usage && (usage.used !== null || usage.total !== null)}

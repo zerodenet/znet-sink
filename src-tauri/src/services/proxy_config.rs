@@ -232,7 +232,9 @@ pub async fn update(
                 sub.etag = None;
                 sub.last_modified = None;
                 sub.content_sha256 = None;
-                sub.clear_error_state();
+                if !subscription_blocks_auto_sync(sub) {
+                    sub.clear_error_state();
+                }
             }
         }
         if let Some(enabled) = patch.enabled {
@@ -246,7 +248,9 @@ pub async fn update(
             let parsed_format = SubscriptionFormat::parse(Some(&format));
             if sub.format != parsed_format {
                 sub.format = parsed_format;
-                sub.clear_error_state();
+                if !subscription_blocks_auto_sync(sub) {
+                    sub.clear_error_state();
+                }
             }
         }
         if let Some(ua) = patch.user_agent {
@@ -539,11 +543,14 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
                     s.last_modified = last_modified.clone();
                 }
                 s.last_checked_at_unix_ms = Some(now);
-                s.last_error = rule_set_err_summary.clone();
-                s.last_error_phase = rule_set_err_summary
-                    .as_ref()
-                    .map(|_| "rule_set".to_string());
-                s.last_error_rolled_back = None;
+                // HTTP 304 does not confirm recovery of the running kernel.
+                if !subscription_blocks_auto_sync(s) {
+                    s.clear_error_state();
+                    s.last_error = rule_set_err_summary.clone();
+                    s.last_error_phase = rule_set_err_summary
+                        .as_ref()
+                        .map(|_| "rule_set".to_string());
+                }
             }
             cfg.rule_sets = next_rule_sets.clone();
             cfg.updated_at_unix_ms = now;
@@ -628,7 +635,7 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
                 });
             }
             return Ok(SyncProxyConfigOutcome {
-                config: redact_for_ui(updated_cfg),
+                config: redact_for_ui(state.get_proxy_config(id)?.unwrap_or(updated_cfg)),
                 content_updated: false,
                 rule_sets_updated,
                 apply_outcome: Some(outcome),
@@ -727,7 +734,9 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
             s.content_sha256 = Some(body_sha256.clone());
             s.last_checked_at_unix_ms = Some(now);
             s.last_updated_at_unix_ms = Some(now);
-            s.clear_error_state();
+            if !subscription_blocks_auto_sync(s) {
+                s.clear_error_state();
+            }
             s.node_count = Some(parsed.node_count);
             if let Some(info) = &userinfo {
                 s.upload_bytes = info.upload;
@@ -847,7 +856,7 @@ pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProx
     };
 
     Ok(SyncProxyConfigOutcome {
-        config: redact_for_ui(updated_cfg),
+        config: redact_for_ui(state.get_proxy_config(id)?.unwrap_or(updated_cfg)),
         content_updated: true,
         rule_sets_updated,
         apply_outcome,
@@ -1819,9 +1828,13 @@ fn record_sync_error_with_phase(
         }
         if let Some(sub) = cfg.subscription.as_mut() {
             sub.last_checked_at_unix_ms = Some(now);
-            sub.clear_error_state();
-            sub.last_error = Some(message.to_string());
-            sub.last_error_phase = Some(phase.to_string());
+            // The manual caller receives the download/validation error directly.
+            // Keep a persisted runtime veto until a confirmed apply clears it.
+            if !subscription_blocks_auto_sync(sub) {
+                sub.clear_error_state();
+                sub.last_error = Some(message.to_string());
+                sub.last_error_phase = Some(phase.to_string());
+            }
         }
         cfg.updated_at_unix_ms = now;
         Ok(true)
@@ -1837,6 +1850,10 @@ pub(crate) fn apply_runtime_failure_to_subscription(
     local_rolled_back: bool,
     raw_reason: String,
 ) {
+    // Another rejected candidate is not recovery of an earlier live fault.
+    if subscription_blocks_auto_sync(sub) && !outcome.blocks_auto_retry() {
+        return;
+    }
     sub.last_error = Some(raw_reason);
     sub.last_error_phase = Some(outcome.subscription_error_phase().to_string());
     sub.last_error_local_rolled_back = Some(local_rolled_back);
@@ -2682,6 +2699,37 @@ mod tests {
             sub_restored.subscription.as_ref().unwrap()
         ));
 
+        // A later manual download failure cannot authorize scheduled runtime retries.
+        let token = state
+            .sync_registry()
+            .try_begin("sub-rollback-failed")
+            .unwrap();
+        record_sync_error_if_valid(&state, &token, "HTTP 502");
+        drop(token);
+        let later = now + 3_600_000;
+        assert!(collect_due_config_ids(&state, later).unwrap().is_empty());
+        let reopened = AppState::open_in_dir(dir.path()).unwrap();
+        assert!(collect_due_config_ids(&reopened, later).unwrap().is_empty());
+        let persisted = reopened
+            .get_proxy_config("sub-rollback-failed")
+            .unwrap()
+            .unwrap();
+        drop(reopened);
+        let mut metadata = persisted.subscription.unwrap();
+        assert_eq!(metadata.last_error_retryable, Some(false));
+        assert_eq!(
+            metadata.last_error_runtime_rollback_status.as_deref(),
+            Some("failed")
+        );
+
+        let rejected = ApplyOutcome::pre_apply_failed(
+            ApplyTrigger::SubscriptionUpdated,
+            Some("sub-rollback-failed".into()),
+            &AppError::invalid_argument("invalid candidate"),
+        );
+        apply_runtime_failure_to_subscription(&mut metadata, &rejected, true, "invalid".into());
+        assert!(subscription_blocks_auto_sync(&metadata));
+
         // Scenario 9: effective recovery clears runtime_apply_* restriction & resumes auto-sync.
         clear_runtime_apply_errors_for_profile(&state, "sub-rollback-failed");
         let recovered = state
@@ -2694,7 +2742,7 @@ mod tests {
         assert_eq!(rec_sub.last_error_retryable, None);
         assert_eq!(rec_sub.last_error_runtime_rollback_status, None);
         assert_eq!(
-            collect_due_config_ids(&state, now).unwrap(),
+            collect_due_config_ids(&state, later).unwrap(),
             vec!["sub-rollback-failed".to_string()]
         );
 

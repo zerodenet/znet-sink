@@ -154,3 +154,10 @@ test('subscription sync with local restore and kernel rollback failure never cla
   await expect(alert.getByRole('button', { name: '核对运行状态' })).toBeVisible();
   await expect(alert.getByRole('button', { name: '查看日志' })).toBeVisible();
 });
+
+test('ping-only access never claims the active profile is running', async ({ page }) => {
+  await page.goto('/?panel=profiles&mode=profile-ping-only');
+  const status = page.locator('.config-card.active .in-use');
+  await expect(status).toHaveText('状态待确认');
+  await expect(status).not.toHaveAttribute('title', /已在内核运行/);
+});
