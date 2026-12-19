@@ -12,7 +12,10 @@ fn snapshot(state: &AppState) -> AppResult<Value> {
         .and_then(|p| p.content.as_ref())
         .and_then(|v| v.pointer("/runtime/dns"))
         .filter(|dns| !dns.is_null());
-    let preference = active.as_ref().map(|p| p.dns_preference).unwrap_or_default();
+    let preference = active
+        .as_ref()
+        .map(|p| p.dns_preference)
+        .unwrap_or_default();
     let preferred = crate::configuration::compose::profile_dns_wins(&app, active.as_ref());
     let config = if preferred {
         profile_dns

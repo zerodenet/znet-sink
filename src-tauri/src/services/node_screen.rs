@@ -51,7 +51,10 @@ fn bootstrap_profile(
         updated_at_ms: config.updated_at_unix_ms,
         active: active_id == Some(config.id.as_str()),
         has_content: config.content.is_some(),
-        routing_state: config.subscription.as_ref().and_then(|s| s.routing_state.clone()),
+        routing_state: config
+            .subscription
+            .as_ref()
+            .and_then(|s| s.routing_state.clone()),
         has_decrypt_secret: config
             .subscription
             .as_ref()

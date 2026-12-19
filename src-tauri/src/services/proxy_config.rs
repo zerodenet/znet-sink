@@ -24,10 +24,10 @@ use crate::models::proxy_config::{
     RemoveProxyConfigInput, RemoveProxyConfigOutcome, SubscriptionFormat, SubscriptionOptions,
     SyncAllOutcome, SyncFailureItem, SyncProxyConfigOutcome, UpdateProxyConfigInput,
 };
+use crate::models::proxy_config::{BuiltinAgent, MainDownload, RoutingState};
 use crate::models::proxy_config::{
     MainFailure, ProfileOperationGuard, SubscriptionDiagnostic, SubscriptionFailureReason as Reason,
 };
-use crate::models::proxy_config::{BuiltinAgent, MainDownload, RoutingState};
 use crate::models::rule_set::RuleSetUpdateSummary;
 use crate::services::app_database::SchedulerRetryState;
 use crate::services::common::now_unix_ms;
@@ -109,7 +109,12 @@ pub(crate) fn managed_http_route(state: &AppState) -> AppResult<RouteResolver> {
 }
 
 const MAX_SUBSCRIPTION_BYTES: usize = 8 * 1024 * 1024;
-const MAIN_HEADERS: &[&str] = &["etag", "last-modified", "subscription-userinfo", "content-encoding"];
+const MAIN_HEADERS: &[&str] = &[
+    "etag",
+    "last-modified",
+    "subscription-userinfo",
+    "content-encoding",
+];
 const MAX_MANAGED_BYTES: usize = 5 * 1024 * 1024;
 const DEFAULT_USER_AGENT: &str = concat!("ZNet-Sink/", env!("CARGO_PKG_VERSION"));
 // RFC 9110 §10.1.5: one product and one compatibility comment, not
@@ -714,7 +719,11 @@ pub(crate) async fn sync_tracked(
     let route = match subscription_route(state, sub.use_proxy) {
         Ok(value) => value,
         Err(error) => {
-            return record_failure(main_failure(error, MainFailure::Route), Reason::SubscriptionDownload, None);
+            return record_failure(
+                main_failure(error, MainFailure::Route),
+                Reason::SubscriptionDownload,
+                None,
+            );
         }
     };
     if inventory::pending(&snapshot)
@@ -741,7 +750,10 @@ pub(crate) async fn sync_tracked(
     let website_url = sub.website_url.clone();
     let android = cfg!(target_os = "android");
     let candidates = subscription_user_agents(&sub, android);
-    let automatic_agent = sub.user_agent.as_deref().is_none_or(|ua| ua.trim().is_empty());
+    let automatic_agent = sub
+        .user_agent
+        .as_deref()
+        .is_none_or(|ua| ua.trim().is_empty());
     let last_agent = sub.last_resolved_user_agent.clone();
     let preserve_rules = snapshot.preserve_rules != Some(false);
     // A 304 validates source bytes, not the completeness of a past conversion.
@@ -760,179 +772,231 @@ pub(crate) async fn sync_tracked(
     notify_sync(observer, id, SubscriptionSyncStage::FetchingConfig);
     let mut provider_batch = inventory::Batch::default();
     let mut prepared = None;
-    let (fetch_result, download) =
-        if let Some(resume) = state.provider_resumes.take(&snapshot, generation) {
-            provider_batch = resume.batch;
-            let route = if resume.via_proxy {
-                match subscription_route(state, Some(true)) {
-                    Ok(route) => route,
-                    Err(error) => return record_failure(error, Reason::ProviderDownload, sub.last_main_download),
+    let (fetch_result, download) = if let Some(resume) =
+        state.provider_resumes.take(&snapshot, generation)
+    {
+        provider_batch = resume.batch;
+        let route = if resume.via_proxy {
+            match subscription_route(state, Some(true)) {
+                Ok(route) => route,
+                Err(error) => {
+                    return record_failure(error, Reason::ProviderDownload, sub.last_main_download)
                 }
-            } else {
-                route.clone()
-            };
-            (Ok((
+            }
+        } else {
+            route.clone()
+        };
+        (
+            Ok((
                 resume.response,
                 None,
                 last_agent.unwrap_or_else(|| DEFAULT_USER_AGENT.into()),
                 route,
-            )), sub.last_main_download)
-        } else if negotiation::enabled(&sub, android) {
-            let reusable = can_revalidate && snapshot.content.as_ref()
+            )),
+            sub.last_main_download,
+        )
+    } else if negotiation::enabled(&sub, android) {
+        let reusable = can_revalidate
+            && snapshot
+                .content
+                .as_ref()
                 .is_some_and(|content| subscription_parser::count_proxy_nodes(content) > 0);
-            let (selected, detail) = match negotiation::fetch(
-                &capabilities, &sub, candidates, fetch_token, fetch_route, fallback_route,
-                validator, reusable, preserve_rules, data_dir,
-            ).await {
-                Ok(selected) => selected,
-                Err(failure) => return record_failure(failure.error, failure.reason, failure.detail),
-            };
-            prepared = selected.prepared;
-            let (current, selected_generation) = state.db().admitted_profile(id, guard)?;
-            if !token.is_valid() || selected_generation != generation || !sync_snapshot_current(&current, &snapshot) {
-                return Err(AppError::conflict("proxy_config", id, "订阅已变化，未应用下载结果"));
-            }
-            let chosen = selected.route;
-            let icon = if fetch_site_icon && token.is_valid() {
-                let route = chosen.clone();
-                tokio::task::spawn_blocking(move || subscription_options::fetch_site_icon_blocking(
-                    &capabilities, website_url.as_deref(), &url, DEFAULT_USER_AGENT, &route, None,
-                )).await.unwrap_or(None)
-            } else { None };
-            (Ok((selected.response, icon, selected.agent, chosen)), Some(detail))
-        } else {
+        let (selected, detail) = match negotiation::fetch(
+            &capabilities,
+            &sub,
+            candidates,
+            fetch_token,
+            fetch_route,
+            fallback_route,
+            validator,
+            reusable,
+            preserve_rules,
+            data_dir,
+        )
+        .await
+        {
+            Ok(selected) => selected,
+            Err(failure) => return record_failure(failure.error, failure.reason, failure.detail),
+        };
+        prepared = selected.prepared;
+        let (current, selected_generation) = state.db().admitted_profile(id, guard)?;
+        if !token.is_valid()
+            || selected_generation != generation
+            || !sync_snapshot_current(&current, &snapshot)
+        {
+            return Err(AppError::conflict(
+                "proxy_config",
+                id,
+                "订阅已变化，未应用下载结果",
+            ));
+        }
+        let chosen = selected.route;
+        let icon = if fetch_site_icon && token.is_valid() {
+            let route = chosen.clone();
             tokio::task::spawn_blocking(move || {
-        use znet_client_capabilities::network::{self, ConditionalGetBatch, RouteResolveError};
-        use znet_client_core::capability::Error as CapabilityError;
-        let headers = if send_device_id {
-            match subscription_options::anonymous_device_headers_in_dir(&data_dir) {
-                Ok(headers) => headers,
-                Err(error) => return (Err(error), None),
-            }
+                subscription_options::fetch_site_icon_blocking(
+                    &capabilities,
+                    website_url.as_deref(),
+                    &url,
+                    DEFAULT_USER_AGENT,
+                    &route,
+                    None,
+                )
+            })
+            .await
+            .unwrap_or(None)
         } else {
-            BTreeMap::new()
+            None
         };
-        let batch = ConditionalGetBatch::default();
-        let request = |ua: &str, route: &RouteResolver, transport: &mut Option<network::TransportFailure>| {
-            *transport = None;
-            let lease = znet_client_capabilities::subscription::web_read(
-                &capabilities,
-                "builtin.subscription",
-                MAX_SUBSCRIPTION_BYTES,
-            )
-            .map_err(RouteResolveError::Capability)?;
-            let empty = Validators::default();
-            let bound = validators_for_agent(last_agent.as_deref(), ua, &validator, &empty);
-            network::get_conditional_diagnosed(
-                &lease,
-                &url,
-                ua,
-                MAX_SUBSCRIPTION_BYTES,
-                MAIN_HEADERS,
-                bound,
-                &headers,
-                network::TargetAddressPolicy::Any,
-                Some(&batch),
-                transport,
-                |hop| route(hop),
-            )?
-            .take(&lease)
-            .map(|response| (response, lease))
-            .map_err(RouteResolveError::Capability)
-        };
-        let mut first_failure = None;
-        let mut download = None;
-        let outcome = (|| {
-            let mut chosen_route = fetch_route;
-            let mut fallback_route = fallback_route;
-            let count = candidates.len();
-            for (i, ua) in candidates.into_iter().enumerate() {
-                download = Some(MainDownload {
-                    builtin_agent: automatic_agent.then(|| builtin_agent(&ua)).flatten(),
-                    attempts: Some(i + 1),
-                    source: None,
-                });
-                let mut transport = None;
-                let mut response = request(&ua, &chosen_route, &mut transport);
-                if first_failure.is_none() {
-                    first_failure = match &response {
-                        Err(RouteResolveError::Route(_)) => Some("route"),
-                        Err(RouteResolveError::Capability(CapabilityError::Transport)) => {
-                            Some("transport")
-                        }
-                        Err(RouteResolveError::Capability(CapabilityError::BudgetExceeded)) => {
-                            Some("budget")
-                        }
-                        Err(_) => Some("policy"),
-                        Ok(r) if r.0.status == 200 && r.0.body.is_empty() => Some("empty_body"),
-                        Ok(r) if r.0.status == 304 && !r.0.sent_conditional_headers => {
-                            Some("invalid_304")
-                        }
-                        Ok(r) if !matches!(r.0.status, 200 | 304) => Some("http"),
-                        _ => None,
-                    };
+        (
+            Ok((selected.response, icon, selected.agent, chosen)),
+            Some(detail),
+        )
+    } else {
+        tokio::task::spawn_blocking(move || {
+            use znet_client_capabilities::network::{self, ConditionalGetBatch, RouteResolveError};
+            use znet_client_core::capability::Error as CapabilityError;
+            let headers = if send_device_id {
+                match subscription_options::anonymous_device_headers_in_dir(&data_dir) {
+                    Ok(headers) => headers,
+                    Err(error) => return (Err(error), None),
                 }
-                if matches!(
-                    response,
-                    Err(RouteResolveError::Capability(CapabilityError::Transport))
-                ) {
-                    if let Some(fallback) = fallback_route.take() {
-                        chosen_route = fallback;
-                        response = request(&ua, &chosen_route, &mut transport);
-                    }
-                }
-                let (mut response, lease) = response.map_err(|error| request_failure(error, transport))?;
-                if retry_agent(response.status, response.body.is_empty(), i + 1, count) {
-                    continue;
-                }
-                if response.status == 200 {
-                    subscription_body::decode(
-                        &mut response,
+            } else {
+                BTreeMap::new()
+            };
+            let batch = ConditionalGetBatch::default();
+            let request =
+                |ua: &str,
+                 route: &RouteResolver,
+                 transport: &mut Option<network::TransportFailure>| {
+                    *transport = None;
+                    let lease = znet_client_capabilities::subscription::web_read(
+                        &capabilities,
+                        "builtin.subscription",
                         MAX_SUBSCRIPTION_BYTES,
+                    )
+                    .map_err(RouteResolveError::Capability)?;
+                    let empty = Validators::default();
+                    let bound = validators_for_agent(last_agent.as_deref(), ua, &validator, &empty);
+                    network::get_conditional_diagnosed(
                         &lease,
-                        &fetch_token,
-                    )?;
-                }
-                // A valid compressed member may contain no payload.
-                if response.status == 200 && response.body.is_empty() {
-                    first_failure.get_or_insert("empty_body");
-                    if retry_agent(response.status, true, i + 1, count) {
+                        &url,
+                        ua,
+                        MAX_SUBSCRIPTION_BYTES,
+                        MAIN_HEADERS,
+                        bound,
+                        &headers,
+                        network::TargetAddressPolicy::Any,
+                        Some(&batch),
+                        transport,
+                        |hop| route(hop),
+                    )?
+                    .take(&lease)
+                    .map(|response| (response, lease))
+                    .map_err(RouteResolveError::Capability)
+                };
+            let mut first_failure = None;
+            let mut download = None;
+            let outcome = (|| {
+                let mut chosen_route = fetch_route;
+                let mut fallback_route = fallback_route;
+                let count = candidates.len();
+                for (i, ua) in candidates.into_iter().enumerate() {
+                    download = Some(MainDownload {
+                        builtin_agent: automatic_agent.then(|| builtin_agent(&ua)).flatten(),
+                        attempts: Some(i + 1),
+                        source: None,
+                    });
+                    let mut transport = None;
+                    let mut response = request(&ua, &chosen_route, &mut transport);
+                    if first_failure.is_none() {
+                        first_failure = match &response {
+                            Err(RouteResolveError::Route(_)) => Some("route"),
+                            Err(RouteResolveError::Capability(CapabilityError::Transport)) => {
+                                Some("transport")
+                            }
+                            Err(RouteResolveError::Capability(CapabilityError::BudgetExceeded)) => {
+                                Some("budget")
+                            }
+                            Err(_) => Some("policy"),
+                            Ok(r) if r.0.status == 200 && r.0.body.is_empty() => Some("empty_body"),
+                            Ok(r) if r.0.status == 304 && !r.0.sent_conditional_headers => {
+                                Some("invalid_304")
+                            }
+                            Ok(r) if !matches!(r.0.status, 200 | 304) => Some("http"),
+                            _ => None,
+                        };
+                    }
+                    if matches!(
+                        response,
+                        Err(RouteResolveError::Capability(CapabilityError::Transport))
+                    ) {
+                        if let Some(fallback) = fallback_route.take() {
+                            chosen_route = fallback;
+                            response = request(&ua, &chosen_route, &mut transport);
+                        }
+                    }
+                    let (mut response, lease) =
+                        response.map_err(|error| request_failure(error, transport))?;
+                    if retry_agent(response.status, response.body.is_empty(), i + 1, count) {
                         continue;
                     }
+                    if response.status == 200 {
+                        subscription_body::decode(
+                            &mut response,
+                            MAX_SUBSCRIPTION_BYTES,
+                            &lease,
+                            &fetch_token,
+                        )?;
+                    }
+                    // A valid compressed member may contain no payload.
+                    if response.status == 200 && response.body.is_empty() {
+                        first_failure.get_or_insert("empty_body");
+                        if retry_agent(response.status, true, i + 1, count) {
+                            continue;
+                        }
+                    }
+                    let site_icon = if fetch_site_icon && matches!(response.status, 200 | 304) {
+                        subscription_options::fetch_site_icon_blocking(
+                            &capabilities,
+                            website_url.as_deref(),
+                            &url,
+                            DEFAULT_USER_AGENT,
+                            &chosen_route,
+                            None,
+                        )
+                    } else {
+                        None
+                    };
+                    return Ok((response, site_icon, ua, chosen_route));
                 }
-                let site_icon = if fetch_site_icon && matches!(response.status, 200 | 304) {
-                    subscription_options::fetch_site_icon_blocking(
-                        &capabilities,
-                        website_url.as_deref(),
-                        &url,
-                        DEFAULT_USER_AGENT,
-                        &chosen_route,
-                        None,
-                    )
-                } else {
-                    None
-                };
-                return Ok((response, site_icon, ua, chosen_route));
+                Err(AppError::internal("订阅未返回可用响应"))
+            })();
+            if let Some(kind) = first_failure {
+                let recovered = outcome.as_ref().is_ok_and(|(r, ..)| {
+                    (r.status == 200 && !r.body.is_empty())
+                        || (r.status == 304 && r.sent_conditional_headers)
+                });
+                super::file_logger::emit(
+                    "warn",
+                    "subscription",
+                    "subscription.first_failure",
+                    Some(serde_json::json!({"stage":"main", "kind": kind, "recovered": recovered})),
+                );
             }
-            Err(AppError::internal("订阅未返回可用响应"))
-        })();
-        if let Some(kind) = first_failure {
-            let recovered = outcome.as_ref().is_ok_and(|(r, ..)| {
-                (r.status == 200 && !r.body.is_empty())
-                    || (r.status == 304 && r.sent_conditional_headers)
-            });
-            super::file_logger::emit(
-                "warn",
-                "subscription",
-                "subscription.first_failure",
-                Some(serde_json::json!({"stage":"main", "kind": kind, "recovered": recovered})),
-            );
-        }
-        (outcome, download)
-    })
-    .await
-    .unwrap_or_else(|_| (Err(main_failure(AppError::internal("订阅下载未完成"), MainFailure::Worker)), None))
-        };
+            (outcome, download)
+        })
+        .await
+        .unwrap_or_else(|_| {
+            (
+                Err(main_failure(
+                    AppError::internal("订阅下载未完成"),
+                    MainFailure::Worker,
+                )),
+                None,
+            )
+        })
+    };
 
     let failed = |error, reason| record_failure(error, reason, download);
     let (mut response, site_icon, fetched_user_agent, chosen_route) = match fetch_result {
@@ -958,15 +1022,21 @@ pub(crate) async fn sync_tracked(
 
     if !matches!(response.status, 200 | 304) {
         return failed(
-            main_failure(AppError::invalid_argument("订阅下载失败"), MainFailure::Http {
-                status: response.status,
-            }),
+            main_failure(
+                AppError::invalid_argument("订阅下载失败"),
+                MainFailure::Http {
+                    status: response.status,
+                },
+            ),
             Reason::SubscriptionHttp,
         );
     }
     if response.status == 304 && (!can_revalidate || !response.sent_conditional_headers) {
         let error = AppError::invalid_argument("订阅服务器返回未经条件请求验证的 304 响应");
-        return failed(main_failure(error, MainFailure::Invalid304), Reason::SubscriptionHttp);
+        return failed(
+            main_failure(error, MainFailure::Invalid304),
+            Reason::SubscriptionHttp,
+        );
     }
     if response.status == 304 {
         if !snapshot
@@ -975,7 +1045,10 @@ pub(crate) async fn sync_tracked(
             .is_some_and(|content| subscription_parser::count_proxy_nodes(content) > 0)
         {
             return failed(
-                main_failure(AppError::invalid_argument("no_usable_nodes"), MainFailure::NoUsableNodes),
+                main_failure(
+                    AppError::invalid_argument("no_usable_nodes"),
+                    MainFailure::NoUsableNodes,
+                ),
                 Reason::SubscriptionParse,
             );
         }
@@ -1092,7 +1165,9 @@ pub(crate) async fn sync_tracked(
         .get("subscription-userinfo")
         .map(|v| subscription_parser::parse_subscription_userinfo(v));
     notify_sync(observer, id, SubscriptionSyncStage::ParsingConfig);
-    let body_sha256 = prepared.as_mut().and_then(|p| p.digest.take())
+    let body_sha256 = prepared
+        .as_mut()
+        .and_then(|p| p.digest.take())
         .unwrap_or_else(|| rule_artifact::sha256_hex(&response.body));
     let mut parse_reason = Reason::SubscriptionParse;
     let first = snapshot.content.is_none();
@@ -1166,7 +1241,10 @@ pub(crate) async fn sync_tracked(
         let issue = if deferred { None } else { download.or(issue).map(|e| (e, parse_reason)) };
         Ok((parsed, has_providers, deferred, issue))
     }.await;
-    let download = Some(MainDownload { source, ..download.unwrap_or_default() });
+    let download = Some(MainDownload {
+        source,
+        ..download.unwrap_or_default()
+    });
     let failed = |error, reason| record_failure(error, reason, download);
     let (mut parsed, has_providers, deferred, mut warning) = match parsed_result {
         Ok(p) => p,
@@ -2741,7 +2819,11 @@ fn sync_snapshot_current(current: &ProxyConfig, snapshot: &ProxyConfig) -> bool 
     sync_snapshot_for_platform(current, snapshot, cfg!(target_os = "android"))
 }
 
-fn sync_snapshot_for_platform(current: &ProxyConfig, snapshot: &ProxyConfig, android: bool) -> bool {
+fn sync_snapshot_for_platform(
+    current: &ProxyConfig,
+    snapshot: &ProxyConfig,
+    android: bool,
+) -> bool {
     let negotiated = snapshot
         .subscription
         .as_ref()
@@ -3204,7 +3286,13 @@ fn subscription_user_agents(sub: &SubscriptionOptions, android: bool) -> Vec<Str
         .filter(|ua| *ua == SURGE || FALLBACK.contains(ua) || (android && *ua == COMBO_USER_AGENT));
     // On Android URL hints may retain a legacy candidate, never promote it
     // ahead of the fixed cold order. A valid cached identity alone goes first.
-    let android_first = [DEFAULT_USER_AGENT, COMBO_USER_AGENT, CLASH, MIHOMO, SING_BOX];
+    let android_first = [
+        DEFAULT_USER_AGENT,
+        COMBO_USER_AGENT,
+        CLASH,
+        MIHOMO,
+        SING_BOX,
+    ];
     for ua in cached
         .into_iter()
         .chain(android.then_some(android_first).into_iter().flatten())
@@ -3246,7 +3334,8 @@ mod tests {
         let snapshot: ProxyConfig = serde_json::from_value(json!({
             "id":"serial", "name":"sample", "position":0, "revision":2,
             "createdAtUnixMs":1, "updatedAtUnixMs":1, "subscription":{"url":""}
-        })).unwrap();
+        }))
+        .unwrap();
         let mut current = snapshot.clone();
         assert!(sync_snapshot_for_platform(&current, &snapshot, true));
         current.revision += 1;
@@ -3357,12 +3446,19 @@ mod tests {
         assert_eq!(json!(builtin_agent(COMBO_USER_AGENT)), "zero_combo");
         let mut sub: SubscriptionOptions = serde_json::from_value(json!({
             "url":"", "contentSha256":"a", "lastResolvedUserAgent":COMBO_USER_AGENT
-        })).unwrap();
+        }))
+        .unwrap();
         let agents = subscription_user_agents(&sub, true);
-        assert_eq!(&agents[..3], [COMBO_USER_AGENT, DEFAULT_USER_AGENT, "Clash.Meta"]);
+        assert_eq!(
+            &agents[..3],
+            [COMBO_USER_AGENT, DEFAULT_USER_AGENT, "Clash.Meta"]
+        );
         assert_eq!(agents.iter().filter(|s| *s == COMBO_USER_AGENT).count(), 1);
         assert!(!subscription_user_agents(&sub, false).contains(&expected));
-        let saved = Validators { etag: Some("tag".into()), last_modified: Some("date".into()) };
+        let saved = Validators {
+            etag: Some("tag".into()),
+            last_modified: Some("date".into()),
+        };
         let empty = Validators::default();
         for previous in [COMBO_USER_AGENT, DEFAULT_USER_AGENT] {
             for current in &agents {
@@ -3383,7 +3479,10 @@ mod tests {
         for status in 100..=599 {
             for empty in [false, true] {
                 let compatible = (status == 200 && empty) || matches!(status, 204 | 406 | 415);
-                assert_eq!(negotiation::compatible_status(status), matches!(status, 204 | 406 | 415));
+                assert_eq!(
+                    negotiation::compatible_status(status),
+                    matches!(status, 204 | 406 | 415)
+                );
                 assert_eq!(
                     retry_agent(status, empty, 1, 7),
                     compatible || matches!(status, 400 | 403 | 422)

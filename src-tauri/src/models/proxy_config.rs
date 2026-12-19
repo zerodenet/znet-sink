@@ -654,7 +654,9 @@ pub enum MainFailure {
     Validate,
     #[serde(rename = "invalid_304")]
     Invalid304,
-    Http { status: u16 },
+    Http {
+        status: u16,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -1389,12 +1391,13 @@ mod subscription_option_tests {
             "name": "Example", "url": "https://example.invalid/sub", "nodeFilter": "HK"
         }))
         .is_err());
+        assert!(serde_json::from_value::<SubscriptionOptionsPatch>(
+            json!({"reloadAfterUpdate": false})
+        )
+        .is_err());
         assert!(
-            serde_json::from_value::<SubscriptionOptionsPatch>(json!({"reloadAfterUpdate": false}))
+            serde_json::from_value::<SubscriptionOptionsPatch>(json!({"nodeFilter": "HK"}))
                 .is_err()
-        );
-        assert!(
-            serde_json::from_value::<SubscriptionOptionsPatch>(json!({"nodeFilter": "HK"})).is_err()
         );
         let input: AddSubscriptionInput = serde_json::from_value(json!({
             "name": "Example", "url": "https://example.invalid/sub"

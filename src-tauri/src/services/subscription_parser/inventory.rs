@@ -1110,14 +1110,22 @@ rules: ['MATCH,G']";
             let profile = serde_json::from_value(json!({
                 "id":"fixture", "name":"fixture", "createdAtUnixMs":1, "updatedAtUnixMs":1,
                 "content":parsed.content,"subscription":{"url":"https://example.invalid/fixture"}
-            })).unwrap();
+            }))
+            .unwrap();
             let dir = tempfile::tempdir().unwrap();
             let bundle = crate::configuration::compose::build_runtime_config(
-                &Default::default(), &profile, dir.path(), None,
-            ).unwrap();
+                &Default::default(),
+                &profile,
+                dir.path(),
+                None,
+            )
+            .unwrap();
             crate::configuration::compose::validate_kernel_candidate(&bundle).unwrap();
             assert_eq!(bundle.kernel_config["outbound_groups"], *graph);
-            assert_eq!(bundle.kernel_config["route"]["final"], parsed.content["route"]["final"]);
+            assert_eq!(
+                bundle.kernel_config["route"]["final"],
+                parsed.content["route"]["final"]
+            );
             for invalid in [
                 input.replace("[B,A]", "[missing,A]"),
                 input.replace("name: G", "name: A"),

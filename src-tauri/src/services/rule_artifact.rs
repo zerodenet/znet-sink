@@ -40,7 +40,9 @@ use crate::services::common::now_unix_ms;
 use crate::services::subscription_parser::RemoteRuleSetRef;
 use znet_client_core::capability::Error as CapabilityError;
 
-use crate::models::proxy_config::{ClassicalKind, EntryFailure, RuleFailure, SubscriptionDiagnostic};
+use crate::models::proxy_config::{
+    ClassicalKind, EntryFailure, RuleFailure, SubscriptionDiagnostic,
+};
 
 impl ClassicalKind {
     pub(crate) fn classify(source_type: &str) -> Self {
@@ -563,8 +565,7 @@ fn detect_provider_format(text: &str) -> Result<ClashProviderFormat, RuleFailure
     if !looks_mapping {
         return Ok(ClashProviderFormat::Text);
     }
-    let yaml: serde_yaml::Value =
-        serde_yaml::from_str(text).map_err(|_| RuleFailure::Yaml)?;
+    let yaml: serde_yaml::Value = serde_yaml::from_str(text).map_err(|_| RuleFailure::Yaml)?;
     if yaml.as_mapping().is_some() {
         if yaml.get("payload").is_some() || yaml.get("rules").is_some() {
             Ok(ClashProviderFormat::Yaml)
@@ -614,9 +615,7 @@ fn provider_text_entries(content: &str, domain_set: bool) -> Vec<Option<String>>
     content
         .split('\n')
         .map(|line| line.strip_prefix('\u{feff}').unwrap_or(line).trim())
-        .filter(|line| {
-            !line.is_empty() && !line.starts_with('#') && !line.starts_with("//")
-        })
+        .filter(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("//"))
         .map(|line| {
             if domain_set {
                 match line.strip_prefix('.') {
@@ -688,11 +687,9 @@ fn provider_domain_rule(raw: &str, index: usize) -> Result<Value, RuleFailure> {
         || value.starts_with('.')
         || value.ends_with('.')
         || value.split('.').any(str::is_empty)
-        || value.chars().any(|c| {
-            c.is_whitespace()
-                || c.is_control()
-                || matches!(c, ',' | '/' | '\\' | ':')
-        })
+        || value
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, ',' | '/' | '\\' | ':'))
     {
         return Err(fail(EntryFailure::InvalidValue));
     }
@@ -701,12 +698,7 @@ fn provider_domain_rule(raw: &str, index: usize) -> Result<Value, RuleFailure> {
 
 fn provider_ip_rule(raw: &str, index: usize) -> Result<Value, RuleFailure> {
     let value = parse_provider_cidr(raw).ok_or_else(|| {
-        provider_entry_failure(
-            EntryFailure::InvalidValue,
-            ClassicalKind::IpCidr,
-            index,
-            0,
-        )
+        provider_entry_failure(EntryFailure::InvalidValue, ClassicalKind::IpCidr, index, 0)
     })?;
     let rule_type = if value.contains(':') {
         "ipv6_cidr"
@@ -725,19 +717,12 @@ fn provider_bare_ip(raw: &str) -> Option<String> {
         .map(|ip| format!("{ip}/{}", if ip.is_ipv4() { 32 } else { 128 }))
 }
 
-fn provider_domain_entries(
-    entries: &[Option<String>],
-) -> Result<Vec<Value>, RuleFailure> {
+fn provider_domain_entries(entries: &[Option<String>]) -> Result<Vec<Value>, RuleFailure> {
     let mut rules = Vec::with_capacity(entries.len());
     for (offset, entry) in entries.iter().enumerate() {
         let index = offset + 1;
         let raw = entry.as_deref().ok_or_else(|| {
-            provider_entry_failure(
-                EntryFailure::NonString,
-                ClassicalKind::NonString,
-                index,
-                0,
-            )
+            provider_entry_failure(EntryFailure::NonString, ClassicalKind::NonString, index, 0)
         })?;
         rules.push(provider_domain_rule(raw, index)?);
     }
@@ -749,12 +734,7 @@ fn provider_ip_entries(entries: &[Option<String>]) -> Result<Vec<Value>, RuleFai
     for (offset, entry) in entries.iter().enumerate() {
         let index = offset + 1;
         let raw = entry.as_deref().ok_or_else(|| {
-            provider_entry_failure(
-                EntryFailure::NonString,
-                ClassicalKind::NonString,
-                index,
-                0,
-            )
+            provider_entry_failure(EntryFailure::NonString, ClassicalKind::NonString, index, 0)
         })?;
         rules.push(provider_ip_rule(raw, index)?);
     }
@@ -799,12 +779,7 @@ fn provider_inferred_rules(entries: &[Option<String>]) -> Result<Vec<Value>, Rul
     for (offset, entry) in entries.iter().enumerate() {
         let index = offset + 1;
         let raw = entry.as_deref().ok_or_else(|| {
-            provider_entry_failure(
-                EntryFailure::NonString,
-                ClassicalKind::NonString,
-                index,
-                0,
-            )
+            provider_entry_failure(EntryFailure::NonString, ClassicalKind::NonString, index, 0)
         })?;
         if raw.contains(',') {
             all_bare = false;
@@ -816,12 +791,7 @@ fn provider_inferred_rules(entries: &[Option<String>]) -> Result<Vec<Value>, Rul
         for (offset, entry) in entries.iter().enumerate() {
             let index = offset + 1;
             let raw = entry.as_deref().ok_or_else(|| {
-                provider_entry_failure(
-                    EntryFailure::NonString,
-                    ClassicalKind::NonString,
-                    index,
-                    0,
-                )
+                provider_entry_failure(EntryFailure::NonString, ClassicalKind::NonString, index, 0)
             })?;
             if let Some(cidr) = provider_bare_ip(raw) {
                 rules.push(provider_ip_rule(&cidr, index)?);
@@ -837,12 +807,7 @@ fn provider_inferred_rules(entries: &[Option<String>]) -> Result<Vec<Value>, Rul
     for (offset, entry) in entries.iter().enumerate() {
         let index = offset + 1;
         let raw = entry.as_deref().ok_or_else(|| {
-            provider_entry_failure(
-                EntryFailure::NonString,
-                ClassicalKind::NonString,
-                index,
-                0,
-            )
+            provider_entry_failure(EntryFailure::NonString, ClassicalKind::NonString, index, 0)
         })?;
         let Some((behavior, value)) = narrow_provider_rule(raw) else {
             all_narrow = false;
@@ -1063,12 +1028,9 @@ async fn refresh_remote_rule_set_routed(
         MAX_RULE_INPUT_BYTES
     };
     let response = tokio::task::spawn_blocking(move || {
-        let lease = znet_client_capabilities::subscription::web_read(
-            &capabilities,
-            "builtin.rules",
-            limit,
-        )
-        .map_err(|_| RuleFailure::Lease)?;
+        let lease =
+            znet_client_capabilities::subscription::web_read(&capabilities, "builtin.rules", limit)
+                .map_err(|_| RuleFailure::Lease)?;
         use znet_client_capabilities::network;
         let response = if let Some(route) = route {
             network::get_conditional_in_batch_with_route_resolver_headers_and_policy(
@@ -1408,8 +1370,8 @@ mod tests {
 
     fn provider_zrs_matches(bytes: &[u8], domain: Option<&str>, ip: Option<&str>) -> bool {
         use zero_rule::RuleMatcher;
-        let set = zero_rule::zrs::VerifiedRuleSet::from_bytes(bytes, VerifyMode::FullChecksum)
-            .unwrap();
+        let set =
+            zero_rule::zrs::VerifiedRuleSet::from_bytes(bytes, VerifyMode::FullChecksum).unwrap();
         let ip = ip.map(|value| value.parse::<std::net::IpAddr>().unwrap());
         set.matches(&zero_rule::PreparedRuleQuery::new(domain, ip).unwrap())
     }
@@ -1422,10 +1384,26 @@ mod tests {
             "d",
         )
         .unwrap();
-        assert!(provider_zrs_matches(&domain_yaml, Some("example.com"), None));
-        assert!(!provider_zrs_matches(&domain_yaml, Some("www.example.com"), None));
-        assert!(provider_zrs_matches(&domain_yaml, Some("example.org"), None));
-        assert!(provider_zrs_matches(&domain_yaml, Some("sub.example.org"), None));
+        assert!(provider_zrs_matches(
+            &domain_yaml,
+            Some("example.com"),
+            None
+        ));
+        assert!(!provider_zrs_matches(
+            &domain_yaml,
+            Some("www.example.com"),
+            None
+        ));
+        assert!(provider_zrs_matches(
+            &domain_yaml,
+            Some("example.org"),
+            None
+        ));
+        assert!(provider_zrs_matches(
+            &domain_yaml,
+            Some("sub.example.org"),
+            None
+        ));
 
         let domain_text = compile_remote(
             b"// comment\n# comment\nexample.com\n+.example.org\n",
@@ -1433,8 +1411,16 @@ mod tests {
             "d",
         )
         .unwrap();
-        assert!(provider_zrs_matches(&domain_text, Some("example.com"), None));
-        assert!(provider_zrs_matches(&domain_text, Some("sub.example.org"), None));
+        assert!(provider_zrs_matches(
+            &domain_text,
+            Some("example.com"),
+            None
+        ));
+        assert!(provider_zrs_matches(
+            &domain_text,
+            Some("sub.example.org"),
+            None
+        ));
 
         let domain_set = compile_remote(
             b".example.org\nexample.com\n",
@@ -1443,19 +1429,31 @@ mod tests {
         )
         .unwrap();
         assert!(provider_zrs_matches(&domain_set, Some("example.org"), None));
-        assert!(provider_zrs_matches(&domain_set, Some("sub.example.org"), None));
+        assert!(provider_zrs_matches(
+            &domain_set,
+            Some("sub.example.org"),
+            None
+        ));
         assert!(provider_zrs_matches(&domain_set, Some("example.com"), None));
-        assert!(!provider_zrs_matches(&domain_set, Some("sub.example.com"), None));
+        assert!(!provider_zrs_matches(
+            &domain_set,
+            Some("sub.example.com"),
+            None
+        ));
 
         let domain_auto_text = compile_remote(b"example.com\n", "clash-domain-auto", "d").unwrap();
-        assert!(provider_zrs_matches(&domain_auto_text, Some("example.com"), None));
-        let domain_auto_yaml = compile_remote(
-            b"payload:\n  - +.example.org\n",
-            "clash-domain-auto",
-            "d",
-        )
-        .unwrap();
-        assert!(provider_zrs_matches(&domain_auto_yaml, Some("sub.example.org"), None));
+        assert!(provider_zrs_matches(
+            &domain_auto_text,
+            Some("example.com"),
+            None
+        ));
+        let domain_auto_yaml =
+            compile_remote(b"payload:\n  - +.example.org\n", "clash-domain-auto", "d").unwrap();
+        assert!(provider_zrs_matches(
+            &domain_auto_yaml,
+            Some("sub.example.org"),
+            None
+        ));
 
         let ipcidr_yaml = compile_remote(
             b"payload: ['10.0.0.0/8', '2001:db8::/32']",
@@ -1465,27 +1463,30 @@ mod tests {
         .unwrap();
         assert!(provider_zrs_matches(&ipcidr_yaml, None, Some("10.1.2.3")));
         assert!(!provider_zrs_matches(&ipcidr_yaml, None, Some("11.0.0.1")));
-        assert!(provider_zrs_matches(&ipcidr_yaml, None, Some("2001:db8::1")));
-        assert!(!provider_zrs_matches(&ipcidr_yaml, None, Some("2001:db9::1")));
+        assert!(provider_zrs_matches(
+            &ipcidr_yaml,
+            None,
+            Some("2001:db8::1")
+        ));
+        assert!(!provider_zrs_matches(
+            &ipcidr_yaml,
+            None,
+            Some("2001:db9::1")
+        ));
 
         for format in ["clash-ipcidr-text", "clash-ipcidr-auto"] {
             let bytes = compile_remote(b"10.0.0.0/8\n", format, "i").unwrap();
             assert!(provider_zrs_matches(&bytes, None, Some("10.1.2.3")));
         }
-        let ipcidr_auto_yaml = compile_remote(
-            b"payload: ['10.0.0.0/8']",
-            "clash-ipcidr-auto",
-            "i",
-        )
-        .unwrap();
-        assert!(provider_zrs_matches(&ipcidr_auto_yaml, None, Some("10.1.2.3")));
+        let ipcidr_auto_yaml =
+            compile_remote(b"payload: ['10.0.0.0/8']", "clash-ipcidr-auto", "i").unwrap();
+        assert!(provider_zrs_matches(
+            &ipcidr_auto_yaml,
+            None,
+            Some("10.1.2.3")
+        ));
 
-        let mixed = compile_remote(
-            b"example.com\n10.0.0.0/8\n",
-            "clash-auto-auto",
-            "a",
-        )
-        .unwrap();
+        let mixed = compile_remote(b"example.com\n10.0.0.0/8\n", "clash-auto-auto", "a").unwrap();
         assert!(provider_zrs_matches(&mixed, Some("example.com"), None));
         assert!(provider_zrs_matches(&mixed, None, Some("10.1.2.3")));
         assert!(!provider_zrs_matches(&mixed, Some("www.example.com"), None));
@@ -1496,8 +1497,16 @@ mod tests {
             "a",
         )
         .unwrap();
-        assert!(provider_zrs_matches(&auto_text_rules, Some("example.com"), None));
-        assert!(provider_zrs_matches(&auto_text_rules, None, Some("10.1.2.3")));
+        assert!(provider_zrs_matches(
+            &auto_text_rules,
+            Some("example.com"),
+            None
+        ));
+        assert!(provider_zrs_matches(
+            &auto_text_rules,
+            None,
+            Some("10.1.2.3")
+        ));
 
         let auto_yaml_rules = compile_remote(
             b"payload: ['DOMAIN,example.com', 'IP-CIDR,10.0.0.0/8']",
@@ -1505,8 +1514,16 @@ mod tests {
             "a",
         )
         .unwrap();
-        assert!(provider_zrs_matches(&auto_yaml_rules, Some("example.com"), None));
-        assert!(provider_zrs_matches(&auto_yaml_rules, None, Some("10.1.2.3")));
+        assert!(provider_zrs_matches(
+            &auto_yaml_rules,
+            Some("example.com"),
+            None
+        ));
+        assert!(provider_zrs_matches(
+            &auto_yaml_rules,
+            None,
+            Some("10.1.2.3")
+        ));
 
         let bare_ip = compile_remote(b"192.0.2.1\n", "clash-auto-text", "a").unwrap();
         assert!(provider_zrs_matches(&bare_ip, None, Some("192.0.2.1")));
@@ -1575,7 +1592,11 @@ mod tests {
         assert_eq!(failure.diagnostic()["kind"], "unsupported_pattern");
         assert!(!failure.diagnostic().to_string().contains("private-marker"));
         assert!(matches!(
-            compile_remote(&[0x28, 0xB5, 0x2F, 0xFD, 0, 0, 0, 0], "clash-auto-auto", "m"),
+            compile_remote(
+                &[0x28, 0xB5, 0x2F, 0xFD, 0, 0, 0, 0],
+                "clash-auto-auto",
+                "m"
+            ),
             Err(RuleFailure::UnsupportedFormat)
         ));
     }

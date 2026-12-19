@@ -196,7 +196,9 @@ fn connect_failure_classification(
                     .and_then(|value| value.get("failureStage"))
                     .and_then(Value::as_str)
                     .and_then(|raw| fixed_connect_reason(raw, CONNECT_RUNTIME_REASONS))
-                    .filter(|stage| !matches!(*stage, "runtime_start_failed" | "runtime_tun_failed"))
+                    .filter(|stage| {
+                        !matches!(*stage, "runtime_start_failed" | "runtime_tun_failed")
+                    })
                 {
                     return ("runtime", stage);
                 }
@@ -318,9 +320,7 @@ fn map_start_receipt_error(receipt: VpnStartReceipt, fallback_prefix: &str) -> A
         .as_deref()
         .and_then(|raw| fixed_connect_reason(raw, CONNECT_RUNTIME_REASONS))
         .map(ToOwned::to_owned);
-    let failure_stage_ms = receipt
-        .failure_stage_ms
-        .filter(|ms| *ms <= 86_400_000);
+    let failure_stage_ms = receipt.failure_stage_ms.filter(|ms| *ms <= 86_400_000);
     let message = receipt.message.or(receipt.error);
     let runtime_reason = message
         .as_deref()
@@ -5116,14 +5116,13 @@ mod tests {
         assert!(!details.to_string().contains(sentinel));
 
         // Negative control: arbitrary native text is not accepted as a stage.
-        let mut receipt = start_receipt(
-            Some("core-start-failed"),
-            Some(sentinel),
-            None,
-        );
+        let mut receipt = start_receipt(Some("core-start-failed"), Some(sentinel), None);
         receipt.failure_stage = Some(sentinel.to_owned());
         receipt.failure_stage_ms = Some(1);
-        let error = tag_connect_failure(map_start_receipt_error(receipt, "启动 Android 代理内核失败"), "service");
+        let error = tag_connect_failure(
+            map_start_receipt_error(receipt, "启动 Android 代理内核失败"),
+            "service",
+        );
         let details = error.details.as_ref().unwrap();
         assert_ne!(details["connectReason"], json!(sentinel));
         assert!(!details.to_string().contains(sentinel));

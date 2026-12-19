@@ -929,30 +929,30 @@ mod tests {
         .unwrap();
         let domain_meta =
             rule_artifact::store_verified_zrs(&db, &Default::default(), &domain_zrs).unwrap();
-        let ip_meta =
-            rule_artifact::store_verified_zrs(&db, &Default::default(), &ip_zrs).unwrap();
-        let rule_set = |tag: &str, format: &str, meta: &crate::models::rule_set::RuleArtifactMeta| {
-            ProxyRuleSet {
-                tag: tag.into(),
-                name: tag.into(),
-                source: ProxyRuleSetSource::Remote {
-                    url: format!("https://example.invalid/{tag}").into(),
-                    format: format.into(),
-                    update_interval_secs: None,
-                    user_agent: None,
-                },
-                read_only: true,
-                etag: None,
-                last_modified: None,
-                raw_sha256: None,
-                clash_conversion_verified: true,
-                artifact_sha256: Some(meta.sha256.clone()),
-                entry_count: Some(meta.entry_count),
-                last_checked_at_unix_ms: None,
-                last_updated_at_unix_ms: None,
-                last_error: None,
-            }
-        };
+        let ip_meta = rule_artifact::store_verified_zrs(&db, &Default::default(), &ip_zrs).unwrap();
+        let rule_set =
+            |tag: &str, format: &str, meta: &crate::models::rule_set::RuleArtifactMeta| {
+                ProxyRuleSet {
+                    tag: tag.into(),
+                    name: tag.into(),
+                    source: ProxyRuleSetSource::Remote {
+                        url: format!("https://example.invalid/{tag}").into(),
+                        format: format.into(),
+                        update_interval_secs: None,
+                        user_agent: None,
+                    },
+                    read_only: true,
+                    etag: None,
+                    last_modified: None,
+                    raw_sha256: None,
+                    clash_conversion_verified: true,
+                    artifact_sha256: Some(meta.sha256.clone()),
+                    entry_count: Some(meta.entry_count),
+                    last_checked_at_unix_ms: None,
+                    last_updated_at_unix_ms: None,
+                    last_error: None,
+                }
+            };
         let mut cfg = sample_proxy_config();
         cfg.content.as_mut().unwrap()["route"]["rules"] = json!([
             {

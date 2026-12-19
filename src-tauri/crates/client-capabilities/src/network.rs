@@ -707,8 +707,10 @@ impl ConditionalGetBatch {
     fn debit(&self, bytes: usize) -> Result<(), Error> {
         use std::sync::atomic::Ordering;
         if let Some(left) = &self.remaining {
-            left.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(bytes))
-                .map_err(|_| Error::BudgetExceeded)?;
+            left.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                n.checked_sub(bytes)
+            })
+            .map_err(|_| Error::BudgetExceeded)?;
         }
         Ok(())
     }
@@ -1938,7 +1940,9 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
             let status = response.status().as_u16();
             if status == 429 {
                 if let Some(batch) = batch.filter(|b| b.remaining.is_some()) {
-                    batch.limited.store(true, std::sync::atomic::Ordering::Release);
+                    batch
+                        .limited
+                        .store(true, std::sync::atomic::Ordering::Release);
                 }
             }
             if status != 304

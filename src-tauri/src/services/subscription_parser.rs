@@ -242,7 +242,10 @@ pub(crate) fn parse_provider_source(
         return Ok(None);
     };
     let providers = providers::extract_clash_proxy_providers(value.as_object_mut().unwrap())?;
-    Ok(Some(ProviderSource { clash: value, providers }))
+    Ok(Some(ProviderSource {
+        clash: value,
+        providers,
+    }))
 }
 
 enum ClashScan<'a> {
@@ -666,7 +669,10 @@ pub(crate) fn parse_failure(mut error: AppError, fallback: MainFailure) -> AppEr
 }
 
 fn clash_error(reason: &'static str) -> AppError {
-    ClashImport::Remote { preserve_rules: true }.error(reason)
+    ClashImport::Remote {
+        preserve_rules: true,
+    }
+    .error(reason)
 }
 
 fn parse_clash_yaml(
@@ -1003,7 +1009,10 @@ fn compose_clash_inner(
         return Err(if root.contains_key("proxy-providers") {
             import.error("no_usable_nodes")
         } else {
-            super::proxy_config::main_failure(AppError::invalid_argument(CLASH), MainFailure::ProxyList)
+            super::proxy_config::main_failure(
+                AppError::invalid_argument(CLASH),
+                MainFailure::ProxyList,
+            )
         });
     }
 
@@ -1335,11 +1344,7 @@ fn compose_clash_route(
     ))
 }
 
-fn record_referenced_rule_set(
-    referenced: &mut Vec<(String, usize)>,
-    tag: String,
-    index: usize,
-) {
+fn record_referenced_rule_set(referenced: &mut Vec<(String, usize)>, tag: String, index: usize) {
     if !referenced.iter().any(|(existing, _)| existing == &tag) {
         referenced.push((tag, index));
     }
@@ -1412,7 +1417,10 @@ fn convert_clash_rule_providers(
     for (tag, index) in referenced {
         let index = *index;
         let fail = |reason| import.error_at(reason, Some(index));
-        let Some(provider) = providers.and_then(|map| map.get(tag)).and_then(Value::as_object) else {
+        let Some(provider) = providers
+            .and_then(|map| map.get(tag))
+            .and_then(Value::as_object)
+        else {
             return Err(fail("rule_provider_missing"));
         };
         let provider_type = string_field(provider, "type")
@@ -1752,7 +1760,10 @@ fn build_hysteria2(s: &Map<String, Value>) -> Option<Map<String, Value>> {
             return None;
         }
         let secret = string_field(s, "obfs-password")?;
-        p.insert("transport".into(), json!({"obfs":{"type":kind, "password":secret}}));
+        p.insert(
+            "transport".into(),
+            json!({"obfs":{"type":kind, "password":secret}}),
+        );
     }
     if let Some(insecure) = resolve_insecure(s) {
         p.insert("insecure".to_string(), json!(insecure));
@@ -2533,7 +2544,8 @@ mod clash_protocol_tests {
             "{body}\nproxy-groups: [{{name: Group, type: select, proxies: {}}}]\nrules: ['MATCH,Group']",
             json!(names)
         );
-        let provider = "proxy-providers: {Pool: {type: http, url: 'https://example.invalid/pool'}}\n\
+        let provider =
+            "proxy-providers: {Pool: {type: http, url: 'https://example.invalid/pool'}}\n\
             proxy-groups: [{name: Group, type: select, use: [Pool]}]\nrules: ['MATCH,Group']";
         let direct = parse_remote_content(&plain, Auto).unwrap();
         let resolved = parse_provider_source(provider, Auto)
@@ -2548,8 +2560,12 @@ mod clash_protocol_tests {
             assert_eq!(doc["outbound_groups"][0]["outbounds"], json!(names));
             zero_config::RuntimeConfig::parse(&doc.to_string()).unwrap();
             let bundle = crate::configuration::compose::build_protected_runtime_config(
-                &Default::default(), doc, dir.path(), None,
-            ).unwrap();
+                &Default::default(),
+                doc,
+                dir.path(),
+                None,
+            )
+            .unwrap();
             zero_config::RuntimeConfig::parse(&bundle.kernel_config.to_string()).unwrap();
         }
         assert_eq!(direct.content["outbounds"], resolved.content["outbounds"]);
@@ -2557,8 +2573,12 @@ mod clash_protocol_tests {
     }
 
     fn protocol<'a>(doc: &'a Value, tag: &str) -> &'a Value {
-        &doc["outbounds"].as_array().unwrap().iter()
-            .find(|out| out["tag"] == tag).unwrap()["protocol"]
+        &doc["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|out| out["tag"] == tag)
+            .unwrap()["protocol"]
     }
 
     fn vless() -> Value {
@@ -2577,14 +2597,23 @@ mod clash_protocol_tests {
         assert_eq!(protocol(&from_uri, "R"), real);
         assert!(real.get("tls").is_none());
         assert_eq!(real["flow"], "xtls-rprx-vision");
-        assert_eq!(real["reality"], json!({"server_name":"s.example.invalid",
-            "public_key":KEY, "short_id":"0011", "client_fingerprint":"firefox"}));
-        let out = doc["outbounds"].as_array_mut().unwrap().iter_mut()
-            .find(|out| out["tag"] == "R").unwrap();
+        assert_eq!(
+            real["reality"],
+            json!({"server_name":"s.example.invalid",
+            "public_key":KEY, "short_id":"0011", "client_fingerprint":"firefox"})
+        );
+        let out = doc["outbounds"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|out| out["tag"] == "R")
+            .unwrap();
         out["protocol"]["tls"] = json!({"server_name":"s.example.invalid"});
-        assert!(matches!(zero_config::RuntimeConfig::parse(&doc.to_string()),
+        assert!(
+            matches!(zero_config::RuntimeConfig::parse(&doc.to_string()),
             Err(zero_config::ConfigError::InvalidOutbound(message))
-                if message.contains("cannot set both `tls` and `reality`")));
+                if message.contains("cannot set both `tls` and `reality`"))
+        );
 
         for network in ["ws", "grpc", "h2"] {
             let mut conflict = node.clone();
@@ -2617,7 +2646,9 @@ mod clash_protocol_tests {
         assert_eq!(protocol["tls"]["alpn"], json!(["h2"]));
         assert_eq!(protocol["tls"]["insecure"], false);
         node["tls"] = json!(false);
-        assert!(convert_clash_proxy(&node).unwrap()["protocol"].get("tls").is_none());
+        assert!(convert_clash_proxy(&node).unwrap()["protocol"]
+            .get("tls")
+            .is_none());
         let mut plain = json!({"tls":true});
         assert_eq!(build_tls(plain.as_object().unwrap()), Some(Map::new()));
         plain.as_object_mut().unwrap().clear();
@@ -2742,11 +2773,20 @@ mod clash_protocol_tests {
         assert_eq!(protocol(&doc, "V")["ws"]["host"], "ws.example.invalid");
         assert!(protocol(&doc, "V")["ws"]["headers"].get("Host").is_none());
         assert_eq!(protocol(&doc, "S")["cipher"], "aes-128-gcm");
-        assert_eq!(protocol(&doc, "T")["grpc"]["service_names"], json!(["test"]));
+        assert_eq!(
+            protocol(&doc, "T")["grpc"]["service_names"],
+            json!(["test"])
+        );
         assert_eq!(protocol(&doc, "T")["grpc"]["multi_mode"], true);
-        assert_eq!(protocol(&doc, "T")["grpc"]["authority"], "g.example.invalid");
+        assert_eq!(
+            protocol(&doc, "T")["grpc"]["authority"],
+            "g.example.invalid"
+        );
         assert_eq!(protocol(&doc, "H")["server_name"], "h.example.invalid");
-        assert_eq!(protocol(&doc, "H")["transport"]["obfs"]["type"], "salamander");
+        assert_eq!(
+            protocol(&doc, "H")["transport"]["obfs"]["type"],
+            "salamander"
+        );
         assert_eq!(protocol(&doc, "M")["transport"], "tcp");
         assert_eq!(protocol(&doc, "M")["mtu"], 1400);
         let mut plugin = nodes[1].clone();
@@ -3285,7 +3325,10 @@ mod remote_clash_tests {
                 let result = parse_remote_content(&input, ClashYaml);
                 if category == "declared_mrs" && matches!(class, "domain" | "ipcidr") {
                     let parsed = result.unwrap();
-                    assert_eq!(parsed.remote_rule_sets[0].format, format!("clash-{class}-mrs"));
+                    assert_eq!(
+                        parsed.remote_rule_sets[0].format,
+                        format!("clash-{class}-mrs")
+                    );
                     continue;
                 }
                 if format == "domain-set" && matches!(class, "domain" | "omitted_or_empty") {
@@ -3427,7 +3470,9 @@ mod remote_clash_tests {
 
     #[test]
     fn provider_stage_does_not_require_a_provider_download() {
-        let plain = format!("{NODE}\n{GROUPS}\nrules: ['DOMAIN,x,A', 'IP-CIDR,192.0.2.0/24,A,PRIVATE', 'MATCH,B']");
+        let plain = format!(
+            "{NODE}\n{GROUPS}\nrules: ['DOMAIN,x,A', 'IP-CIDR,192.0.2.0/24,A,PRIVATE', 'MATCH,B']"
+        );
         assert!(parse_provider_source(&plain, Auto).unwrap().is_none());
         let ordinary = parse_remote_content(&plain, Auto).unwrap_err();
         assert!(!ordinary.message.contains("provider /"));

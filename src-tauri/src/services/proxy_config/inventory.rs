@@ -189,8 +189,18 @@ pub(super) async fn finish_rules(
     let total = candidate.rule_sets.len();
     let fail = |error, reason| {
         sync_failure(
-            state, token, snapshot, error, false, guard, generation, reason,
-            snapshot.subscription.as_ref().and_then(|s| s.last_main_download),
+            state,
+            token,
+            snapshot,
+            error,
+            false,
+            guard,
+            generation,
+            reason,
+            snapshot
+                .subscription
+                .as_ref()
+                .and_then(|s| s.last_main_download),
         )
     };
     for (index, entry) in candidate.rule_sets.iter_mut().enumerate() {
