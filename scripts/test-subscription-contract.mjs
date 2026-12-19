@@ -7,7 +7,7 @@ const editor = fs.readFileSync('src/lib/components/configuration/SubscriptionEdi
 const sourceCard = fs.readFileSync('src/lib/components/configuration/ConfigurationSource.svelte', 'utf8');
 
 assert.match(parser, /plaintext Zero JSON subscriptions are not supported/);
-assert.match(parser, /SubscriptionFormat::ZeroBase64Json => parse_base64_json\(trimmed\)\?/);
+assert.match(parser, /SubscriptionFormat::ZeroBase64Json => \{\s*let parsed = parse_base64_json\(trimmed\)\?;\s*\*source = Some\(branch\(ParsedFormat::ZeroBase64Json, true\)\);\s*parsed\s*\}/);
 assert.match(proxyConfigService, /const DEFAULT_USER_AGENT: &str/);
 assert.match(proxyConfigService, /\.unwrap_or\(DEFAULT_USER_AGENT\)/);
 

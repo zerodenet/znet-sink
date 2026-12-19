@@ -148,7 +148,7 @@ async fn foreground_pass_uses_v2_due_and_receipt_owners_without_background_io() 
     listener.set_nonblocking(true).unwrap();
     let address = listener.local_addr().unwrap();
     let before = json!({"route":{"final":{"type":"direct"}}});
-    let after = json!({"outbounds":[{"tag":"fresh","protocol":{"type":"direct"}}],"route":{"final":{"type":"direct"}}});
+    let after = json!({"outbounds":[{"tag":"fresh","protocol":{"type":"socks5","server":"192.0.2.1","port":1080}}],"route":{"final":{"type":"direct"}}});
     let mut ids = Vec::new();
     for (name, interval, pending) in [
         ("due", 60, false),

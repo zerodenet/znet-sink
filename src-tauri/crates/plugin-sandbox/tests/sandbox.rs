@@ -296,15 +296,34 @@ fn scheduled_typed_host_call_carries_large_sdk_payload() {
 }
 #[test]
 fn revoked_running_guest_and_pre_cancelled_guest_release_no_result() {
-    let c = component("while(true){}");
+    // Synchronize with guest execution instead of racing a wall-clock sleep
+    // against the VM's 100 ms budget on a busy or timer-coalescing host.
+    let c = component("hostSdkCall('running'); while(true){}");
     let auth = authority(&c);
     let revoked = auth.clone();
+    let (started, running) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(20));
+        running.recv().unwrap();
         revoked.revoke();
     });
+    let requested = request();
+    let dispatcher = Arc::new(
+        move |lease: &znet_plugin_sandbox::policy::Lease, input: &str| {
+            assert_eq!(input, "running");
+            lease.check(Some(&requested))?;
+            started.send(()).unwrap();
+            Ok("null".to_owned())
+        },
+    );
     assert_eq!(
-        execute(&c, &auth, None, Arc::new(AtomicBool::new(false))),
+        execute_for_host_with_input_and_sdk(
+            &c,
+            &auth,
+            serde_json::json!({}),
+            Arc::new(AtomicBool::new(false)),
+            "0.0.1",
+            dispatcher,
+        ),
         Err(Error::Revoked)
     );
     thread.join().unwrap();

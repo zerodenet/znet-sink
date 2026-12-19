@@ -183,7 +183,7 @@ export function checkActivation(command, proxy, runtime, db, state) {
     'if g.recover_empty || state.get_app_config()?.active_proxy_config_id != g.expected_active_id { return Err(',
     `} state.db().guarded_profile(target_id, g).map_err(admission_error(operation))? }
      None => state.get_proxy_config(target_id)?.ok_or_else(|| AppError::not_found("", target_id))?,`,
-    '}; require_refresh_admitted(&cfg).map_err(admission_error(operation))?; if cfg.content.is_none() { return Err(',
+    '}; require_refresh_admitted(&cfg).map_err(admission_error(operation))?; require_routing_ready(&cfg).map_err(admission_error(operation))?; if cfg.content.is_none() { return Err(',
     '} runtime_apply::switch_locked(state, cfg, None, generation, operation).await }');
   steps('guarded_profile', production(db, 'guarded_profile', 'AppDatabase'),
     'let current = load_proxy_config_by_id_tx(&tx, &self.dir, id)?',

@@ -571,8 +571,25 @@ async fn subscription_http_auto_matrix() {
                     && sub.format == SubscriptionFormat::Auto
             }
             Err(e) => {
+                // The remote inventory parser persists the precise category separately
+                // from its redacted, user-facing error message.
+                let expected = match hint {
+                    "JSON 响应" if category != "json-array" => Some(MainFailure::JsonResponse),
+                    "plaintext Zero" => Some(MainFailure::PlainZero),
+                    "Surge" => Some(MainFailure::Surge),
+                    "sing-box" => Some(MainFailure::SingBox),
+                    "URI" => Some(MainFailure::Uri),
+                    _ => None,
+                };
+                let diagnosed = match expected {
+                    Some(expected) => matches!(
+                        &sub.last_error_detail,
+                        Some(SubscriptionDiagnostic::Main { kind, .. }) if *kind == expected
+                    ),
+                    None => e.message.contains(hint),
+                };
                 !hint.is_empty()
-                    && e.message.contains(hint)
+                    && diagnosed
                     && !e.message.contains("private-marker")
                     && sub.last_error.as_ref() == Some(&e.message)
                     && current.content == saved.content
@@ -580,7 +597,7 @@ async fn subscription_http_auto_matrix() {
             }
         };
         if !ok {
-            failures.push(category);
+            failures.push((category, sub.last_error_detail.clone()));
         }
         saved = current;
     }
@@ -1022,9 +1039,19 @@ async fn subscription_http_clash_rejected_updates_preserve_last_good_content() {
         finish_requests(&listener, server);
         assert_eq!(error.code, "invalid_argument");
         assert_redacted(&serde_json::to_string(&error).unwrap());
-        assert!(error.message.contains(reason), "{reason}");
         let reopened = AppState::open_in_dir(dir.path()).unwrap();
         let current = get(&reopened, &saved.id).unwrap();
+        if reason == "rule_provider" {
+            assert!(matches!(
+                current.subscription.as_ref().unwrap().last_error_detail,
+                Some(SubscriptionDiagnostic::Main {
+                    kind: MainFailure::RuleProviderMissing,
+                    ..
+                })
+            ));
+        } else {
+            assert!(error.message.contains(reason), "{reason}");
+        }
         assert!(current.content == saved.content);
         let sub = current.subscription.unwrap();
         assert!(sub.last_error.as_ref() == Some(&error.message));
@@ -1494,7 +1521,21 @@ async fn subscription_http_retry_and_rollback() {
     .unwrap();
     assert_eq!(parsed.node_count, 2);
     let server = serve(&listener, gz, gzip(&mixed));
-    let error = sync_subscription(&state, &id).await.err().unwrap();
+    let refreshed = sync_subscription(&state, &id).await.unwrap().config;
+    server.join().unwrap();
+    let partial = refreshed.subscription.unwrap();
+    assert_eq!(partial.node_count, Some(1));
+    assert!(partial.node_warning.is_some());
+    assert!(partial.last_error.is_none());
+    assert_eq!(refreshed.content, saved.content);
+
+    // A filtered legacy node is advisory. A malformed kernel field still
+    // has to reject the whole update and preserve the last good profile.
+    let mut malformed = saved.content.clone().unwrap();
+    malformed["outbound_groups"] = serde_json::json!("invalid");
+    let body = base64::engine::general_purpose::STANDARD.encode(malformed.to_string());
+    let server = serve(&listener, gz, gzip(body.as_bytes()));
+    let error = sync_subscription(&state, &id).await.unwrap_err();
     server.join().unwrap();
     assert_eq!(error.details.unwrap()["reason"], "kernel_config_schema");
     let reopened = AppState::open_in_dir(state.db().data_dir()).unwrap();

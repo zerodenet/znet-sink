@@ -4764,7 +4764,8 @@ rules: ['MATCH,selected']
         server.join().unwrap();
         let sub = cfg.subscription.as_ref().unwrap();
         assert_eq!(sub.node_count, Some(1));
-        assert!(sub.etag.is_none());
+        // No dependent provider requests, so the main ETag remains reusable.
+        assert_eq!(sub.etag.as_deref(), Some("sample"));
         let content = cfg.content.as_ref().unwrap();
         assert_eq!(
             content["outbound_groups"][0]["outbounds"],
@@ -4791,12 +4792,18 @@ rules: ['MATCH,selected']
         let server = serve("group", ", use: [private-marker]");
         let error = sync_subscription(&state, &cfg.id).await.unwrap_err();
         server.join().unwrap();
-        assert!(error.message.contains("provider_missing"));
         assert!(!error.message.contains("private-marker"));
         let reopened = AppState::open_in_dir(state.db().data_dir()).unwrap();
         let saved = reopened.get_proxy_config(&cfg.id).unwrap().unwrap();
         assert_eq!(saved.content, cfg.content);
         let saved_sub = saved.subscription.unwrap();
+        assert!(matches!(
+            saved_sub.last_error_detail,
+            Some(SubscriptionDiagnostic::Main {
+                kind: MainFailure::ProviderMissing,
+                ..
+            })
+        ));
         assert_eq!(saved_sub.last_error, Some(error.message));
         assert!(saved_sub.content_sha256 == sub.content_sha256);
     }

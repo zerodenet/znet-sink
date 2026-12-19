@@ -77,14 +77,15 @@ fn fixture(content: Option<serde_json::Value>) -> crate::models::proxy_config::P
 }
 
 #[test]
-fn local_proxy_endpoint_projects_selected_listener_and_has_no_idle_phantom_endpoint() {
+fn local_proxy_endpoint_uses_client_listener_and_has_no_idle_phantom_endpoint() {
     use serde_json::json;
     let with_content = |content| {
-        AppState::with_test_configs(
-            Default::default(),
-            vec![fixture(Some(content))],
-            Some("profile"),
-        )
+        let mut app = crate::models::app_config::AppConfig::default();
+        // The same client-managed listener must be reported with or without
+        // a competing mixed inbound in the subscription.
+        app.system_proxy.local_proxy.host = "127.0.0.1".into();
+        app.system_proxy.local_proxy.port = 17890;
+        AppState::with_test_configs(app, vec![fixture(Some(content))], Some("profile"))
     };
     assert_eq!(
         local_proxy_endpoint(&AppState::default()).unwrap(),
@@ -104,7 +105,7 @@ fn local_proxy_endpoint_projects_selected_listener_and_has_no_idle_phantom_endpo
     }]}));
     assert_eq!(
         local_proxy_endpoint(&mixed).unwrap(),
-        ("127.0.0.2".into(), 7891)
+        ("127.0.0.1".into(), 17890)
     );
     assert!(local_proxy_endpoint(&with_content(json!({"inbounds":{}}))).is_err());
 }
