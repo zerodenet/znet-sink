@@ -12,13 +12,11 @@ keyboard is hidden before navigating. Closing the UI does not issue a VPN stop
 command or own any future native runtime service. Device
 behavior, including Samsung keyboard/gesture combinations, remains unvalidated.
 
-Release signing remains unset. The separate Debug variant uses a temporary SDK
-development key, the `.debug` application ID suffix and a Debug label. The shared
-build helper deletes that key on exit and never uploads it. The unsigned Release
-artifact is not directly installable and is not a signed distribution.
-There is no VpnService in this host: the mobile runtime capability snapshot
-continues to explain why VPN forwarding is unavailable. A successful APK build
-cannot satisfy the pending core/platform data-plane acceptance.
+Gradle leaves Release APKs unsigned. See the [Release signing contract](#release-signing-contract)
+for the separate signing step. The Debug helper builds the host and kernel plugin
+with the same temporary development key and the `.debug` application ID suffix.
+It deletes the key on exit. A subsequent build may require reinstalling both
+packages. A successful build alone does not establish VPN forwarding on a device.
 
 Use a JDK (17 or 21), SDK platform 36, build tools 35.0.0, NDK 27.3.13750724,
 aarch64-linux-android Rust target and the repository's locked pnpm dependencies:
@@ -60,3 +58,62 @@ actual provider-update behavior remain unvalidated.
 
 For the installable development host and USB/Chrome inspection procedure, see
 [the Debug guide](../../../../docs/gui/android-debug-usb-v0.0.3.md).
+
+## Release signing contract
+
+The following is the contract for a protected Release job. The unsigned host
+workflow and temporary Debug packaging jobs do not perform these steps.
+
+1. Build the host (`:app`, `org.zerodenet.znetsink`) at the approved client
+   tag. For the plugin (`:kernel`, `org.zerodenet.znetsink.kernel`), record the
+   packaging commit and the exact Core tag and SHA. Stage that Core build's
+   `libznet_mobile_runtime.so` in `kernel/src/main/jniLibs/arm64-v8a/` relative
+   to this directory. Build from a clean staging directory with the Android
+   toolchain and Tauri plugin bindings prepared as above.
+2. From this directory run the command below with the Core version **without**
+   the leading `v`, a monotonically increasing integer version code, UTC build
+   time and the library's ELF Build ID. The manifest must declare
+   `znet.contract=1`, the target ABI and a nonempty build identifier.
+   Check the archive contains `lib/arm64-v8a/libznet_mobile_runtime.so` and
+   that its runtime version matches the plugin version.
+
+   ```sh
+   ./gradlew :kernel:assembleRelease -PkernelAbi=arm64-v8a \
+     -PkernelVersion="${CORE_VERSION:?}" -PkernelCode="${KERNEL_VERSION_CODE:?}" \
+     -PkernelBuiltAt="${BUILD_UTC:?}" -PkernelBuild="plugin-${ELF_BUILD_ID:?}"
+   ```
+
+3. Sign **both** aligned unsigned APKs with the same Android application signing
+   key, including independent plugin updates. Mount the private keystore outside
+   the checkout at `ANDROID_KEYSTORE_PATH`. Inject `ANDROID_KEY_ALIAS`,
+   `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_PASSWORD` through the protected
+   signing environment. Pin `ANDROID_SIGNER_SHA256` to the approved host
+   certificate's lowercase 64-digit hex digest. Never log or upload credentials,
+   enable shell tracing, or fall back to temporary keys. Remove temporary
+   signing material on exit. Example for each input/output pair in Bash with
+   Android Build Tools on PATH and a fresh output directory:
+
+   ```bash
+   set -euo pipefail
+   apksigner sign --ks "${ANDROID_KEYSTORE_PATH:?}" --ks-key-alias "${ANDROID_KEY_ALIAS:?}" \
+     --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+     --v4-signing-enabled false --out "${SIGNED_APK:?}" "${UNSIGNED_APK:?}"
+   zipalign -c -P 16 4 "$SIGNED_APK"
+   certs=$(apksigner verify --verbose --print-certs "$SIGNED_APK")
+   signer=$(printf '%s\n' "$certs" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p')
+   [[ ${ANDROID_SIGNER_SHA256:?} =~ ^[0-9a-f]{64}$ && "$signer" == "$ANDROID_SIGNER_SHA256" ]]
+   sha256sum "$SIGNED_APK"
+   ```
+
+4. Publish the signed host on `zerodenet/znet-sink` and the signed plugin on
+   **`zerodenet/core`**, on the matching Core GitHub Release as exactly
+   **`znet-kernel-plugin-arm64-v8a.apk`**. Other supported ABIs replace only
+   `arm64-v8a`. The tag carries the version. Debug catalog assets use
+   `znet-kernel-plugin-<abi>-debug.apk`. Local transfer names are not catalog
+   asset names. Confirm the uploaded asset's size and GitHub `sha256:` digest
+   against the final signed bytes, then check discovery on the intended channel,
+   installation, switching and rollback on a device before promotion.
+
+Keep a failed release in draft. The host checks package identity, contract,
+ABI, version and current signing certificate set before accepting a plugin.
+A matching download checksum alone cannot authorize a different signer.

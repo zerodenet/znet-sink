@@ -1,4 +1,5 @@
 <script lang="ts">
+	import MobileDisclosure from '../shared/MobileDisclosure.svelte';
 	import { Button } from '$lib/components/ui/button';
 	import { onMount } from 'svelte';
 	import { Card } from '$lib/components/ui/card';
@@ -79,43 +80,69 @@
 <Card variant="mobile" class="m-divider-list mx-4 mb-0">
 	<div class="m-divider-row px-4 py-3" aria-live="polite">
 		<div class="flex items-center justify-between gap-3">
-			<p class="text-[16px] text-m-text">{status ? status.source === 'bundled' ? '内置内核' : '插件内核' : 'Zero Core'}</p>
-			<Button variant="link" type="button" class={action} disabled={!!busy} onclick={() => refresh()}>重新检测</Button>
+			<p class="min-w-0 text-[16px] font-medium text-m-text">
+				Zero Core
+				{#if status}
+					<span class="block break-all text-[14px] font-normal text-m-sub">v{status.version?.replace(/^v/, '')}</span>
+				{/if}
+			</p>
+			{#if status}
+				<span class="shrink-0 rounded-[var(--m-r-tag)] bg-m-blue-soft px-2 py-1 text-[13px] text-m-blue-text">
+					{status.source === 'bundled' ? '内置' : '独立插件'}
+				</span>
+			{/if}
 		</div>
-		{#if status}
-			<p class="break-all text-[14px] text-m-sub">已加载 v{status.version} · PID {status.pid}</p>
-			<p class="mt-1 break-all font-mono text-[12px] text-m-muted">{status.path}</p>
-			{#if status.warning}<p role="alert" class="mt-2 text-[14px] text-m-red-text">{status.warning}</p>{/if}
+		{#if status?.warning}
+			<p role="alert" class="mt-2 text-[14px] text-m-red-text">插件不可用，请查看技术诊断详情。</p>
 		{/if}
 		{#if busy || message}<p class="mt-2 text-[14px] text-m-sub">{busy || message}</p>{/if}
-	</div>
-	{#if status}
-		<div class="m-divider-row px-4 py-3">
-			{#if status.plugin}
-				<p class="break-all text-[14px] text-m-text">{status.plugin.id.slice(7)} · v{status.plugin.version}</p>
-				<p class="mt-1 break-all text-[12px] text-m-sub">签名已核对 · {status.plugin.build}</p>
-				<p class="mt-1 text-[13px] text-m-sub">切换会停止当前 VPN 并尝试重新连接。</p>
-			{:else}
-				<p class="text-[14px] text-m-sub">未发现可用的同签名插件</p>
-			{/if}
-			{#if status.source !== 'bundled'}
-				<Button variant="link" type="button" class={action} disabled={!!busy || mobileApp.isBusy} onclick={() => refresh('bundled')}>切回内置内核</Button>
-			{:else if status.plugin}
-				<Button variant="link" type="button" class={action} disabled={!!busy || mobileApp.isBusy} onclick={() => refresh(status?.plugin?.id)}>切换到插件内核</Button>
-			{/if}
-		</div>
-	{/if}
-	<div class="m-divider-row px-4 py-3">
-		<Button variant="link" type="button" class={action} disabled={!!busy || catalog.phase === 'checking'} onclick={check}>
-			{catalog.phase === 'checking' ? '正在检查…' : '检查插件更新'}
-		</Button>
-		{#if asset && release}
-			<p class="break-all text-[13px] text-m-sub">{asset.name} · v{release.version}</p>
-			<Button variant="link" type="button" class={action} disabled={!!busy} onclick={install}>下载安装插件</Button>
-		{:else if catalog.phase === 'ready'}
-			<p class="text-[13px] text-m-sub">当前渠道暂无匹配此设备的插件 APK</p>
-		{:else if catalog.phase === 'error'}
-			<p role="alert" class="text-[13px] text-m-red-text">插件目录读取失败，请重试</p>
+		{#if !status && !busy}
+			<Button variant="link" type="button" class={action} onclick={() => refresh()}>重新检测</Button>
 		{/if}
 	</div>
+	{#if status && (status.plugin || status.source !== 'bundled')}
+		<div class="m-divider-row px-4 py-2">
+			{#if status.source !== 'bundled'}
+				<Button variant="link" type="button" class={action} disabled={!!busy || mobileApp.isBusy} onclick={() => refresh('bundled')}>切回内置内核</Button>
+			{:else}
+				<Button variant="link" type="button" class={action} disabled={!!busy || mobileApp.isBusy} onclick={() => refresh(status?.plugin?.id)}>切换到插件内核</Button>
+			{/if}
+			<p class="mb-1 text-[13px] text-m-sub">已连接时，切换内核会短暂断开并尝试重连。</p>
+		</div>
+	{/if}
+	<div class="m-divider-row flex flex-wrap items-center justify-between gap-x-3 px-4 py-1">
+		<Button variant="link" type="button" class={action} disabled={!!busy || catalog.phase === 'checking'} onclick={check}>
+			{catalog.phase === 'checking' ? '正在检查…' : '检查内核更新'}
+		</Button>
+		{#if asset && release}
+			<Button variant="link" type="button" class={action} disabled={!!busy} onclick={install}>下载安装插件</Button>
+			<p class="mb-2 w-full break-all text-[13px] text-m-sub">可用插件 v{release.version}</p>
+		{:else if catalog.phase === 'ready'}
+			<p class="mb-2 w-full text-[13px] text-m-sub">暂无适合此设备的插件</p>
+		{:else if catalog.phase === 'error'}
+			<p role="alert" class="mb-2 w-full text-[13px] text-m-red-text">检查失败，请重试</p>
+		{/if}
+	</div>
+	{#if status}
+		<MobileDisclosure title="技术诊断详情">
+			<div class="m-divider-row px-4 pt-3 pb-1 text-[13px] text-m-sub">
+				<dl class="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-2 [&_dd]:select-text [&_dd]:break-all [&_dd]:text-m-text">
+					<dt>VPN 进程</dt><dd>:vpn · PID {status.pid}</dd>
+					<dt>加载路径</dt><dd>{status.path}</dd>
+					<dt>当前来源</dt><dd>{status.source}</dd>
+					{#if status.plugin}
+						<dt>插件包名</dt><dd>{status.plugin.id.replace(/^plugin:/, '')}</dd>
+						<dt>插件版本</dt><dd>{status.plugin.version}</dd>
+						<dt>构建标识</dt><dd>{status.plugin.build}</dd>
+						<dt>签名校验</dt><dd>通过，与主应用证书一致</dd>
+					{:else}
+						<dt>签名校验</dt><dd>未发现通过校验的插件</dd>
+					{/if}
+					{#if asset}<dt>更新文件</dt><dd>{asset.name}</dd>{/if}
+				</dl>
+				{#if status.warning}<p class="mt-2 text-m-red-text">{status.warning}</p>{/if}
+				<Button variant="link" type="button" class={action} disabled={!!busy} onclick={() => refresh()}>重新检测</Button>
+			</div>
+		</MobileDisclosure>
+	{/if}
 </Card>

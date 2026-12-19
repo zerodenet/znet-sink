@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Source in Bash. Build arguments only; never export profile or rustflags.
+# Release APKs: sign :app and :kernel with the same protected Android key.
+# See src-tauri/gen/android/README.md#release-signing-contract for CI inputs
+# and the zerodenet/core asset name (znet-kernel-plugin-arm64-v8a.apk).
 # android_release_args gui|mr aarch64-linux-android release [experiment ...]
 # Use android_cargo_args before Cargo's -- and android_rustc_args after it (MR).
 android_release_args() {

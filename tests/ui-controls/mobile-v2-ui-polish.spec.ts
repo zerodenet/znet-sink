@@ -8,6 +8,18 @@ import {
   UNSAFE_RELEASE_NOTES,
 } from './release-notes-fixtures';
 
+// Release one mock poll after the UI has exposed the preceding progress state.
+// A busy browser can otherwise finish the job between two assertions.
+async function controlProbePolls(page: Page) {
+  const releases: Array<() => void> = [];
+  await page.exposeFunction('__waitForProbePoll', () =>
+    new Promise<void>(resolve => releases.push(resolve)));
+  return async () => {
+    await expect.poll(() => releases.length).toBe(1);
+    releases.shift()!();
+  };
+}
+
 async function advanceLeg(page: Page, actor: Locator, segments: number) {
   const duration = Number(await actor.getAttribute('data-segment-duration-ms'));
   expect(duration).toBeGreaterThanOrEqual(420);
@@ -82,6 +94,8 @@ async function openUiPolishFixture(
     coreVersion?: string;
     ios?: boolean;
     kernelReleaseVersion?: string;
+    kernelAsset?: string;
+    kernelRejected?: boolean;
     kernelReleaseVersions?: string[];
     holdInitialKernelCatalog?: boolean;
     tunEnabled?: boolean;
@@ -92,7 +106,7 @@ async function openUiPolishFixture(
     mode?: 'rule' | 'direct' | 'global';
     gridFixture?: 'group' | 'flat' | 'groups';
     subscriptionAvatars?: boolean;
-    probeFixture?: boolean;
+    probeFixture?: boolean | 'mixed-members';
     profileOrderFixture?: boolean | 'imports';
     forceGuide?: boolean;
     nullBootstrap?: boolean;
@@ -115,6 +129,8 @@ async function openUiPolishFixture(
     coreVersion?: string;
     ios?: boolean;
     kernelReleaseVersion?: string;
+    kernelAsset?: string;
+    kernelRejected?: boolean;
     kernelReleaseVersions?: string[];
     holdInitialKernelCatalog?: boolean;
     tunEnabled?: boolean;
@@ -125,7 +141,7 @@ async function openUiPolishFixture(
     mode?: 'rule' | 'direct' | 'global';
     gridFixture?: 'group' | 'flat' | 'groups';
     subscriptionAvatars?: boolean;
-    probeFixture?: boolean;
+    probeFixture?: boolean | 'mixed-members';
     profileOrderFixture?: boolean | 'imports';
     dnsSettingsFixture?: boolean;
     clientReleases?: FixtureClientRelease[];
@@ -440,6 +456,10 @@ async function openUiPolishFixture(
                         notes: null,
                         notesTruncated: false,
                         releaseUrl: `https://github.com/zerodenet/core/releases/tag/${tagName}`,
+                        androidAssets: opts.kernelAsset ? [{
+                          assetId: '52', name: opts.kernelAsset, sha256: '1'.repeat(64), sizeBytes: '8000',
+                          url: `https://github.com/zerodenet/core/releases/download/${tagName}/${opts.kernelAsset}`,
+                        }] : undefined,
                       };
                     })
                   : (opts.clientReleases ?? []).map((release) => {
@@ -477,10 +497,12 @@ async function openUiPolishFixture(
           case 'mobile_kernel_manager': {
             if (args?.action === 'configure') captureMode = String(args.value);
             if (args?.action === 'capture' || args?.action === 'configure') return { mode: captureMode, supported: true };
+            if (args?.action === 'install') return { installer: 'opened' };
             if (args?.action === 'select') selectedKernel = String(args.value);
             return { source: selectedKernel, path: '/data/app/' + selectedKernel + '/lib/arm64/libznet_mobile_runtime.so',
               pid: selectedKernel === 'bundled' ? 101 : 102, version: '0.0.3-dev.202612121159',
-              plugin: { id: 'plugin:org.zerodenet.znetsink.kernel.debug', version: '0.0.3', build: 'plugin-123' } };
+              warning: opts.kernelRejected ? '插件签名或兼容性校验失败' : undefined,
+              plugin: opts.kernelRejected ? undefined : { id: 'plugin:org.zerodenet.znetsink.kernel.debug', version: '0.0.3', build: 'plugin-123' } };
           }
           case 'kernel_detect_version':
             return { source: 'bundled', executablePath: '/data/app/base/lib/arm64/libznet_mobile_runtime.so',
@@ -676,7 +698,9 @@ async function openUiPolishFixture(
                   selected: '亚太自动',
                   outbounds: [
                     { tag: '亚太自动', type: 'urltest' },
-                    { tag: '美国优选', type: 'selector' },
+                    opts.probeFixture === 'mixed-members'
+                      ? { tag: 'US-01', type: 'shadowsocks' }
+                      : { tag: '美国优选', type: 'selector' },
                   ],
                 },
                 {
@@ -767,6 +791,7 @@ async function openUiPolishFixture(
             const id = Number(args?.jobId ?? 0);
             const rec = ((window as any).__probeJobs ?? {})[id];
             if (!rec) return null;
+            await (window as Window & { __waitForProbePoll?: () => Promise<void> }).__waitForProbePoll?.();
             rec.polls += 1;
             if (rec.cancelled) {
               return {
@@ -1004,13 +1029,17 @@ test('Home wraps long IPv6 addresses without squeezing the eye or power control'
   await expect(address).toHaveText(ip);
 });
 
-test('Home flat profile jumps to its node without an offline probe', async ({ page }) => {
+test('Home opens a flat inventory without inventing a selected node or probing offline', async ({ page }) => {
   await openUiPolishFixture(page, 'shell-toast', { probeFixture: true, gridFixture: 'flat' });
   await expect(page.locator('[data-home-capture] .text-m-amber-text')).toHaveText('系统代理未开启');
   await expect(page.locator('[data-slot="mobile-status-toast"]')).toHaveCount(0);
   await expect(page.locator('[data-home-exit]')).toHaveCount(0);
+  await expect(page.locator('[data-home-node-summary]')).toContainText('暂无节点');
   await page.locator('[data-home-profile-jump]').click();
-  await expect(page.locator('[data-node-target]')).toBeInViewport();
+  const inventory = page.getByRole('region', { name: '当前配置 星河网络' });
+  await expect(inventory.getByRole('button', { name: /^德国 法兰克福 01/ })).toBeInViewport();
+  await expect(inventory.getByRole('button', { name: /^香港 01/ })).toBeVisible();
+  await expect(page.locator('[data-node-target]')).toHaveCount(0);
   const calls = await page.evaluate(() => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls);
   expect(calls.some(c => c.command === 'gui_network_probe')).toBe(false);
 });
@@ -1063,10 +1092,17 @@ test('Mixed port and per-app proxy open from proxy settings and return there', a
   const port = page.getByRole('button', { name: /^混合端口/ });
   await expect(port).toHaveCount(0);
   await page.getByRole('button', { name: /^代理设置 TUN、混合端口、分应用代理/ }).click();
+  const advanced = page.getByRole('button', { name: '高级网络选项' });
+  await expect(advanced).toHaveAttribute('aria-expanded', 'false');
+  await expect(port).toHaveCount(0);
+  await advanced.click();
   await port.click();
   await expect(page.getByRole('heading', { name: '混合端口' })).toBeVisible();
   await page.getByRole('button', { name: '返回', exact: true }).click();
+  await expect(advanced).toHaveAttribute('aria-expanded', 'false');
+  await advanced.click();
   await expect(port).toBeVisible();
+  await advanced.click();
   const apps = page.getByRole('button', { name: /^分应用代理/ });
   await apps.click();
   await expect(page.getByRole('heading', { name: '分应用代理' })).toBeVisible();
@@ -1074,29 +1110,91 @@ test('Mixed port and per-app proxy open from proxy settings and return there', a
   await expect(apps).toBeVisible();
 });
 
-test('Android proxy settings do not expose a separate DNS capture switch', async ({ page }) => {
+test('iOS proxy settings keep the original direct controls', async ({ page }) => {
+  await openUiPolishFixture(page, 'tun', { ios: true });
+  await expect(page.getByRole('button', { name: '高级网络选项' })).toHaveCount(0);
+  await expect(page.getByRole('switch', { name: '系统代理' })).toBeVisible();
+  await expect(page.getByRole('switch', { name: 'TUN 模式' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^混合端口/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^分应用代理/ })).toBeVisible();
+});
+
+test('Android proxy settings disclose three capture modes without a DNS switch', async ({ page }) => {
   await openUiPolishFixture(page, 'tun', { connected: true, tunEnabled: true });
-  const http = page.getByRole('switch', { name: '附带系统 HTTP 代理' });
-  await expect(http).toBeChecked();
+  const advanced = page.getByRole('button', { name: '高级网络选项' });
+  await expect(advanced).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByRole('button', { name: /^分应用代理/ })).toBeVisible();
+  await expect(page.getByRole('switch', { name: '绕过局域网' })).toBeVisible();
+  await expect(page.getByRole('switch', { name: 'IPv6' })).toBeVisible();
+  await expect(page.getByText(/接管方式|混合端口|HTTP|TUN/)).toHaveCount(0);
+  await advanced.click();
+  await expect(advanced).toHaveAttribute('aria-expanded', 'true');
+  const auto = page.getByRole('radio', { name: /智能接管/ });
+  const tun = page.getByRole('radio', { name: '仅 TUN' });
+  const http = page.getByRole('radio', { name: /仅 HTTP/ });
+  await expect(auto).toBeChecked();
+  await tun.click();
+  await expect(tun).toBeChecked();
   await http.click();
-  await expect(http).not.toBeChecked();
-  await page.getByRole('switch', { name: '仅 HTTP 代理兼容模式' }).click();
-  await expect(http).toBeDisabled();
+  await expect(http).toBeChecked();
+  await expect(page.getByText(/仅接管遵循系统代理/)).toBeVisible();
+  await advanced.click();
+  await expect(http).toHaveCount(0);
+  await advanced.click();
+  await expect(http).toBeChecked();
+  await auto.click();
+  await expect(auto).toBeChecked();
+  const calls = await page.evaluate(() => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls);
+  expect(calls.filter(c => c.command === 'mobile_kernel_manager' && c.args?.action === 'configure')
+    .map(c => c.args?.value)).toEqual(['tun', 'http', 'auto']);
   await expect(page.getByRole('switch', { name: /DNS/ })).toHaveCount(0);
+});
+
+test('Android kernel keeps rejected plugin details folded and offers a verified catalog download', async ({ page }) => {
+  const name = 'znet-kernel-plugin-arm64-v8a-debug.apk';
+  await openUiPolishFixture(page, 'client-update', { kernelAsset: name, kernelRejected: true });
+  await expect(page.getByText('插件不可用，请查看技术诊断详情。')).toBeVisible();
+  await expect(page.getByRole('button', { name: '切换到插件内核' })).toHaveCount(0);
+  await expect(page.getByText(/签名|\.apk/)).toHaveCount(0);
+  await page.getByRole('button', { name: '检查内核更新' }).click();
+  await page.getByRole('button', { name: '下载安装插件' }).click();
+  await expect(page.getByText(/请在系统安装器中确认/)).toBeVisible();
+  const calls = await page.evaluate(() => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls);
+  expect(calls.find(c => c.command === 'mobile_kernel_manager' && c.args?.action === 'install')?.args)
+    .toMatchObject({ value: '52', expectedSha256: '1'.repeat(64), channel: 'stable' });
+  await page.getByRole('button', { name: '技术诊断详情' }).click();
+  await expect(page.getByText('插件签名或兼容性校验失败')).toBeVisible();
+  await expect(page.getByText('通过，与主应用证书一致')).toHaveCount(0);
+  await expect(page.getByText(name)).toBeVisible();
 });
 
 test('ClientUpdateView switches the installed kernel and reports the loaded process', async ({ page }) => {
   await openUiPolishFixture(page, 'client-update', { connected: false, kernelReleaseVersion: '9.9.9' });
   await page.setViewportSize({ width: 360, height: 800 });
-  await expect(page.getByText('内置内核', { exact: true })).toBeVisible();
+  await expect(page.getByText('内置', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '发布记录' })).toHaveCount(0);
+  const details = page.getByRole('button', { name: '技术诊断详情' });
+  const debug = page.getByText(/PID |libznet_mobile_runtime|org\.zerodenet|plugin-123|签名校验/);
+  await expect(page.getByText('Zero Core v0.0.3-dev.202612121159')).toBeVisible();
+  await expect(details).toHaveAttribute('aria-expanded', 'false');
+  await expect(debug).toHaveCount(0);
   await page.getByRole('button', { name: '切换到插件内核' }).click();
+  await expect(page.getByText('独立插件', { exact: true })).toBeVisible();
+  await expect(debug).toHaveCount(0);
+  await details.click();
+  await expect(details).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByText('org.zerodenet.znetsink.kernel.debug', { exact: true })).toBeVisible();
+  await expect(page.getByText('plugin-123')).toBeVisible();
+  await expect(page.getByText('通过，与主应用证书一致')).toBeVisible();
   await expect(page.getByText(/PID 102/)).toBeVisible();
   await expect(page.getByText(/\/data\/app\/plugin:/)).toBeVisible();
   await page.getByRole('button', { name: '切回内置内核' }).click();
   await expect(page.getByText(/PID 101/)).toBeVisible();
-  await page.getByRole('button', { name: '检查插件更新' }).click();
-  await expect(page.getByText('当前渠道暂无匹配此设备的插件 APK')).toBeVisible();
+  await expect(page.getByText(/bundled.*libznet_mobile_runtime/)).toBeVisible();
+  await details.click();
+  await expect(debug).toHaveCount(0);
+  await page.getByRole('button', { name: '检查内核更新' }).click();
+  await expect(page.getByText('暂无适合此设备的插件')).toBeVisible();
   const calls = await page.evaluate(() => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls);
   expect(calls.filter(c => c.command === 'mobile_kernel_manager' && c.args?.action === 'select')).toHaveLength(2);
   expect(calls.some(c => ['kernel_install_version', 'kernel_switch_executable', 'gui_connect', 'gui_tun_enable'].includes(c.command))).toBe(false);
@@ -1104,7 +1202,7 @@ test('ClientUpdateView switches the installed kernel and reports the loaded proc
 
 test('ClientUpdateView can retry after an unknown JNI result without claiming an installation', async ({ page }) => {
   await openUiPolishFixture(page, 'client-update');
-  await expect(page.getByText('内置内核', { exact: true })).toBeVisible();
+  await expect(page.getByText('内置', { exact: true })).toBeVisible();
   await page.evaluate(() => {
     const host = (window as unknown as { __TAURI_INTERNALS__: { invoke: (name: string, args?: unknown) => Promise<unknown> } }).__TAURI_INTERNALS__;
     const invoke = host.invoke;
@@ -1117,12 +1215,13 @@ test('ClientUpdateView can retry after an unknown JNI result without claiming an
       return invoke(name, args);
     };
   });
+  await page.getByRole('button', { name: '技术诊断详情' }).click();
   const retry = page.getByRole('button', { name: '重新检测' });
   await retry.click();
   await expect(page.getByText('无法确认内核状态，请重新检测')).toBeVisible();
   await expect(page.getByText(/private details|v0.0.3-dev.202612121159/)).toHaveCount(0);
   await retry.click();
-  await expect(page.getByText('内置内核', { exact: true })).toBeVisible();
+  await expect(page.getByText('内置', { exact: true })).toBeVisible();
 });
 
 test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
@@ -1447,7 +1546,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await readFixture({ status: 'ok', text: 'proxies: []\nproxy-groups: []\nrules: []' });
     await expect(page.getByText(/已识别：Clash YAML/)).toBeVisible();
     await expect(submit).toBeEnabled();
-    const content = JSON.stringify({ outbounds: [{ tag: marker, protocol: { type: 'direct' } }] });
+    const content = JSON.stringify({ outbounds: [{ tag: marker, protocol: { type: 'socks', server: 'example.test', port: 1080 } }] });
     await readFixture({ status: 'ok', text: content });
     await expect(page.getByText(/已识别：Zero JSON/)).toBeVisible();
     await expect(tour).toHaveCount(0);
@@ -2013,6 +2112,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
   });
 
   test('Full node probe fills the header ring by completed targets and only toasts the result', async ({ page }) => {
+    const nextPoll = await controlProbePolls(page);
     await openUiPolishFixture(page, 'shell-toast', { probeFixture: true });
     await page.getByRole('button', { name: '节点', exact: true }).click();
     const button = page.locator('header [data-tour-target="node-probe"]');
@@ -2026,9 +2126,11 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     const arc = button.locator('circle[stroke-dashoffset]');
     await expect(arc).toHaveAttribute('stroke-dashoffset', '100');
     expect(await toast.count()).toBe(0);
+    await nextPoll();
     await expect(button).toHaveAccessibleName('测速中，已完成 33%');
     expect(Number(await arc.getAttribute('stroke-dashoffset'))).toBeCloseTo(200 / 3);
     expect(await toast.count()).toBe(0);
+    await nextPoll();
     await expect(toast).toHaveAttribute('data-toast-state', 'completed');
     await expect(toast).toContainText('测速完成 · 3/3 可用');
     await expect(button).toBeEnabled();
@@ -4146,8 +4248,10 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
   });
 
   test('NodesView chevron opens GroupDetailView with inline probe progress and a single result toast', async ({ page }) => {
+    const nextPoll = await controlProbePolls(page);
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    await openUiPolishFixture(page, 'shell-toast', { connected: false, probeFixture: true });
+    // The parent probe marks its leaf nodes, not a separate job on each subgroup.
+    await openUiPolishFixture(page, 'shell-toast', { connected: false, probeFixture: 'mixed-members' });
 
     // Switch to Nodes tab
     await page.getByRole('button', { name: '节点', exact: true }).click();
@@ -4176,9 +4280,11 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(arc).toHaveAttribute('stroke-dashoffset', '100');
     await expect(page.locator('[data-node-probing="true"]').first()).toBeVisible();
     expect(await toastRoot.count()).toBe(0);
+    await nextPoll();
     await expect(groupProbeBtn).toHaveAccessibleName('节点选择 测速中，已完成 33%');
     expect(Number(await arc.getAttribute('stroke-dashoffset'))).toBeCloseTo(200 / 3);
     expect(await toastRoot.count()).toBe(0);
+    await nextPoll();
     await expect(toastRoot).toHaveAttribute('data-toast-state', 'completed', { timeout: 10_000 });
     await expect(page.locator('[data-kubai-check-badge]')).toBeVisible();
     await expect(toastText).toHaveText('测速完成 · 3/3 可用');
@@ -4198,6 +4304,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(fixtureRoot).toHaveAttribute('data-active-route', 'root');
     const rowProbe = page.getByRole('button', { name: /节点选择 测速中/ });
     await expect(rowProbe.locator('circle[stroke-dashoffset]')).toBeVisible();
+    await nextPoll();
+    await nextPoll();
     await expect(toastText).toHaveText('测速完成 · 3/3 可用');
     const calls = await page.evaluate(() => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls);
     expect(calls.filter(c => c.command === 'gui_probe_job_start')).toHaveLength(2);
@@ -4211,6 +4319,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(nodesProbeBtn.locator('circle[stroke-dashoffset]')).toBeVisible();
     await expect(nodesProbeBtn).toBeDisabled();
     await expect(nodesProbeBtn).toHaveAttribute('aria-busy', 'true');
+    await nextPoll();
+    await nextPoll();
     await expect(toastRoot).toHaveAttribute('data-toast-state', 'completed', { timeout: 10_000 });
     await expect(nodesProbeBtn).toBeEnabled();
   });
