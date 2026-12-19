@@ -82,7 +82,7 @@
 			{message}
 		</Sheet.Description>
 
-		{#if safeDetail}
+		{#if safeDetail && safeDetail !== message.trim()}
 			<div class="mb-3 overflow-hidden rounded-[14px] bg-m-card shadow-(--m-card-shadow)">
 				<button
 					data-slot="surface-button"

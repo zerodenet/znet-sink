@@ -338,7 +338,7 @@ fn map_start_receipt_error(receipt: VpnStartReceipt, fallback_prefix: &str) -> A
         (
             "core-start-failed",
             Some("previous_runtime_stop_unconfirmed" | "runtime_stop_failed"),
-        ) => "上一次代理未能确认停止，请完全退出应用后重新打开，再开启系统代理或连接".into(),
+        ) => "上一次代理未能确认停止，请完全退出应用后重新打开，再连接 VPN".into(),
         (
             "core-start-failed",
             Some("previous_runtime_stop_in_progress" | "stop_timeout_in_progress"),
@@ -351,7 +351,7 @@ fn map_start_receipt_error(receipt: VpnStartReceipt, fallback_prefix: &str) -> A
                 "系统 VPN 授权对话框仍在等待处理，请先完成或关闭系统弹窗后再重试".to_string()
             }
             "bundled-kernel-unavailable" => "内置 Zero Core 动态库不可用".to_string(),
-            "system-proxy-unsupported" => "系统代理需要 Android 10 及以上版本".to_string(),
+            "system-proxy-unsupported" => "当前 Android 版本不支持此网络功能".to_string(),
             "empty-whitelist-packages" => {
                 "分应用代理处于「经过代理」模式，所选应用为空或未安装，请至少选择一个已安装应用"
                     .to_string()
@@ -1291,19 +1291,12 @@ mod platform {
         })?;
         let admission_ms = super::elapsed_ms(admission_started);
         retire_probe_sessions_before_capture(&app_handle, state.inner()).await;
-        let host = app_handle.clone();
-        let (tun, http) = tauri::async_runtime::spawn_blocking(move || {
-            let prefs: super::CapturePreference = host
-                .native_io()
-                .kernel_manager(std::collections::BTreeMap::from([(
-                    "action",
-                    "capture".into(),
-                )]))
-                .map_err(|_| AppError::internal("无法确认 Android 接管设置"))?;
-            prefs.plan()
-        })
-        .await
-        .map_err(|_| AppError::internal("读取 Android 接管设置失败"))??;
+        // Always establish the full VPN. Only Android's API capability controls
+        // the additional loopback HTTP hint, including on upgrades.
+        let http = tauri::async_runtime::spawn_blocking(native_snapshot)
+            .await
+            .map_err(|_| AppError::internal("读取 VPN 状态失败"))??
+            .system_proxy_supported;
         let prepare_started = Instant::now();
         let (candidate, start_request) = {
             let _operation = state.proxy_config_operation().lock().await;
@@ -1327,13 +1320,10 @@ mod platform {
         let idle = idle_before_start().await;
         let app_clone = app_handle.clone();
         let receipt = tauri::async_runtime::spawn_blocking(move || {
-            let io = app_clone.native_io();
-            if tun {
-                io.vpn_prepare_and_start(&start_request)
-            } else {
-                io.vpn_enable_system_proxy(&start_request)
-            }
-            .map_err(|error| AppError::internal(format!("Android proxy start failed: {error}")))
+            app_clone
+                .native_io()
+                .vpn_prepare_and_start(&start_request)
+                .map_err(|error| AppError::internal(format!("Android VPN start failed: {error}")))
         })
         .await
         .map_err(|error| {
@@ -1380,10 +1370,12 @@ mod platform {
             ));
         }
 
-        if receipt.external_tun_attached != tun || receipt.system_proxy_attached != http {
-            return Err(AppError::internal(
-                "Android VPN 接管结果未确认，请核对连接状态",
-            ));
+        if !super::confirmed_vpn_start(
+            receipt.external_tun_attached,
+            receipt.system_proxy_attached,
+            http,
+        ) {
+            return Err(AppError::internal("VPN 连接结果未确认，请核对连接状态"));
         }
         if idle {
             bind_fresh_start(&state, &candidate, &receipt).await;
@@ -1660,7 +1652,7 @@ mod platform {
         })??;
 
         if !receipt.ok {
-            return Err(map_start_receipt_error(receipt, "开启 Android TUN 失败"));
+            return Err(map_start_receipt_error(receipt, "连接 VPN 失败"));
         }
 
         if idle {
@@ -1844,10 +1836,7 @@ mod platform {
         })??;
 
         if !receipt.ok {
-            return Err(map_start_receipt_error(
-                receipt,
-                "开启 Android 系统代理失败",
-            ));
+            return Err(map_start_receipt_error(receipt, "更新 VPN 设置失败"));
         }
 
         if idle {
@@ -2042,7 +2031,7 @@ mod platform {
         })?;
         let uncertain = || AppError {
             code: "config_apply_uncertain",
-            message: "Android 未确认新配置及接管状态；请核对运行状态，不要重试".into(),
+            message: "Android 未确认新配置及 VPN 状态；请核对运行状态，不要重试".into(),
             details: None,
         };
         let native = tauri::async_runtime::spawn_blocking(native_snapshot)
@@ -3303,41 +3292,18 @@ fn prune_android_probe_groups(candidate: &mut Value, target_tags: &[String]) {
 }
 
 #[cfg(any(target_os = "android", test))]
-#[derive(serde::Deserialize)]
-struct CapturePreference {
-    mode: String,
-    supported: bool,
-}
-
-#[cfg(any(target_os = "android", test))]
-impl CapturePreference {
-    fn plan(&self) -> AppResult<(bool, bool)> {
-        match self.mode.as_str() {
-            "auto" => Ok((true, self.supported)),
-            "tun" => Ok((true, false)),
-            "http" if self.supported => Ok((false, true)),
-            _ => Err(AppError::invalid_argument(
-                "当前 Android 版本不支持该接管设置",
-            )),
-        }
-    }
+fn confirmed_vpn_start(tunnel: bool, http_attached: bool, http_supported: bool) -> bool {
+    tunnel && http_attached == http_supported
 }
 
 #[test]
 fn power_requires_vpn_and_respects_android_http_capability() {
-    let plan = |mode: &str, supported| {
-        CapturePreference {
-            mode: mode.into(),
-            supported,
-        }
-        .plan()
-    };
-    assert_eq!(plan("auto", true).unwrap(), (true, true));
-    assert_eq!(plan("auto", false).unwrap(), (true, false));
-    assert_eq!(plan("tun", true).unwrap(), (true, false));
-    assert_eq!(plan("http", true).unwrap(), (false, true));
-    assert!(plan("http", false).is_err());
-    assert!(plan("proxy", true).is_err());
+    for supported in [false, true] {
+        assert!(confirmed_vpn_start(true, supported, supported));
+        assert!(!confirmed_vpn_start(true, !supported, supported));
+        assert!(!confirmed_vpn_start(false, supported, supported));
+        assert!(!confirmed_vpn_start(false, !supported, supported));
+    }
 }
 
 fn prepare_android_start_request_inner(
@@ -3376,6 +3342,30 @@ pub(crate) fn prepare_android_start_request_for_profile(
     let app_config = state.get_app_config()?;
     let mut bundle =
         compose::build_runtime_config(&app_config, profile, state.db().data_dir(), None)?;
+    // VpnService keeps the default routes, so OS-level exclusions alone would
+    // be lost. Route known IPs directly inside Zero for both VPN and HTTP flows.
+    // Composition already subtracts active endpoints. Never trigger a DNS
+    // lookup for a bypass match or replace subscription-owned exceptions.
+    if let Some(cidrs) = bundle.tun_params["exclude_cidrs"]
+        .as_array()
+        .filter(|v| !v.is_empty())
+    {
+        let route = bundle
+            .kernel_config
+            .as_object_mut()
+            .and_then(|root| {
+                root.entry("route")
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+            })
+            .ok_or_else(|| AppError::invalid_argument("请检查当前配置的分流规则"))?;
+        let bypass = route
+            .entry("bypass")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| AppError::invalid_argument("请检查当前配置的直连规则"))?;
+        bypass.push(json!({"type":"ip", "values":cidrs, "no_resolve":true}));
+    }
     // A later proxy toggle can reuse a running TUN. Pin localhost before
     // validation on both paths: Zero may otherwise fall back to ::1. Leave
     // contested aliases unverified rather than breaking TUN-only startup.
@@ -3419,7 +3409,7 @@ pub(crate) fn prepare_android_start_request_for_profile(
     let http_proxy_port = if system_proxy {
         Some(
             managed_http::detect_managed_http_proxy_port(&candidate).ok_or_else(|| {
-                AppError::invalid_argument("Android 系统代理需要本地 HTTP 或 mixed 入站")
+                AppError::invalid_argument("无法使用本机网络地址，请检查 VPN 与网络设置")
             })?,
         )
     } else {
@@ -3744,6 +3734,48 @@ mod tests {
             json!({"diagnostic_max_operations":"1"}),
         ] {
             assert!(sanitize_android_candidate_config(&mut json!({"runtime":runtime})).is_err());
+        }
+    }
+
+    #[test]
+    fn vpn_lan_routing_and_sharing_are_independent_and_keep_profile_exceptions() {
+        let original = json!({"type":"domain","values":["intranet.example"]});
+        for direct in [false, true] {
+            for sharing in [false, true] {
+                let mut app = crate::models::app_config::AppConfig::default();
+                if !direct {
+                    app.system_proxy.bypass_rules.clear();
+                }
+                let host = if sharing { "0.0.0.0" } else { "127.0.0.1" };
+                app.system_proxy.local_proxy.host = host.into();
+                app.system_proxy.local_proxy.port = 17890;
+                let profile = serde_json::from_value(json!({
+                    "id":"lan-profile", "name":"LAN test", "revision":1,
+                    "createdAtUnixMs":1, "updatedAtUnixMs":1,
+                    "content":{"route":{"bypass":[original],"final":{"type":"direct"}}}
+                }))
+                .unwrap();
+                let state = test_state(app, vec![profile]);
+                let (profile, request) =
+                    prepare_android_start_request_inner(&state, true, true).unwrap();
+                assert_eq!(request.http_proxy_port, Some(17890));
+                let config: Value = serde_json::from_str(&request.config_json).unwrap();
+                assert_eq!(config["inbounds"][0]["listen"]["address"], host);
+                let bypass = config["route"]["bypass"].as_array().unwrap();
+                assert_eq!(bypass[0], original);
+                assert_eq!(bypass.len(), if direct { 2 } else { 1 });
+                if direct {
+                    assert_eq!(bypass[1]["no_resolve"], true);
+                    assert!(bypass[1]["values"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("192.168.0.0/16")));
+                }
+                assert_eq!(
+                    profile.content.unwrap()["route"]["bypass"],
+                    json!([original])
+                );
+            }
         }
     }
 

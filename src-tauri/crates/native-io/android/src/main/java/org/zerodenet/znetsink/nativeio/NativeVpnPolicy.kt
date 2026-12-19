@@ -992,6 +992,9 @@ internal object NativeVpnPolicy {
         fun forRebuild(): VpnStartSpec = copy(reloadConfig = false)
     }
 
+    fun isSharingAddress(address: java.net.InetAddress): Boolean =
+        address is java.net.Inet4Address && address.isSiteLocalAddress
+
     fun isSystemProxySupported(sdkInt: Int): Boolean = sdkInt >= MIN_SYSTEM_PROXY_API
 
     fun validateHttpProxyPort(port: Int?, sdkInt: Int = MIN_SYSTEM_PROXY_API): Result<Int?> {

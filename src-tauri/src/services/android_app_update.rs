@@ -67,10 +67,7 @@ pub(crate) fn kernel(
     let invalid = || AppError::invalid_argument("内核操作或安装包无效，请重新检查");
     let mut request = std::collections::BTreeMap::from([("action", action.to_owned())]);
     match (action, value.as_deref()) {
-        ("status" | "capture", None) => {}
-        ("configure", Some(mode @ ("auto" | "tun" | "http"))) => {
-            request.insert("value", mode.to_owned());
-        }
+        ("status" | "lan-address", None) => {}
         (
             "select",
             Some(

@@ -1,8 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { AndroidReleaseAsset, MobileReleaseChannel } from '$lib/types/mobile-release';
 
-export type CaptureMode = 'auto' | 'tun' | 'http';
-export interface CaptureSettings { mode: CaptureMode; supported: boolean }
 export interface KernelStatus {
   source: string;
   version?: string;
@@ -13,8 +11,8 @@ export interface KernelStatus {
 }
 
 export const androidKernel = {
-  capture: (value?: CaptureMode) =>
-    invoke<CaptureSettings>('mobile_kernel_manager', { action: value ? 'configure' : 'capture', value }),
+  lanAddress: () =>
+    invoke<{ address: string }>('mobile_kernel_manager', { action: 'lan-address' }),
   status: (value?: string) =>
     invoke<KernelStatus>('mobile_kernel_manager', { action: value ? 'select' : 'status', value }),
   install: (channel: MobileReleaseChannel, asset: AndroidReleaseAsset) =>

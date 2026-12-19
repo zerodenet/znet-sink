@@ -1023,7 +1023,7 @@
 									{/if}
 									{#if item.hasFakeIp}
 										<span class="rounded-[var(--m-r-tag)] bg-m-blue-soft px-2 py-0.5 text-[11px] font-medium text-m-blue-text">
-											Fake-IP 接管
+											虚拟 IP
 										</span>
 									{/if}
 								</div>
@@ -1193,7 +1193,7 @@
 								探测期间连接状态已变化，请重新检测
 							</div>
 							<p class="mt-0.5 text-[13px] leading-[18px] text-m-sub">
-								本轮出口 IP 探测期间代理连接或流量接管状态发生切换，已作废旧样本，避免误贴新状态标签。
+								本轮出口 IP 探测期间网络连接发生变化，已作废旧样本，避免误贴新状态标签。
 							</p>
 						</div>
 					</div>
@@ -1202,9 +1202,9 @@
 						<div class="flex items-baseline justify-between gap-2">
 							<span class="text-[12px] font-medium text-m-muted">
 								{ipSampledWhileDisconnected
-									? '当前系统网络公网 IP（应用代理未连接）'
+									? '当前系统网络公网 IP（VPN 未连接）'
 									: ipSampledWithoutVerifiedCapture
-										? '系统网络路径公网 IP（未确认由应用代理接管）'
+										? '系统网络路径公网 IP（VPN 连接未确认）'
 										: '当前出口公网 IP'}
 							</span>
 							{#if ipProbeElapsedMs !== null}
@@ -1216,11 +1216,11 @@
 						</div>
 						{#if ipSampledWhileDisconnected}
 							<p class="mt-1 text-[12px] leading-[17px] text-m-amber-text">
-								应用代理未连接；结果反映当前系统网络路径，非本应用代理出口结果。
+								VPN 未连接；结果反映当前系统网络路径，非本应用代理出口结果。
 							</p>
 						{:else if ipSampledWithoutVerifiedCapture}
 							<p class="mt-1 text-[12px] leading-[17px] text-m-amber-text">
-								当前未确认 TUN 全流量接管；结果反映系统网络路径出口，不作为应用代理接管证明。
+								未确认 VPN 连接，检测到的 IP 可能是本机网络的出口。
 							</p>
 						{/if}
 					</div>
@@ -1432,7 +1432,7 @@
 								探测期间连接状态已变化，请重新检测
 							</div>
 							<p class="mt-0.5 text-[13px] leading-[18px] text-m-sub">
-								本轮探测过程中代理连接或流量接管状态发生切换，已作废本轮对比结果，请重新检测获取一致样本。
+								本轮探测过程中网络连接发生变化，已作废本轮对比结果，请重新检测获取一致样本。
 							</p>
 						</div>
 					</div>

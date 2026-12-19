@@ -6,7 +6,6 @@
   import ConnectionsView from '$lib/components/mobile-v2/connections/ConnectionsView.svelte';
   import StaticExitProxyView from '$lib/components/mobile-v2/settings/StaticExitProxyView.svelte';
   import SettingsView from '$lib/components/mobile-v2/settings/SettingsView.svelte';
-  import MixedPortView from '$lib/components/mobile-v2/settings/MixedPortView.svelte';
   import DnsView from '$lib/components/mobile-v2/settings/DnsView.svelte';
   import TunDetailView from '$lib/components/mobile-v2/home/TunDetailView.svelte';
   import AdvancedSettingsView from '$lib/components/mobile-v2/settings/AdvancedSettingsView.svelte';
@@ -91,8 +90,6 @@
   {:else if view === 'settings'}
     {#if mobileNav.currentRoute?.page === 'settings-advanced'}
       <AdvancedSettingsView />
-    {:else if mobileNav.currentRoute?.page === 'mixed-port'}
-      <MixedPortView />
     {:else if mobileNav.currentRoute?.page === 'tun-detail'}
       <TunDetailView />
     {:else if mobileNav.currentRoute?.page === 'dns'}

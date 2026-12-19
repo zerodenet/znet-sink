@@ -301,7 +301,7 @@
 				{mobileApp.appBypassApplying ? '应用中' : '立即应用'}
 			</button>
 		{:else if !mobileApp.tunEnabled && mobileApp.selectedBypassCount > 0}
-			<span class="text-[13px] text-m-sub">开启 TUN 后生效</span>
+			<span class="text-[13px] text-m-sub">连接 VPN 后生效</span>
 		{/if}
 	</div>
 </div>

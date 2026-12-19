@@ -193,29 +193,29 @@ export function evaluateDnsLeakAudit(input: DnsLeakAuditInput): DnsLeakAuditResu
 	let needsDnsSettings = false;
 	const captureDisabled = input.tunEnabled && input.dnsHijack === false;
 
-	const takeoverLabel = input.tunEnabled
-		? 'TUN 虚拟网卡接管'
+	const takeoverLabel = input.isConnected && input.tunEnabled
+		? 'VPN 已连接'
 		: input.systemProxyEnabled
-			? '系统代理接管'
-			: '未开启接管';
+			? 'VPN 未确认'
+			: 'VPN 未连接';
 	const takeoverTone: AuditTone =
-		input.tunEnabled || input.systemProxyEnabled ? 'neutral' : 'warn';
+		input.isConnected && input.tunEnabled ? 'neutral' : 'warn';
 
 	if (!input.isConnected) {
-		risks.push('应用代理未连接；当前域名解析反映当前系统网络路径。');
+		risks.push('VPN 未连接；当前域名解析反映当前系统网络路径。');
 	}
-	if (!input.tunEnabled && !input.systemProxyEnabled) {
-		risks.push('未开启 TUN 或系统代理，应用可能绕过代理直连本地 DNS。');
+	if (!input.tunEnabled) {
+		risks.push('未确认 VPN 连接，应用可能使用本机网络的 DNS。');
 	}
 	if (input.dnsMode === 'disabled') {
 		needsDnsSettings = true;
 		risks.push('内置 DNS 已关闭，域名解析将直接走系统默认 DNS，存在 DNS 泄漏风险。');
 	}
 	if (captureDisabled && input.dnsMode !== 'disabled') {
-		risks.push('TUN 模式下未开启 DNS 劫持（53 端口），直连 UDP/53 的应用可能绕过内核 DNS。');
+		risks.push('部分应用的 DNS 查询可能绕过 VPN。');
 	}
 	if (input.tunEnabled && input.dnsHijack === null && input.dnsMode !== 'disabled') {
-		risks.push('无法确认 VPN 内的 DNS 接管状态。');
+		risks.push('无法确认 VPN 内的 DNS 保护状态。');
 	}
 	const remoteDnsDisplay = input.remoteDns.trim();
 	if (input.dnsMode !== 'disabled' && !remoteDnsDisplay) {
@@ -242,7 +242,7 @@ export function evaluateDnsLeakAudit(input: DnsLeakAuditInput): DnsLeakAuditResu
 		},
 		{
 			id: 'takeover',
-			label: '流量接管',
+			label: 'VPN 连接',
 			value: takeoverLabel,
 			tone: takeoverTone,
 		},
@@ -254,7 +254,7 @@ export function evaluateDnsLeakAudit(input: DnsLeakAuditInput): DnsLeakAuditResu
 		},
 		{
 			id: 'dns-hijack',
-			label: 'DNS 劫持（53 端口）',
+			label: 'VPN 内的 DNS 保护',
 			value: input.dnsHijack === null ? '未确认' : input.dnsHijack ? '已开启' : '未开启',
 			tone: hijackTone,
 		},
@@ -283,7 +283,7 @@ export function evaluateDnsLeakAudit(input: DnsLeakAuditInput): DnsLeakAuditResu
 		: input.dnsMode === 'disabled'
 			? '配置检查：内置 DNS 已关闭'
 			: captureDisabled
-				? '配置检查：TUN 下未开启 DNS 劫持'
+				? '配置检查：部分 DNS 查询可能绕过 VPN'
 				: risks.length > 0
 					? '配置检查：存在潜在绕过项'
 					: '配置检查：防泄漏项已就绪';
@@ -305,16 +305,16 @@ export function evaluateProxyLeakAudit(input: ProxyLeakAuditInput): ProxyLeakAud
 	const risks: string[] = [];
 
 	if (!input.isConnected) {
-		risks.push('应用代理未连接；结果反映当前系统网络路径，非本应用代理出口。');
+		risks.push('VPN 未连接；结果反映当前系统网络路径，非本应用代理出口。');
 	}
 	if (input.isConnected && input.proxyMode === null) {
 		risks.push('当前代理模式未确认，请先刷新状态或重新确认代理模式。');
 	}
 	if (input.isConnected && input.proxyMode === 'direct') {
-		risks.push('当前处于「直连模式」，代理节点不会接管流量。');
+		risks.push('当前处于「直连模式」，流量不经过代理节点。');
 	}
-	if (!input.tunEnabled && !input.systemProxyEnabled) {
-		risks.push('未开启 TUN 或系统代理，仅显式配置本地混合端口的应用会走代理。');
+	if (!input.tunEnabled) {
+		risks.push('未确认 VPN 连接，应用可能直接使用本机网络。');
 	}
 	if (input.excludedBypassCount > 0) {
 		risks.push(
@@ -322,13 +322,13 @@ export function evaluateProxyLeakAudit(input: ProxyLeakAuditInput): ProxyLeakAud
 		);
 	}
 
-	const takeoverLabel = input.tunEnabled
-		? 'TUN 全流量接管'
+	const takeoverLabel = input.isConnected && input.tunEnabled
+		? 'VPN 已连接'
 		: input.systemProxyEnabled
-			? '系统代理接管'
-			: '未开启接管';
+			? 'VPN 未确认'
+			: 'VPN 未连接';
 	const takeoverTone: AuditTone =
-		input.tunEnabled || input.systemProxyEnabled ? 'neutral' : 'warn';
+		input.isConnected && input.tunEnabled ? 'neutral' : 'warn';
 
 	const rows: AuditRow[] = [
 		{
@@ -345,7 +345,7 @@ export function evaluateProxyLeakAudit(input: ProxyLeakAuditInput): ProxyLeakAud
 		},
 		{
 			id: 'takeover',
-			label: '接管方式',
+			label: 'VPN 状态',
 			value: takeoverLabel,
 			tone: takeoverTone,
 		},
@@ -361,7 +361,7 @@ export function evaluateProxyLeakAudit(input: ProxyLeakAuditInput): ProxyLeakAud
 		? 'risk'
 		: input.proxyMode === null ||
 			  input.proxyMode === 'direct' ||
-			  (!input.tunEnabled && !input.systemProxyEnabled)
+			  (!input.tunEnabled)
 			? 'warn'
 			: input.excludedBypassCount > 0
 				? 'info'
@@ -373,9 +373,9 @@ export function evaluateProxyLeakAudit(input: ProxyLeakAuditInput): ProxyLeakAud
 			? '配置检查：代理模式未确认'
 			: input.proxyMode === 'direct'
 				? '配置检查：当前为直连模式'
-				: !input.tunEnabled && !input.systemProxyEnabled
-					? '配置检查：未开启流量接管'
-					: '配置检查：代理接管已就绪';
+				: !input.tunEnabled
+					? '配置检查：VPN 连接未确认'
+					: '配置检查：VPN 已就绪';
 
 	const summary =
 		risks.length > 0
@@ -618,39 +618,39 @@ export function summarizeWebRtcCandidates(
 		tone = 'warn';
 		headline = '探测期间连接状态已变化，请重新检测';
 		detail =
-			'本轮探测过程中代理连接或流量接管状态发生切换，已作废本轮对比结果，请重新检测获取一致样本。';
+			'本轮探测过程中网络连接发生变化，已作废本轮对比结果，请重新检测获取一致样本。';
 	} else if (!isProxyConnected && deduped.length > 0) {
 		tone = 'neutral';
-		headline = '应用代理未连接（当前系统网络路径）';
+		headline = 'VPN 未连接（当前系统网络路径）';
 		const parts: string[] = [];
 		if (publicIps.length > 0) parts.push(`公网反射 IP（${publicIps.join('、')}）`);
 		if (privateIps.length > 0) parts.push(`局域网私网 IP（${privateIps.join('、')}）`);
 		if (mdnsHosts.length > 0) parts.push(`${mdnsHosts.length} 条 mDNS 匿名候选`);
 		const observed = parts.length > 0 ? `已采集 ${parts.join('、')}` : '已采集非 IP 候选记录';
-		detail = `应用代理未连接；结果反映当前系统网络路径（${observed}），不代表本应用代理出口结果${timedOut ? '（探测已超时，结果可能不完整）' : ''}。`;
+		detail = `VPN 未连接；结果反映当前系统网络路径（${observed}），不代表本应用代理出口结果${timedOut ? '（探测已超时，结果可能不完整）' : ''}。`;
 	} else if (!captureVerified && deduped.length > 0) {
-		headline = '系统网络路径出口对比（未确认由应用代理接管）';
+		headline = '系统网络出口对比（流量路径未确认）';
 		const privateSuffix =
 			privateIps.length > 0 ? `；同时采集到局域网私网 IP（${privateIps.join('、')}）` : '';
 		const timeoutSuffix = timedOut ? '（探测已超时，结果可能不完整）' : '';
 		if (publicIps.length > 0 && cleanSystemExitIp && publicIps.some((ip) => ip !== cleanSystemExitIp)) {
 			tone = 'warn';
-			detail = `当前未确认 TUN 全流量接管，系统网络出口（${cleanSystemExitIp}）与 WebRTC 公网候选（${publicIps.join('、')}）不一致${privateSuffix}；请开启并确认 TUN 接管后重新检测${timeoutSuffix}。`;
+			detail = `尚未确认流量经过 VPN。系统网络出口（${cleanSystemExitIp}）与 WebRTC 公网候选（${publicIps.join('、')}）不一致${privateSuffix}；请检查分流规则后重新检测${timeoutSuffix}。`;
 		} else if (publicIps.length > 0 && cleanSystemExitIp) {
 			tone = privateIps.length > 0 ? 'warn' : 'neutral';
-			detail = `出口 IP 与 WebRTC 公网反射 IP 均为 ${publicIps.join('、')}，但当前未确认应用代理接管系统网络路径，无法据此判定是否绕过${privateSuffix}${timeoutSuffix}。`;
+			detail = `出口 IP 与 WebRTC 公网反射 IP 均为 ${publicIps.join('、')}，但当前未确认流量经过 VPN，无法据此判定是否绕过${privateSuffix}${timeoutSuffix}。`;
 		} else if (publicIps.length > 0) {
 			tone = 'warn';
-			detail = `已采集公网反射 IP（${publicIps.join('、')}），但当前未确认应用代理接管系统网络路径${privateSuffix}，请确认接管后重新检测${timeoutSuffix}。`;
+			detail = `已采集公网反射 IP（${publicIps.join('、')}），但当前未确认流量经过 VPN${privateSuffix}，请检查分流规则后重新检测${timeoutSuffix}。`;
 		} else if (privateIps.length > 0) {
 			tone = 'warn';
-			detail = `未采集到公网反射 IP，但 host 候选包含局域网私网地址（${privateIps.join('、')}）；当前未确认应用代理接管系统网络路径${timeoutSuffix}。`;
+			detail = `未采集到公网反射 IP，但 host 候选包含局域网私网地址（${privateIps.join('、')}）；当前未确认流量经过 VPN${timeoutSuffix}。`;
 		} else if (mdnsHosts.length > 0) {
 			tone = 'neutral';
-			detail = `仅采集到 ${mdnsHosts.length} 条 mDNS (.local) 匿名候选，但当前未确认应用代理接管系统网络路径，不作为代理防泄漏通过依据${timeoutSuffix}。`;
+			detail = `仅采集到 ${mdnsHosts.length} 条 mDNS (.local) 匿名候选，但当前未确认流量经过 VPN，不作为代理防泄漏通过依据${timeoutSuffix}。`;
 		} else {
 			tone = 'neutral';
-			detail = `已收到非 IP 候选记录，但当前未确认应用代理接管系统网络路径，建议开启并确认 TUN 接管后重测${timeoutSuffix}。`;
+			detail = `已收到非 IP 候选记录，但当前未确认流量经过 VPN，建议重新检测${timeoutSuffix}。`;
 		}
 	} else if (hasVerifiedExitMismatch) {
 		tone = 'risk';

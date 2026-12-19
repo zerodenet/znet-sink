@@ -139,7 +139,7 @@ class ZNetVpnService : VpnService() {
                     val alreadyActive = isServiceActive()
                     val fgOk = runCatching {
                         startForegroundCompat(
-                            if (alreadyActive) "系统代理运行中…" else "正在同步系统代理状态…",
+                            if (alreadyActive) "网络服务运行中…" else "正在同步网络服务状态…",
                         )
                     }.getOrDefault(false)
                     if (!fgOk) {
@@ -156,7 +156,7 @@ class ZNetVpnService : VpnService() {
                     START_NOT_STICKY
                 } else {
                     val fgOk = runCatching {
-                        startForegroundCompat("正在开启系统代理…")
+                        startForegroundCompat("正在开启网络服务…")
                     }.getOrDefault(false)
                     if (!fgOk) {
                         failSystemProxyStart(
@@ -340,7 +340,7 @@ class ZNetVpnService : VpnService() {
         }
         try {
             if (!lifecycleGate.isEpochCurrent(expectedEpoch)) {
-                reject("cancelled-by-stop", "系统代理开启已取消")
+                reject("cancelled-by-stop", "网络服务开启已取消")
                 return
             }
             if (!NativeVpnPolicy.isSystemProxySupported(Build.VERSION.SDK_INT)) {
@@ -348,7 +348,7 @@ class ZNetVpnService : VpnService() {
                     request,
                     expectedEpoch,
                     "system-proxy-unsupported",
-                    "系统代理需要 Android 10 及以上版本",
+                    "当前 Android 版本不支持此网络功能",
                 )
                 return
             }
@@ -367,7 +367,7 @@ class ZNetVpnService : VpnService() {
                         request,
                         expectedEpoch,
                         NativeVpnPolicy.sanitizeVpnStartReason(error.message, "invalid-vpn-spec"),
-                        "系统代理启动参数无效",
+                        "网络服务启动参数无效",
                     )
                     return
                 }
@@ -437,7 +437,7 @@ class ZNetVpnService : VpnService() {
             }
 
             if (!lifecycleGate.isEpochCurrent(expectedEpoch)) {
-                reject("cancelled-by-stop", "系统代理开启已取消")
+                reject("cancelled-by-stop", "网络服务开启已取消")
                 return
             }
 
@@ -464,7 +464,7 @@ class ZNetVpnService : VpnService() {
                 .getOrElse { error ->
                     reject(
                         NativeVpnPolicy.sanitizeVpnStartReason(error.message, "invalid-vpn-spec"),
-                        "系统代理启动参数无效",
+                        "网络服务启动参数无效",
                     )
                     return
                 }
@@ -481,19 +481,19 @@ class ZNetVpnService : VpnService() {
                 }
                 reject(
                     "vpn-establish-failed",
-                    "无法创建系统代理会话",
+                    "无法创建网络服务会话",
                 )
                 return
             } catch (_: SecurityException) {
                 reject(
                     "vpn-not-authorized",
-                    "未授予 VPN 权限，无法开启系统代理",
+                    "未授予 VPN 权限，无法开启网络服务",
                 )
                 return
             } catch (_: Exception) {
                 reject(
                     "vpn-establish-failed",
-                    "无法创建系统代理会话",
+                    "无法创建网络服务会话",
                 )
                 return
             }
@@ -506,7 +506,7 @@ class ZNetVpnService : VpnService() {
                 return
             }
             uncommittedInterface = vpn.fd
-            if (!startForegroundCompat("系统代理已开启")) {
+            if (!startForegroundCompat("网络服务已开启")) {
                 reject("foreground-service-start-not-allowed", "系统拒绝维护代理前台服务，请回到应用前台重试")
                 return
             }
@@ -537,10 +537,10 @@ class ZNetVpnService : VpnService() {
                 request.result.complete(StartOutcome(true, null, null, receiptJson))
             }
             if (!accepted) {
-                reject("cancelled-by-stop", "系统代理开启已取消")
+                reject("cancelled-by-stop", "网络服务开启已取消")
             }
         } catch (_: Throwable) {
-            reject("vpn-start-failed", "系统代理会话启动失败，请重试")
+            reject("vpn-start-failed", "网络服务会话启动失败，请重试")
         } finally {
             if (lifecycleGate.isEpochCurrent(expectedEpoch)) {
                 starting.set(false)
@@ -695,7 +695,7 @@ class ZNetVpnService : VpnService() {
                 failStart(request, expectedEpoch, "vpn-not-authorized", "系统拒绝建立 VPN 隧道，请重新授权")
                 return
             } catch (_: Exception) {
-                failStart(request, expectedEpoch, "vpn-establish-failed", "无法创建系统 TUN 接口")
+                failStart(request, expectedEpoch, "vpn-establish-failed", "无法创建VPN 连接")
                 return
             }
 
@@ -771,7 +771,7 @@ class ZNetVpnService : VpnService() {
                     request,
                     expectedEpoch,
                     "core-start-failed",
-                    parsed.error ?: "Zero Core 未能确认外部 TUN 与出站保护就绪",
+                    parsed.error ?: "未能确认 VPN 连接和网络保护状态",
                     NativeVpnPolicy.sanitizeFailureStage(parsed.failureStage),
                     parsed.failureStageMs,
                 )
@@ -782,11 +782,7 @@ class ZNetVpnService : VpnService() {
             // foreground notification update, `established = true`, and `StartOutcome(ok = true)`
             // under the exact same gate lock used by `onRevoke()`.
             // `ok = true` is NEVER emitted until EVERY rollback-capable step succeeds.
-            val connectedNotificationText = if (plan.httpProxyPort != null) {
-                "已连接 · TUN 与系统代理运行中"
-            } else {
-                "已连接 · 正在保护网络流量"
-            }
+            val connectedNotificationText = "VPN 已连接"
             val vpnHandles = sampleEstablishedVpn(vpn)
             lifecycleGate.finalizeStart(
                 expectedEpoch = expectedEpoch,
@@ -1206,7 +1202,7 @@ class ZNetVpnService : VpnService() {
             clearSystemProxyBookkeeping()
         }
         cancelPendingStart("foreground-service-start-not-allowed", "系统拒绝启动 VPN 前台服务")
-        cancelPendingSystemProxyStart("foreground-service-start-not-allowed", "系统拒绝启动系统代理前台服务")
+        cancelPendingSystemProxyStart("foreground-service-start-not-allowed", "系统拒绝启动网络服务前台服务")
         unregisterPhysicalNetworkCallback()
         stopForegroundCompat()
         stopSelf()
@@ -1609,7 +1605,7 @@ class ZNetVpnService : VpnService() {
                 return StartOutcome(
                     ok = false,
                     reason = "system-proxy-unsupported",
-                    message = "系统代理需要 Android 10 及以上版本",
+                    message = "当前 Android 版本不支持此网络功能",
                     rawReceipt = null,
                 )
             }
@@ -1629,7 +1625,7 @@ class ZNetVpnService : VpnService() {
                 StartOutcome(
                     ok = false,
                     reason = "superseded",
-                    message = "新的系统代理启动请求已取代旧请求",
+                    message = "新的网络服务启动请求已取代旧请求",
                     rawReceipt = null,
                 ),
             )
@@ -1644,7 +1640,7 @@ class ZNetVpnService : VpnService() {
                 return StartOutcome(
                     ok = false,
                     reason = "vpn-service-start-failed",
-                    message = "无法启动系统代理前台服务",
+                    message = "无法启动网络服务前台服务",
                     rawReceipt = null,
                 )
             }
@@ -1665,7 +1661,7 @@ class ZNetVpnService : VpnService() {
                 StartOutcome(
                     ok = false,
                     reason = "vpn-start-timeout",
-                    message = "等待开启系统代理超时",
+                    message = "等待开启网络服务超时",
                     rawReceipt = null,
                 )
             }
@@ -1679,7 +1675,7 @@ class ZNetVpnService : VpnService() {
          *   `ZNetVpnService` while leaving the embedded Zero Core local proxy running.
          */
         fun requestDisableSystemProxy(context: Context): String {
-            cancelPendingSystemProxyStart("cancelled-by-stop", "系统代理开启已被关闭请求取消")
+            cancelPendingSystemProxyStart("cancelled-by-stop", "网络服务开启已被关闭请求取消")
             val future = CompletableFuture<String>()
             vpnExecutor.execute {
                 val wasAttached = systemProxyAttached.get() || httpProxyOnlyPfd.get() != null
@@ -1710,7 +1706,7 @@ class ZNetVpnService : VpnService() {
                         val outcome = try {
                             rebuildFuture.get(START_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                         } catch (_: Exception) {
-                            StartOutcome(false, "vpn-start-timeout", "重建 TUN 接口超时", null)
+                            StartOutcome(false, "vpn-start-timeout", "重新连接 VPN 超时", null)
                         }
                         if (outcome.ok) {
                             future.complete("""{"ok":true,"stopped":true,"wasRunning":true}""")
@@ -1744,7 +1740,7 @@ class ZNetVpnService : VpnService() {
          */
         fun requestDetachTun(context: Context): String {
             val stopEpoch = lifecycleGate.invalidateForStop { recordOwnVpnRevoke() }
-            cancelPendingStart("cancelled-by-stop", "VPN TUN 启动已被关闭请求取消")
+            cancelPendingStart("cancelled-by-stop", "VPN 启动已被关闭请求取消")
             val future = CompletableFuture<String>()
             pendingStop.getAndSet(future)?.complete(
                 """{"ok":false,"stopped":false,"wasRunning":true,"error":"superseded-by-newer-stop"}""",
@@ -1785,7 +1781,7 @@ class ZNetVpnService : VpnService() {
                                 systemProxyAttached.set(true)
                                 activeHttpProxyPort.set(proxyPort)
                                 svc.recordCommittedVpn(vpn, vpnHandles)
-                                svc.startForegroundCompat("系统代理已开启 · 127.0.0.1:$proxyPort")
+                                svc.startForegroundCompat("网络服务已开启")
                             }
                             if (!committed) runCatching { vpn.fd.close() }
                             committed
@@ -1819,7 +1815,7 @@ class ZNetVpnService : VpnService() {
             proxyOpEpoch.incrementAndGet()
             val stopEpoch = lifecycleGate.invalidateForStop { recordOwnVpnRevoke() }
             cancelPendingStart("cancelled-by-stop", "VPN 启动已被停止请求取消")
-            cancelPendingSystemProxyStart("cancelled-by-stop", "系统代理启动已被停止请求取消")
+            cancelPendingSystemProxyStart("cancelled-by-stop", "网络服务启动已被停止请求取消")
             val future = CompletableFuture<String>()
             pendingStop.getAndSet(future)?.complete(
                 """{"ok":false,"stopped":false,"wasRunning":true,"error":"superseded-by-newer-stop"}""",

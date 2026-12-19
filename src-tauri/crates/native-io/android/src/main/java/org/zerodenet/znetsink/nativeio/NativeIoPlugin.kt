@@ -4,6 +4,8 @@ import android.app.Activity
 import android.app.PendingIntent
 import android.content.ClipData
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
@@ -360,6 +362,25 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    // The default network can be our own VPN. Never advertise its address,
+    // a cellular address, or a wildcard to another device.
+    @Suppress("DEPRECATION")
+    private fun localSharingAddress(): String? {
+        val manager = activity.getSystemService(ConnectivityManager::class.java) ?: return null
+        for (network in manager.allNetworks) {
+            val caps = manager.getNetworkCapabilities(network) ?: continue
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) continue
+            val links = manager.getLinkProperties(network) ?: continue
+            for (link in links.linkAddresses) {
+                val address = link.address
+                if (NativeVpnPolicy.isSharingAddress(address)) return address.hostAddress
+            }
+        }
+        return null
+    }
+
     @Command
     fun kernelManager(invoke: Invoke) {
         val args = invoke.getArgs()
@@ -373,18 +394,8 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
                 try {
                     val result = when (action) {
                         "status", "select" -> KernelClient.call(activity, action, args)
-                        "capture", "configure" -> {
-                            val prefs = activity.getSharedPreferences("vpn-capture", 0)
-                            if (action == "configure") {
-                                val mode = args.getString("value")
-                                require(mode in listOf("auto", "tun", "http"))
-                                require(mode != "http" || Build.VERSION.SDK_INT >= 29)
-                                check(prefs.edit().putString("mode", mode).commit())
-                            }
-                            JSObject().apply {
-                                put("mode", prefs.getString("mode", "auto"))
-                                put("supported", Build.VERSION.SDK_INT >= 29)
-                            }
+                        "lan-address" -> JSObject().apply {
+                            put("address", localSharingAddress().orEmpty())
                         }
                         "install" -> KernelUpdates.install(activity, args)
                         else -> error("invalid-kernel-request")
@@ -563,7 +574,7 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
                 JSObject()
                     .put("ok", false)
                     .put("reason", "system-proxy-unsupported")
-                    .put("message", "系统代理需要 Android 10 及以上版本"),
+                    .put("message", "当前 Android 版本不支持此网络功能"),
             )
             return
         }

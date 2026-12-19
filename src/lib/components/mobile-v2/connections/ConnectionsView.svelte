@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { Button } from '$lib/components/ui/button';
 	import { onMount, untrack } from 'svelte';
 	import { ChevronRight } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
@@ -334,9 +335,12 @@
 				</p>
 				<p class="mt-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
 					{mobileApp.isConnected
-						? '发起网络请求后，这里会实时显示活动路径与连接信息。'
-						: '连接代理后，这里会实时显示应用、规则与节点的活动路径。'}
+						? '打开网页或使用其他应用后，连接会显示在这里。'
+						: '在首页连接 VPN 后，就能看到哪些应用正在联网。'}
 				</p>
+				{#if !mobileApp.isConnected && !mobileApp.isConnecting}
+					<Button variant="link" class="mx-auto flex min-h-11 text-m-blue-text" onclick={() => mobileNav.selectTab('home')}>前往首页</Button>
+				{/if}
 			</Card>
 		{:else}
 			<!-- Live per-request connection animation stage -->

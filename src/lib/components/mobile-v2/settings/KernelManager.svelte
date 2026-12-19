@@ -107,7 +107,7 @@
 			{:else}
 				<Button variant="link" type="button" class={action} disabled={!!busy || mobileApp.isBusy} onclick={() => refresh(status?.plugin?.id)}>切换到插件内核</Button>
 			{/if}
-			<p class="mb-1 text-[13px] text-m-sub">已连接时，切换内核会短暂断开并尝试重连。</p>
+			<p class="mb-1 text-[13px] text-m-sub">切换内核会断开 VPN 并尝试重连。若未恢复，请回到首页重新连接。</p>
 		</div>
 	{/if}
 	<div class="m-divider-row flex flex-wrap items-center justify-between gap-x-3 px-4 py-1">

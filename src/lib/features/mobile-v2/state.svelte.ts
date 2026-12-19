@@ -23,8 +23,6 @@ import {
   guiDisconnect,
   guiSelectPolicy,
   applyTunSettings,
-  disableSystemProxy as disableSystemProxyCommand,
-  enableSystemProxy as enableSystemProxyCommand,
   stopCoreProcess,
   updateAppConfig,
 } from '$lib/services/core';
@@ -32,7 +30,6 @@ import {
   calibrateWebLaunchTrace,
   markWebLaunchStage,
 } from '$lib/features/mobile-v2/launch-trace';
-import { enableAndroidTun, disableAndroidTun } from '$lib/services/tun';
 import {
   computeAppBypassFingerprint,
   formatAppBypassCaptureScope,
@@ -1843,9 +1840,9 @@ export function formatMobileLogSummary(message: unknown, fields?: unknown): stri
 
 const MOBILE_INTERNAL_ERROR_MESSAGES: Record<string, string> = {
   runtime_stop_failed: '停止代理内核时出现异常，请确认当前连接状态',
-  runtime_tun_stop_failed: '关闭 TUN 通道时出现异常，请确认当前连接状态',
+  runtime_tun_stop_failed: 'VPN 可能仍在运行，请检查连接状态',
   runtime_start_failed: '启动代理内核失败，请检查配置后重试',
-  runtime_tun_failed: '创建或挂载 TUN 通道失败，请检查权限后重试',
+  runtime_tun_failed: '无法连接 VPN，请允许 VPN 连接后重试',
   runtime_config_invalid: '当前配置存在语法或字段错误，请检查配置内容',
   runtime_feature_disabled: '当前版本内核未启用该协议或功能',
   runtime_system_dns_disallowed: '安全模式不允许使用系统 DNS，请在 DNS 设置中配置远程 DNS',
@@ -1864,7 +1861,7 @@ const MOBILE_INTERNAL_ERROR_MESSAGES: Record<string, string> = {
   'vpn-establish-failed': '无法建立 VPN 通道，请检查系统网络设置',
   'bundled-kernel-unavailable': '内置代理内核不可用，请重新安装应用',
   'no active proxy config': '尚未导入可用配置',
-  'no active proxy config; import or sync a config before enabling system proxy': '请先导入配置文件后再开启系统代理',
+  'no active proxy config; import or sync a config before enabling system proxy': '请先添加配置，再连接 VPN',
 };
 
 const BARE_INTERNAL_ERROR_CODE_RE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/;
@@ -1873,6 +1870,9 @@ function normalizeMobileUserFacingError(message: string): string {
   const trimmed = message.trim();
   if (!trimmed) return '';
   return trimmed
+    .replace(/系统代理绕过规则/g, '局域网直连设置')
+    .replace(/系统代理|\bTUN\b(?: 模式)?/g, 'VPN')
+    .replaceAll('混合端口', '共享端口')
     .replaceAll('配置组合后的 Zero 内核原生校验未通过', '配置内容校验未通过')
     .replaceAll('配置组合后的 Zero 原生校验未通过', '配置内容校验未通过')
     .replaceAll('，已保留旧确认材料', '，未应用新配置')
@@ -2268,57 +2268,6 @@ export function resolveMobileToastIconTone(
   return toast.tone;
 }
 
-export interface AndroidTunToggleOutcome {
-  confirmed: boolean;
-  message: string;
-  tone: MobileToastTone;
-}
-
-export function resolveAndroidTunToggleOutcome(params: {
-  desiredEnabled: boolean;
-  receipt?: { enabled?: boolean; lastError?: string | null } | null;
-  refreshedStatus?: { enabled?: boolean; lastError?: string | null } | null;
-  refreshError?: string | null;
-}): AndroidTunToggleOutcome {
-  const { desiredEnabled, receipt, refreshedStatus, refreshError } = params;
-  const successMessage = desiredEnabled ? 'TUN 模式已开启' : 'TUN 模式已关闭';
-  const successTone: MobileToastTone = desiredEnabled ? 'info' : 'off';
-  const fallbackError = desiredEnabled
-    ? '未能确认 TUN 已开启，请重试'
-    : '未能确认 TUN 已关闭，请重试';
-
-  // When follow-up status query succeeded, trust the observed runtime state over
-  // the earlier command receipt (e.g. Android VPN may be revoked immediately after enable).
-  if (!refreshError && refreshedStatus && typeof refreshedStatus.enabled === 'boolean') {
-    if (refreshedStatus.enabled === desiredEnabled) {
-      return { confirmed: true, message: successMessage, tone: successTone };
-    }
-    return {
-      confirmed: false,
-      message: refreshedStatus.lastError || receipt?.lastError || fallbackError,
-      tone: 'error',
-    };
-  }
-
-  // Only retain the confirmed command receipt when follow-up status query failed or returned no state.
-  if (receipt && typeof receipt.enabled === 'boolean') {
-    if (receipt.enabled === desiredEnabled) {
-      return { confirmed: true, message: successMessage, tone: successTone };
-    }
-    return {
-      confirmed: false,
-      message: receipt.lastError || refreshedStatus?.lastError || refreshError || fallbackError,
-      tone: 'error',
-    };
-  }
-
-  return {
-    confirmed: false,
-    message: refreshedStatus?.lastError || refreshError || fallbackError,
-    tone: 'error',
-  };
-}
-
 export function projectMobileProfile(config: ProxyConfig, activeId: string | null): MobileProfileItem {
   const source = config.subscription;
   return {
@@ -2517,52 +2466,6 @@ export function resolveNodeProbeBannerState(
     return { isAborted: true, title: '已中止测速' };
   }
   return { isAborted: false, title: '测速完成' };
-}
-
-export function resolveMobileSystemProxySupported(
-  platform: Pick<MobilePlatformSnapshot, 'mobile' | 'systemProxySupported'> | null | undefined,
-  demoMode = false,
-): boolean {
-  if (demoMode) return true;
-  if (typeof platform?.systemProxySupported === 'boolean') {
-    return platform.systemProxySupported;
-  }
-  return !platform?.mobile;
-}
-
-export function resolveAndroidSystemProxyToggleOutcome(params: {
-  desiredEnabled: boolean;
-  receipt?: { enabled?: boolean; host?: string | null; port?: number | null } | null;
-  refreshedEnabled?: boolean | null;
-  refreshError?: string | null;
-}): AndroidTunToggleOutcome {
-  const {
-    desiredEnabled,
-    receipt,
-    refreshedEnabled,
-    refreshError,
-  } = params;
-  const successMessage = desiredEnabled ? '系统代理已开启' : '系统代理已关闭';
-  const successTone: MobileToastTone = desiredEnabled ? 'info' : 'off';
-  const fallbackError = desiredEnabled
-    ? '未能确认系统代理已开启，请重试'
-    : '未能确认系统代理已关闭，请重试';
-
-  if (!refreshError && typeof refreshedEnabled === 'boolean') {
-    if (refreshedEnabled === desiredEnabled) {
-      return { confirmed: true, message: successMessage, tone: successTone };
-    }
-    return { confirmed: false, message: fallbackError, tone: 'error' };
-  }
-
-  if (receipt && typeof receipt.enabled === 'boolean') {
-    if (receipt.enabled === desiredEnabled) {
-      return { confirmed: true, message: successMessage, tone: successTone };
-    }
-    return { confirmed: false, message: refreshError || fallbackError, tone: 'error' };
-  }
-
-  return { confirmed: false, message: refreshError || fallbackError, tone: 'error' };
 }
 
 export function shouldAutoActivateImportedSubscription(params: {
@@ -3503,47 +3406,9 @@ class MobileV2AppStore {
     return normalizeMobileErrorText(raw, '请重新选择或刷新核对');
   }
 
-  get systemProxySupported(): boolean {
-    return resolveMobileSystemProxySupported(this.platform, this.demoMode);
-  }
-
   get systemProxyEnabled(): boolean {
     if (this.demoMode) return this.demoSystemProxyEnabled;
     return Boolean(guiState.isSystemProxyEnabled);
-  }
-
-  get systemProxyEndpointLabel(): string {
-    if (this.demoMode) {
-      return `${this.localProxyHost || '127.0.0.1'}:${this.mixedPort || 7890}`;
-    }
-    const host = (
-      guiState.connection?.systemProxyHost ||
-      guiState.connection?.localProxyHost ||
-      this.localProxyHost ||
-      '127.0.0.1'
-    ).trim() || '127.0.0.1';
-    const port =
-      (guiState.connection?.systemProxyPort && guiState.connection.systemProxyPort > 0
-        ? guiState.connection.systemProxyPort
-        : null) ??
-      (guiState.connection?.localProxyPort && guiState.connection.localProxyPort > 0
-        ? guiState.connection.localProxyPort
-        : null) ??
-      (this.mixedPort > 0 ? this.mixedPort : 7890);
-    return `${host}:${port}`;
-  }
-
-  get systemProxySubtitle(): string {
-    if (!this.systemProxySupported) {
-      if (this.platform?.platform === 'android' && this.platform.bundledKernelAvailable) {
-        return '需 Android 10 及以上';
-      }
-      return '当前平台不支持系统代理';
-    }
-    if (this.systemProxyEnabled) {
-      return `已开启 · ${this.systemProxyEndpointLabel}`;
-    }
-    return '未开启';
   }
 
   get tunEnabled(): boolean {
@@ -3554,19 +3419,6 @@ class MobileV2AppStore {
   get vpnSupported(): boolean {
     if (this.demoMode) return true;
     return Boolean(this.platform?.vpnSupported);
-  }
-
-  get tunSubtitle(): string {
-    if (this.platform?.mobile && !this.vpnSupported) {
-      return '待内核支持，当前设置暂不生效';
-    }
-    if (!this.tunEnabled) {
-      return '已关闭 · 仅使用本地代理端口';
-    }
-    if (!this.isConnected) {
-      return '已开启 · 连接后接管系统流量';
-    }
-    return '已开启 · TUN 接管全部流量';
   }
 
   get activeProfile(): MobileProfileItem | undefined {
@@ -5270,7 +5122,8 @@ class MobileV2AppStore {
     highlightOrOptions?: string | MobileToastOptions,
     tone?: MobileToastTone,
   ) {
-    this.toast = createMobileToastPayload(++this.toastSeq, message, highlightOrOptions, tone);
+    const toast = createMobileToastPayload(++this.toastSeq, message, highlightOrOptions, tone);
+    this.toast = toast.tone === 'error' ? { ...toast, message: normalizeMobileUserFacingError(message) } : toast;
     const durationMs =
       typeof highlightOrOptions === 'object' &&
       highlightOrOptions !== null &&
@@ -5561,6 +5414,7 @@ class MobileV2AppStore {
     mobileNav.openSheet({
       kind: 'error',
       ...options,
+      message: normalizeMobileUserFacingError(options.message),
     });
   }
 
@@ -6092,168 +5946,6 @@ class MobileV2AppStore {
     } finally {
       this.switchingProxyMode = false;
     }
-  }
-
-  async setSystemProxyEnabled(enabled: boolean) {
-    this.inlineStatusHint = null;
-    if (this.demoMode) {
-      this.demoSystemProxyEnabled = enabled;
-      this.showToast(enabled ? '系统代理已开启' : '系统代理已关闭', {
-        tone: enabled ? 'info' : 'off',
-      });
-      return;
-    }
-    if (!this.systemProxySupported) {
-      this.showToast(
-        this.platform?.platform === 'android' && this.platform.bundledKernelAvailable
-          ? '系统代理需要 Android 10 及以上版本'
-          : '当前平台暂不支持系统代理',
-        { tone: 'error' },
-      );
-      return;
-    }
-    if (this.platform?.mobile) {
-      if (guiState.isSwitchingSystemProxy) {
-        return;
-      }
-      if (enabled && !(await this.ensureActiveProfile())) {
-        this.showToast(this.activationHint, { tone: 'error' });
-        return;
-      }
-      if (enabled && this.appBypassRequiresSelection) {
-        this.showToast('分应用代理处于「经过代理」模式，请至少选择 1 个应用后再开启系统代理', {
-          tone: 'error',
-        });
-        return;
-      }
-      guiState.isSwitchingSystemProxy = true;
-      try {
-        const receipt = enabled
-          ? await enableSystemProxyCommand()
-          : await disableSystemProxyCommand();
-        await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
-        const outcome = resolveAndroidSystemProxyToggleOutcome({
-          desiredEnabled: enabled,
-          receipt,
-          refreshedEnabled: guiState.connection ? guiState.isSystemProxyEnabled : null,
-          refreshError: guiState.connectionError,
-        });
-        this.showToast(outcome.message, { tone: outcome.tone });
-      } catch (err) {
-        await Promise.allSettled([guiState.refreshConnectionStatus(), this.refreshAll()]);
-        this.showToast(
-          formatMobileErrorMessage(err, enabled ? '开启系统代理失败' : '关闭系统代理失败'),
-          { tone: 'error' },
-        );
-      } finally {
-        guiState.isSwitchingSystemProxy = false;
-        this.reconcileConnectionState({ notifyIfUnexpected: false });
-      }
-      return;
-    }
-    const res = enabled
-      ? await guiState.enableSystemProxy({ notify: false })
-      : await guiState.disableSystemProxy({ notify: false });
-    if (!res.ok) {
-      this.showToast(res.message || '系统代理切换失败', { tone: 'error' });
-      return;
-    }
-    this.showToast(enabled ? '系统代理已开启' : '系统代理已关闭', {
-      tone: enabled ? 'info' : 'off',
-    });
-  }
-
-  async setTunEnabled(enabled: boolean) {
-    this.inlineStatusHint = null;
-    if (this.demoMode) {
-      this.demoTunEnabled = enabled;
-      this.showToast(enabled ? 'TUN 模式已开启' : 'TUN 模式已关闭', {
-        tone: enabled ? 'info' : 'off',
-      });
-      return;
-    }
-    if (this.platform?.mobile && !this.vpnSupported) {
-      this.showToast('Android TUN 接管能力尚未接入', { tone: 'error' });
-      return;
-    }
-    if (this.platform?.mobile && this.vpnSupported) {
-      if (guiState.isSwitchingTun) {
-        return;
-      }
-      if (enabled && !(await this.ensureActiveProfile())) {
-        this.showToast(this.activationHint, { tone: 'error' });
-        return;
-      }
-      if (enabled && this.appBypassRequiresSelection) {
-        this.showToast('分应用代理处于「经过代理」模式，请至少选择 1 个应用后再开启 TUN', {
-          tone: 'error',
-        });
-        return;
-      }
-      guiState.isSwitchingTun = true;
-      try {
-        if (enabled) {
-          // Proactively request Android 13+ POST_NOTIFICATIONS before launching the foreground
-          // VpnService when not yet asked; denial is non-blocking and never prevents VPN startup.
-          try {
-            const currentNotif = await checkRuntimePermission('notifications');
-            this.notificationPermissionStatus = currentNotif.status;
-            if (currentNotif.status === 'prompt') {
-              const requestedNotif = await requestRuntimePermission('notifications');
-              this.notificationPermissionStatus = requestedNotif.status;
-              if (
-                requestedNotif.status === 'denied' ||
-                requestedNotif.status === 'permanently_denied'
-              ) {
-                this.showToast('未授予通知权限，VPN 状态通知可能被隐藏，不影响代理使用', {
-                  tone: 'info',
-                });
-              }
-            }
-          } catch {
-            // Notification permission probe must never block VPN authorization or startup.
-          }
-        }
-        const receipt = enabled
-          ? await enableAndroidTun()
-          : await disableAndroidTun();
-        if (receipt && typeof receipt.enabled === 'boolean') {
-          guiState.acceptTunStatusReceipt(receipt);
-          this.appBypassPendingApply = false;
-          this.appBypassAppliedFingerprint = receipt.enabled
-            ? computeAppBypassFingerprint(this.appBypassMode, this.selectedBypassPackages)
-            : null;
-        }
-        await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
-        const outcome = resolveAndroidTunToggleOutcome({
-          desiredEnabled: enabled,
-          receipt,
-          refreshedStatus: guiState.tunStatus,
-          refreshError: guiState.tunStatusError,
-        });
-        this.showToast(outcome.message, { tone: outcome.tone });
-      } catch (err) {
-        await Promise.allSettled([guiState.refreshTunStatus(), this.refreshAll()]);
-        this.showToast(
-          formatMobileErrorMessage(err, enabled ? '开启 TUN 失败' : '关闭 TUN 失败'),
-          { tone: 'error' },
-        );
-      } finally {
-        guiState.isSwitchingTun = false;
-        this.reconcileConnectionState({ notifyIfUnexpected: false });
-      }
-      return;
-    }
-    const res = enabled
-      ? await guiState.enableTun({ notify: false })
-      : await guiState.disableTun({ notify: false });
-    if (!res.ok) {
-      this.showToast(res.message || 'TUN 切换失败', { tone: 'error' });
-      return;
-    }
-    this.showToast(enabled ? 'TUN 模式已开启' : 'TUN 模式已关闭', {
-      tone: enabled ? 'info' : 'off',
-    });
   }
 
   private async readProfile(id: string) {
@@ -8011,9 +7703,7 @@ class MobileV2AppStore {
       if (built.patch.host !== undefined) this.localProxyHost = built.patch.host;
       if (built.patch.port !== undefined) this.mixedPort = built.patch.port;
       this.setDemoEditedSection('localProxy', true);
-      this.showToast(
-        `代理监听已保存为 ${formatLocalProxyEndpoint(this.localProxyHost, this.mixedPort)}`,
-      );
+      this.showToast('共享设置已保存');
       return true;
     }
     try {
@@ -8022,53 +7712,12 @@ class MobileV2AppStore {
         localProxy: built.patch,
       });
       this.syncFromProfileSettings(next);
-      const endpointLabel = formatLocalProxyEndpoint(this.localProxyHost, this.mixedPort);
-      this.showToast(
-        next.applied === false
-          ? `代理监听已保存为 ${endpointLabel}，启动后生效`
-          : `代理监听已应用为 ${endpointLabel}`,
-      );
+      this.showToast(next.applied ? '共享设置已生效' : '共享设置已保存，下次连接时生效');
       return true;
     } catch (err) {
       this.localProxyHost = prevHost;
       this.mixedPort = prevPort;
-      const msg = formatMobileErrorMessage(err, '保存代理端口配置失败');
-      this.lastActionError = msg;
-      this.showToast(msg);
-      return false;
-    }
-  }
-
-  async saveMixedEndpoint(
-    hostOrPatch: string | { host?: string; port?: number | string },
-    port?: number | string,
-  ): Promise<boolean> {
-    if (typeof hostOrPatch === 'object' && hostOrPatch !== null) {
-      return this.saveLocalProxySettings(hostOrPatch);
-    }
-    return this.saveLocalProxySettings({ host: hostOrPatch, port });
-  }
-
-  async restoreMixedEndpoint(): Promise<boolean> {
-    this.lastActionError = null;
-    if (this.demoMode) {
-      this.localProxyHost = DEFAULT_LOCAL_PROXY_HOST;
-      this.mixedPort = DEFAULT_LOCAL_PROXY_PORT;
-      this.setDemoEditedSection('localProxy', false);
-      this.showToast(this.hasActiveProfile ? '已恢复代理监听配置值' : '已恢复代理监听默认值');
-      return true;
-    }
-    try {
-      const snapshot = this.profileSettingsSnapshot ?? (await getProfileSettings());
-      const next = await restoreProfileSettings(snapshot, 'localProxy');
-      this.syncFromProfileSettings(next);
-      this.showToast(this.hasActiveProfile ? '已恢复代理监听配置值' : '已恢复代理监听默认值');
-      return true;
-    } catch (err) {
-      const msg = formatMobileErrorMessage(
-        err,
-        this.hasActiveProfile ? '恢复配置值失败' : '恢复默认值失败',
-      );
+      const msg = formatMobileErrorMessage(err, '保存共享设置失败');
       this.lastActionError = msg;
       this.showToast(msg);
       return false;
@@ -8306,7 +7955,7 @@ class MobileV2AppStore {
         }
       } catch {
         this.tunBypassLan = prev;
-        this.showToast('保存绕过局域网设置失败');
+        this.showToast('保存局域网直连设置失败');
       } finally {
         this.savingTunBypassLan = false;
       }
@@ -8586,7 +8235,7 @@ class MobileV2AppStore {
         } catch {}
       }
       if (options?.toastOnPendingTun && !this.tunEnabled) {
-        this.showToast('已保存，开启 TUN 后生效', { tone: 'info' });
+        this.showToast('已保存，连接 VPN 后生效', { tone: 'info' });
       }
       return;
     }
@@ -8605,7 +8254,7 @@ class MobileV2AppStore {
           if (result.status === 'requires_selection') {
             this.showToast('请至少选择 1 个应用后生效', { tone: 'info' });
           } else {
-            this.showToast('已保存，开启 TUN 后生效', { tone: 'info' });
+            this.showToast('已保存，连接 VPN 后生效', { tone: 'info' });
           }
         }
       } else if (result.applied) {
@@ -8674,7 +8323,7 @@ class MobileV2AppStore {
         return true;
       }
       if (!options?.silentIfPendingTun) {
-        this.showToast('已保存，开启 TUN 后生效', { tone: 'info' });
+        this.showToast('已保存，连接 VPN 后生效', { tone: 'info' });
       }
       return false;
     }
@@ -8701,7 +8350,7 @@ class MobileV2AppStore {
       this.appBypassPendingApply = false;
       this.appBypassAppliedFingerprint = null;
       if (!options?.silentIfPendingTun) {
-        this.showToast(res.message || '已保存，开启 TUN 后生效', { tone: 'info' });
+        this.showToast(res.message || '已保存，连接 VPN 后生效', { tone: 'info' });
       }
       return false;
     } catch (err) {

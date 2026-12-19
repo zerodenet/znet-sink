@@ -1810,4 +1810,14 @@ class NativeVpnPolicyTest {
         val protectInt = DefaultNetworkProtector::class.java.getMethod("protectStatus", Int::class.javaPrimitiveType)
         assertEquals(Int::class.javaPrimitiveType, protectInt.returnType)
     }
+
+    @Test
+    fun sharingShowsOnlyPrivateIpv4Addresses() {
+        for (ip in listOf("192.168.1.5", "10.0.1.7", "172.16.0.1")) {
+            assertTrue(NativeVpnPolicy.isSharingAddress(java.net.InetAddress.getByName(ip)))
+        }
+        for (ip in listOf("0.0.0.0", "127.0.0.1", "169.254.0.1", "203.0.113.1", "::1", "fd00::1")) {
+            assertFalse(NativeVpnPolicy.isSharingAddress(java.net.InetAddress.getByName(ip)))
+        }
+    }
 }

@@ -132,7 +132,7 @@
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">活动连接</span>
 				<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-					查看实时联网请求、目标地址与所走节点
+					查看请求目标与节点
 				</span>
 			</span>
 			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
@@ -153,7 +153,7 @@
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">流量统计</span>
 				<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-					累计上传下载流量、实时速率与连接统计
+					用量、速率与连接数
 				</span>
 			</span>
 			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
@@ -178,13 +178,13 @@
 				<SlidersHorizontal size={18} strokeWidth={1.75} />
 			</span>
 			<span class="min-w-0 flex-1">
-				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">代理设置</span>
+				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">VPN 与网络</span>
 				<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-					TUN、混合端口、分应用代理
+					分应用代理、局域网直连与共享
 				</span>
 			</span>
 			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
-				{mobileApp.tunEnabled ? 'TUN 已开启' : mobileApp.systemProxyEnabled ? '系统代理' : '未开启'}
+				{mobileApp.isConnected && mobileApp.tunEnabled ? '已连接' : '未连接'}
 			</span>
 			<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
 		</button>
@@ -201,7 +201,7 @@
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">测速设置</span>
 				<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-					测速源链接与自动选节点延迟容差
+					测速地址与延迟容差
 				</span>
 			</span>
 			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
@@ -264,7 +264,7 @@
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">代理泄漏检测</span>
 				<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-					核对公网出口 IP、WebRTC 与流量接管
+					检查出口 IP 和网络隐私
 				</span>
 			</span>
 			<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
@@ -282,7 +282,7 @@
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">日志</span>
 				<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-					查看内核运行记录、按级别筛选与复制
+					筛选与复制内核日志
 				</span>
 			</span>
 			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
@@ -313,12 +313,11 @@
 						<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
 							{oemAutoStartSettingsSupported
 								? autoStartBackgroundLaunchRestricted
-									? '重启自动启动，前往系统开启权限'
-									: '重启自动启动，点此管理自启权限'
-								: '重启自动启动，需在系统设置中开启'}
+									? '点此开启系统自启权限'
+									: '点此管理自启权限'
+								: '点此前往系统设置'}
 						</span>
 					</span>
-					<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
 				</button>
 				<div class="h-6 w-[0.5px] flex-none bg-m-line" aria-hidden="true"></div>
 			{:else}

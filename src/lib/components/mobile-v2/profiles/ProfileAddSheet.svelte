@@ -1164,7 +1164,7 @@
 						<span class="min-w-0 flex-1">
 							<span class="block text-[16px] leading-[22px] font-normal text-m-text">从剪贴板</span>
 							<span class="block truncate text-[13px] leading-[18px] font-normal text-m-sub">
-								已复制的链接、YAML 或 Zero JSON
+								粘贴已复制的链接或配置内容
 							</span>
 						</span>
 						<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />

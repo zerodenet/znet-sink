@@ -163,6 +163,7 @@
 	});
 
 	const activeQuery = $derived(activeView === 'groups' ? groupQuery : routeQuery);
+	const hasProfiles = $derived(mobileApp.profiles.length > 0);
 	const hasActiveConfig = $derived(
 		mobileApp.demoMode || Boolean(mobileApp.explicitActiveProfile),
 	);
@@ -405,14 +406,14 @@
 	>
 		{#if activeView === 'groups'}
 			<!-- View 1: Policy Group 2-Column Card Grid -->
-			{#if mobileApp.rulesLoadState === 'loading' && mobileApp.profiles.length === 0 && groupCards.length === 0}
+			{#if mobileApp.rulesLoadState === 'loading' && !hasProfiles && groupCards.length === 0}
 				<Card variant="mobile" class="mx-4 mt-1 items-center px-6 py-10 text-center">
 					<LoaderCircle size={22} strokeWidth={2} class="animate-spin text-m-blue" aria-hidden="true" />
 					<p class="mt-3 text-[14px] leading-[20px] font-medium text-m-sub">
 						正在读取分流策略组…
 					</p>
 				</Card>
-			{:else if mobileApp.profiles.length === 0}
+			{:else if !hasProfiles}
 				<Card variant="mobile" class="mx-4 mt-1 items-center px-6 py-10 text-center">
 					<span
 						class="grid size-12 place-items-center rounded-2xl bg-m-blue-soft text-m-blue"
@@ -621,14 +622,14 @@
 			{:else if projection.sourceKind === 'no-active-profile'}
 				<Card variant="mobile" class="mx-4 items-center px-5 py-8 text-center">
 					<p class="text-[15px] leading-[20px] font-semibold text-m-text">
-						{projection.hasAnyProfile ? '尚无启用配置' : '暂未导入配置'}
+						{hasProfiles ? '尚无启用配置' : '暂未导入配置'}
 					</p>
 					<p class="mt-1.5 text-[13px] leading-[18px] text-m-muted">
-						{projection.hasAnyProfile
+						{hasProfiles
 							? '请先选择并启用一份配置，再查看当前配置中的路由规则。'
 							: '导入并启用配置后，可在此查看当前配置中的路由规则。'}
 					</p>
-					{#if projection.hasAnyProfile}
+					{#if hasProfiles}
 						<button
 							data-slot="surface-button"
 							type="button"
@@ -679,13 +680,13 @@
 					<p class="text-[16px] leading-[22px] font-semibold text-m-text">
 						{projection.sourceKind === 'preserve-rules-disabled'
 							? '当前配置未保留订阅规则'
-							: '当前配置未包含显式路由规则'}
+							: '当前配置没有分流规则'}
 					</p>
 					<p class="mt-1.5 text-[13px] leading-[19px] text-m-muted">
 						{#if projection.sourceKind === 'preserve-rules-disabled'}
-							配置「{projection.profileName ?? '当前配置'}」已关闭「保留订阅规则」，订阅自带规则未写入该配置{#if projection.finalOutbound}，配置中的默认兜底出站为 {projection.finalOutbound}{/if}。
+							配置「{projection.profileName ?? '当前配置'}」已关闭「保留订阅规则」，订阅自带规则未写入该配置{#if projection.finalOutbound}，未匹配的流量将使用 {projection.finalOutbound}{/if}。
 						{:else}
-							配置「{projection.profileName ?? '当前配置'}」中没有显式路由规则条目{#if projection.finalOutbound}，配置中的默认兜底出站为 {projection.finalOutbound}{/if}。
+							配置「{projection.profileName ?? '当前配置'}」没有单独设置分流规则{#if projection.finalOutbound}，未匹配的流量将使用 {projection.finalOutbound}{/if}。
 						{/if}
 					</p>
 					{#if projection.sourceKind === 'preserve-rules-disabled' && projection.profileId}
@@ -696,7 +697,7 @@
 								mobileNav.open('profile-detail', { profileId: projection.profileId! })}
 							class="mt-4 inline-flex min-h-11 items-center justify-center rounded-full bg-m-blue-soft px-4 text-[14px] leading-[20px] font-medium text-m-blue-text active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						>
-							前往配置详情开启保留规则
+							去开启保留规则
 						</button>
 					{/if}
 				</Card>
@@ -720,7 +721,7 @@
 								</div>
 								<div class="mt-1.5 flex min-w-0 items-center justify-between gap-2">
 									<span class="min-w-0 truncate text-[12px] leading-[17px] font-normal text-m-muted">
-										默认兜底 · 未命中显式规则时生效
+										未匹配任何规则时使用
 									</span>
 									<span
 										data-rule-policy={resolvedFinalRule.effectivePolicy}
@@ -884,7 +885,7 @@
 								</div>
 								<div class="mt-1.5 flex min-w-0 items-center justify-between gap-2">
 									<span class="min-w-0 truncate text-[12px] leading-[17px] font-normal text-m-muted">
-										默认兜底 · 未命中显式规则时生效
+										未匹配任何规则时使用
 									</span>
 									<span
 										data-rule-policy={resolvedFinalRule.effectivePolicy}

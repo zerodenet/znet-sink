@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { Button } from '$lib/components/ui/button';
 	import { onMount } from 'svelte';
 	import {
 		Check,
@@ -439,15 +440,17 @@
 												<span
 													class="inline-flex h-[18px] flex-none items-center rounded-full bg-m-blue-soft px-2 text-[11px] leading-[14px] font-medium text-m-blue-text"
 												>
-													{preview ? '预选' : '当前'}
+													{preview ? '未启用' : '当前'}
 												</span>
 												<ChevronDown size={16} strokeWidth={2} aria-hidden="true"
 													class="flex-none text-m-muted motion-safe:transition-transform {activeTreeCollapsed ? 'duration-[182ms] ease-in' : 'rotate-180 duration-[280ms] ease-out'}" />
 											</span>
 											<span class="font-num tnum mt-0.5 block truncate text-[12px] leading-[17px] font-normal text-m-muted">
-												{isSubscription ? '远程' : '本地'} · {totalNodes} 个节点 · {preview
-													? activeProfile.routingState === 'pending' ? '规则同步中' : activeProfile.routingState != null ? '路由未就绪' : '点按切换配置'
-													: formatProfileTimestamp(activeProfile)}
+												{#if preview}
+													{activeProfile.routingState === 'pending' ? '规则同步中' : activeProfile.routingState != null ? '路由未就绪' : '再点一次启用'} · {totalNodes} 个节点
+												{:else}
+													{isSubscription ? '远程' : '本地'} · {totalNodes} 个节点 · {formatProfileTimestamp(activeProfile)}
+												{/if}
 											</span>
 										</span>
 									</button>
@@ -629,8 +632,9 @@
 									</div>
 								{:else if !groups.length}
 									<p class="px-4 py-4 text-center text-[13px] leading-[18px] font-normal text-m-muted">
-										当前配置暂无可用节点，可刷新订阅或添加新配置。
+										当前配置没有可用节点
 									</p>
+									<Button variant="link" class="mx-auto flex min-h-11 text-m-blue-text" onclick={() => mobileNav.openProfileAddSheet('remote')}>添加配置</Button>
 								{/if}
 							</NodeDisclosure>
 						</section>

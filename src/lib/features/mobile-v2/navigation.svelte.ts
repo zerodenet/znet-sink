@@ -31,7 +31,6 @@ export type MobileV2Page =
 	| 'import-qr'
 	| 'import-file'
 	| 'import-clipboard'
-	| 'mixed-port'
 	| 'url-test'
 	| 'dns'
 	| 'app-bypass'

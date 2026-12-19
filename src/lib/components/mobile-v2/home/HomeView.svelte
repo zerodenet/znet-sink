@@ -181,7 +181,7 @@
 				{/if}
 			</button>
 		{:else}
-			<ImportProfileRow />
+			<ImportProfileRow hasProfiles={mobileApp.profiles.length > 0} />
 		{/if}
 	</Card>
 

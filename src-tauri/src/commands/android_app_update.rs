@@ -84,7 +84,7 @@ pub async fn mobile_kernel_manager(
 ) -> AppResult<serde_json::Value> {
     host(&window)?;
     #[cfg(target_os = "android")]
-    let _guard = if matches!(action.as_str(), "select" | "configure") {
+    let _guard = if action == "select" {
         Some(crate::mobile_host::android_vpn::lock_vpn_lifecycle().await)
     } else {
         None

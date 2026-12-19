@@ -237,7 +237,7 @@ export const DEMO_CONNECTIONS: MobileConnectionItem[] = [
 export const DEMO_LOGS: MobileLogItem[] = [
   { id: 'l1', level: 'error', title: '订阅更新失败', summary: '自建落地在 3 秒内没有响应，已保留本地副本。', timeLabel: '今天 8:38', timestampMs: Date.now() - 4 * 60 * 1000 },
   { id: 'l2', level: 'warn', title: '节点测速超时', summary: '日本 04 没有在时限内返回结果。', timeLabel: '今天 8:36', timestampMs: Date.now() - 6 * 60 * 1000 },
-  { id: 'l3', level: 'info', title: '已连接', summary: '出站节点 香港 01，模式：规则，TUN 已开启。', timeLabel: '今天 7:27', timestampMs: Date.now() - 75 * 60 * 1000 },
+  { id: 'l3', level: 'info', title: '已连接', summary: '出站节点 香港 01，模式：规则，VPN 已连接。', timeLabel: '今天 7:27', timestampMs: Date.now() - 75 * 60 * 1000 },
   { id: 'l4', level: 'info', title: '订阅已更新', summary: 'get-gate-pro，24 个节点。', timeLabel: '今天 7:25', timestampMs: Date.now() - 77 * 60 * 1000 },
   { id: 'l5', level: 'info', title: '内核已启动', summary: 'Zero Core 就绪。', timeLabel: '今天 7:24', timestampMs: Date.now() - 78 * 60 * 1000 },
 ];

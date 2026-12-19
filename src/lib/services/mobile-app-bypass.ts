@@ -252,6 +252,6 @@ export async function applyMobileAppBypassRules(): Promise<MobileAppBypassApplyR
         ? raw.message.trim()
         : raw?.applied
           ? '已应用分应用规则'
-          : '已保存，开启 TUN 后生效',
+          : '已保存，连接 VPN 后生效',
   };
 }

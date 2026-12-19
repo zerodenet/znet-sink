@@ -1,111 +1,32 @@
 <script lang="ts">
-	import MobileDisclosure from '../shared/MobileDisclosure.svelte';
-	import CaptureSettings from './CaptureSettings.svelte';
-	import { onMount } from 'svelte';
-	import {
-		Binary,
-		ChevronRight,
-		LayoutGrid,
-		MonitorSmartphone,
-		Network,
-		Plug,
-		Shield,
-	} from '@lucide/svelte';
+	import { Binary, ChevronRight, LayoutGrid, Network } from '@lucide/svelte';
+	import LanSharing from '../settings/LanSharing.svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { Switch } from '$lib/components/ui/switch';
-	import { formatMixedEndpointSummary, mobileApp } from '$lib/features/mobile-v2/state.svelte';
+	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
 
-	const isAndroid = $derived(mobileApp.platform?.platform === 'android');
-	const vpnSupported = $derived(
-		Boolean(mobileApp.vpnSupported ?? mobileApp.platform?.vpnSupported ?? false),
-	);
-
 	const bypassSummary = $derived(mobileApp.appBypassSubtitle);
-
-	const mixedEndpointLabel = $derived(
-		formatMixedEndpointSummary(mobileApp.localProxyHost, mobileApp.mixedPort),
-	);
-
-	onMount(() => {
-		void mobileApp.refreshProfileSettings();
-	});
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden bg-m-bg">
-	<MobileSubHeader title="代理设置" />
+	<MobileSubHeader title="VPN 与网络" />
 
 	<div class="flex min-h-0 flex-1 flex-col overflow-y-auto pt-2 pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
 		<Card variant="mobile" class="m-divider-list m-divider-inset-icon mx-4 flex-none">
-			{#if isAndroid}
-				{@render perApp()}
-			{:else}
+			{@render perApp()}
 			<div class="m-divider-row flex min-h-[60px] items-center gap-3 px-4 py-2.5">
-				<span
-					class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-green text-m-tile-fg"
-					aria-hidden="true"
-				>
-					<MonitorSmartphone size={18} strokeWidth={1.75} />
-				</span>
-				<div class="min-w-0 flex-1">
-					<div
-						class="text-[16px] leading-[22px] font-normal tracking-normal {mobileApp.systemProxySupported
-							? 'text-m-text'
-							: 'text-m-muted'}"
-					>
-						系统代理
-					</div>
-					<div class="truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-						{mobileApp.systemProxySupported
-							? mobileApp.systemProxySubtitle
-							: '暂未开放'}
-					</div>
-				</div>
-				<Switch
-					size="ios"
-					aria-label="系统代理"
-					disabled={!mobileApp.systemProxySupported || mobileApp.isSwitchingSystemProxy}
-					bind:checked={() => mobileApp.systemProxyEnabled, (v) => void mobileApp.setSystemProxyEnabled(v)}
-				/>
-			</div>
-
-			<div class="m-divider-row flex min-h-[60px] items-center gap-3 px-4 py-2.5">
-				<span
-					class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-blue text-m-tile-fg"
-					aria-hidden="true"
-				>
-					<Shield size={18} strokeWidth={1.75} />
-				</span>
-				<div class="min-w-0 flex-1">
-					<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">TUN 模式</div>
-					<div class="text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-						{mobileApp.tunSubtitle}
-					</div>
-				</div>
-				<Switch
-					size="ios"
-					aria-label="TUN 模式"
-					disabled={mobileApp.isSwitchingTun}
-					bind:checked={() => mobileApp.tunEnabled, (v) => void mobileApp.setTunEnabled(v)}
-				/>
-			</div>
-
-			{/if}
-			<div class="m-divider-row flex min-h-[60px] items-center gap-3 px-4 py-2.5">
-				<span
-					class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-indigo text-m-tile-fg"
-					aria-hidden="true"
-				>
+				<span class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-indigo text-m-tile-fg" aria-hidden="true">
 					<Network size={18} strokeWidth={1.75} />
 				</span>
 				<div class="min-w-0 flex-1">
-					<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">绕过局域网</div>
-					<div class="truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">局域网设备直连访问</div>
+					<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">局域网直连</div>
+					<div class="text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">直接访问路由器、打印机</div>
 				</div>
 				<Switch
 					size="ios"
-					aria-label="绕过局域网"
+					aria-label="局域网直连"
 					disabled={mobileApp.isSavingTunBypassLan}
 					bind:checked={() => mobileApp.tunBypassLan, (v) => void mobileApp.setTunBypassLan(v)}
 				/>
@@ -120,7 +41,7 @@
 				</span>
 				<div class="min-w-0 flex-1">
 					<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">IPv6</div>
-					<div class="truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">关闭后仅走 IPv4</div>
+					<div class="text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">关闭后仅走 IPv4</div>
 				</div>
 				<Switch
 					size="ios"
@@ -131,55 +52,12 @@
 			</div>
 		</Card>
 
-		<Card variant="mobile" class="m-divider-list mx-4 mt-5 flex-none {isAndroid ? '' : 'm-divider-inset-icon'}">
-			{#if isAndroid}
-				<MobileDisclosure title="高级网络选项">
-					<CaptureSettings />
-					{@render mixedPort()}
-				</MobileDisclosure>
-			{:else}
-				{@render mixedPort()}
-				{@render perApp()}
-			{/if}
-		</Card>
-
-		{#if !vpnSupported}
-			<div
-				class="mx-4 mt-3 flex flex-none items-start gap-2 rounded-[var(--m-r-inner)] bg-m-note-bg px-4 py-2.5 text-[12px] leading-[17px] font-normal text-m-note-fg"
-			>
-				<span
-					class="mt-0.5 inline-flex h-[18px] flex-none items-center rounded-[var(--m-r-tag)] bg-m-note-chip px-1.5 text-[11px] leading-[14px] font-medium tracking-[0.02em] text-m-note-fg"
-				>
-					待内核支持
-				</span>
-				<span>Android 系统代理与 TUN 接管能力尚未接入，当前设置暂不生效。</span>
-			</div>
+		<LanSharing />
+		{#if !mobileApp.vpnSupported}
+			<p class="mx-8 mt-3 text-[13px] text-m-sub">当前设备暂不支持 VPN，设置不会生效。</p>
 		{/if}
 	</div>
 </div>
-
-{#snippet mixedPort()}
-	<button
-		data-slot="surface-button"
-		type="button"
-		class="m-divider-row flex min-h-[60px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
-		onclick={() => mobileNav.open('mixed-port')}
-	>
-		<span class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-indigo text-m-tile-fg" aria-hidden="true">
-			<Plug size={18} strokeWidth={1.75} />
-		</span>
-		<span class="min-w-0 flex-1">
-			<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">混合端口</span>
-			<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-				监听地址与局域网共享
-			</span>
-		</span>
-		<span class="max-w-[40%] truncate font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
-			{mixedEndpointLabel}
-		</span>
-		<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
-	</button>
-{/snippet}
 
 {#snippet perApp()}
 	<button

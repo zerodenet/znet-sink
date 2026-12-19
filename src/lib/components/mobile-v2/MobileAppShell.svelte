@@ -72,7 +72,6 @@
 
 	// Module 5: Settings & System
 	const loadSettingsView = () => import('./settings/SettingsView.svelte');
-	const loadMixedPortView = () => import('./settings/MixedPortView.svelte');
 	const loadUrlTestView = () => import('./settings/UrlTestView.svelte');
 	const loadDnsView = () => import('./settings/DnsView.svelte');
 	const loadAppBypassView = () => import('./settings/AppBypassView.svelte');
@@ -366,7 +365,6 @@
 			} else if (
 				tab === 'settings' ||
 				page === 'tun-detail' ||
-				page === 'mixed-port' ||
 				page === 'url-test' ||
 				page === 'app-bypass' ||
 				page === 'settings-advanced' ||
@@ -734,8 +732,6 @@
 					<LazyMobileView loader={loadImportFileView} />
 				{:else if activeRoute.page === 'import-clipboard'}
 					<LazyMobileView loader={loadImportClipboardView} />
-				{:else if activeRoute.page === 'mixed-port'}
-					<LazyMobileView loader={loadMixedPortView} />
 				{:else if activeRoute.page === 'url-test'}
 					<LazyMobileView loader={loadUrlTestView} />
 				{:else if activeRoute.page === 'dns'}

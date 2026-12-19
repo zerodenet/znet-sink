@@ -5,13 +5,6 @@
 
 	const modeLabels = { rule: '规则模式', global: '全局模式', direct: '直连模式' } as const;
 	const mode = $derived(mobileApp.proxyMode ? modeLabels[mobileApp.proxyMode] : '模式未确认');
-	const capture = $derived.by(() => {
-		if (mobileApp.tunEnabled && mobileApp.systemProxyEnabled) return '系统代理 + TUN';
-		if (mobileApp.tunEnabled) return 'TUN 已开启';
-		if (mobileApp.systemProxyEnabled) return '系统代理';
-		return null;
-	});
-
 	const route = $derived(mobileApp.platform?.platform === 'android' && mobileApp.isConnected && mobileApp.isLiveBackend && homeExit.enabled
 		? JSON.stringify([mobileApp.runtimeContextRevision, mobileApp.activeProfile?.id,
 			mobileApp.activeProfile?.revision, mobileApp.proxyMode, mobileApp.currentNode?.tag])
@@ -68,8 +61,8 @@
 		{!mobileApp.isConnected ? '连接后显示出口 IP' : !homeExit.enabled ? '出口 IP 检测已关闭' : !route || failed ? '出口信息暂不可用' : '正在检测出口 IP…'}
 	</p>
 {/if}
-{#if mobileApp.isConnected || !capture}
+{#if mobileApp.isConnected}
 	<p data-home-capture="" class="mt-1 text-[13px] leading-[18px] text-m-sub">
-		{mode} · <span class="inline-block whitespace-nowrap {capture ? '' : 'font-medium text-m-amber-text'}">{capture ?? '系统代理未开启'}</span>
+		{mode} · <span class="inline-block whitespace-nowrap" class:text-m-amber-text={!mobileApp.tunEnabled}>{mobileApp.tunEnabled ? 'VPN 已连接' : 'VPN 未确认'}</span>
 	</p>
 {/if}

@@ -96,6 +96,8 @@ async function openUiPolishFixture(
     kernelReleaseVersion?: string;
     kernelAsset?: string;
     kernelRejected?: boolean;
+    rejectSharing?: boolean;
+    lanAddress?: string;
     kernelReleaseVersions?: string[];
     holdInitialKernelCatalog?: boolean;
     tunEnabled?: boolean;
@@ -107,7 +109,7 @@ async function openUiPolishFixture(
     gridFixture?: 'group' | 'flat' | 'groups';
     subscriptionAvatars?: boolean;
     probeFixture?: boolean | 'mixed-members';
-    profileOrderFixture?: boolean | 'imports';
+    profileOrderFixture?: boolean | 'imports' | 'inactive';
     forceGuide?: boolean;
     nullBootstrap?: boolean;
     dnsSettingsFixture?: boolean;
@@ -131,6 +133,8 @@ async function openUiPolishFixture(
     kernelReleaseVersion?: string;
     kernelAsset?: string;
     kernelRejected?: boolean;
+    rejectSharing?: boolean;
+    lanAddress?: string;
     kernelReleaseVersions?: string[];
     holdInitialKernelCatalog?: boolean;
     tunEnabled?: boolean;
@@ -142,7 +146,7 @@ async function openUiPolishFixture(
     gridFixture?: 'group' | 'flat' | 'groups';
     subscriptionAvatars?: boolean;
     probeFixture?: boolean | 'mixed-members';
-    profileOrderFixture?: boolean | 'imports';
+    profileOrderFixture?: boolean | 'imports' | 'inactive';
     dnsSettingsFixture?: boolean;
     clientReleases?: FixtureClientRelease[];
   }) => {
@@ -184,7 +188,7 @@ async function openUiPolishFixture(
     const orderNodes = ['ALPHA-01', 'BETA-02', 'GAMMA-03', 'DELTA-04', 'EPSILON-05', 'ZETA-06'].map((tag, index) => ({
       tag, type: ['vless', 'trojan', 'shadowsocks', 'hysteria2'][index % 4],
     }));
-    let orderActiveId: string | null = 'order-2';
+    let orderActiveId: string | null = opts.profileOrderFixture === 'inactive' ? null : 'order-2';
     let orderGeneration = 0;
     const orderProfiles = [
       ['order-1', '测试订阅甲'],
@@ -274,7 +278,6 @@ async function openUiPolishFixture(
       liveConnections = rows.map((item) => ({ ...item }));
     };
     let selectedKernel = 'bundled';
-    let captureMode = 'auto';
     let holdNextKernelCatalog = Boolean(opts.holdInitialKernelCatalog);
     let resolveHeldKernelCatalog: (() => void) | null = null;
     let rejectHeldKernelCatalog: ((reason?: unknown) => void) | null = null;
@@ -495,8 +498,7 @@ async function openUiPolishFixture(
             if (!args?.managedExit || !opts.exitSample) throw new Error('Exit unavailable');
             return opts.exitSample;
           case 'mobile_kernel_manager': {
-            if (args?.action === 'configure') captureMode = String(args.value);
-            if (args?.action === 'capture' || args?.action === 'configure') return { mode: captureMode, supported: true };
+            if (args?.action === 'lan-address') return { address: opts.lanAddress ?? '192.168.1.42' };
             if (args?.action === 'install') return { installer: 'opened' };
             if (args?.action === 'select') selectedKernel = String(args.value);
             return { source: selectedKernel, path: '/data/app/' + selectedKernel + '/lib/arm64/libznet_mobile_runtime.so',
@@ -582,7 +584,13 @@ async function openUiPolishFixture(
           case 'builtin_rule_set_list':
             return [];
           case 'app_config_update': {
-            const patch = args?.patch as { systemProxy: { tun: Partial<typeof tunState> } };
+            const patch = args?.patch as { systemProxy: { tun?: Partial<typeof tunState>;
+              localProxy?: Partial<typeof opts.app.systemProxy.localProxy>; bypassRules?: string[] } };
+            if (patch.systemProxy.localProxy) {
+              if (opts.rejectSharing) throw new Error('无法保存共享设置');
+              Object.assign(opts.app.systemProxy.localProxy, patch.systemProxy.localProxy);
+            }
+            if (patch.systemProxy.bypassRules) opts.app.systemProxy.bypassRules = patch.systemProxy.bypassRules;
             Object.assign(tunState, patch.systemProxy.tun);
             Object.assign(opts.app.systemProxy.tun, patch.systemProxy.tun);
             return [structuredClone(opts.app), null];
@@ -896,7 +904,7 @@ async function openUiPolishFixture(
                 ? '「经过代理」模式请至少选择 1 个应用后生效'
                 : tunState.enabled
                   ? '规则已保存，点击「立即应用」生效'
-                  : '已保存，开启 TUN 后生效',
+                  : '已保存，连接 VPN 后生效',
             };
           }
           case 'gui_probe_settings_get':
@@ -957,7 +965,7 @@ test('Home shows the managed exit in a frameless row and jumps to the selected n
   const power = page.locator('[data-tour-target="power"] button');
   await expect(exit).toContainText('203.0.113.42');
   await expect(exit).toHaveText('203.0.113.42');
-  await expect(page.locator('[data-home-capture]')).toHaveText('规则模式 · TUN 已开启');
+  await expect(page.locator('[data-home-capture]')).toHaveText('规则模式 · VPN 已连接');
   await expect(power).toHaveAccessibleName('断开代理连接');
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 });
@@ -981,9 +989,9 @@ test('Home shows the managed exit in a frameless row and jumps to the selected n
 });
 
 for (const [mode, tunEnabled, systemProxyEnabled, expected] of [
-  ['global', false, true, '全局模式 · 系统代理'],
-  ['rule', true, true, '规则模式 · 系统代理 + TUN'],
-  ['direct', false, false, '直连模式 · 系统代理未开启'],
+  ['global', false, true, '全局模式 · VPN 未确认'],
+  ['rule', true, true, '规则模式 · VPN 已连接'],
+  ['direct', false, false, '直连模式 · VPN 未确认'],
 ] as const) {
   test('Home capture label: ' + expected, async ({ page }) => {
     await openUiPolishFixture(page, 'shell-toast', { connected: true, probeFixture: true,
@@ -992,7 +1000,7 @@ for (const [mode, tunEnabled, systemProxyEnabled, expected] of [
     await expect(page.locator('[data-tour-target="power"]')).toHaveCount(1);
     const label = page.locator('[data-home-capture]');
     await expect(label).toHaveText(expected);
-    await expect(label.locator('.text-m-amber-text')).toHaveCount(!tunEnabled && !systemProxyEnabled ? 1 : 0);
+    await expect(label.locator('.text-m-amber-text')).toHaveCount(!tunEnabled ? 1 : 0);
     await page.setViewportSize({ width: 320, height: 720 });
     await expect(page.locator('[data-home-exit]')).toBeVisible();
     expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
@@ -1031,7 +1039,7 @@ test('Home wraps long IPv6 addresses without squeezing the eye or power control'
 
 test('Home opens a flat inventory without inventing a selected node or probing offline', async ({ page }) => {
   await openUiPolishFixture(page, 'shell-toast', { probeFixture: true, gridFixture: 'flat' });
-  await expect(page.locator('[data-home-capture] .text-m-amber-text')).toHaveText('系统代理未开启');
+  await expect(page.locator('[data-home-capture]')).toHaveCount(0);
   await expect(page.locator('[data-slot="mobile-status-toast"]')).toHaveCount(0);
   await expect(page.locator('[data-home-exit]')).toHaveCount(0);
   await expect(page.locator('[data-home-node-summary]')).toContainText('暂无节点');
@@ -1087,22 +1095,9 @@ test('Android DNS advanced options preserve hidden ranges and capture choice; re
   expect((save?.args?.input as { config: { answer: unknown } })?.config.answer).not.toHaveProperty('ipv6_cidr');
 });
 
-test('Mixed port and per-app proxy open from proxy settings and return there', async ({ page }) => {
+test('VPN settings open per-app selection directly and return to the same screen', async ({ page }) => {
   await openUiPolishFixture(page, 'settings');
-  const port = page.getByRole('button', { name: /^混合端口/ });
-  await expect(port).toHaveCount(0);
-  await page.getByRole('button', { name: /^代理设置 TUN、混合端口、分应用代理/ }).click();
-  const advanced = page.getByRole('button', { name: '高级网络选项' });
-  await expect(advanced).toHaveAttribute('aria-expanded', 'false');
-  await expect(port).toHaveCount(0);
-  await advanced.click();
-  await port.click();
-  await expect(page.getByRole('heading', { name: '混合端口' })).toBeVisible();
-  await page.getByRole('button', { name: '返回', exact: true }).click();
-  await expect(advanced).toHaveAttribute('aria-expanded', 'false');
-  await advanced.click();
-  await expect(port).toBeVisible();
-  await advanced.click();
+  await page.getByRole('button', { name: /^VPN 与网络/ }).click();
   const apps = page.getByRole('button', { name: /^分应用代理/ });
   await apps.click();
   await expect(page.getByRole('heading', { name: '分应用代理' })).toBeVisible();
@@ -1110,44 +1105,97 @@ test('Mixed port and per-app proxy open from proxy settings and return there', a
   await expect(apps).toBeVisible();
 });
 
-test('iOS proxy settings keep the original direct controls', async ({ page }) => {
-  await openUiPolishFixture(page, 'tun', { ios: true });
-  await expect(page.getByRole('button', { name: '高级网络选项' })).toHaveCount(0);
-  await expect(page.getByRole('switch', { name: '系统代理' })).toBeVisible();
-  await expect(page.getByRole('switch', { name: 'TUN 模式' })).toBeVisible();
-  await expect(page.getByRole('button', { name: /^混合端口/ })).toBeVisible();
-  await expect(page.getByRole('button', { name: /^分应用代理/ })).toBeVisible();
+for (const ios of [false, true]) {
+  test('VPN settings hide desktop controls and sharing details by default ' + (ios ? 'iOS' : 'Android'), async ({ page }) => {
+    await openUiPolishFixture(page, 'tun', { ios });
+    await expect(page.getByRole('heading', { name: 'VPN 与网络' })).toBeVisible();
+    await expect(page.getByRole('button', { name: /^分应用代理/ })).toBeVisible();
+    await expect(page.getByRole('switch', { name: '局域网直连' })).toBeVisible();
+    await expect(page.getByRole('switch', { name: 'IPv6' })).toBeVisible();
+    await expect(page.getByRole('switch', { name: '允许局域网设备共享' })).not.toBeChecked();
+    await expect(page.getByRole('switch')).toHaveCount(3);
+    await expect(page.getByRole('radio')).toHaveCount(0);
+    await expect(page.locator('body')).not.toContainText(/接管|端口|系统代理|TUN|HTTP|7890|127\.0|本机地址/);
+    const calls = await page.evaluate(() => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls);
+    expect(calls.some(c => ['capture', 'configure', 'lan-address'].includes(String(c.args?.action)))).toBe(false);
+  });
+}
+
+test('VPN sharing port follows the mobile theme independently of the host', async ({ page }) => {
+  await openUiPolishFixture(page, 'tun');
+  await page.getByRole('switch', { name: '允许局域网设备共享' }).click();
+  const port = page.getByRole('textbox', { name: '端口' });
+  await expect(port).toHaveValue('7890');
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(theme => {
+      document.documentElement.classList.toggle('dark', theme === 'light');
+      document.documentElement.dataset.mobileTheme = theme;
+    }, theme);
+    await expect(port).toHaveCSS('background-color', theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(30, 30, 34)');
+    await expect(port).toHaveCSS('color', theme === 'light' ? 'rgb(0, 0, 0)' : 'rgb(244, 244, 246)');
+  }
 });
 
-test('Android proxy settings disclose three capture modes without a DNS switch', async ({ page }) => {
-  await openUiPolishFixture(page, 'tun', { connected: true, tunEnabled: true });
-  const advanced = page.getByRole('button', { name: '高级网络选项' });
-  await expect(advanced).toHaveAttribute('aria-expanded', 'false');
-  await expect(page.getByRole('button', { name: /^分应用代理/ })).toBeVisible();
-  await expect(page.getByRole('switch', { name: '绕过局域网' })).toBeVisible();
-  await expect(page.getByRole('switch', { name: 'IPv6' })).toBeVisible();
-  await expect(page.getByText(/接管方式|混合端口|HTTP|TUN/)).toHaveCount(0);
-  await advanced.click();
-  await expect(advanced).toHaveAttribute('aria-expanded', 'true');
-  const auto = page.getByRole('radio', { name: /智能接管/ });
-  const tun = page.getByRole('radio', { name: '仅 TUN' });
-  const http = page.getByRole('radio', { name: /仅 HTTP/ });
-  await expect(auto).toBeChecked();
-  await tun.click();
-  await expect(tun).toBeChecked();
-  await http.click();
-  await expect(http).toBeChecked();
-  await expect(page.getByText(/仅接管遵循系统代理/)).toBeVisible();
-  await advanced.click();
-  await expect(http).toHaveCount(0);
-  await advanced.click();
-  await expect(http).toBeChecked();
-  await auto.click();
-  await expect(auto).toBeChecked();
+test('Inactive profiles offer selection on home and both rules tabs', async ({ page }) => {
+  await openUiPolishFixture(page, 'shell-toast', { profileOrderFixture: 'inactive' });
+  const choose = page.getByRole('button', { name: '选择配置', exact: true });
+  await expect(page.getByText('尚无启用配置')).toBeVisible();
+  await expect(choose).toBeVisible();
+  await page.getByRole('button', { name: /^规则 .*条规则/ }).click();
+  await expect(page.locator('[data-rules-tab="groups"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(choose).toBeVisible();
+  await page.getByText('路由规则', { exact: true }).click();
+  await choose.click();
+  await expect(page.getByText('测试订阅乙', { exact: true })).toBeVisible();
+});
+
+test('VPN sharing validates the port, survives navigation, and returns to loopback', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 680 });
+  await openUiPolishFixture(page, 'settings');
+  await page.getByRole('button', { name: /^VPN 与网络/ }).click();
+  const share = page.getByRole('switch', { name: '允许局域网设备共享' });
+  const port = page.getByRole('textbox', { name: '端口' });
+  const save = page.getByRole('button', { name: '保存', exact: true });
+  await share.click();
+  await expect(share).toBeChecked();
+  await expect(page.getByText('192.168.1.42')).toBeVisible();
+  await expect(port).toHaveValue('7890');
+  expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth)).toBe(true);
+  await port.fill('65536');
+  await expect(save).toBeDisabled();
+  await expect(port).toHaveAttribute('aria-invalid', 'true');
+  await port.fill('17890');
+  await save.click();
+  await expect(save).toBeDisabled();
+  await page.getByRole('button', { name: '返回', exact: true }).click();
+  await page.getByRole('button', { name: /^VPN 与网络/ }).click();
+  await expect(port).toHaveValue('17890');
+  await page.getByRole('button', { name: '恢复默认端口' }).click();
+  await expect(port).toHaveValue('7890');
+  await share.click();
+  await expect(share).not.toBeChecked();
+  await expect(port).toHaveCount(0);
+  await expect(page.locator('body')).not.toContainText(/192\.168|端口|7890|0\.0\.0\.0|127\.0/);
   const calls = await page.evaluate(() => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls);
-  expect(calls.filter(c => c.command === 'mobile_kernel_manager' && c.args?.action === 'configure')
-    .map(c => c.args?.value)).toEqual(['tun', 'http', 'auto']);
-  await expect(page.getByRole('switch', { name: /DNS/ })).toHaveCount(0);
+  expect(calls.filter(c => c.command === 'app_config_update').map(c =>
+    (c.args?.patch as { systemProxy: { localProxy: unknown } }).systemProxy.localProxy))
+    .toEqual([{ host: '0.0.0.0' }, { port: 17890 }, { port: 7890 }, { host: '127.0.0.1' }]);
+});
+
+test('VPN sharing rejects failed saves without showing an address', async ({ page }) => {
+  await openUiPolishFixture(page, 'tun', { rejectSharing: true });
+  const share = page.getByRole('switch', { name: '允许局域网设备共享' });
+  await share.click();
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(share).not.toBeChecked();
+  await expect(page.getByRole('textbox', { name: '端口' })).toHaveCount(0);
+});
+
+test('VPN sharing does not advertise a wildcard as a device address', async ({ page }) => {
+  await openUiPolishFixture(page, 'tun', { lanAddress: '' });
+  await page.getByRole('switch', { name: '允许局域网设备共享' }).click();
+  await expect(page.getByText('请检查 Wi-Fi 连接')).toBeVisible();
+  await expect(page.locator('body')).not.toContainText(/0\.0\.0\.0|127\.0\.0\.1/);
 });
 
 test('Android kernel keeps rejected plugin details folded and offers a verified catalog download', async ({ page }) => {
@@ -1427,13 +1475,13 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     const tour = page.locator('[data-onboarding-step]');
     const stepOneImport = tour.getByRole('button', { name: '点击配置卡片，前往导入或切换配置' });
     const sheet = page.locator('[data-profile-add-sheet]');
-    const readClipboard = page.getByRole('button', { name: '重新读取剪贴板' });
+    const readClipboard = page.getByRole('button', { name: '读取剪贴板', exact: true });
     const androidBack = () => page.evaluate(() =>
       window.dispatchEvent(new CustomEvent('mobile:back', { cancelable: true })),
     );
     const openLocalClipboard = async () => {
       await sheet.getByRole('radio', { name: '本地' }).click();
-      await sheet.getByRole('button', { name: '从剪贴板 已复制的链接、YAML 或 Zero JSON' }).click();
+      await sheet.getByRole('button', { name: '从剪贴板 粘贴已复制的链接或配置内容' }).click();
     };
 
     await expect(tour).toHaveAttribute('data-onboarding-step', '1');
@@ -1508,7 +1556,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await tour.getByRole('button', { name: '点击配置卡片，前往导入或切换配置' }).click();
     await sheet.getByRole('radio', { name: '本地' }).click();
     await sheet.getByRole('button', { name: /^从剪贴板/ }).click();
-    const read = page.getByRole('button', { name: '重新读取剪贴板' });
+    const read = page.getByRole('button', { name: /^(重新)?读取剪贴板$/ });
     const submit = page.getByRole('button', { name: '导入配置', exact: true });
     const alert = page.getByRole('alert');
     const calls = () => page.evaluate(
@@ -1530,12 +1578,13 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     expect((await calls()).filter(({ command }) => command === 'platform_clipboard_read')).toEqual([]);
     await readFixture({ status: 'empty', text: '' });
     await expect(alert).toContainText('剪贴板为空');
+    await expect(read).toHaveAccessibleName('重新读取剪贴板');
     await expect(submit).toBeDisabled();
     await readFixture({ status: 'denied', text: '', reason: 'clipboard-read-failed' });
     await expect(alert).toContainText('系统限制了剪贴板读取');
     await expect(submit).toBeDisabled();
     await readFixture({ status: 'ok', text: 'not a configuration' });
-    await expect(alert).toContainText('未发现有效');
+    await expect(alert).toContainText('未识别到配置，请重新复制完整链接或配置内容');
     await expect(submit).toBeDisabled();
     const marker = 'clipboard-fixture-value';
     await readFixture({ status: 'ok', text: `https://example.com/sub?token=${marker}` });
@@ -4059,7 +4108,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await page.getByRole('radio', { name: '选中代理' }).click();
     await expect(system).toBeChecked();
     await expect(page.getByText('1 个应用按策略分流', { exact: true })).toBeVisible();
-    await expect(page.getByText('开启 TUN 后生效', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('连接 VPN 后生效', { exact: true }).first()).toBeVisible();
     const search = page.getByRole('searchbox', { name: '搜索应用' });
     await search.fill('MOZILLA');
     await expect(page.getByRole('checkbox', { name: /Firefox/ })).toBeVisible();

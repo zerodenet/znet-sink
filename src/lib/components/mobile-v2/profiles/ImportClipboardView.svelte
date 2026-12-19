@@ -12,6 +12,7 @@
 	let clipText = $state(mobileApp.clipboardSample);
 	let preserveRules = $state(mobileNav.currentRoute?.params?.preserveRules !== '0');
 	let reading = $state(false);
+	let attempted = $state(false);
 	let importing = $derived(mobileApp.importBusy);
 	let readError = $state<string | null>(null);
 
@@ -22,12 +23,14 @@
 	);
 
 	const hasValidContent = $derived(Boolean(detected?.valid));
-	const canImport = $derived(hasValidContent && !importing);
+	const canImport = $derived(hasValidContent && !reading && !importing);
 
 	async function handleReadClipboard() {
 		if (reading) return;
 		readError = null;
 		reading = true;
+		attempted = true;
+		clipText = '';
 		try {
 			const result = await readTextFromClipboard();
 			if (result.status === 'empty') {
@@ -59,7 +62,7 @@
 				readError = '剪贴板为空，请先复制订阅链接或配置内容。';
 				mobileApp.showToast('剪贴板为空');
 			} else if (!nextDetected?.valid) {
-				readError = '剪贴板中未发现有效的订阅链接、节点链接、Base64、Clash YAML、sing-box、Surge 或 Zero JSON。';
+				readError = '未识别到配置，请重新复制完整链接或配置内容。';
 				mobileApp.showToast('未发现有效配置内容');
 			} else {
 				mobileApp.showToast('已识别剪贴板配置内容');
@@ -89,19 +92,7 @@
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col bg-m-bg">
-	{#snippet importBtn()}
-		<button
-			data-slot="surface-button"
-			type="button"
-			disabled={!canImport}
-			class="flex min-h-11 min-w-11 items-center justify-center rounded-full px-3 text-[16px] leading-[22px] font-medium text-m-blue-text active:opacity-70 disabled:cursor-not-allowed disabled:text-m-disabled-fg"
-			onclick={() => void handleImport()}
-		>
-			{importing ? '导入中' : '导入'}
-		</button>
-	{/snippet}
-
-	<MobileSubHeader title="从剪贴板" right={importBtn} />
+	<MobileSubHeader title="从剪贴板" />
 
 	<div class="min-h-0 flex-1 overflow-y-auto pt-2 pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
 		<Card variant="mobile" class="mx-4 mb-3 p-4">
@@ -114,9 +105,9 @@
 				</p>
 			{:else if detectedRawConfig}
 				<pre class="max-h-36 overflow-auto rounded-xl bg-m-bg p-2.5 font-mono text-[12px] leading-[17px] whitespace-pre-wrap break-all text-m-body">{detectedRawConfig.slice(0, 400)}</pre>
-			{:else}
+			{:else if !readError && !reading}
 				<p class="text-[14px] leading-[20px] font-normal text-m-muted">
-					剪贴板中未发现有效订阅链接、节点链接、Base64、Clash YAML、sing-box、Surge 或 Zero JSON
+					先复制订阅链接、节点链接或配置内容，再点下方读取。
 				</p>
 			{/if}
 
@@ -148,12 +139,12 @@
 			<button
 				data-slot="surface-button"
 				type="button"
-				disabled={reading}
+				disabled={reading || importing}
 				class="flex h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
 				onclick={() => void handleReadClipboard()}
 			>
 				<ClipboardPaste size={18} strokeWidth={1.75} aria-hidden="true" />
-				<span>{reading ? '正在读取…' : '重新读取剪贴板'}</span>
+				<span>{reading ? '正在读取…' : attempted ? '重新读取剪贴板' : '读取剪贴板'}</span>
 			</button>
 
 			<button
@@ -166,11 +157,5 @@
 				{importing ? '正在导入…' : '导入配置'}
 			</button>
 		</div>
-
-		{#if !hasValidContent}
-			<p class="px-8 pt-2.5 text-[12px] leading-[17px] font-normal text-m-muted">
-				复制 HTTP/HTTPS 订阅链接、节点链接、Base64、Clash YAML、sing-box、Surge 或 Zero JSON 后，点击上方按钮读取系统剪贴板。
-			</p>
-		{/if}
 	</div>
 </div>
