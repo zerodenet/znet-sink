@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { detectKernelVersion } from '$lib/services/kernel-version';
+	import { inspectAndroidKernel, kernelProbeLabel, type AndroidKernelProbe } from '$lib/features/mobile/android-kernel';
 	import { onMount } from 'svelte';
 	import { getVersion } from '@tauri-apps/api/app';
 	import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -123,12 +125,39 @@
 		const stripped = currentVersionRaw.replace(/^v/i, '').trim();
 		return stripped || null;
 	});
-	const coreVersionDisplay = $derived.by(() => {
-		const raw = mobileApp.coreVersion?.trim();
-		if (!raw || raw === '未知' || raw === '内核未接入') return '未接入';
-		const stripped = raw.replace(/^v/i, '').trim();
-		return stripped || '未接入';
-	});
+	let kernelProbe = $state<AndroidKernelProbe | null>(null);
+	let probing = $state(false);
+	let clientSummary: HTMLDivElement;
+	let platformFailed = $state(false);
+
+	async function readPlatform() {
+		platformFailed = false;
+		try {
+			const snapshot = await getMobilePlatformSnapshot();
+			if (destroyed) return;
+			platform = snapshot;
+			if (snapshot.platform === 'android') {
+				void androidOwner.read();
+				void probeKernel();
+			}
+		} catch {
+			if (!destroyed) platformFailed = true;
+		}
+	}
+
+	async function probeKernel() {
+		if (probing || !isAndroid) return;
+		probing = true;
+		const result = await inspectAndroidKernel(detectKernelVersion);
+		if (destroyed) return;
+		kernelProbe = result;
+		probing = false;
+	}
+
+	function checkBundledUpdate() {
+		clientSummary.scrollIntoView({ block: 'start' });
+		if (!androidActive) void handleCheckUpdates(checkButton);
+	}
 
 	const activeChannel = $derived<MobileReleaseChannel>(
 		isTauriRuntime ? preferenceState.draft.clientChannel : fallbackChannel,
@@ -224,19 +253,19 @@
 	const isAndroid = $derived(platform?.platform === 'android');
 	const kernelFootnote = $derived.by(() => {
 		if (kernelCatalogState.phase === 'error') {
-			return { isError: true, text: '内核版本检查失败，请检查网络后重试' };
+			return { isError: true, text: '上游发布记录获取失败，请检查网络后重试' };
 		}
 		if (kernelCatalogState.phase === 'ready' && kernelReleases.length === 0) {
 			return {
 				isError: false,
 				text:
 					isAndroid || kernelCatalog?.targetStatus === 'bundled-via-client'
-						? 'Android 内核随客户端更新，当前渠道暂无可用版本'
+						? '当前渠道暂无上游发布记录'
 						: '当前渠道暂无可用内核版本',
 			};
 		}
 		if (isAndroid || kernelCatalog?.targetStatus === 'bundled-via-client') {
-			return { isError: false, text: 'Android 内核随客户端更新' };
+			return { isError: false, text: '发布记录仅供查阅，选择后不会更换内核' };
 		}
 		if (selectedKernelRelease) {
 			return { isError: false, text: '点击右侧「发布页」可查看内核变更说明' };
@@ -600,16 +629,9 @@
 		let pollTimer: ReturnType<typeof setInterval> | null = null;
 
 		if (isTauriRuntime) {
-			const platformRead = Promise.allSettled([getVersion(), getMobilePlatformSnapshot()]).then(([verRes, platRes]) => {
-				if (destroyed) return;
-				if (verRes.status === 'fulfilled' && verRes.value.trim()) {
+			const platformRead = Promise.allSettled([getVersion(), readPlatform()]).then(([verRes]) => {
+				if (!destroyed && verRes.status === 'fulfilled' && verRes.value.trim()) {
 					runtimeVersion = verRes.value.trim();
-				}
-				if (platRes.status === 'fulfilled') {
-					platform = platRes.value;
-					if (platRes.value.platform === 'android') {
-						void androidOwner.read();
-					}
 				}
 			});
 			initialHostRead = Promise.all([platformRead, preferences.read()]);
@@ -745,7 +767,7 @@
 	<div class="flex min-h-0 flex-1 flex-col overflow-y-auto pb-[max(32px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
 		<!-- Card 1: Clean sing-box Style Top Hero -->
 		<Card variant="mobile" class="mx-4 mt-2 mb-0 px-5 py-6">
-			<div class="flex flex-col items-center text-center">
+			<div bind:this={clientSummary} class="flex flex-col items-center text-center">
 				<img
 					src="/app-icon-bg.png"
 					alt="ZNet Sink"
@@ -933,25 +955,58 @@
 			</div>
 		{/if}
 
-		<!-- Card 2: 关于内核 -->
 		<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-			关于内核
+			内核管理
 		</div>
 		<Card variant="mobile" class="m-divider-list mx-4 mb-0">
-			<!-- 第 1 行：当前版本 -->
-			<div class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between gap-3 px-4">
-				<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
-					当前版本
-				</span>
-				<span class="min-w-0 truncate text-right font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
-					{coreVersionDisplay}
-				</span>
-			</div>
+			{#if isAndroid}
+				<div class="m-divider-row m-divider-inset-text flex items-center justify-between gap-3 px-4 py-3">
+					<div class="min-w-0" aria-live="polite">
+						<p class="text-[16px] text-m-text">Zero Core · {probing || !kernelProbe ? '检测中…' : kernelProbeLabel[kernelProbe.state]}</p>
+						{#if kernelProbe?.version && !probing}
+							<p class="mt-1 font-num text-[14px] break-all text-m-sub">v{kernelProbe.version}</p>
+						{/if}
+					</div>
+					<button type="button" data-slot="surface-button" disabled={probing}
+						class="min-h-11 shrink-0 text-[15px] text-m-blue-text disabled:text-m-disabled-fg"
+						onclick={() => void probeKernel()}>重新检测</button>
+				</div>
+				<div class="m-divider-row m-divider-inset-text px-4 py-3">
+					<p class="text-[14px] leading-5 text-m-sub">内核随 Android 客户端安装和更新，无法单独替换。安装新版后，回到这里核对版本。</p>
+					{#if androidSnapshot?.packageName.endsWith('.debug')}
+						<p class="mt-2 text-[14px] leading-5 text-m-sub">调试版仅查询发布信息。更新需使用同签名的调试安装包。</p>
+					{/if}
+					{#if !probing && kernelProbe && kernelProbe.state !== 'installed'}
+						<p role="alert" class="mt-2 text-[14px] leading-5 text-m-red-text">
+							{kernelProbe.state === 'load-failed'
+								? '内置库加载失败。请重启应用，若仍失败，请用同签名、适配本机的完整安装包覆盖安装。'
+								: '暂时无法读取内核版本。请重新检测，若仍失败，请重启应用后再试。'}
+						</p>
+					{/if}
+					<button type="button" data-slot="surface-button" disabled={checking || confirmingDownload}
+						class="mt-1 min-h-11 w-full text-left text-[15px] text-m-blue-text disabled:text-m-disabled-fg"
+						onclick={checkBundledUpdate}>
+						{androidActive ? '查看客户端更新进度' : '通过客户端检查内核更新'}
+					</button>
+				</div>
+			{:else if isTauriRuntime && !platform}
+				<div class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between px-4">
+					<span class="text-m-sub">{platformFailed ? '无法确认平台状态' : '正在读取平台信息…'}</span>
+					{#if platformFailed}
+						<button type="button" data-slot="surface-button" class="min-h-11 text-m-blue-text" onclick={() => void readPlatform()}>重试</button>
+					{/if}
+				</div>
+			{:else}
+				<div class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between gap-3 px-4">
+					<span class="flex-none text-m-text">当前版本</span>
+					<span class="min-w-0 truncate font-num text-m-sub">{mobileApp.coreVersion}</span>
+				</div>
+			{/if}
 
 			<!-- 第 2 行：最新版本 + 右侧拉取刷新按钮 -->
 			<div class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between gap-2 pr-1.5 pl-4">
 				<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
-					最新版本
+					上游最新版本
 				</span>
 				<div class="flex min-w-0 items-center gap-0.5">
 					<span
@@ -1038,13 +1093,13 @@
 				</div>
 			</div>
 
-			<!-- 第 3 行：切换版本（无框透明内联 Select） -->
+			<!-- 第 3 行：发布记录（无框透明内联 Select） -->
 			<div
 				bind:this={kernelVersionRow}
 				class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between gap-3 px-4"
 			>
 				<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
-					切换版本
+					发布记录
 				</span>
 				<Select.Root
 					type="single"
@@ -1055,7 +1110,7 @@
 						}
 					}}
 				>
-					<Select.Trigger aria-label="切换版本" class={SELECT_TRIGGER_CLASS}>
+					<Select.Trigger aria-label="发布记录" class={SELECT_TRIGGER_CLASS}>
 						<span class="truncate font-num tnum {selectedKernelRelease ? '' : 'text-m-sub'}">
 							{selectedKernelTriggerLabel}
 						</span>
@@ -1103,7 +1158,7 @@
 						? 'text-m-red-text'
 						: 'text-m-muted'}"
 				>
-					{kernelFootnote?.text ?? 'Android 内核随客户端更新'}
+					{kernelFootnote?.text ?? '发布记录仅供查阅，选择后不会更换内核'}
 				</p>
 				{#if selectedKernelReleaseUrl}
 					{#if isTauriRuntime}

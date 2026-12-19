@@ -23,9 +23,9 @@ async function openVersions(page: Page, scenario = '', kernel = false) {
     };
     target.__releaseCalls = [];
     let preferences = { clientAutoCheck: false, clientChannel: 'stable', kernelChannel: 'stable' };
-    let revision = 'revision-before';
+    let revision = 'a'.repeat(64);
     let operation: { operationId: string; expectedRevision: string; preferences: typeof preferences; state: string; acknowledged: boolean; reviewBinding: string | null; reason: null; receipt: { ownerOperation: string; beforeEpoch: string; afterEpoch: string } | null } | null = null;
-    target.__changeReleasePreferences = () => { preferences = {...preferences,clientAutoCheck:true};revision='revision-external'; };
+    target.__changeReleasePreferences = () => { preferences = {...preferences,clientAutoCheck:true};revision='c'.repeat(64); };
     const snapshot = () => ({ preferences: { ...preferences }, expectedRevision: revision, schedulerState: operation && !operation.acknowledged ? 'preferences-unconfirmed' : scenario === 'desktop' ? 'not-native-host' : 'native-foreground', operation: operation && structuredClone(operation) });
     const catalog = (source: string, channel: string, status = 200) => ({
       source, channel, platform: 'android', checkedAtUnixMs: '1788697000000', catalogLimit: 30,
@@ -64,8 +64,8 @@ async function openVersions(page: Page, scenario = '', kernel = false) {
       if (command === 'mobile_release_preferences') return snapshot();
       if (command === 'mobile_release_preferences_save') {
         if (args!.expectedRevision !== revision) throw {code:'conflict',message:'fixed CAS rejection'};
-        operation = {operationId:args!.operationId as string,expectedRevision:args!.expectedRevision as string,preferences:args!.preferences as typeof preferences,state:'saved-awaiting-confirm',acknowledged:false,reviewBinding:'review-original',reason:null,receipt:{ownerOperation:args!.operationId as string,beforeEpoch:'1',afterEpoch:'2'}};
-        preferences = {...operation.preferences}; revision = 'revision-after';
+        operation = {operationId:args!.operationId as string,expectedRevision:args!.expectedRevision as string,preferences:args!.preferences as typeof preferences,state:'saved-awaiting-confirm',acknowledged:false,reviewBinding:'review-original',reason:null,receipt:{ownerOperation:args!.operationId as string,beforeEpoch:revision,afterEpoch:'b'.repeat(64)}};
+        preferences = {...operation.preferences}; revision = 'b'.repeat(64);
         Object.assign(schedule,{enabled:preferences.clientAutoCheck,clientChannel:preferences.clientChannel,revision:'2',reason:preferences.clientAutoCheck ? '等待宿主前台到期检查。' : '自动检查已关闭。',cachedCatalog:preferences.clientChannel==='stable'?schedule.cachedCatalog:null,cacheCurrent:false});
         if (scenario === 'unknown-save') throw { code: 'connection_closed', message: 'raw-token-secret' };
         if (scenario === 'hold-save') { const captured = snapshot(); return new Promise(resolve => { target.__releaseSave = () => resolve(captured); }); }
@@ -104,7 +104,7 @@ test('real version page reads host cache without GET, renders notes as text and 
   await page.getByRole('button', { name: '自动检查意图：关闭' }).click(); expect(await calls(page,'mobile_release_preferences_save')).toHaveLength(0);
   await page.getByRole('button', { name: '保存发行偏好', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: '发行偏好已保存并确认' })).toBeVisible();
-  const writes=await calls(page,'mobile_release_preferences_save');expect(writes).toHaveLength(1);expect(writes[0].args).toMatchObject({expectedRevision:'revision-before',preferences:{clientAutoCheck:true,clientChannel:'stable',kernelChannel:'stable'}});expect(writes[0].args!.operationId).toMatch(/^[0-9a-f]{32}$/);
+  const writes=await calls(page,'mobile_release_preferences_save');expect(writes).toHaveLength(1);expect(writes[0].args).toMatchObject({expectedRevision:'a'.repeat(64),preferences:{clientAutoCheck:true,clientChannel:'stable',kernelChannel:'stable'}});expect(writes[0].args!.operationId).toMatch(/^[0-9a-f]{32}$/);
   expect(await calls(page,'mobile_release_preferences_confirm')).toEqual([{command:'mobile_release_preferences_confirm',args:{operationId:writes[0].args!.operationId,reviewBinding:'review-original'}}]);
   await page.getByRole('radio', { name: '开发版', exact: true }).click(); await page.getByRole('button', { name: '检查当前渠道', exact:true }).click();
   await expect(page.getByRole('status').filter({ hasText: '暂无发行记录' })).toBeVisible();
@@ -184,5 +184,5 @@ test('explicit discard and reload recovers an externally changed preference base
   expect(await calls(page,'mobile_release_preferences_save')).toHaveLength(1);expect(await calls(page,'mobile_release_preferences_confirm')).toHaveLength(0);
   await page.getByRole('radio',{name:'候选版',exact:true}).click();await page.getByRole('button',{name:'保存发行偏好',exact:true}).click();
   await expect(page.getByRole('status').filter({hasText:'已保存并确认'})).toBeVisible();
-  const writes=await calls(page,'mobile_release_preferences_save');expect(writes).toHaveLength(2);expect(writes[1].args!.expectedRevision).toBe('revision-external');expect(writes[1].args!.operationId).not.toBe(writes[0].args!.operationId);
+  const writes=await calls(page,'mobile_release_preferences_save');expect(writes).toHaveLength(2);expect(writes[1].args!.expectedRevision).toBe('c'.repeat(64));expect(writes[1].args!.operationId).not.toBe(writes[0].args!.operationId);
 });

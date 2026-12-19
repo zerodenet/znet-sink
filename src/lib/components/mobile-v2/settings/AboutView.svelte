@@ -1,4 +1,7 @@
 <script lang="ts">
+	import { detectKernelVersion } from '$lib/services/kernel-version';
+	import { getMobilePlatformSnapshot } from '$lib/features/mobile/runtime';
+	import { inspectAndroidKernel, kernelProbeLabel } from '$lib/features/mobile/android-kernel';
 	import { onMount } from 'svelte';
 	import { getName, getVersion } from '@tauri-apps/api/app';
 	import { ArrowUpRight, Cpu, Scale, Star } from '@lucide/svelte';
@@ -17,10 +20,18 @@
 		Boolean((window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
 
 	let appName = $state('ZNet Sink');
+	let bundledVersion = $state<string | null>(null);
 	let resolvedVersion = $state<string | null>(null);
 
 	onMount(() => {
 		let cancelled = false;
+		if (isTauriRuntime) {
+			void getMobilePlatformSnapshot().then(async (platform) => {
+				if (cancelled || platform.platform !== 'android') return;
+				const probe = await inspectAndroidKernel(detectKernelVersion);
+				if (!cancelled) bundledVersion = probe.version ?? kernelProbeLabel[probe.state];
+			}).catch(() => { /* Leave the runtime version as a fallback. */ });
+		}
 		void Promise.allSettled([getName(), getVersion()]).then(([nameRes, verRes]) => {
 			if (cancelled) return;
 			if (nameRes.status === 'fulfilled' && nameRes.value.trim()) {
@@ -42,8 +53,9 @@
 	});
 
 	const coreVersionDisplay = $derived.by(() => {
+		if (bundledVersion) return bundledVersion;
 		const raw = (mobileApp.coreVersion ?? '').trim();
-		if (!raw || raw === '未知' || raw === '内核未接入') return '未接入';
+		if (!raw || raw === '未知' || raw === '内核未接入') return '版本未知';
 		return raw;
 	});
 

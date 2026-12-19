@@ -278,7 +278,7 @@ pub struct VpnNativeSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VpnCoreVersionReceipt {
-    #[serde(default)]
+    // A missing load result is a bridge error, never a negative library probe.
     pub available: bool,
     #[serde(default)]
     pub version: Option<String>,
@@ -483,6 +483,19 @@ mod tests {
         assert_eq!(validated[1].label, "com.example.unsafe");
         assert!(validated[1].is_system);
         assert!(validated[1].icon_data_url.is_none());
+    }
+
+    #[test]
+    fn kernel_probe_distinguishes_load_failure_from_unknown_bridge_result() {
+        let parse = serde_json::from_str::<VpnCoreVersionReceipt>;
+        assert!(parse(r#"{}"#).is_err());
+        assert!(parse(r#"{"version":"0.0.3"}"#).is_err());
+        assert!(!parse(r#"{"available":false}"#).unwrap().available);
+        let unreadable = parse(r#"{"available":true}"#).unwrap();
+        assert!(unreadable.available && unreadable.version.is_none());
+        let loaded = parse(r#"{"available":true,"version":"0.0.3"}"#).unwrap();
+        assert!(loaded.available);
+        assert_eq!(loaded.version.as_deref(), Some("0.0.3"));
     }
 
     #[test]

@@ -43,6 +43,10 @@ const mobileV2ScopedAliases = (): import('vite').Plugin => {
       fixture: absolute('./config.ts'),
       real: absolute('../../src/lib/services/config.ts'),
     },
+    '$lib/services/kernel-version': {
+      fixture: absolute('./kernel-version.ts'),
+      real: absolute('../../src/lib/services/kernel-version.ts'),
+    },
     '$lib/services/core': {
       fixture: absolute('./settings-draft-core.ts'),
       real: absolute('../../src/lib/services/core.ts'),
@@ -81,7 +85,6 @@ export default defineConfig({
     { find: '$lib/services/theme.svelte', replacement: absolute('./presentation-state.svelte.ts') },
     { find: '$lib/services/traffic-ball-preference.svelte', replacement: absolute('./presentation-state.svelte.ts') },
     { find: '$lib/services/core-events.svelte', replacement: absolute('./overview-events.ts') },
-    { find: '$lib/services/kernel-version', replacement: absolute('./kernel-version.ts') },
     { find: '$lib/services/runtime-performance', replacement: absolute('./config.ts') },
     { find: '$lib/services/store.svelte', replacement: absolute('./tun-state.svelte.ts') },
     { find: '$lib/services/hosts', replacement: absolute('./config.ts') },

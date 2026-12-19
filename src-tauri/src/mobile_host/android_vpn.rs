@@ -449,7 +449,7 @@ mod platform {
 
     use serde_json::{json, Value};
     use tauri::{AppHandle, State};
-    use tauri_plugin_znet_native_io::{NativeIoExt, VpnCoreVersionReceipt, VpnNativeSnapshot};
+    use tauri_plugin_znet_native_io::{NativeIoExt, VpnNativeSnapshot};
 
     use crate::client_core::ProbeJobId;
     use crate::configuration::compose;
@@ -1077,28 +1077,19 @@ mod platform {
         slot.owned.dial_gate.try_acquire_read()
     }
 
-    pub(crate) fn core_version() -> VpnCoreVersionReceipt {
-        match app_handle().and_then(|app| {
-            app.native_io()
-                .vpn_core_version()
-                .map_err(|error| AppError::internal(error.to_string()))
-        }) {
-            Ok(receipt) => receipt,
-            Err(_) => VpnCoreVersionReceipt {
-                available: false,
-                version: None,
-            },
-        }
-    }
-
-    pub(crate) fn detect_kernel_version() -> KernelVersionDetect {
-        let receipt = core_version();
-        KernelVersionDetect {
-            version: receipt.version,
+    /// Probe the APK's JNI library on demand, independently of VPN lifecycle.
+    /// An unavailable bridge cannot establish whether the library loads.
+    pub(crate) fn detect_kernel_version() -> AppResult<KernelVersionDetect> {
+        let receipt = app_handle()?
+            .native_io()
+            .vpn_core_version()
+            .map_err(|_| AppError::internal("Android kernel probe unavailable"))?;
+        Ok(KernelVersionDetect {
+            version: receipt.version.filter(|_| receipt.available),
             source: "bundled-android-jni".to_string(),
             executable_path: Some("libznet_mobile_runtime.so".to_string()),
             executable_exists: receipt.available,
-        }
+        })
     }
 
     pub(crate) fn android_endpoint() -> CoreEndpoint {

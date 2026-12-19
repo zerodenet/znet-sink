@@ -533,7 +533,7 @@
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">检查更新</span>
 				<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-					检查客户端与内核新版本、切换发布通道
+					内核管理、客户端更新与发布通道
 				</span>
 			</span>
 			<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />

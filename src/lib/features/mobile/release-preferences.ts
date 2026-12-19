@@ -10,7 +10,8 @@ export interface ReleasePreferenceState {
   notice: string | null;
 }
 export const equalPreferences = (a: ReleasePreferences, b: ReleasePreferences) => a.clientAutoCheck === b.clientAutoCheck && a.clientChannel === b.clientChannel && a.kernelChannel === b.kernelChannel;
-const u64 = (v: unknown): v is string => typeof v === 'string' && v.length <= 20 && /^(0|[1-9]\d*)$/.test(v) && BigInt(v) <= 18446744073709551615n;
+// The scheduler serializes SHA-256 AppConfig revisions in both epoch fields.
+const configDigest = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
 const channel = (v: unknown) => v === 'stable' || v === 'preview' || v === 'test';
 function validPreferences(p: ReleasePreferences) { return !!p && typeof p.clientAutoCheck === 'boolean' && channel(p.clientChannel) && channel(p.kernelChannel); }
 function validSnapshot(s: ReleasePreferencesSnapshot) { return !!s && validPreferences(s.preferences) && typeof s.expectedRevision === 'string' && s.expectedRevision.length > 0 && ['native-foreground', 'not-native-host', 'storage-error', 'preferences-unconfirmed'].includes(s.schedulerState) && (s.operation === null || (!!s.operation && validOperation(s.operation))); }
@@ -21,7 +22,9 @@ function validOperation(o: ReleasePreferenceOperation, expected?: ReleasePrefere
   if (expected && (o.operationId !== expected.operationId || o.expectedRevision !== expected.expectedRevision || !equalPreferences(o.preferences, expected.preferences))) return false;
   if (o.state === 'saved-awaiting-confirm' || o.state === 'confirmed') {
     const r = o.receipt;
-    if (!r || r.ownerOperation !== o.operationId || !u64(r.beforeEpoch) || !u64(r.afterEpoch) || BigInt(r.afterEpoch) !== BigInt(r.beforeEpoch) + 1n) return false;
+    if (!r || r.ownerOperation !== o.operationId || !configDigest(r.beforeEpoch) || r.beforeEpoch !== o.expectedRevision
+      || !configDigest(r.afterEpoch) || r.afterEpoch === r.beforeEpoch) return false;
+    if (expected?.receipt && r.afterEpoch !== expected.receipt.afterEpoch) return false;
   }
   return o.state !== 'confirmed' || o.acknowledged;
 }
@@ -89,7 +92,8 @@ export class MobileReleasePreferences {
       const snapshot = await this.gateway.savePreferences(original.expectedRevision, original.preferences, original.operationId);
       if (this.disposed || generation !== this.generation) return;
       if (!validSnapshot(snapshot) || !snapshot.operation || !validOperation(snapshot.operation, original)
-        || snapshot.operation.state !== 'saved-awaiting-confirm' || !equalPreferences(snapshot.preferences, original.preferences)) throw new Error('invalid receipt');
+        || snapshot.operation.state !== 'saved-awaiting-confirm' || snapshot.operation.receipt?.afterEpoch !== snapshot.expectedRevision
+        || !equalPreferences(snapshot.preferences, original.preferences)) throw new Error('invalid receipt');
       this.publish({ ...this.state, phase: 'unknown', currentFacts: snapshot, operation: snapshot.operation, notice: '原操作已有本地持久回执；只有原审阅身份有效时才能确认，未重新写入偏好。' });
       await this.confirm(); // Original explicit save authorizes this one acknowledgement, never a retry.
     } catch (error) {
@@ -113,7 +117,7 @@ export class MobileReleasePreferences {
         // Only an original owned receipt can clear unknown; a matching current value cannot.
         const snapshot = await this.gateway.preferences();
         if (this.disposed || generation !== this.generation) return;
-        if (!validSnapshot(snapshot) || !snapshot.operation || !validOperation(snapshot.operation, original)
+        if (!validSnapshot(snapshot) || !snapshot.operation || !validOperation(snapshot.operation, op)
           || snapshot.operation.state !== 'confirmed' || !snapshot.operation.acknowledged || !equalPreferences(snapshot.preferences, original.preferences)) throw new Error('invalid acknowledgement');
         this.acceptConfirmed(snapshot);
       } else if (op.state === 'rejected') {

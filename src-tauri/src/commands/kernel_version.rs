@@ -84,7 +84,7 @@ pub async fn kernel_detect_version(state: State<'_, AppState>) -> AppResult<Kern
             .await
             .map_err(|e| {
                 crate::errors::AppError::internal(format!("version detect thread panicked: {e}"))
-            })
+            })?
     }
     #[cfg(not(target_os = "android"))]
     {

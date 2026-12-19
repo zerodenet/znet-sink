@@ -1193,7 +1193,7 @@ test('P1-4: Android client update entry is reachable via Settings -> 检查更�
   assert.match(shellSrc, /activeRoute\.page === 'client-update'\}\s*(?:<ClientUpdateView\b|<LazyMobileView\s+loader=\{loadClientUpdateView\})/);
   assert.match(settingsSrc, /mobileNav\.open\('client-update'\)/);
   assert.match(settingsSrc, />检查更新</);
-  assert.match(settingsSrc, /检查客户端与内核新版本、切换发布通道/);
+  assert.match(settingsSrc, /内核管理、客户端更新与发布通道/);
   assert.doesNotMatch(settingsSrc, /客户端升级/);
 
   // Native Mobile v2 ClientUpdateView structure & real backend services
@@ -1225,10 +1225,10 @@ test('P1-4: Android client update entry is reachable via Settings -> 检查更�
   assert.match(updateViewSrc, /reviewBinding/);
   assert.match(updateViewSrc, /!preferenceState\.confirmAttempted/);
   assert.match(updateViewSrc, /preferences\.confirm\(\)/);
-  assert.match(updateViewSrc, /关于内核/);
+  assert.match(updateViewSrc, /内核管理/);
   assert.match(updateViewSrc, /当前版本/);
   assert.match(updateViewSrc, /最新版本/);
-  assert.match(updateViewSrc, /切换版本/);
+  assert.match(updateViewSrc, /发布记录/);
   assert.match(updateViewSrc, /aria-label="刷新最新内核版本"/);
   const kernelRefreshLabelIdx = updateViewSrc.indexOf('aria-label="刷新最新内核版本"');
   const kernelRefreshBtnStart = updateViewSrc.lastIndexOf('<button', kernelRefreshLabelIdx);
@@ -1268,9 +1268,9 @@ test('P1-4: Android client update entry is reachable via Settings -> 检查更�
     /if \(kernelChecking\)\s*\{\s*kernelManualCheckRequested = true;\s*return;\s*\}/,
   );
   const kernelSelectMatch = updateViewSrc.match(
-    /bind:value=\{selectedKernelTag\}[\s\S]*?<Select\.Trigger aria-label="切换版本"/,
+    /bind:value=\{selectedKernelTag\}[\s\S]*?<Select\.Trigger aria-label="发布记录"/,
   );
-  assert.ok(kernelSelectMatch, 'ClientUpdateView must render 切换版本 select');
+  assert.ok(kernelSelectMatch, 'ClientUpdateView must render 发布记录 select');
   assert.match(kernelSelectMatch[0], /void kernelBrowser\.check\(\)/);
   assert.doesNotMatch(kernelSelectMatch[0], /handleCheckKernelUpdates/);
   // 操作 -> 检查更新 button uses Kubai line sync icon with currentColor and checking-only animate-spin

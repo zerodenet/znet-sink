@@ -10,10 +10,10 @@ const {MobileReleasePreferences}=compiled('../src/lib/features/mobile/release-pr
 const {MobileReleaseSchedule,releaseTime}=compiled('../src/lib/features/mobile/release-schedule.ts');
 const id='0123456789abcdef0123456789abcdef';
 const prefs={clientAutoCheck:false,clientChannel:'stable',kernelChannel:'stable'};
-const snapshot={preferences:prefs,expectedRevision:'original-full-config',schedulerState:'native-foreground',operation:null};
+const snapshot={preferences:prefs,expectedRevision:'a'.repeat(64),schedulerState:'native-foreground',operation:null};
 const catalog=(source='client',channel='stable',version='1.0.1')=>({source,channel,platform:'android',checkedAtUnixMs:'1788697000000',catalogLimit:30,releases:[{version,tagName:`v${version}`,channel,notes:'real notes',kernelChannel:source==='client'?null:({stable:'stable',preview:'beta',test:'nightly'})[channel],notesTruncated:false,publishedAt:null,releaseUrl:`https://github.com/zerodenet/${source==='client'?'znet-sink':'core'}/releases/tag/v${version}`}],targetStatus:source==='client'?'installation-not-adapted':'bundled-via-client',targetReason:'No platform installer',requestId:'request-1',responseStatus:200,reusedValidatedCache:false});
-const operation=(preferences={...prefs,clientAutoCheck:true},state='saved-awaiting-confirm')=>({operationId:id,expectedRevision:snapshot.expectedRevision,preferences,state,acknowledged:state==='confirmed',reviewBinding:'original-reviewed-binding',reason:null,receipt:{ownerOperation:id,beforeEpoch:'1',afterEpoch:'2'}});
-const ack=(op=operation())=>({...snapshot,schedulerState:op.acknowledged?'native-foreground':'preferences-unconfirmed',preferences:op.preferences,expectedRevision:'after',operation:op});
+const operation=(preferences={...prefs,clientAutoCheck:true},state='saved-awaiting-confirm')=>({operationId:id,expectedRevision:snapshot.expectedRevision,preferences,state,acknowledged:state==='confirmed',reviewBinding:'original-reviewed-binding',reason:null,receipt:{ownerOperation:id,beforeEpoch:snapshot.expectedRevision,afterEpoch:'b'.repeat(64)}});
+const ack=(op=operation())=>({...snapshot,schedulerState:op.acknowledged?'native-foreground':'preferences-unconfirmed',preferences:op.preferences,expectedRevision:'b'.repeat(64),operation:op});
 function gateway(overrides={}) { return {preferences:async()=>snapshot,savePreferences:async(_r,draft)=>ack(operation(draft)),preferenceOperation:async()=>operation(),confirmPreferences:async()=>ack(operation(undefined,'confirmed')),...overrides}; }
 function controller(g= gateway(),notify=()=>{}){return new MobileReleasePreferences(g,notify,()=>id);}
 const schedule=(extra={})=>({hostSessionId:'host-a',revision:'1',foreground:true,checking:false,enabled:true,clientChannel:'stable',lastAttemptedAtUnixMs:'1788697000000',lastSuccessAtUnixMs:'1788697000000',nextDueAtUnixMs:'1788718600000',retryAtUnixMs:null,outcome:'success',reason:null,storageError:false,cachedCatalog:catalog(),cacheCurrent:true,preferenceOperation:null,foregroundScheduling:'native-lifecycle',backgroundScheduling:'not-adapted',...extra});
@@ -94,16 +94,16 @@ test('actual preference scheduler states remain readable and normal awaiting-con
  for(const schedulerState of ['native-foreground','not-native-host','storage-error','preferences-unconfirmed']){const c=controller(gateway({preferences:async()=>({...snapshot,schedulerState})}));await c.read();assert.equal(c.state.phase,'ready');assert.equal(c.state.snapshot.schedulerState,schedulerState);}
  let confirmed=0;const c=controller(gateway({savePreferences:async()=>({...ack(),schedulerState:'preferences-unconfirmed'}),confirmPreferences:async()=>{confirmed++;return ack(operation(undefined,'confirmed'));}}));await c.read();c.edit({...prefs,clientAutoCheck:true});await c.save();assert.equal(confirmed,1);assert.equal(c.state.phase,'ready');
 });
-test('borrowed or malformed epoch receipts and inconsistent acknowledgement flags cannot be confirmed',async()=>{
+test('borrowed or malformed digest receipts and inconsistent acknowledgement flags cannot be confirmed',async()=>{
  for(const op of [{...operation(),acknowledged:true},{...operation(),receipt:{...operation().receipt,afterEpoch:'4'}},{...operation(),receipt:{...operation().receipt,beforeEpoch:'18446744073709551615',afterEpoch:'18446744073709551616'}}]){let confirms=0;const c=controller(gateway({savePreferences:async()=>ack(op),confirmPreferences:async()=>{confirms++;return ack(operation(undefined,'confirmed'));}}));await c.read();c.edit({...prefs,clientAutoCheck:true});await c.save();assert.equal(c.state.phase,'unknown');assert.equal(confirms,0);}
 });
 test('explicit discard reload changes stale CAS only after user action; refresh/cancel retain the original dirty draft',async()=>{
  let current=snapshot;const saves=[];let owned;
- const c=controller(gateway({preferences:async()=>current,savePreferences:async(r,d,id)=>{saves.push([r,d,id]);if(r!==current.expectedRevision)throw {code:'conflict'};owned={...operation(d),expectedRevision:r};return {...ack(owned),operation:owned};},confirmPreferences:async()=>({...ack({...owned,state:'confirmed',acknowledged:true})})}));
- await c.read();c.edit({...prefs,clientChannel:'preview'});current={...snapshot,expectedRevision:'external',preferences:{...prefs,clientAutoCheck:true}};await c.save();assert.equal(c.state.phase,'ready');assert.equal(saves.length,1);
+ const c=controller(gateway({preferences:async()=>current,savePreferences:async(r,d,id)=>{saves.push([r,d,id]);if(r!==current.expectedRevision)throw {code:'conflict'};owned={...operation(d),expectedRevision:r,receipt:{...operation(d).receipt,beforeEpoch:r}};return {...ack(owned),operation:owned};},confirmPreferences:async()=>({...ack({...owned,state:'confirmed',acknowledged:true})})}));
+ await c.read();c.edit({...prefs,clientChannel:'preview'});current={...snapshot,expectedRevision:'c'.repeat(64),preferences:{...prefs,clientAutoCheck:true}};await c.save();assert.equal(c.state.phase,'ready');assert.equal(saves.length,1);
  await c.read();assert.equal(c.state.draft.clientChannel,'preview');assert.equal(c.state.snapshot.expectedRevision,snapshot.expectedRevision); // No discard/cancel side effect.
- await c.discardAndReload();assert.equal(c.state.snapshot.expectedRevision,'external');assert.equal(c.state.draft.clientChannel,'stable');assert.equal(c.state.draft.clientAutoCheck,true);assert.equal(saves.length,1);
- c.edit({...c.state.draft,clientChannel:'test'});await c.save();assert.equal(c.state.phase,'ready');assert.equal(saves.length,2);assert.equal(saves[1][0],'external');
+ await c.discardAndReload();assert.equal(c.state.snapshot.expectedRevision,'c'.repeat(64));assert.equal(c.state.draft.clientChannel,'stable');assert.equal(c.state.draft.clientAutoCheck,true);assert.equal(saves.length,1);
+ c.edit({...c.state.draft,clientChannel:'test'});await c.save();assert.equal(c.state.phase,'ready');assert.equal(saves.length,2);assert.equal(saves[1][0],'c'.repeat(64));
 });
 test('explicit discard is unavailable during unknown/save/confirm and failed reload cannot leave a writable stale baseline',async()=>{
  let reads=0,finish;
@@ -117,4 +117,48 @@ test('explicit preflight confirmation rejection clears old review; status must p
 });
 test('explicit navigation discard while a dirty read is pending retires that read and really discards the draft',async()=>{
  let reads=0,finish;const c=controller(gateway({preferences:()=>++reads===1?Promise.resolve(snapshot):new Promise(resolve=>finish=resolve)}));await c.read();c.edit({...prefs,clientChannel:'preview'});const pending=c.read();assert.equal(c.state.phase,'loading');c.discardDraft();assert.equal(c.state.phase,'ready');assert.deepEqual(c.state.draft,prefs);finish({...snapshot,expectedRevision:'late-external',preferences:{...prefs,clientAutoCheck:true}});await pending;assert.equal(c.state.snapshot.expectedRevision,snapshot.expectedRevision);assert.deepEqual(c.state.draft,prefs);
+});
+
+test('Android local probe separates installed, load failure, missing version and untrusted results', async () => {
+  const { inspectAndroidKernel } = await import('../src/lib/features/mobile/android-kernel.ts');
+  const base = { source: 'bundled-android-jni', executablePath: 'libznet_mobile_runtime.so', executableExists: true };
+  const probe = patch => inspectAndroidKernel(async () => ({ ...base, ...patch }));
+  assert.deepEqual(await probe({ version: ' 0.0.3-dev.202612121159 ' }),
+    { state: 'installed', version: '0.0.3-dev.202612121159' });
+  assert.equal((await probe({ executableExists: false, version: null })).state, 'load-failed');
+  assert.equal((await probe({ version: null })).state, 'version-unavailable');
+  for (const patch of [{ source: 'desktop' }, { executablePath: '/tmp/zero' },
+    { executableExists: false, version: '1.2.3' }, { version: 'unknown' }, { version: '1.2.3-..' }]) {
+    assert.deepEqual(await probe(patch), { state: 'unknown', version: null });
+  }
+  assert.deepEqual(await inspectAndroidKernel(async () => { throw new Error('private'); }),
+    { state: 'unknown', version: null });
+});
+
+test('release preferences reject numeric epochs, wrong config digests and changed confirmation receipts', async () => {
+  for (const patch of [
+    { beforeEpoch: '1', afterEpoch: '2' },
+    { beforeEpoch: 'c'.repeat(64) },
+    { afterEpoch: 'c'.repeat(64) },
+    { ownerOperation: 'f'.repeat(32) },
+  ]) {
+    let confirms = 0;
+    const bad = { ...operation(), receipt: { ...operation().receipt, ...patch } };
+    const c = controller(gateway({
+      savePreferences: async () => ack(bad),
+      confirmPreferences: async () => { confirms++; return ack(operation(undefined, 'confirmed')); },
+    }));
+    await c.read();
+    c.edit(bad.preferences);
+    await c.save();
+    assert.equal(confirms, 0);
+    assert.equal(c.state.phase, 'unknown');
+  }
+  const changed = { ...operation(undefined, 'confirmed'), receipt: { ...operation().receipt, afterEpoch: 'c'.repeat(64) } };
+  const c = controller(gateway({ confirmPreferences: async () => ({ ...ack(changed), expectedRevision: changed.receipt.afterEpoch }) }));
+  await c.read();
+  c.edit(changed.preferences);
+  await c.save();
+  assert.equal(c.state.phase, 'unknown');
+  assert.equal(c.state.confirmAttempted, true);
 });

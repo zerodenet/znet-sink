@@ -344,17 +344,17 @@ async function openUiPolishFixture(
           case 'mobile_release_preferences':
             return {
               preferences: { ...savedPreferences },
-              expectedRevision: String(savedPrefRevision),
+              expectedRevision: savedPrefRevision.toString(16).padStart(64, '0'),
               schedulerState: 'native-foreground',
               operation: savedPrefOperation,
             };
           case 'mobile_release_preferences_save': {
             const nextPrefs = (args?.preferences as typeof savedPreferences) ?? savedPreferences;
             const operationId = String(args?.operationId ?? '00000000000000000000000000000001');
-            const expectedRevision = String(args?.expectedRevision ?? String(savedPrefRevision));
-            const beforeEpoch = String(savedPrefRevision);
+            const expectedRevision = String(args?.expectedRevision ?? savedPrefRevision.toString(16).padStart(64, '0'));
+            const beforeEpoch = savedPrefRevision.toString(16).padStart(64, '0');
             savedPrefRevision += 1;
-            const afterEpoch = String(savedPrefRevision);
+            const afterEpoch = savedPrefRevision.toString(16).padStart(64, '0');
             savedPreferences = { ...nextPrefs };
             savedPrefOperation = {
               operationId,
@@ -368,7 +368,7 @@ async function openUiPolishFixture(
             };
             return {
               preferences: { ...savedPreferences },
-              expectedRevision: String(savedPrefRevision),
+              expectedRevision: savedPrefRevision.toString(16).padStart(64, '0'),
               schedulerState: 'native-foreground',
               operation: savedPrefOperation,
             };
@@ -383,7 +383,7 @@ async function openUiPolishFixture(
             }
             return {
               preferences: { ...savedPreferences },
-              expectedRevision: String(savedPrefRevision),
+              expectedRevision: savedPrefRevision.toString(16).padStart(64, '0'),
               schedulerState: 'native-foreground',
               operation: savedPrefOperation,
             };
@@ -470,6 +470,9 @@ async function openUiPolishFixture(
           case 'gui_network_probe':
             if (!args?.managedExit || !opts.exitSample) throw new Error('Exit unavailable');
             return opts.exitSample;
+          case 'kernel_detect_version':
+            return { source: 'bundled-android-jni', executablePath: 'libznet_mobile_runtime.so',
+              executableExists: true, version: '0.0.3-dev.202612121159' };
           case 'gui_mobile_platform_snapshot':
             return {
               platform: 'android',
@@ -1063,6 +1066,43 @@ test('Android proxy settings do not expose a separate DNS capture switch', async
   await expect(page.getByRole('switch', { name: /DNS/ })).toHaveCount(0);
 });
 
+test('ClientUpdateView detects the installed kernel while idle and checks only the client for installation', async ({ page }) => {
+  await openUiPolishFixture(page, 'client-update', { connected: false, kernelReleaseVersion: '9.9.9' });
+  await page.setViewportSize({ width: 360, height: 800 });
+  await expect(page.getByText('Zero Core · 已安装')).toBeVisible();
+  await expect(page.getByText('v0.0.3-dev.202612121159', { exact: true })).toBeVisible();
+  await expect(page.getByText('上游最新版本')).toBeVisible();
+  await page.getByRole('button', { name: '重新检测' }).click();
+  await page.getByRole('button', { name: '通过客户端检查内核更新' }).click();
+  const calls = await page.evaluate(() => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls);
+  expect(calls.filter(c => c.command === 'kernel_detect_version')).toHaveLength(2);
+  expect(calls.filter(c => c.command === 'mobile_release_catalog' && c.args?.source === 'client')).toHaveLength(1);
+  expect(calls.some(c => ['kernel_install_version', 'kernel_switch_executable', 'gui_connect', 'gui_tun_enable'].includes(c.command))).toBe(false);
+});
+
+test('ClientUpdateView can retry after an unknown JNI result without claiming an installation', async ({ page }) => {
+  await openUiPolishFixture(page, 'client-update');
+  await expect(page.getByText('Zero Core · 已安装')).toBeVisible();
+  await page.evaluate(() => {
+    const host = (window as unknown as { __TAURI_INTERNALS__: { invoke: (name: string, args?: unknown) => Promise<unknown> } }).__TAURI_INTERNALS__;
+    const invoke = host.invoke;
+    let fail = true;
+    host.invoke = async (name, args) => {
+      if (name === 'kernel_detect_version' && fail) {
+        fail = false;
+        throw new Error('private details');
+      }
+      return invoke(name, args);
+    };
+  });
+  const retry = page.getByRole('button', { name: '重新检测' });
+  await retry.click();
+  await expect(page.getByText('Zero Core · 检测未完成')).toBeVisible();
+  await expect(page.getByText(/private details|v0.0.3-dev.202612121159/)).toHaveCount(0);
+  await retry.click();
+  await expect(page.getByText('Zero Core · 已安装')).toBeVisible();
+});
+
 test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
   for (const { width, theme, desktopDark } of [
     { width: 360, theme: 'light', desktopDark: true },
@@ -1078,7 +1118,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
         document.documentElement.classList.toggle('dark', desktopDark);
       }, { theme, desktopDark });
 
-      const trigger = page.getByRole('button', { name: '切换版本', exact: true });
+      const trigger = page.getByRole('button', { name: '发布记录', exact: true });
       await expect(trigger).toContainText('最新');
       await trigger.click();
       const menu = page.getByRole('listbox');
@@ -2981,7 +3021,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await expect(icon).toHaveAttribute('data-animating', 'false');
     await auditIconStatic(refreshBtn);
 
-    // 4. Subsequent auto-check from opening 切换版本 (after switching channel resets kernelCatalog) MUST NOT animate
+    // 4. Subsequent auto-check from opening 发布记录 (after switching channel resets kernelCatalog) MUST NOT animate
     const channelTrigger = page.getByRole('button', { name: '更新渠道', exact: true });
     await channelTrigger.click();
     await page.getByRole('option', { name: '测试版', exact: true }).click();
@@ -2990,7 +3030,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await page.evaluate(() => {
       (window as unknown as { __holdNextKernelCatalog: () => void }).__holdNextKernelCatalog();
     });
-    const switchVersionTrigger = page.getByRole('button', { name: '切换版本', exact: true });
+    const switchVersionTrigger = page.getByRole('button', { name: '发布记录', exact: true });
     await switchVersionTrigger.click();
     expect(await getKernelCatalogCallCount()).toBe(3);
     await expect(page.getByText('获取中…', { exact: true })).toBeVisible();
@@ -3010,7 +3050,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     await auditIconStatic(refreshBtn);
 
     // 5. Explicit click that ends in error -> animates during check, stops & clears clicked flag on error,
-    //    so a subsequent 切换版本 auto-check STILL does not animate
+    //    so a subsequent 发布记录 auto-check STILL does not animate
     await page.evaluate(() => {
       (window as unknown as { __holdNextKernelCatalog: () => void }).__holdNextKernelCatalog();
     });
