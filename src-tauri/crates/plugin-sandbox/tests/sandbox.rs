@@ -296,18 +296,32 @@ fn scheduled_typed_host_call_carries_the_max_subscription_payload() {
 }
 #[test]
 fn revoked_running_guest_and_pre_cancelled_guest_release_no_result() {
-    let c = component("while(true){}");
+    // Revoke only after the VM has entered guest code. A fixed sleep can
+    // outlast the execution budget when the OS coalesces background timers.
+    // Keep spinning even if the host call itself observes the revocation.
+    let c = component("try { hostSdkCall('started') } catch (_) {} while (true) {}");
     let auth = authority(&c);
     let revoked = auth.clone();
+    let (started, running) = std::sync::mpsc::sync_channel(0);
     let thread = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(20));
+        running.recv().unwrap();
         revoked.revoke();
     });
-    assert_eq!(
-        execute(&c, &auth, None, Arc::new(AtomicBool::new(false))),
-        Err(Error::Revoked)
+    let result = execute_for_host_with_input_and_sdk(
+        &c,
+        &auth,
+        serde_json::json!({}),
+        Arc::new(AtomicBool::new(false)),
+        "0.0.1",
+        Arc::new(move |lease, input| {
+            assert_eq!(input, "started");
+            lease.check(Some(&request()))?;
+            started.send(()).unwrap();
+            Ok("null".into())
+        }),
     );
     thread.join().unwrap();
+    assert_eq!(result, Err(Error::Revoked));
     let c = component("42");
     assert_eq!(
         execute(&c, &authority(&c), None, Arc::new(AtomicBool::new(true))),
