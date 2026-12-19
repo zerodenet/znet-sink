@@ -266,7 +266,7 @@ object NativeVpnRuntime {
             if (loadAttempted.get()) return false
             loadAttempted.set(true)
             return try {
-                System.loadLibrary("znet_mobile_runtime")
+                KernelLoader.load()
                 loadSucceeded.set(true)
                 loadError.set(null)
                 true

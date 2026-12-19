@@ -8,7 +8,6 @@
 		| 'mode'
 		| 'node-probe'
 		| 'node-select'
-		| 'system-proxy'
 		| 'power'
 		| 'connections';
 	export type TourInteractiveKind =
@@ -16,7 +15,6 @@
 		| 'mode'
 		| 'probe'
 		| 'passthrough'
-		| 'system-proxy'
 		| 'power'
 		| 'none';
 
@@ -33,8 +31,8 @@
 	}
 
 	/**
-	 * Plan A — Mode 1: No profile imported yet (4-step Home-only preview).
-	 * Steps 3 and 4 are strictly read-only so users never hit missing-profile errors
+	 * Plan A — Mode 1: No profile imported yet (3-step Home-only preview).
+	 * Step 3 is strictly read-only so users never hit missing-profile errors
 	 * or premature VPN permission dialogs while browsing.
 	 */
 	export const PREVIEW_TOUR_STEPS: readonly TourStepMeta[] = [
@@ -61,16 +59,6 @@
 		{
 			step: 3,
 			tab: 'home',
-			target: 'system-proxy',
-			shape: 'rect',
-			pad: 6,
-			radius: 20,
-			lineStyle: 'straight',
-			interactive: 'none',
-		},
-		{
-			step: 4,
-			tab: 'home',
 			target: 'power',
 			shape: 'circle',
 			pad: 12,
@@ -81,7 +69,7 @@
 	];
 
 	/**
-	 * Plan A — Mode 2: Profile imported (7-step cross-tab interactive follow-through).
+	 * Plan A — Mode 2: Profile imported (6-step cross-tab interactive follow-through).
 	 */
 	export const INTERACTIVE_TOUR_STEPS: readonly TourStepMeta[] = [
 		{
@@ -128,16 +116,6 @@
 		{
 			step: 5,
 			tab: 'home',
-			target: 'system-proxy',
-			shape: 'rect',
-			pad: 6,
-			radius: 20,
-			lineStyle: 'straight',
-			interactive: 'system-proxy',
-		},
-		{
-			step: 6,
-			tab: 'home',
 			target: 'power',
 			shape: 'circle',
 			pad: 12,
@@ -146,7 +124,7 @@
 			interactive: 'power',
 		},
 		{
-			step: 7,
+			step: 6,
 			tab: 'connections',
 			target: 'connections',
 			shape: 'rect',
@@ -176,7 +154,6 @@
 		hasProfiles = false,
 		isConnected = false,
 		vpnSupported = false,
-		systemProxyEnabled = false,
 		probeRunning = false,
 		inlineStatusHint = null,
 		stepIndex = 0,
@@ -185,7 +162,6 @@
 		onActiveTargetChange,
 		onSelectMode,
 		onTriggerProbe,
-		onToggleSystemProxy,
 		onTogglePower,
 		onComplete,
 		onStartImport,
@@ -193,7 +169,6 @@
 		hasProfiles?: boolean;
 		isConnected?: boolean;
 		vpnSupported?: boolean;
-		systemProxyEnabled?: boolean;
 		probeRunning?: boolean;
 		inlineStatusHint?: string | null;
 		stepIndex?: number;
@@ -202,7 +177,6 @@
 		onActiveTargetChange?: (target: TourTargetId | null) => void;
 		onSelectMode?: (mode: ProxyMode) => void;
 		onTriggerProbe?: () => void;
-		onToggleSystemProxy?: () => void;
 		onTogglePower?: () => void;
 		onComplete: () => void;
 		onStartImport: (tab: OnboardingImportTab) => void;
@@ -232,8 +206,6 @@
 				return '测试网络节点';
 			case 'node-select':
 				return '选择可用节点';
-			case 'system-proxy':
-				return isPreviewMode ? '系统代理与 TUN 模式' : '开启系统代理';
 			case 'power':
 				return isConnected ? '轻点开关控制连接' : '打开开关开始连接';
 			case 'connections':
@@ -257,13 +229,6 @@
 					: '轻点右上角闪电按钮即可直连测试所有节点延迟（无需先开开关），顶部会实时显示测速进度。';
 			case 'node-select':
 				return '直接点选高亮区域内延迟较低的节点即可切换，点分组右侧箭头可进入分组详情。';
-			case 'system-proxy':
-				if (isPreviewMode) {
-					return '导入配置后，可在这里开启系统代理或 TUN 模式接管设备流量。';
-				}
-				return systemProxyEnabled
-					? '系统代理已开启；轻点此处可按需关闭，或结合右侧 TUN 模式接管设备流量。'
-					: '轻点此处可直接开启系统代理（或按需开启右侧 TUN 模式），让应用流量经过代理通道。';
 			case 'power':
 				if (isPreviewMode) {
 					return '导入配置并选好节点后，轻点这里一键启动连接。';
@@ -272,7 +237,7 @@
 					return '代理已连接并开始计时；再次轻点大圆开关即可随时断开连接。';
 				}
 				return vpnSupported
-					? '轻点大圆开关即可一键启动代理连接，连接成功后开关将点亮并开始计时。'
+					? '轻点大开关并允许 VPN 连接。默认接管 TUN，Android 10 及以上会同时附带 HTTP 代理。可在「设置 → 代理设置」调整。'
 					: '轻点大圆开关即可开启或断开本地代理服务。';
 			case 'connections':
 				return '在这里可实时查看活动连接、流量走向、应用分布与分流命中规则。';
@@ -297,10 +262,6 @@
 		if (target === 'mode') {
 			const top = hasProfiles ? 260 : 328;
 			return { x: 16, y: top, w: Math.max(200, w - 32), h: 41 };
-		}
-		if (target === 'system-proxy') {
-			const top = hasProfiles ? 314 : 382;
-			return { x: 16, y: top, w: Math.max(120, Math.floor((w - 42) / 2)), h: 74 };
 		}
 		if (target === 'node-probe') {
 			return { x: Math.max(16, w - 138), y: 18, w: 32, h: 32 };
@@ -384,7 +345,6 @@
 
 	$effect(() => {
 		void isConnected;
-		void systemProxyEnabled;
 		void inlineStatusHint;
 		scheduleMeasure();
 	});
@@ -414,12 +374,6 @@
 					const scrollContainer = el.closest('.overflow-y-auto');
 					if (scrollContainer && scrollContainer.scrollTop > 0) {
 						scrollContainer.scrollTop = 0;
-					}
-				} else if (step.target === 'system-proxy') {
-					const bounds = el.getBoundingClientRect();
-					const viewport = overlayEl?.getBoundingClientRect();
-					if (viewport && (bounds.top - viewport.top < 12 || viewport.bottom - bounds.bottom < 22)) {
-						el.scrollIntoView({ block: 'center', behavior: 'instant' });
 					}
 				} else {
 					el.scrollIntoView({ block: 'nearest', behavior: 'instant' });
@@ -620,8 +574,6 @@
 			onStartImport('remote');
 		} else if (currentStep.interactive === 'probe') {
 			onTriggerProbe?.();
-		} else if (currentStep.interactive === 'system-proxy') {
-			onToggleSystemProxy?.();
 		} else if (currentStep.interactive === 'power') {
 			onTogglePower?.();
 		}
@@ -729,7 +681,6 @@
 		{/if}
 	</svg>
 
-	<!-- Step-scoped interactive hit targets (preview steps 3/4 and step 7/7 mount NONE) -->
 	{#if currentStep.interactive === 'passthrough'}
 		<!-- 4-quadrant pointer blockers lock everything outside the spotlight while letting real clicks hit nodes inside -->
 		<div
@@ -795,16 +746,6 @@
 			aria-label={probeRunning ? '正在测速中' : '立即测试全部节点延迟'}
 			class="absolute z-10 cursor-pointer rounded-full bg-transparent disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
 			style={`left: ${Math.round(spotlight.x)}px; top: ${Math.round(spotlight.y)}px; width: ${Math.round(spotlight.w)}px; height: ${Math.round(spotlight.h)}px;`}
-		></button>
-	{:else if currentStep.interactive === 'system-proxy'}
-		<button
-			data-slot="surface-button"
-			data-tour-hotspot="system-proxy"
-			type="button"
-			onclick={handleSpotlightAction}
-			aria-label="切换系统代理开关"
-			class="absolute z-10 cursor-pointer rounded-[20px] bg-transparent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
-			style={`left: ${spotlight.x}px; top: ${spotlight.y}px; width: ${spotlight.w}px; height: ${spotlight.h}px;`}
 		></button>
 	{:else if currentStep.interactive === 'power'}
 		<button

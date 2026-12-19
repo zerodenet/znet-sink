@@ -300,3 +300,22 @@ fn preferences_reject_unknown_permissions_or_malformed_channel_and_old_configs_d
     assert!(export.omitted_fields.contains(&"update".into()));
     assert!(!export.document.contains("clientAutoCheck"));
 }
+
+#[test]
+fn kernel_plugin_requires_distinct_origin_variant_arch_and_digest() {
+    let name = "znet-kernel-plugin-arm64-v8a-debug.apk";
+    assert!(kernel_asset_matches_host(name, "aarch64", true));
+    assert!(!kernel_asset_matches_host(name, "aarch64", false));
+    assert!(!kernel_asset_matches_host(name, "arm", true));
+    let mut release = raw("v1.0.0");
+    release["assets"] = json!([{"id": 9, "name":name, "state":"uploaded", "size":1234,
+        "digest": format!("sha256:{}", "a".repeat(64)),
+        "browser_download_url":format!("https://github.com/zerodenet/core/releases/download/v1.0.0/{name}")}]);
+    assert_eq!(
+        android_assets(&release, "v1.0.0", MobileReleaseSource::Kernel).len(),
+        1
+    );
+    assert!(android_assets(&release, "v1.0.0", MobileReleaseSource::Client).is_empty());
+    release["assets"][0]["digest"] = json!(null);
+    assert!(android_assets(&release, "v1.0.0", MobileReleaseSource::Kernel).is_empty());
+}

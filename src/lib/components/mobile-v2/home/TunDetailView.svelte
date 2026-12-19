@@ -1,4 +1,5 @@
 <script lang="ts">
+	import CaptureSettings from './CaptureSettings.svelte';
 	import { onMount } from 'svelte';
 	import {
 		Binary,
@@ -35,6 +36,9 @@
 
 	<div class="flex min-h-0 flex-1 flex-col overflow-y-auto pt-2 pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
 		<Card variant="mobile" class="m-divider-list m-divider-inset-icon mx-4 flex-none">
+			{#if mobileApp.platform?.platform === 'android'}
+				<CaptureSettings />
+			{:else}
 			<div class="m-divider-row flex min-h-[60px] items-center gap-3 px-4 py-2.5">
 				<span
 					class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-green text-m-tile-fg"
@@ -53,9 +57,7 @@
 					<div class="truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
 						{mobileApp.systemProxySupported
 							? mobileApp.systemProxySubtitle
-							: mobileApp.platform?.platform === 'android' && mobileApp.platform.bundledKernelAvailable
-								? '需 Android 10 及以上'
-								: '暂未开放'}
+							: '暂未开放'}
 					</div>
 				</div>
 				<Switch
@@ -87,6 +89,7 @@
 				/>
 			</div>
 
+			{/if}
 			<div class="m-divider-row flex min-h-[60px] items-center gap-3 px-4 py-2.5">
 				<span
 					class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-indigo text-m-tile-fg"

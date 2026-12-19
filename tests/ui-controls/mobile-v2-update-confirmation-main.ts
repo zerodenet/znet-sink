@@ -30,7 +30,7 @@ function catalog(source: 'client' | 'kernel', scope: MobileReleaseChannel, asset
   return {
     source, channel: scope, platform: 'android', requestId: `fixture-${++nextCheck}`,
     checkedAtUnixMs: String(Date.now() - (scenario === 'expired' ? 7 * 60 * 60_000 : 0)),
-    targetStatus: kernel ? 'bundled-via-client' : scenario === 'unsupported' ? 'installation-not-adapted' : 'android-system-installer',
+    targetStatus: kernel ? 'android-kernel-plugin' : scenario === 'unsupported' ? 'installation-not-adapted' : 'android-system-installer',
     targetReason: 'Fixture', responseStatus, reusedValidatedCache: responseStatus === 304, catalogLimit: 30,
     releases: [{
       version, tagName, channel: scope, releaseUrl: `${root}/tag/${tagName}`, notes: null,

@@ -215,10 +215,19 @@ gui_build_id="$(archive_elf_symbols "$gui_target_dir/$rust_target/debug/libgui_l
 test -f "$ANDROID_USER_HOME/debug.keystore"
 # The app Gradle file owns the authorized packaging switch; it may be edited.
 git diff --exit-code -- src-tauri/Cargo.lock src-tauri/tauri.android.conf.json
+kernel_version=$(awk '/^\[workspace.package\]/{found=1} found && /^version = "/ {print $3; exit}' ../core/Cargo.toml | tr -d '"')
+test -n "$kernel_version"
+kernel_code=$(git -C ../core log -1 --format=%ct)
+kernel_built_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+kernel_dir="src-tauri/gen/android/kernel/src/main/jniLibs/$expected_abi"
+mkdir -p "$kernel_dir"
+cp "$staged_runtime" "$kernel_dir/libznet_mobile_runtime.so"
 run_host_tests() {
   (
     cd src-tauri/gen/android
-    ./gradlew :app:testUniversalDebugUnitTest :znet-native-io:testDebugUnitTest --no-daemon
+    ./gradlew :kernel:assembleDebug -PkernelAbi="$expected_abi" -PkernelVersion="$kernel_version" \
+      -PkernelCode="$kernel_code" -PkernelBuiltAt="$kernel_built_at" -PkernelBuild="plugin-$runtime_build_id" \
+      :app:testUniversalDebugUnitTest :znet-native-io:testDebugUnitTest --no-daemon
   )
 }
 retry_gradle_rate_limit "$state/host-tests-attempt.log" android-debug-host-evidence/host-tests.log run_host_tests
@@ -254,5 +263,14 @@ PY
 node scripts/license-artifact.mjs --apk "$apk" --profile debug --frontend build/license-inventory.frontend.json --output android-debug-host-evidence/license-inventory.actual.json --receipt android-debug-host-evidence/license-artifact-receipt.json
 "$tools/aapt" dump badging "$apk" > android-debug-host-evidence/package-badging.txt
 cp "$apk" android-debug-host-evidence/
-(cd android-debug-host-evidence && sha256sum app-universal-debug.apk > SHA256SUMS)
+plugin=src-tauri/gen/android/kernel/build/outputs/apk/debug/kernel-debug.apk
+"$tools/apksigner" verify --verbose --print-certs "$plugin" > android-debug-host-evidence/plugin-signer.txt
+grep -Fx "Signer #1 certificate SHA-256 digest: $(cat android-debug-host-evidence/development-certificate.sha256)" android-debug-host-evidence/plugin-signer.txt
+"$tools/aapt" dump badging "$plugin" > android-debug-host-evidence/plugin-badging.txt
+grep -F "package: name='org.zerodenet.znetsink.kernel.debug'" android-debug-host-evidence/plugin-badging.txt
+grep -Fx "targetSdkVersion:'36'" android-debug-host-evidence/plugin-badging.txt
+"$tools/zipalign" -c -P 16 4 "$plugin"
+unzip -p "$plugin" "lib/$expected_abi/libznet_mobile_runtime.so" | cmp - "$staged_runtime"
+cp "$plugin" android-debug-host-evidence/znet-kernel-plugin-debug.apk
+(cd android-debug-host-evidence && sha256sum app-universal-debug.apk znet-kernel-plugin-debug.apk > SHA256SUMS)
 # EXIT trap removes the only development keystore, even if any check failed.

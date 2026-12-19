@@ -4,15 +4,15 @@ export type AndroidKernelProbe =
   | { state: 'installed'; version: string }
   | { state: 'load-failed' | 'version-unavailable' | 'unknown'; version: null };
 
-// This probes the bundled JNI library, not VPN health or a downloadable release.
+// Inspect the JNI library loaded in the VPN process independently of VPN health.
 export async function inspectAndroidKernel(
   detect: () => Promise<KernelVersionDetect>,
 ): Promise<AndroidKernelProbe> {
   const unknown = { state: 'unknown', version: null } as const;
   try {
     const receipt = await detect();
-    if (receipt.source !== 'bundled-android-jni' ||
-        receipt.executablePath !== 'libznet_mobile_runtime.so') return unknown;
+    if (receipt.source !== 'bundled' && !/^plugin:org\.zerodenet\.znetsink\.kernel(?:\.debug)?$/.test(receipt.source)) return unknown;
+    if (receipt.executableExists && !receipt.executablePath?.endsWith('/libznet_mobile_runtime.so')) return unknown;
     if (receipt.executableExists === false && receipt.version == null) {
       return { state: 'load-failed', version: null };
     }

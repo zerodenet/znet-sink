@@ -278,6 +278,8 @@ pub struct VpnNativeSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VpnCoreVersionReceipt {
+    pub source: Option<String>,
+    pub path: Option<String>,
     // A missing load result is a bridge error, never a negative library probe.
     pub available: bool,
     #[serde(default)]

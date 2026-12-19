@@ -1086,8 +1086,10 @@ mod platform {
             .map_err(|_| AppError::internal("Android kernel probe unavailable"))?;
         Ok(KernelVersionDetect {
             version: receipt.version.filter(|_| receipt.available),
-            source: "bundled-android-jni".to_string(),
-            executable_path: Some("libznet_mobile_runtime.so".to_string()),
+            source: receipt
+                .source
+                .ok_or_else(|| AppError::internal("内核来源未确认"))?,
+            executable_path: receipt.path,
             executable_exists: receipt.available,
         })
     }
@@ -1273,9 +1275,6 @@ mod platform {
         app_handle: AppHandle,
         state: State<'_, AppState>,
     ) -> AppResult<GuiConnectionStatus> {
-        // Power ON starts ONLY the embedded Zero Core proxy runtime (local mixed port,
-        // routing, policy groups, stats). Android VPN/TUN takeover stays independent and
-        // is controlled strictly via `tun_enable` / `tun_disable`.
         let _vpn_lifecycle = vpn_lifecycle_lock().lock().await;
         let connect_started = Instant::now();
         let admission_started = connect_started;
@@ -1292,31 +1291,49 @@ mod platform {
         })?;
         let admission_ms = super::elapsed_ms(admission_started);
         retire_probe_sessions_before_capture(&app_handle, state.inner()).await;
+        let host = app_handle.clone();
+        let (tun, http) = tauri::async_runtime::spawn_blocking(move || {
+            let prefs: super::CapturePreference = host
+                .native_io()
+                .kernel_manager(std::collections::BTreeMap::from([(
+                    "action",
+                    "capture".into(),
+                )]))
+                .map_err(|_| AppError::internal("无法确认 Android 接管设置"))?;
+            prefs.plan()
+        })
+        .await
+        .map_err(|_| AppError::internal("读取 Android 接管设置失败"))??;
         let prepare_started = Instant::now();
         let (candidate, start_request) = {
             let _operation = state.proxy_config_operation().lock().await;
-            prepare_android_proxy_start_request(state.inner()).map_err(|error| {
-                super::tag_connect_failure_with_timings(
-                    error,
-                    "prepare",
-                    Some(super::ConnectStageDurations {
-                        admission_ms: Some(admission_ms),
-                        prepare_ms: Some(super::elapsed_ms(prepare_started)),
-                        total_ms: super::elapsed_ms(connect_started),
-                        ..Default::default()
-                    }),
-                )
-            })?
+            super::prepare_android_start_request_inner(state.inner(), true, http).map_err(
+                |error| {
+                    super::tag_connect_failure_with_timings(
+                        error,
+                        "prepare",
+                        Some(super::ConnectStageDurations {
+                            admission_ms: Some(admission_ms),
+                            prepare_ms: Some(super::elapsed_ms(prepare_started)),
+                            total_ms: super::elapsed_ms(connect_started),
+                            ..Default::default()
+                        }),
+                    )
+                },
+            )?
         };
         let prepare_ms = super::elapsed_ms(prepare_started);
         let start_call_started = Instant::now();
         let idle = idle_before_start().await;
         let app_clone = app_handle.clone();
         let receipt = tauri::async_runtime::spawn_blocking(move || {
-            app_clone
-                .native_io()
-                .vpn_start_proxy(&start_request)
-                .map_err(|error| AppError::internal(format!("Android proxy start failed: {error}")))
+            let io = app_clone.native_io();
+            if tun {
+                io.vpn_prepare_and_start(&start_request)
+            } else {
+                io.vpn_enable_system_proxy(&start_request)
+            }
+            .map_err(|error| AppError::internal(format!("Android proxy start failed: {error}")))
         })
         .await
         .map_err(|error| {
@@ -1363,6 +1380,11 @@ mod platform {
             ));
         }
 
+        if receipt.external_tun_attached != tun || receipt.system_proxy_attached != http {
+            return Err(AppError::internal(
+                "Android VPN 接管结果未确认，请核对连接状态",
+            ));
+        }
         if idle {
             bind_fresh_start(&state, &candidate, &receipt).await;
         }
@@ -3278,6 +3300,44 @@ fn prune_android_probe_groups(candidate: &mut Value, target_tags: &[String]) {
                 .is_none_or(|tag| retained.contains(tag))
     });
     root.insert("outbound_groups".into(), Value::Array(groups));
+}
+
+#[cfg(any(target_os = "android", test))]
+#[derive(serde::Deserialize)]
+struct CapturePreference {
+    mode: String,
+    supported: bool,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl CapturePreference {
+    fn plan(&self) -> AppResult<(bool, bool)> {
+        match self.mode.as_str() {
+            "auto" => Ok((true, self.supported)),
+            "tun" => Ok((true, false)),
+            "http" if self.supported => Ok((false, true)),
+            _ => Err(AppError::invalid_argument(
+                "当前 Android 版本不支持该接管设置",
+            )),
+        }
+    }
+}
+
+#[test]
+fn power_requires_vpn_and_respects_android_http_capability() {
+    let plan = |mode: &str, supported| {
+        CapturePreference {
+            mode: mode.into(),
+            supported,
+        }
+        .plan()
+    };
+    assert_eq!(plan("auto", true).unwrap(), (true, true));
+    assert_eq!(plan("auto", false).unwrap(), (true, false));
+    assert_eq!(plan("tun", true).unwrap(), (true, false));
+    assert_eq!(plan("http", true).unwrap(), (false, true));
+    assert!(plan("http", false).is_err());
+    assert!(plan("proxy", true).is_err());
 }
 
 fn prepare_android_start_request_inner(

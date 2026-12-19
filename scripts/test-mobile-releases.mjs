@@ -11,7 +11,7 @@ const {MobileReleaseSchedule,releaseTime}=compiled('../src/lib/features/mobile/r
 const id='0123456789abcdef0123456789abcdef';
 const prefs={clientAutoCheck:false,clientChannel:'stable',kernelChannel:'stable'};
 const snapshot={preferences:prefs,expectedRevision:'a'.repeat(64),schedulerState:'native-foreground',operation:null};
-const catalog=(source='client',channel='stable',version='1.0.1')=>({source,channel,platform:'android',checkedAtUnixMs:'1788697000000',catalogLimit:30,releases:[{version,tagName:`v${version}`,channel,notes:'real notes',kernelChannel:source==='client'?null:({stable:'stable',preview:'beta',test:'nightly'})[channel],notesTruncated:false,publishedAt:null,releaseUrl:`https://github.com/zerodenet/${source==='client'?'znet-sink':'core'}/releases/tag/v${version}`}],targetStatus:source==='client'?'installation-not-adapted':'bundled-via-client',targetReason:'No platform installer',requestId:'request-1',responseStatus:200,reusedValidatedCache:false});
+const catalog=(source='client',channel='stable',version='1.0.1')=>({source,channel,platform:'android',checkedAtUnixMs:'1788697000000',catalogLimit:30,releases:[{version,tagName:`v${version}`,channel,notes:'real notes',kernelChannel:source==='client'?null:({stable:'stable',preview:'beta',test:'nightly'})[channel],notesTruncated:false,publishedAt:null,releaseUrl:`https://github.com/zerodenet/${source==='client'?'znet-sink':'core'}/releases/tag/v${version}`}],targetStatus:source==='client'?'installation-not-adapted':'android-kernel-plugin',targetReason:'No platform installer',requestId:'request-1',responseStatus:200,reusedValidatedCache:false});
 const operation=(preferences={...prefs,clientAutoCheck:true},state='saved-awaiting-confirm')=>({operationId:id,expectedRevision:snapshot.expectedRevision,preferences,state,acknowledged:state==='confirmed',reviewBinding:'original-reviewed-binding',reason:null,receipt:{ownerOperation:id,beforeEpoch:snapshot.expectedRevision,afterEpoch:'b'.repeat(64)}});
 const ack=(op=operation())=>({...snapshot,schedulerState:op.acknowledged?'native-foreground':'preferences-unconfirmed',preferences:op.preferences,expectedRevision:'b'.repeat(64),operation:op});
 function gateway(overrides={}) { return {preferences:async()=>snapshot,savePreferences:async(_r,draft)=>ack(operation(draft)),preferenceOperation:async()=>operation(),confirmPreferences:async()=>ack(operation(undefined,'confirmed')),...overrides}; }
@@ -121,7 +121,7 @@ test('explicit navigation discard while a dirty read is pending retires that rea
 
 test('Android local probe separates installed, load failure, missing version and untrusted results', async () => {
   const { inspectAndroidKernel } = await import('../src/lib/features/mobile/android-kernel.ts');
-  const base = { source: 'bundled-android-jni', executablePath: 'libznet_mobile_runtime.so', executableExists: true };
+  const base = { source: 'bundled', executablePath: '/data/app/base/lib/arm64/libznet_mobile_runtime.so', executableExists: true };
   const probe = patch => inspectAndroidKernel(async () => ({ ...base, ...patch }));
   assert.deepEqual(await probe({ version: ' 0.0.3-dev.202612121159 ' }),
     { state: 'installed', version: '0.0.3-dev.202612121159' });
@@ -161,4 +161,19 @@ test('release preferences reject numeric epochs, wrong config digests and change
   await c.save();
   assert.equal(c.state.phase, 'unknown');
   assert.equal(c.state.confirmAttempted, true);
+});
+
+test('Android kernel catalog binds plugin assets to the core release, not client or external URLs', () => {
+  const data = catalog('kernel');
+  const release = data.releases[0];
+  const name = 'znet-kernel-plugin-arm64-v8a-debug.apk';
+  const url = 'https://github.com/zerodenet/core/releases/download/' + release.tagName + '/' + name;
+  const asset = { name, url, assetId:'3', sizeBytes:'123', sha256:'a'.repeat(64) };
+  release.androidAssets = [asset];
+  assert.equal(browserApi.validReleaseCatalog(data), true);
+  for (const patch of [{ url:url.replace('/core/', '/znet-sink/') }, { sha256:'' }, { sizeBytes:'0' },
+    { name:'client.apk', url:url.replace(name, 'client.apk') }]) {
+    release.androidAssets = [{...asset, ...patch}];
+    assert.equal(browserApi.validReleaseCatalog(data), false);
+  }
 });

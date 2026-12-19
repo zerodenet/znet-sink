@@ -430,9 +430,9 @@ def verify_platform_manifest(output, application_id=APP_ID):
         raise ValueError("Exactly one manifest application is required")
     application = applications[0]
 
-    def same_process(node):
-        if manifest_string(node, "android:process", application_id) != application_id:
-            raise ValueError("Native jobs and application must share the same process")
+    def same_process(node, expected=application_id):
+        if manifest_string(node, "android:process", application_id) != expected:
+            raise ValueError("Unexpected native component process")
         manifest_boolean(node, "android:isolatedProcess", False, required=False)
         manifest_boolean(node, "android:directBootAware", False, required=False)
         manifest_boolean(node, "android:enabled", True, required=False)
@@ -478,10 +478,11 @@ def verify_platform_manifest(output, application_id=APP_ID):
         matches = [node for node in application["children"] if node["tag"] == tag and manifest_string(node, "android:name") == name]
         if len(matches) != 1:
             raise ValueError("Missing or ambiguous native platform component: " + name)
-        same_process(matches[0])
+        same_process(matches[0], ":vpn" if name in {VPN_SERVICE, NATIVE_PREFIX + "KernelService"} else application_id)
         return matches[0]
 
     component("activity", ACTIVITY)
+    manifest_boolean(component("service", NATIVE_PREFIX + "KernelService"), "android:exported", False)
     vpn_service = component("service", VPN_SERVICE)
     if manifest_string(vpn_service, "android:permission") != "android.permission.BIND_VPN_SERVICE":
         raise ValueError("VPN service must be guarded by BIND_VPN_SERVICE")
@@ -521,7 +522,7 @@ def verify_platform_manifest(output, application_id=APP_ID):
             raise ValueError("Unexpected update receiver intent scope")
     purposes = {name: PERMISSION_PURPOSES.get(name, "Existing AndroidX signature-private dynamic receiver dispatch") for name in permission_names}
     return {"vpnService": VPN_SERVICE, "vpnServicePermission": "android.permission.BIND_VPN_SERVICE",
-            "vpnForegroundServiceType": "specialUse",
+            "vpnForegroundServiceType": "specialUse", "vpnProcess": ":vpn",
             "jobServices": list(JOB_SERVICES), "privateUpdateReceivers": list(UPDATE_RECEIVERS),
             "sameProcess": application_id, "jobServicePermission": "android.permission.BIND_JOB_SERVICE",
             "permissionPurposes": purposes, "executionVerified": False}

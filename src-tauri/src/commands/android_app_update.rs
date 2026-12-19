@@ -72,3 +72,26 @@ pub async fn mobile_app_update_action(
     .await
     .map_err(|_| AppError::internal("安装请求结果未确认；请核对原操作"))?
 }
+
+#[tauri::command]
+pub async fn mobile_kernel_manager(
+    app_handle: AppHandle,
+    window: Window,
+    action: String,
+    value: Option<String>,
+    channel: Option<MobileReleaseChannel>,
+    expected_sha256: Option<String>,
+) -> AppResult<serde_json::Value> {
+    host(&window)?;
+    #[cfg(target_os = "android")]
+    let _guard = if matches!(action.as_str(), "select" | "configure") {
+        Some(crate::mobile_host::android_vpn::lock_vpn_lifecycle().await)
+    } else {
+        None
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        android_app_update::kernel(&app_handle, &action, value, channel, expected_sha256)
+    })
+    .await
+    .map_err(|_| AppError::internal("内核操作未确认，请刷新核对"))?
+}

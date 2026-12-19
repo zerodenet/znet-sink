@@ -393,6 +393,23 @@ impl<R: Runtime> NativeIo<R> {
         #[cfg(not(target_os = "android"))]
         Err(Error::Unavailable)
     }
+    pub fn kernel_manager<T: serde::de::DeserializeOwned>(
+        &self,
+        request: std::collections::BTreeMap<&str, String>,
+    ) -> Result<T> {
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin("kernelManager", request)
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = request;
+            Err(Error::Unavailable)
+        }
+    }
+
     pub fn vpn_core_version(&self) -> Result<VpnCoreVersionReceipt> {
         #[cfg(target_os = "android")]
         {

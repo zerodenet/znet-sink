@@ -40,7 +40,7 @@ export interface MobileReleaseCatalog {
   checkedAtUnixMs: string;
   catalogLimit: number;
   releases: MobileRelease[];
-  targetStatus: 'bundled-via-client' | 'installation-not-adapted' | 'android-system-installer';
+  targetStatus: 'android-kernel-plugin' | 'bundled-via-client' | 'installation-not-adapted' | 'android-system-installer';
   targetReason: string;
   requestId: string;
   responseStatus: 200 | 304;

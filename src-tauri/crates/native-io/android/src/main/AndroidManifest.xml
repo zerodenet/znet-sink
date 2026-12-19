@@ -13,6 +13,8 @@
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <!-- Package visibility for per-app VPN split tunneling without QUERY_ALL_PACKAGES. -->
     <queries>
+        <package android:name="org.zerodenet.znetsink.kernel" />
+        <package android:name="org.zerodenet.znetsink.kernel.debug" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -24,8 +26,11 @@
         </intent>
     </queries>
     <application>
+        <service android:name="org.zerodenet.znetsink.nativeio.KernelService"
+            android:exported="false" android:process=":vpn" />
         <service
             android:name="org.zerodenet.znetsink.nativeio.ZNetVpnService"
+            android:process=":vpn"
             android:permission="android.permission.BIND_VPN_SERVICE"
             android:exported="false"
             android:foregroundServiceType="specialUse">

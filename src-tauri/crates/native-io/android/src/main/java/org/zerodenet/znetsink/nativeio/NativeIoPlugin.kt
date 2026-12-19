@@ -331,8 +331,8 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
                     when (outcome) {
                         NativeVpnPolicy.VpnConsentOutcome.GRANTED -> {
                             when (current.mode) {
-                                VpnPrepareMode.TUN -> launchVpnStart(current.invoke, current.spec)
-                                VpnPrepareMode.SYSTEM_PROXY -> launchSystemProxyEnable(current.invoke, current.spec)
+                                VpnPrepareMode.TUN -> launchVpnStart(current.invoke)
+                                VpnPrepareMode.SYSTEM_PROXY -> launchSystemProxyEnable(current.invoke)
                             }
                         }
                         NativeVpnPolicy.VpnConsentOutcome.CANCELLED -> {
@@ -352,6 +352,53 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
         )
     }
 
+    private fun forward(invoke: Invoke, op: String) {
+        try {
+            invoke.resolve(KernelClient.call(activity, op, invoke.getArgs()))
+        } catch (_: Exception) {
+            invoke.reject("vpn-result-unknown")
+        }
+    }
+
+    @Command
+    fun kernelManager(invoke: Invoke) {
+        val args = invoke.getArgs()
+        val action = args.optString("action")
+        if (destroyed.get() || activity.isFinishing || activity.isDestroyed) {
+            invoke.reject("activity-unavailable")
+            return
+        }
+        try {
+            vpnWorker.execute {
+                try {
+                    val result = when (action) {
+                        "status", "select" -> KernelClient.call(activity, action, args)
+                        "capture", "configure" -> {
+                            val prefs = activity.getSharedPreferences("vpn-capture", 0)
+                            if (action == "configure") {
+                                val mode = args.getString("value")
+                                require(mode in listOf("auto", "tun", "http"))
+                                require(mode != "http" || Build.VERSION.SDK_INT >= 29)
+                                check(prefs.edit().putString("mode", mode).commit())
+                            }
+                            JSObject().apply {
+                                put("mode", prefs.getString("mode", "auto"))
+                                put("supported", Build.VERSION.SDK_INT >= 29)
+                            }
+                        }
+                        "install" -> KernelUpdates.install(activity, args)
+                        else -> error("invalid-kernel-request")
+                    }
+                    invoke.resolve(result)
+                } catch (_: Exception) {
+                    invoke.reject("kernel-operation-unconfirmed")
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            invoke.reject("kernel-activity-unavailable")
+        }
+    }
+
     @Command
     fun vpnCoreVersion(invoke: Invoke) {
         if (invoke.getArgs().length() != 0 || destroyed.get()) {
@@ -359,14 +406,7 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         try {
-            vpnWorker.execute {
-                val available = NativeVpnRuntime.isAvailable()
-                val version = NativeVpnRuntime.safeCoreVersion()
-                invoke.resolve(JSObject().apply {
-                    put("available", available)
-                    if (version != null) put("version", version)
-                })
-            }
+            vpnWorker.execute { forward(invoke, "version") }
         } catch (_: RejectedExecutionException) {
             invoke.reject("vpn-version-unavailable")
         }
@@ -393,14 +433,7 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         try {
-            vpnWorker.execute {
-                try {
-                    val snapshot = ZNetVpnService.snapshotJson(activity.applicationContext)
-                    invoke.resolve(JSObject(snapshot.toString()))
-                } catch (_: Exception) {
-                    invoke.reject("vpn-snapshot-unavailable")
-                }
-            }
+            vpnWorker.execute { forward(invoke, "snapshot") }
         } catch (_: RejectedExecutionException) {
             invoke.reject("vpn-snapshot-unavailable")
         }
@@ -448,44 +481,8 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
 
-        if (!NativeVpnRuntime.isAvailable()) {
-            invoke.resolve(
-                JSObject()
-                    .put("ok", false)
-                    .put("reason", "bundled-kernel-unavailable")
-                    .put("message", "内置 Zero Core 动态库不可用"),
-            )
-            return
-        }
-
         try {
-            vpnWorker.execute {
-                val outcome = ZNetVpnService.requestStartProxy(activity, spec)
-                val response = JSObject().apply {
-                    put("ok", outcome.ok)
-                    if (outcome.reason != null) put("reason", outcome.reason)
-                    if (outcome.message != null) put("message", outcome.message)
-                    if (outcome.failureStage != null) {
-                        put("failureStage", NativeVpnPolicy.sanitizeFailureStage(outcome.failureStage))
-                    }
-                    if (outcome.failureStageMs != null && outcome.failureStageMs in 0..86_400_000L) {
-                        put("failureStageMs", outcome.failureStageMs)
-                    }
-                    if (outcome.rawReceipt != null) {
-                        try {
-                            val parsed = org.json.JSONObject(outcome.rawReceipt)
-                            val keys = parsed.keys()
-                            while (keys.hasNext()) {
-                                val key = keys.next()
-                                if (key != "ok") put(key, parsed.get(key))
-                            }
-                        } catch (_: Exception) {
-                            put("rawReceipt", outcome.rawReceipt)
-                        }
-                    }
-                }
-                invoke.resolve(response)
-            }
+            vpnWorker.execute { forward(invoke, "proxy") }
         } catch (_: RejectedExecutionException) {
             invoke.resolve(JSObject().put("ok", false).put("reason", "activity-recreated"))
         }
@@ -533,16 +530,6 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
 
-        if (!NativeVpnRuntime.isAvailable()) {
-            invoke.resolve(
-                JSObject()
-                    .put("ok", false)
-                    .put("reason", "bundled-kernel-unavailable")
-                    .put("message", "内置 Zero Core 动态库不可用"),
-            )
-            return
-        }
-
         val prepareIntent = try {
             VpnService.prepare(activity)
         } catch (_: Exception) {
@@ -562,7 +549,7 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
 
         // System already granted VPN permission; bypass ActivityResult and clear any stale guard.
         vpnConsentState.clearStaleDialogGuardIfIdle()
-        launchVpnStart(invoke, spec)
+        launchVpnStart(invoke)
     }
 
     @Command
@@ -616,16 +603,6 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
 
-        if (!NativeVpnRuntime.isAvailable()) {
-            invoke.resolve(
-                JSObject()
-                    .put("ok", false)
-                    .put("reason", "bundled-kernel-unavailable")
-                    .put("message", "内置 Zero Core 动态库不可用"),
-            )
-            return
-        }
-
         val prepareIntent = try {
             VpnService.prepare(activity)
         } catch (_: Exception) {
@@ -645,7 +622,7 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
 
         // System already granted VPN permission; bypass ActivityResult and clear any stale guard.
         vpnConsentState.clearStaleDialogGuardIfIdle()
-        launchSystemProxyEnable(invoke, spec)
+        launchSystemProxyEnable(invoke)
     }
 
     @Command
@@ -662,14 +639,7 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             )
         }
         try {
-            vpnWorker.execute {
-                val raw = ZNetVpnService.requestDisableSystemProxy(activity.applicationContext)
-                try {
-                    invoke.resolve(JSObject(raw))
-                } catch (_: Exception) {
-                    invoke.resolve(JSObject().put("ok", false).put("stopped", false).put("wasRunning", false))
-                }
-            }
+            vpnWorker.execute { forward(invoke, "disable") }
         } catch (_: RejectedExecutionException) {
             invoke.reject("vpn-stop-unavailable")
         }
@@ -790,40 +760,14 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         when (pending.mode) {
-            VpnPrepareMode.TUN -> launchVpnStart(pending.invoke, pending.spec)
-            VpnPrepareMode.SYSTEM_PROXY -> launchSystemProxyEnable(pending.invoke, pending.spec)
+            VpnPrepareMode.TUN -> launchVpnStart(pending.invoke)
+            VpnPrepareMode.SYSTEM_PROXY -> launchSystemProxyEnable(pending.invoke)
         }
     }
 
-    private fun launchSystemProxyEnable(invoke: Invoke, spec: NativeVpnPolicy.VpnStartSpec) {
+    private fun launchSystemProxyEnable(invoke: Invoke) {
         try {
-            vpnWorker.execute {
-                val outcome = ZNetVpnService.requestEnableSystemProxy(activity.applicationContext, spec)
-                val response = JSObject().apply {
-                    put("ok", outcome.ok)
-                    if (outcome.reason != null) put("reason", outcome.reason)
-                    if (outcome.message != null) put("message", outcome.message)
-                    if (outcome.failureStage != null) {
-                        put("failureStage", NativeVpnPolicy.sanitizeFailureStage(outcome.failureStage))
-                    }
-                    if (outcome.failureStageMs != null && outcome.failureStageMs in 0..86_400_000L) {
-                        put("failureStageMs", outcome.failureStageMs)
-                    }
-                    if (outcome.rawReceipt != null) {
-                        try {
-                            val parsed = org.json.JSONObject(outcome.rawReceipt)
-                            val keys = parsed.keys()
-                            while (keys.hasNext()) {
-                                val key = keys.next()
-                                if (key != "ok") put(key, parsed.get(key))
-                            }
-                        } catch (_: Exception) {
-                            put("rawReceipt", outcome.rawReceipt)
-                        }
-                    }
-                }
-                invoke.resolve(response)
-            }
+            vpnWorker.execute { forward(invoke, "http") }
         } catch (_: RejectedExecutionException) {
             invoke.resolve(JSObject().put("ok", false).put("reason", "activity-recreated"))
         }
@@ -835,35 +779,9 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
         handleVpnPrepareActivityResult(result, expectedInvokeId = invoke.id)
     }
 
-    private fun launchVpnStart(invoke: Invoke, spec: NativeVpnPolicy.VpnStartSpec) {
+    private fun launchVpnStart(invoke: Invoke) {
         try {
-            vpnWorker.execute {
-                val outcome = ZNetVpnService.requestStart(activity.applicationContext, spec)
-                val response = JSObject().apply {
-                    put("ok", outcome.ok)
-                    if (outcome.reason != null) put("reason", outcome.reason)
-                    if (outcome.message != null) put("message", outcome.message)
-                    if (outcome.failureStage != null) {
-                        put("failureStage", NativeVpnPolicy.sanitizeFailureStage(outcome.failureStage))
-                    }
-                    if (outcome.failureStageMs != null && outcome.failureStageMs in 0..86_400_000L) {
-                        put("failureStageMs", outcome.failureStageMs)
-                    }
-                    if (outcome.rawReceipt != null) {
-                        try {
-                            val parsed = org.json.JSONObject(outcome.rawReceipt)
-                            val keys = parsed.keys()
-                            while (keys.hasNext()) {
-                                val key = keys.next()
-                                if (key != "ok") put(key, parsed.get(key))
-                            }
-                        } catch (_: Exception) {
-                            put("rawReceipt", outcome.rawReceipt)
-                        }
-                    }
-                }
-                invoke.resolve(response)
-            }
+            vpnWorker.execute { forward(invoke, "tun") }
         } catch (_: RejectedExecutionException) {
             invoke.resolve(JSObject().put("ok", false).put("reason", "activity-recreated"))
         }
@@ -883,14 +801,7 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             )
         }
         try {
-            vpnWorker.execute {
-                val raw = ZNetVpnService.requestDetachTun(activity.applicationContext)
-                try {
-                    invoke.resolve(JSObject(raw))
-                } catch (_: Exception) {
-                    invoke.resolve(JSObject().put("ok", false).put("stopped", false).put("wasRunning", false))
-                }
-            }
+            vpnWorker.execute { forward(invoke, "detach") }
         } catch (_: RejectedExecutionException) {
             invoke.reject("vpn-stop-unavailable")
         }
@@ -915,18 +826,7 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             )
         }
         try {
-            vpnWorker.execute {
-                val raw = if (bound) {
-                    ZNetVpnService.requestStopExpected(expectedInstance!!, expectedRevision!!)
-                } else {
-                    ZNetVpnService.requestStop(activity.applicationContext)
-                }
-                try {
-                    invoke.resolve(JSObject(raw))
-                } catch (_: Exception) {
-                    invoke.resolve(JSObject().put("ok", false).put("stopped", false).put("wasRunning", false))
-                }
-            }
+            vpnWorker.execute { forward(invoke, "stop") }
         } catch (_: RejectedExecutionException) {
             invoke.reject("vpn-stop-unavailable")
         }
@@ -945,10 +845,7 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         try {
-            vpnWorker.execute {
-                val responseJson = NativeVpnRuntime.safeQuery(requestJson)
-                invoke.resolve(JSObject().put("responseJson", responseJson))
-            }
+            vpnWorker.execute { forward(invoke, "query") }
         } catch (_: RejectedExecutionException) {
             invoke.reject("vpn-query-unavailable")
         }
@@ -973,8 +870,7 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             null
         }
         vpnCommandWorkers.submit(method, { invoke.reject("vpn-command-unavailable") }) {
-            val responseJson = NativeVpnRuntime.safeCommand(requestJson)
-            invoke.resolve(JSObject().put("responseJson", responseJson))
+            forward(invoke, "command")
         }
     }
 
@@ -997,24 +893,8 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve(JSObject().put("ok", false).put("reason", "invalid-probe-start-request"))
             return
         }
-        if (!NativeVpnRuntime.isAvailable()) {
-            invoke.resolve(
-                JSObject()
-                    .put("ok", false)
-                    .put("reason", "bundled-kernel-unavailable")
-                    .put("message", "内置 Zero Core 动态库不可用"),
-            )
-            return
-        }
         try {
-            vpnWorker.execute {
-                val rawReceipt = NativeVpnRuntime.safeProbeStart(activity, profileId, configJson)
-                try {
-                    invoke.resolve(JSObject(rawReceipt))
-                } catch (_: Exception) {
-                    invoke.resolve(JSObject().put("ok", false).put("error", "invalid-probe-start-receipt"))
-                }
-            }
+            vpnWorker.execute { forward(invoke, "probeStart") }
         } catch (_: RejectedExecutionException) {
             invoke.resolve(JSObject().put("ok", false).put("reason", "activity-recreated"))
         }
@@ -1036,8 +916,7 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         vpnCommandWorkers.submit(method, { invoke.reject("vpn-probe-command-unavailable") }) {
-            val responseJson = NativeVpnRuntime.safeProbeCommand(method, paramsJson)
-            invoke.resolve(JSObject().put("responseJson", responseJson))
+            forward(invoke, "probeCommand")
         }
     }
 
@@ -1048,14 +927,7 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         try {
-            vpnWorker.execute {
-                val rawReceipt = NativeVpnRuntime.safeProbeStop()
-                try {
-                    invoke.resolve(JSObject(rawReceipt))
-                } catch (_: Exception) {
-                    invoke.resolve(JSObject().put("ok", false).put("stopped", false).put("wasRunning", false))
-                }
-            }
+            vpnWorker.execute { forward(invoke, "probeStop") }
         } catch (_: RejectedExecutionException) {
             invoke.reject("vpn-probe-stop-unavailable")
         }
@@ -1083,19 +955,8 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve(JSObject().put("ok", false).put("error", "invalid-fetch-start-request"))
             return
         }
-        if (!NativeVpnRuntime.isAvailable()) {
-            invoke.resolve(JSObject().put("ok", false).put("error", "bundled-kernel-unavailable"))
-            return
-        }
         try {
-            vpnWorker.execute {
-                val rawReceipt = NativeVpnRuntime.safeFetchStart(activity, profileId, configJson, ttlSeconds)
-                try {
-                    invoke.resolve(JSObject(rawReceipt))
-                } catch (_: Exception) {
-                    invoke.resolve(JSObject().put("ok", false).put("error", "invalid-fetch-start-receipt"))
-                }
-            }
+            vpnWorker.execute { forward(invoke, "fetchStart") }
         } catch (_: RejectedExecutionException) {
             invoke.resolve(JSObject().put("ok", false).put("error", "activity-recreated"))
         }
@@ -1115,121 +976,10 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         try {
-            vpnWorker.execute {
-                val rawReceipt = NativeVpnRuntime.safeFetchStop(instance)
-                try {
-                    invoke.resolve(JSObject(rawReceipt))
-                } catch (_: Exception) {
-                    invoke.resolve(
-                        JSObject()
-                            .put("ok", false)
-                            .put("stopped", false)
-                            .put("wasRunning", false)
-                            .put("error", "invalid-fetch-stop-receipt"),
-                    )
-                }
-            }
+            vpnWorker.execute { forward(invoke, "fetchStop") }
         } catch (_: RejectedExecutionException) {
             invoke.reject("vpn-fetch-stop-unavailable")
         }
-    }
-
-    private fun parseVpnStartArgs(raw: JSObject): NativeVpnPolicy.VpnStartSpec {
-        val allowed = setOf(
-            "profileId",
-            "configJson",
-            "tunMtu",
-            "tunIpv4",
-            "tunIpv6",
-            "bypassMode",
-            "bypassPackages",
-            "sessionName",
-            "dnsHijack",
-            "dnsDisabled",
-            "reloadConfig",
-            "dnsServers",
-            "httpProxyPort",
-        )
-        if (raw.keys().asSequence().any { it !in allowed }) {
-            throw IllegalArgumentException("unexpected-vpn-start-field")
-        }
-        val profileId = (raw.opt("profileId") as? String)?.trim()
-            ?: throw IllegalArgumentException("missing-profile-id")
-        val configJson = (raw.opt("configJson") as? String)
-            ?: throw IllegalArgumentException("missing-config-json")
-        val tunMtu = when (val mtu = raw.opt("tunMtu")) {
-            is Number -> mtu.toInt()
-            null -> NativeVpnPolicy.DEFAULT_TUN_MTU
-            else -> throw IllegalArgumentException("invalid-tun-mtu")
-        }
-        val tunIpv4 = (raw.opt("tunIpv4") as? String)?.takeIf { it.isNotBlank() }
-            ?: NativeVpnPolicy.DEFAULT_TUN_IPV4
-        val tunIpv6 = if (raw.has("tunIpv6") && !raw.isNull("tunIpv6")) {
-            (raw.opt("tunIpv6") as? String)?.trim()?.takeIf { it.isNotEmpty() }
-                ?: throw IllegalArgumentException("invalid-tun-ipv6")
-        } else {
-            null
-        }
-        val bypassMode = if (raw.has("bypassMode") && !raw.isNull("bypassMode")) {
-            (raw.opt("bypassMode") as? String)?.trim()
-                ?: throw IllegalArgumentException("invalid-bypass-mode")
-        } else {
-            "all"
-        }
-        val bypassPackages = mutableListOf<String>()
-        if (raw.has("bypassPackages") && !raw.isNull("bypassPackages")) {
-            val array = raw.optJSONArray("bypassPackages")
-                ?: throw IllegalArgumentException("invalid-bypass-packages")
-            if (array.length() > NativeVpnPolicy.MAX_BYPASS_PACKAGES) {
-                throw IllegalArgumentException("invalid-bypass-packages")
-            }
-            for (index in 0 until array.length()) {
-                val item = array.opt(index)
-                if (item !is String) throw IllegalArgumentException("invalid-bypass-package-entry")
-                bypassPackages.add(item)
-            }
-        }
-        val sessionName = (raw.opt("sessionName") as? String)?.takeIf { it.isNotBlank() }
-            ?: NativeVpnPolicy.DEFAULT_SESSION_NAME
-        val dnsHijack = if (raw.has("dnsHijack") && !raw.isNull("dnsHijack")) {
-            (raw.opt("dnsHijack") as? Boolean)
-                ?: throw IllegalArgumentException("invalid-dns-hijack")
-        } else {
-            null
-        }
-        val dnsServers = mutableListOf<String>()
-        if (raw.has("dnsServers") && !raw.isNull("dnsServers")) {
-            val array = raw.optJSONArray("dnsServers")
-                ?: throw IllegalArgumentException("invalid-dns-servers")
-            for (index in 0 until array.length()) {
-                val item = array.opt(index)
-                if (item !is String) throw IllegalArgumentException("invalid-dns-server-entry")
-                dnsServers.add(item)
-            }
-        }
-        val httpProxyPort = if (raw.has("httpProxyPort") && !raw.isNull("httpProxyPort")) {
-            when (val port = raw.opt("httpProxyPort")) {
-                is Number -> port.toInt()
-                else -> throw IllegalArgumentException("invalid-http-proxy-port")
-            }
-        } else {
-            null
-        }
-        return NativeVpnPolicy.VpnStartSpec(
-            profileId = profileId,
-            configJson = configJson,
-            tunMtu = tunMtu,
-            tunIpv4 = tunIpv4,
-            tunIpv6 = tunIpv6,
-            bypassMode = bypassMode,
-            bypassPackages = bypassPackages,
-            sessionName = sessionName,
-            dnsHijack = dnsHijack,
-            dnsDisabled = raw.opt("dnsDisabled") as? Boolean ?: false,
-            reloadConfig = raw.opt("reloadConfig") as? Boolean ?: false,
-            dnsServers = dnsServers,
-            httpProxyPort = httpProxyPort,
-        )
     }
 
     override fun load(webView: WebView) {
@@ -1609,4 +1359,102 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
         // Never reject with an Exception: Tauri logs exception text, which can contain a URI.
         invoke.resolve(response)
     }
+}
+
+internal fun parseVpnStartArgs(raw: JSObject): NativeVpnPolicy.VpnStartSpec {
+    val allowed = setOf(
+        "profileId",
+        "configJson",
+        "tunMtu",
+        "tunIpv4",
+        "tunIpv6",
+        "bypassMode",
+        "bypassPackages",
+        "sessionName",
+        "dnsHijack",
+        "dnsDisabled",
+        "reloadConfig",
+        "dnsServers",
+        "httpProxyPort",
+    )
+    if (raw.keys().asSequence().any { it !in allowed }) {
+        throw IllegalArgumentException("unexpected-vpn-start-field")
+    }
+    val profileId = (raw.opt("profileId") as? String)?.trim()
+        ?: throw IllegalArgumentException("missing-profile-id")
+    val configJson = (raw.opt("configJson") as? String)
+        ?: throw IllegalArgumentException("missing-config-json")
+    val tunMtu = when (val mtu = raw.opt("tunMtu")) {
+        is Number -> mtu.toInt()
+        null -> NativeVpnPolicy.DEFAULT_TUN_MTU
+        else -> throw IllegalArgumentException("invalid-tun-mtu")
+    }
+    val tunIpv4 = (raw.opt("tunIpv4") as? String)?.takeIf { it.isNotBlank() }
+        ?: NativeVpnPolicy.DEFAULT_TUN_IPV4
+    val tunIpv6 = if (raw.has("tunIpv6") && !raw.isNull("tunIpv6")) {
+        (raw.opt("tunIpv6") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: throw IllegalArgumentException("invalid-tun-ipv6")
+    } else {
+        null
+    }
+    val bypassMode = if (raw.has("bypassMode") && !raw.isNull("bypassMode")) {
+        (raw.opt("bypassMode") as? String)?.trim()
+            ?: throw IllegalArgumentException("invalid-bypass-mode")
+    } else {
+        "all"
+    }
+    val bypassPackages = mutableListOf<String>()
+    if (raw.has("bypassPackages") && !raw.isNull("bypassPackages")) {
+        val array = raw.optJSONArray("bypassPackages")
+            ?: throw IllegalArgumentException("invalid-bypass-packages")
+        if (array.length() > NativeVpnPolicy.MAX_BYPASS_PACKAGES) {
+            throw IllegalArgumentException("invalid-bypass-packages")
+        }
+        for (index in 0 until array.length()) {
+            val item = array.opt(index)
+            if (item !is String) throw IllegalArgumentException("invalid-bypass-package-entry")
+            bypassPackages.add(item)
+        }
+    }
+    val sessionName = (raw.opt("sessionName") as? String)?.takeIf { it.isNotBlank() }
+        ?: NativeVpnPolicy.DEFAULT_SESSION_NAME
+    val dnsHijack = if (raw.has("dnsHijack") && !raw.isNull("dnsHijack")) {
+        (raw.opt("dnsHijack") as? Boolean)
+            ?: throw IllegalArgumentException("invalid-dns-hijack")
+    } else {
+        null
+    }
+    val dnsServers = mutableListOf<String>()
+    if (raw.has("dnsServers") && !raw.isNull("dnsServers")) {
+        val array = raw.optJSONArray("dnsServers")
+            ?: throw IllegalArgumentException("invalid-dns-servers")
+        for (index in 0 until array.length()) {
+            val item = array.opt(index)
+            if (item !is String) throw IllegalArgumentException("invalid-dns-server-entry")
+            dnsServers.add(item)
+        }
+    }
+    val httpProxyPort = if (raw.has("httpProxyPort") && !raw.isNull("httpProxyPort")) {
+        when (val port = raw.opt("httpProxyPort")) {
+            is Number -> port.toInt()
+            else -> throw IllegalArgumentException("invalid-http-proxy-port")
+        }
+    } else {
+        null
+    }
+    return NativeVpnPolicy.VpnStartSpec(
+        profileId = profileId,
+        configJson = configJson,
+        tunMtu = tunMtu,
+        tunIpv4 = tunIpv4,
+        tunIpv6 = tunIpv6,
+        bypassMode = bypassMode,
+        bypassPackages = bypassPackages,
+        sessionName = sessionName,
+        dnsHijack = dnsHijack,
+        dnsDisabled = raw.opt("dnsDisabled") as? Boolean ?: false,
+        reloadConfig = raw.opt("reloadConfig") as? Boolean ?: false,
+        dnsServers = dnsServers,
+        httpProxyPort = httpProxyPort,
+    )
 }

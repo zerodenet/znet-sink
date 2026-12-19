@@ -80,6 +80,7 @@ async function openUiPolishFixture(
     dogStyle?: 'yellow' | 'black' | 'brown' | 'crab';
     appVersion?: string;
     coreVersion?: string;
+    ios?: boolean;
     kernelReleaseVersion?: string;
     kernelReleaseVersions?: string[];
     holdInitialKernelCatalog?: boolean;
@@ -112,6 +113,7 @@ async function openUiPolishFixture(
     dogStyle?: 'yellow' | 'black' | 'brown' | 'crab';
     appVersion?: string;
     coreVersion?: string;
+    ios?: boolean;
     kernelReleaseVersion?: string;
     kernelReleaseVersions?: string[];
     holdInitialKernelCatalog?: boolean;
@@ -255,6 +257,8 @@ async function openUiPolishFixture(
     ).__setFixtureConnections = (rows) => {
       liveConnections = rows.map((item) => ({ ...item }));
     };
+    let selectedKernel = 'bundled';
+    let captureMode = 'auto';
     let holdNextKernelCatalog = Boolean(opts.holdInitialKernelCatalog);
     let resolveHeldKernelCatalog: (() => void) | null = null;
     let rejectHeldKernelCatalog: ((reason?: unknown) => void) | null = null;
@@ -415,13 +419,13 @@ async function openUiPolishFixture(
             const result = {
               source,
               channel,
-              platform: 'android',
+              platform: opts.ios ? 'ios' : 'android',
               checkedAtUnixMs: '1788697000000',
               catalogLimit: 30,
               requestId: `req-${source}-${channel}`,
               responseStatus: 200,
               reusedValidatedCache: false,
-              targetStatus: source === 'kernel' ? 'bundled-via-client' : 'android-system-installer',
+              targetStatus: source === 'kernel' ? (opts.ios ? 'bundled-via-client' : 'android-kernel-plugin') : (opts.ios ? 'installation-not-adapted' : 'android-system-installer'),
               targetReason: '',
               releases:
                 source === 'kernel'
@@ -470,12 +474,20 @@ async function openUiPolishFixture(
           case 'gui_network_probe':
             if (!args?.managedExit || !opts.exitSample) throw new Error('Exit unavailable');
             return opts.exitSample;
+          case 'mobile_kernel_manager': {
+            if (args?.action === 'configure') captureMode = String(args.value);
+            if (args?.action === 'capture' || args?.action === 'configure') return { mode: captureMode, supported: true };
+            if (args?.action === 'select') selectedKernel = String(args.value);
+            return { source: selectedKernel, path: '/data/app/' + selectedKernel + '/lib/arm64/libznet_mobile_runtime.so',
+              pid: selectedKernel === 'bundled' ? 101 : 102, version: '0.0.3-dev.202612121159',
+              plugin: { id: 'plugin:org.zerodenet.znetsink.kernel.debug', version: '0.0.3', build: 'plugin-123' } };
+          }
           case 'kernel_detect_version':
-            return { source: 'bundled-android-jni', executablePath: 'libznet_mobile_runtime.so',
+            return { source: 'bundled', executablePath: '/data/app/base/lib/arm64/libznet_mobile_runtime.so',
               executableExists: true, version: '0.0.3-dev.202612121159' };
           case 'gui_mobile_platform_snapshot':
             return {
-              platform: 'android',
+              platform: opts.ios ? 'ios' : 'android',
               mobile: true,
               minimumAndroidApi: 24,
               runtimeOwner: 'android-vpn-service',
@@ -951,6 +963,8 @@ for (const [mode, tunEnabled, systemProxyEnabled, expected] of [
   test('Home capture label: ' + expected, async ({ page }) => {
     await openUiPolishFixture(page, 'shell-toast', { connected: true, probeFixture: true,
       tunEnabled, systemProxyEnabled, mode, exitSample: { ip: '203.0.113.42' } });
+    await expect(page.getByRole('switch')).toHaveCount(0);
+    await expect(page.locator('[data-tour-target="power"]')).toHaveCount(1);
     const label = page.locator('[data-home-capture]');
     await expect(label).toHaveText(expected);
     await expect(label.locator('.text-m-amber-text')).toHaveCount(!tunEnabled && !systemProxyEnabled ? 1 : 0);
@@ -1062,33 +1076,41 @@ test('Mixed port and per-app proxy open from proxy settings and return there', a
 
 test('Android proxy settings do not expose a separate DNS capture switch', async ({ page }) => {
   await openUiPolishFixture(page, 'tun', { connected: true, tunEnabled: true });
-  await expect(page.getByRole('switch', { name: 'TUN 模式' })).toBeChecked();
+  const http = page.getByRole('switch', { name: '附带系统 HTTP 代理' });
+  await expect(http).toBeChecked();
+  await http.click();
+  await expect(http).not.toBeChecked();
+  await page.getByRole('switch', { name: '仅 HTTP 代理兼容模式' }).click();
+  await expect(http).toBeDisabled();
   await expect(page.getByRole('switch', { name: /DNS/ })).toHaveCount(0);
 });
 
-test('ClientUpdateView detects the installed kernel while idle and checks only the client for installation', async ({ page }) => {
+test('ClientUpdateView switches the installed kernel and reports the loaded process', async ({ page }) => {
   await openUiPolishFixture(page, 'client-update', { connected: false, kernelReleaseVersion: '9.9.9' });
   await page.setViewportSize({ width: 360, height: 800 });
-  await expect(page.getByText('Zero Core · 已安装')).toBeVisible();
-  await expect(page.getByText('v0.0.3-dev.202612121159', { exact: true })).toBeVisible();
-  await expect(page.getByText('上游最新版本')).toBeVisible();
-  await page.getByRole('button', { name: '重新检测' }).click();
-  await page.getByRole('button', { name: '通过客户端检查内核更新' }).click();
+  await expect(page.getByText('内置内核', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '发布记录' })).toHaveCount(0);
+  await page.getByRole('button', { name: '切换到插件内核' }).click();
+  await expect(page.getByText(/PID 102/)).toBeVisible();
+  await expect(page.getByText(/\/data\/app\/plugin:/)).toBeVisible();
+  await page.getByRole('button', { name: '切回内置内核' }).click();
+  await expect(page.getByText(/PID 101/)).toBeVisible();
+  await page.getByRole('button', { name: '检查插件更新' }).click();
+  await expect(page.getByText('当前渠道暂无匹配此设备的插件 APK')).toBeVisible();
   const calls = await page.evaluate(() => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls);
-  expect(calls.filter(c => c.command === 'kernel_detect_version')).toHaveLength(2);
-  expect(calls.filter(c => c.command === 'mobile_release_catalog' && c.args?.source === 'client')).toHaveLength(1);
+  expect(calls.filter(c => c.command === 'mobile_kernel_manager' && c.args?.action === 'select')).toHaveLength(2);
   expect(calls.some(c => ['kernel_install_version', 'kernel_switch_executable', 'gui_connect', 'gui_tun_enable'].includes(c.command))).toBe(false);
 });
 
 test('ClientUpdateView can retry after an unknown JNI result without claiming an installation', async ({ page }) => {
   await openUiPolishFixture(page, 'client-update');
-  await expect(page.getByText('Zero Core · 已安装')).toBeVisible();
+  await expect(page.getByText('内置内核', { exact: true })).toBeVisible();
   await page.evaluate(() => {
     const host = (window as unknown as { __TAURI_INTERNALS__: { invoke: (name: string, args?: unknown) => Promise<unknown> } }).__TAURI_INTERNALS__;
     const invoke = host.invoke;
     let fail = true;
     host.invoke = async (name, args) => {
-      if (name === 'kernel_detect_version' && fail) {
+      if (name === 'mobile_kernel_manager' && fail) {
         fail = false;
         throw new Error('private details');
       }
@@ -1097,10 +1119,10 @@ test('ClientUpdateView can retry after an unknown JNI result without claiming an
   });
   const retry = page.getByRole('button', { name: '重新检测' });
   await retry.click();
-  await expect(page.getByText('Zero Core · 检测未完成')).toBeVisible();
+  await expect(page.getByText('无法确认内核状态，请重新检测')).toBeVisible();
   await expect(page.getByText(/private details|v0.0.3-dev.202612121159/)).toHaveCount(0);
   await retry.click();
-  await expect(page.getByText('Zero Core · 已安装')).toBeVisible();
+  await expect(page.getByText('内置内核', { exact: true })).toBeVisible();
 });
 
 test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
@@ -1111,7 +1133,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     test(`kernel version menu scrolls without contrasting bars (${theme}, ${width}px)`, async ({ page }) => {
       const versions = Array.from({ length: 30 }, (_, i) => `0.0.3-dev.${202612300708 - 10000 * i}`);
       await page.emulateMedia({ reducedMotion: 'reduce' });
-      await openUiPolishFixture(page, 'client-update', { kernelReleaseVersions: versions });
+      await openUiPolishFixture(page, 'client-update', { ios: true, kernelReleaseVersions: versions });
       await page.setViewportSize({ width, height: 800 });
       await page.evaluate(({ theme, desktopDark }) => {
         document.documentElement.dataset.mobileTheme = theme;
@@ -1168,10 +1190,10 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     expect(await bootHistory(page)).toEqual({ calls: 1, committed: false, errors: ['invalid-snapshot'] });
   });
 
-  for (const [width, step] of [[478, 4], [320, 4], [390, 6]] as const) {
+  for (const [width, step] of [[478, 3], [320, 3], [390, 5]] as const) {
     test(`power guide arrow points at the center from outside the ring (${width}px)`, async ({ page }) => {
       await observeBoot(page);
-      await openUiPolishFixture(page, 'shell-toast', { probeFixture: step === 6, forceGuide: true });
+      await openUiPolishFixture(page, 'shell-toast', { probeFixture: step === 5, forceGuide: true });
       await expect.poll(() => bootHistory(page)).toEqual({ calls: 1, committed: true, errors: [] });
       await page.setViewportSize({ width, height: 826 });
       const tour = page.locator('[data-onboarding-step]');
@@ -1180,8 +1202,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
         await tour.getByRole('button', { name: '下一步', exact: true }).click();
       }
       await expect(tour).toHaveAttribute('data-onboarding-step', String(step));
-      if (step === 4) {
-        await expect(tour).toContainText('4 / 4');
+      if (step === 3) {
+        await expect(tour).toContainText('3 / 3');
         await expect(tour).toContainText('打开开关开始连接');
         await expect(tour.getByRole('button', { name: '去导入配置' })).toBeVisible();
       }
@@ -1219,15 +1241,15 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
     });
   }
 
-  test('step 5 spotlight follows sibling layout shifts and scrolling without resizing the target', async ({ page }) => {
+  test('step 2 spotlight follows sibling layout shifts and scrolling without resizing the target', async ({ page }) => {
     await openUiPolishFixture(page, 'shell-toast', { probeFixture: true, forceGuide: true });
     const tour = page.locator('[data-onboarding-step]');
-    for (let step = 1; step < 5; step++) {
+    for (let step = 1; step < 2; step++) {
       await expect(tour).toHaveAttribute('data-onboarding-step', String(step));
       await tour.getByRole('button', { name: '下一步', exact: true }).click();
     }
-    await expect(tour).toHaveAttribute('data-onboarding-step', '5');
-    const target = page.locator('[data-tour-target="system-proxy"]');
+    await expect(tour).toHaveAttribute('data-onboarding-step', '2');
+    const target = page.locator('[data-tour-target="mode"]');
     const geometry = () => target.evaluate((el) => {
       const target = el.getBoundingClientRect();
       const marker = document.querySelector<SVGRectElement>('[data-tour-spotlight]')!;
@@ -1247,7 +1269,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
       const hint = document.createElement('div');
       hint.id = 'fixture-late-hint';
       hint.style.cssText = 'height:45px; flex:none';
-      el.parentElement!.before(hint);
+      el.before(hint);
       const filler = document.createElement('div');
       filler.style.cssText = 'height:180px;flex:none';
       el.closest('.overflow-y-auto')!.append(filler);
@@ -2832,6 +2854,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
 
     // 1. Page open auto-check in flight: icon MUST remain static Scheme B and button MUST remain enabled (clickable)
     await openUiPolishFixture(page, 'client-update', {
+      ios: true,
       appVersion: '0.0.3-dev.202610131010',
       coreVersion: '0.0.3-dev.202612070823',
       kernelReleaseVersion: '0.0.1',
@@ -3090,6 +3113,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & DNS Navigation', () => {
 
   test('ClientUpdateView 操作 -> 检查更新 row uses Kubai line sync icon with currentColor and checking-only animate-spin', async ({ page }) => {
     await openUiPolishFixture(page, 'client-update', {
+      ios: true,
       appVersion: '0.0.3-dev.202610131010',
       coreVersion: '0.0.3-dev.202612070823',
       kernelReleaseVersion: '0.0.1',

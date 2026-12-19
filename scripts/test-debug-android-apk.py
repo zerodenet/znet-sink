@@ -37,7 +37,11 @@ MANIFEST = "\n".join([
     '  E: uses-permission (line=4)', '    A: android:name(0x01010003)="android.permission.CAMERA"',
     "  E: application (line=5)", "    A: android:debuggable(0x0101000f)=(type 0x12)0xffffffff",
     "    E: activity (line=6)", '      A: android:name(0x01010003)="org.zerodenet.znetsink.MainActivity"',
+    '    E: service (line=6)', f'      A: android:name(0x01010003)="{VERIFIER.NATIVE_PREFIX}KernelService"',
+    '      A: android:process(0x01010011)=":vpn"',
+    '      A: android:exported(0x01010010)=(type 0x12)0x0',
     '    E: service (line=6)', f'      A: android:name(0x01010003)="{VERIFIER.VPN_SERVICE}"',
+    '      A: android:process(0x01010011)=":vpn"',
     '      A: android:permission(0x01010006)="android.permission.BIND_VPN_SERVICE"',
     '      A: android:exported(0x01010010)=(type 0x12)0x0',
     '      A: android:foregroundServiceType(0x01010599)=(type 0x11)0x40000000',
@@ -626,6 +630,7 @@ class DebugApkTests(unittest.TestCase):
 
     def test_vpn_service_manifest_and_runtime_library_jni_exports_are_enforced(self):
         invalid_manifests = [
+            MANIFEST.replace('":vpn"', '":wrong"'),
             MANIFEST.replace("android.permission.BIND_VPN_SERVICE", "android.permission.INTERNET"),
             MANIFEST.replace("0x40000000", "0x00000001"),
             MANIFEST.replace('android:value(0x01010024)="vpn_tunnel"', 'android:value(0x01010024)="other"'),

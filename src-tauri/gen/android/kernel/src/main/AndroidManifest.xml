@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="ZNet Kernel" android:hasCode="false" android:allowBackup="false">
+        <meta-data android:name="znet.contract" android:value="1" />
+        <meta-data android:name="znet.abi" android:value="${kernelAbi}" />
+        <meta-data android:name="znet.builtAt" android:value="${kernelBuiltAt}" />
+        <meta-data android:name="znet.build" android:value="${kernelBuild}" />
+    </application>
+</manifest>

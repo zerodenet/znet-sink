@@ -2,4 +2,5 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Generic opener access remains within the native document staging budget. -->
     <cache-path name="native_documents" path="native-io-share/" />
+    <cache-path name="kernel_packages" path="kernel-packages/" />
 </paths>

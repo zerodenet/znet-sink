@@ -1,6 +1,5 @@
 <script lang="ts">
-	import { detectKernelVersion } from '$lib/services/kernel-version';
-	import { inspectAndroidKernel, kernelProbeLabel, type AndroidKernelProbe } from '$lib/features/mobile/android-kernel';
+	import KernelManager from './KernelManager.svelte';
 	import { onMount } from 'svelte';
 	import { getVersion } from '@tauri-apps/api/app';
 	import { listen, type UnlistenFn } from '@tauri-apps/api/event';
@@ -125,9 +124,6 @@
 		const stripped = currentVersionRaw.replace(/^v/i, '').trim();
 		return stripped || null;
 	});
-	let kernelProbe = $state<AndroidKernelProbe | null>(null);
-	let probing = $state(false);
-	let clientSummary: HTMLDivElement;
 	let platformFailed = $state(false);
 
 	async function readPlatform() {
@@ -138,25 +134,10 @@
 			platform = snapshot;
 			if (snapshot.platform === 'android') {
 				void androidOwner.read();
-				void probeKernel();
 			}
 		} catch {
 			if (!destroyed) platformFailed = true;
 		}
-	}
-
-	async function probeKernel() {
-		if (probing || !isAndroid) return;
-		probing = true;
-		const result = await inspectAndroidKernel(detectKernelVersion);
-		if (destroyed) return;
-		kernelProbe = result;
-		probing = false;
-	}
-
-	function checkBundledUpdate() {
-		clientSummary.scrollIntoView({ block: 'start' });
-		if (!androidActive) void handleCheckUpdates(checkButton);
 	}
 
 	const activeChannel = $derived<MobileReleaseChannel>(
@@ -767,7 +748,7 @@
 	<div class="flex min-h-0 flex-1 flex-col overflow-y-auto pb-[max(32px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
 		<!-- Card 1: Clean sing-box Style Top Hero -->
 		<Card variant="mobile" class="mx-4 mt-2 mb-0 px-5 py-6">
-			<div bind:this={clientSummary} class="flex flex-col items-center text-center">
+			<div class="flex flex-col items-center text-center">
 				<img
 					src="/app-icon-bg.png"
 					alt="ZNet Sink"
@@ -958,38 +939,11 @@
 		<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
 			内核管理
 		</div>
+		{#if isAndroid}
+			<KernelManager catalog={kernelCatalogState} check={handleCheckKernelUpdates} />
+		{:else}
 		<Card variant="mobile" class="m-divider-list mx-4 mb-0">
-			{#if isAndroid}
-				<div class="m-divider-row m-divider-inset-text flex items-center justify-between gap-3 px-4 py-3">
-					<div class="min-w-0" aria-live="polite">
-						<p class="text-[16px] text-m-text">Zero Core · {probing || !kernelProbe ? '检测中…' : kernelProbeLabel[kernelProbe.state]}</p>
-						{#if kernelProbe?.version && !probing}
-							<p class="mt-1 font-num text-[14px] break-all text-m-sub">v{kernelProbe.version}</p>
-						{/if}
-					</div>
-					<button type="button" data-slot="surface-button" disabled={probing}
-						class="min-h-11 shrink-0 text-[15px] text-m-blue-text disabled:text-m-disabled-fg"
-						onclick={() => void probeKernel()}>重新检测</button>
-				</div>
-				<div class="m-divider-row m-divider-inset-text px-4 py-3">
-					<p class="text-[14px] leading-5 text-m-sub">内核随 Android 客户端安装和更新，无法单独替换。安装新版后，回到这里核对版本。</p>
-					{#if androidSnapshot?.packageName.endsWith('.debug')}
-						<p class="mt-2 text-[14px] leading-5 text-m-sub">调试版仅查询发布信息。更新需使用同签名的调试安装包。</p>
-					{/if}
-					{#if !probing && kernelProbe && kernelProbe.state !== 'installed'}
-						<p role="alert" class="mt-2 text-[14px] leading-5 text-m-red-text">
-							{kernelProbe.state === 'load-failed'
-								? '内置库加载失败。请重启应用，若仍失败，请用同签名、适配本机的完整安装包覆盖安装。'
-								: '暂时无法读取内核版本。请重新检测，若仍失败，请重启应用后再试。'}
-						</p>
-					{/if}
-					<button type="button" data-slot="surface-button" disabled={checking || confirmingDownload}
-						class="mt-1 min-h-11 w-full text-left text-[15px] text-m-blue-text disabled:text-m-disabled-fg"
-						onclick={checkBundledUpdate}>
-						{androidActive ? '查看客户端更新进度' : '通过客户端检查内核更新'}
-					</button>
-				</div>
-			{:else if isTauriRuntime && !platform}
+			{#if isTauriRuntime && !platform}
 				<div class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between px-4">
 					<span class="text-m-sub">{platformFailed ? '无法确认平台状态' : '正在读取平台信息…'}</span>
 					{#if platformFailed}
@@ -1184,6 +1138,8 @@
 					{/if}
 				{/if}
 			</div>
+		{/if}
+
 		{/if}
 
 		<!-- Card 3: Clean 更新偏好 (2 simple rows) -->

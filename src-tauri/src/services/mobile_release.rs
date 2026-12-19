@@ -178,13 +178,20 @@ pub(super) fn build_catalog(
     checked_at: u64,
 ) -> AppResult<MobileReleaseCatalog> {
     let mut releases = parse_catalog(bytes, source, channel)?;
-    if cfg!(target_os = "android") && source == MobileReleaseSource::Client {
+    if cfg!(target_os = "android") {
         for release in &mut releases {
             // The running host's ABI is supported on this device. Do not offer
             // packages for another ABI or guess the contents of unlabelled APKs.
-            release
-                .android_assets
-                .retain(|asset| android_asset_matches_host(&asset.name, std::env::consts::ARCH));
+            release.android_assets.retain(|asset| match source {
+                MobileReleaseSource::Client => {
+                    android_asset_matches_host(&asset.name, std::env::consts::ARCH)
+                }
+                MobileReleaseSource::Kernel => kernel_asset_matches_host(
+                    &asset.name,
+                    std::env::consts::ARCH,
+                    cfg!(debug_assertions),
+                ),
+            });
         }
     }
     Ok(MobileReleaseCatalog {
@@ -194,7 +201,9 @@ pub(super) fn build_catalog(
         checked_at_unix_ms: checked_at.to_string(),
         releases,
         catalog_limit: MAX_RELEASES,
-        target_status: if source == MobileReleaseSource::Kernel {
+        target_status: if source == MobileReleaseSource::Kernel && cfg!(target_os = "android") {
+            "android-kernel-plugin"
+        } else if source == MobileReleaseSource::Kernel {
             "bundled-via-client"
         } else if cfg!(target_os = "android") {
             "android-system-installer"
@@ -202,7 +211,7 @@ pub(super) fn build_catalog(
             "installation-not-adapted"
         },
         target_reason: if source == MobileReleaseSource::Kernel {
-            "默认内核随应用更新；独立移动内核安装不开放。目录版本不代表已接入随包产物。"
+            "内置内核随应用更新。Android 可安装同签名、匹配当前架构的内核插件。"
         } else {
             "Android 仅提供具有 GitHub SHA-256 摘要且标明通用或匹配当前客户端架构的 APK 候选；下载后还须核对包身份、版本、设备与已安装签名，并经系统确认。其他平台安装适配仍未完成。"
         },
@@ -339,16 +348,26 @@ fn parse_release(raw: &Value, source: MobileReleaseSource) -> Option<(Version, M
                 "https://github.com/zerodenet/{}/releases/tag/{tag}",
                 repository(source)
             ),
-            android_assets: if source == MobileReleaseSource::Client {
-                android_assets(raw, tag)
-            } else {
-                Vec::new()
-            },
+            android_assets: android_assets(raw, tag, source),
         },
     ))
 }
 
-fn android_assets(raw: &Value, tag: &str) -> Vec<AndroidReleaseAsset> {
+fn kernel_asset_matches_host(name: &str, arch: &str, debug: bool) -> bool {
+    let Some(name) = name.strip_prefix("znet-kernel-plugin-") else {
+        return false;
+    };
+    let suffix = if debug { "-debug.apk" } else { ".apk" };
+    let Some(abi) = name.strip_suffix(suffix) else {
+        return false;
+    };
+    matches!(
+        (abi, arch),
+        ("arm64-v8a", "aarch64") | ("armeabi-v7a", "arm") | ("x86", "x86") | ("x86_64", "x86_64")
+    )
+}
+
+fn android_assets(raw: &Value, tag: &str, source: MobileReleaseSource) -> Vec<AndroidReleaseAsset> {
     raw.get("assets")
         .and_then(Value::as_array)
         .into_iter()
@@ -358,6 +377,8 @@ fn android_assets(raw: &Value, tag: &str) -> Vec<AndroidReleaseAsset> {
             let id = asset.get("id")?.as_u64()?;
             let name = asset.get("name")?.as_str()?;
             if id == 0
+                || (source == MobileReleaseSource::Kernel)
+                    != name.starts_with("znet-kernel-plugin-")
                 || name.len() > 180
                 || !name.ends_with(".apk")
                 || !name
@@ -381,7 +402,10 @@ fn android_assets(raw: &Value, tag: &str) -> Vec<AndroidReleaseAsset> {
             }
             let url = asset.get("browser_download_url")?.as_str()?;
             if url
-                != format!("https://github.com/zerodenet/znet-sink/releases/download/{tag}/{name}")
+                != format!(
+                    "https://github.com/zerodenet/{}/releases/download/{tag}/{name}",
+                    repository(source)
+                )
             {
                 return None;
             }

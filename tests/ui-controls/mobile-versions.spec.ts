@@ -30,7 +30,7 @@ async function openVersions(page: Page, scenario = '', kernel = false) {
     const catalog = (source: string, channel: string, status = 200) => ({
       source, channel, platform: 'android', checkedAtUnixMs: '1788697000000', catalogLimit: 30,
       requestId: `request-${source}-${channel}`, responseStatus: status, reusedValidatedCache: status === 304,
-      targetStatus: source === 'kernel' ? 'bundled-via-client' : 'installation-not-adapted',
+      targetStatus: source === 'kernel' ? 'android-kernel-plugin' : 'installation-not-adapted',
       targetReason: '目标安装适配尚未完成；目录版本不是兼容性确认。',
       releases: channel === 'test' ? [] : [{
         tagName: channel === 'stable' ? 'v1.0.1' : 'v1.1.0-rc.2', version: channel === 'stable' ? '1.0.1' : '1.1.0-rc.2', channel,

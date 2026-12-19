@@ -168,7 +168,7 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
             return {
               source: args?.source ?? 'kernel', channel: args?.channel ?? 'stable', platform: 'android',
               checkedAtUnixMs: '1788697000000', catalogLimit: 30, requestId: 'req-menus', responseStatus: 200,
-              reusedValidatedCache: false, targetStatus: 'bundled-via-client', targetReason: '', releases: [],
+              reusedValidatedCache: false, targetStatus: 'android-kernel-plugin', targetReason: '', releases: [],
             };
           case 'subscriptions_list':
           case 'subscription_list':

@@ -56,3 +56,60 @@ fn run(app: &AppHandle, request: AppUpdateRequest) -> AppResult<AppUpdateSnapsho
         .app_update(&request)
         .map_err(|_| AppError::internal("Android 更新回执未确认；请核对原操作，不要自动重放"))
 }
+
+pub(crate) fn kernel(
+    app: &AppHandle,
+    action: &str,
+    value: Option<String>,
+    channel: Option<MobileReleaseChannel>,
+    expected_sha256: Option<String>,
+) -> AppResult<serde_json::Value> {
+    let invalid = || AppError::invalid_argument("内核操作或安装包无效，请重新检查");
+    let mut request = std::collections::BTreeMap::from([("action", action.to_owned())]);
+    match (action, value.as_deref()) {
+        ("status" | "capture", None) => {}
+        ("configure", Some(mode @ ("auto" | "tun" | "http"))) => {
+            request.insert("value", mode.to_owned());
+        }
+        (
+            "select",
+            Some(
+                source @ ("bundled"
+                | "plugin:org.zerodenet.znetsink.kernel"
+                | "plugin:org.zerodenet.znetsink.kernel.debug"),
+            ),
+        ) => {
+            request.insert("value", source.to_owned());
+        }
+        ("install", Some(id)) => {
+            let state = app.state::<AppState>();
+            let catalog = super::mobile_release::catalog(
+                state.inner(),
+                MobileReleaseSource::Kernel,
+                channel.ok_or_else(invalid)?,
+            )?;
+            let (version, asset) = catalog
+                .releases
+                .iter()
+                .find_map(|release| {
+                    release
+                        .android_assets
+                        .iter()
+                        .find(|asset| {
+                            asset.asset_id == id
+                                && Some(asset.sha256.as_str()) == expected_sha256.as_deref()
+                        })
+                        .map(|asset| (&release.version, asset))
+                })
+                .ok_or_else(invalid)?;
+            request.insert("version", version.clone());
+            request.insert("url", asset.url.clone());
+            request.insert("sha256", asset.sha256.clone());
+            request.insert("size", asset.size_bytes.clone());
+        }
+        _ => return Err(invalid()),
+    }
+    app.native_io()
+        .kernel_manager(request)
+        .map_err(|_| AppError::internal("内核操作未确认，请检查签名、安装权限和当前状态"))
+}

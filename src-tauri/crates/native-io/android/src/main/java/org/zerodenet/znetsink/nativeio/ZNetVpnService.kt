@@ -34,7 +34,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * In-process Android `VpnService` that owns the TUN descriptor, foreground notification,
+ * Dedicated :vpn process Android `VpnService` that owns the TUN descriptor, foreground notification,
  * physical network callback, and lifecycle of the embedded Zero Core runtime.
  *
  * All start / stop / revoke / destroy transitions are serialized on the single-threaded

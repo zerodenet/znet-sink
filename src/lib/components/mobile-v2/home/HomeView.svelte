@@ -8,7 +8,6 @@
 	} from '@lucide/svelte';
 	import ImportProfileRow from '../shared/ImportProfileRow.svelte';
 	import { Card } from '$lib/components/ui/card';
-	import { Switch } from '$lib/components/ui/switch';
 	import * as SegmentedControl from '$lib/components/AppSegmentedControl';
 	import type { ProxyMode } from '$lib/types/gui-api';
 	import { mobileApp, resolvePowerOrbTapAction } from '$lib/features/mobile-v2/state.svelte';
@@ -42,26 +41,6 @@
 		activeProfile ? formatSubscriptionTraffic(activeProfile) : null,
 	);
 	const modeSegActiveTextClass = 'data-[state=on]:text-m-blue-text';
-
-	const vpnUnsupported = $derived(
-		Boolean(mobileApp.platform?.mobile && !(mobileApp.vpnSupported ?? mobileApp.platform.vpnSupported)),
-	);
-
-	const systemProxyUnsupported = $derived(!mobileApp.systemProxySupported);
-
-	const systemProxyStatusText = $derived(
-		systemProxyUnsupported
-			? mobileApp.platform?.platform === 'android' && mobileApp.platform.bundledKernelAvailable
-				? '需 Android 10+'
-				: '暂不支持'
-			: mobileApp.systemProxyEnabled
-				? `已开启 · ${mobileApp.systemProxyEndpointLabel}`
-				: '未开启',
-	);
-
-	const tunStatusText = $derived(
-		vpnUnsupported ? '暂不支持' : mobileApp.tunEnabled ? '已开启' : '未开启',
-	);
 
 	function handlePowerToggle() {
 		const action = resolvePowerOrbTapAction({
@@ -235,56 +214,6 @@
 				代理模式：未确认{#if mobileApp.proxyModeMessage}（{mobileApp.proxyModeMessage}）{:else}（请重新选择或刷新核对）{/if}
 			</p>
 		{/if}
-	</div>
-
-	<!-- Capture Mode Toggles: Left = System Proxy, Right = TUN Mode (plain, no icon blocks) -->
-	<div class="mx-4 mb-3 grid flex-none grid-cols-2 gap-2.5">
-		<Card
-			variant="mobile"
-			data-tour-target="system-proxy"
-			class="min-w-0 px-3.5 py-3 {systemProxyUnsupported ? 'opacity-65' : ''}"
-		>
-			<div class="flex items-center justify-between gap-2">
-				<span class="min-w-0 truncate text-[15px] leading-[20px] font-medium tracking-normal text-m-text">
-					系统代理
-				</span>
-				<Switch
-					size="ios"
-					aria-label="切换系统代理"
-					disabled={systemProxyUnsupported || mobileApp.isSwitchingSystemProxy}
-					bind:checked={
-						() => mobileApp.systemProxyEnabled,
-						(v) => void mobileApp.setSystemProxyEnabled(v)
-					}
-				/>
-			</div>
-			<span class="mt-1.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-				{systemProxyStatusText}
-			</span>
-		</Card>
-
-		<Card
-			variant="mobile"
-			class="min-w-0 px-3.5 py-3 {vpnUnsupported ? 'opacity-65' : ''}"
-		>
-			<div class="flex items-center justify-between gap-2">
-				<span class="min-w-0 truncate text-[15px] leading-[20px] font-medium tracking-normal text-m-text">
-					TUN 模式
-				</span>
-				<Switch
-					size="ios"
-					aria-label="切换 TUN 模式"
-					disabled={vpnUnsupported || mobileApp.isSwitchingTun}
-					bind:checked={
-						() => mobileApp.tunEnabled,
-						(v) => void mobileApp.setTunEnabled(v)
-					}
-				/>
-			</div>
-			<span class="mt-1.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-				{tunStatusText}
-			</span>
-		</Card>
 	</div>
 
 	<!-- Live Traffic Card (STRICTLY #007AFF download & #34C759 upload + navigable chevron) -->

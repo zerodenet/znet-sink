@@ -439,11 +439,6 @@
 		mobileApp.startNodeProbe();
 	}
 
-	function handleOnboardingToggleSystemProxy() {
-		if (mobileApp.profiles.length === 0) return;
-		void mobileApp.setSystemProxyEnabled(!mobileApp.systemProxyEnabled);
-	}
-
 	function handleOnboardingTogglePower() {
 		if (mobileApp.profiles.length === 0) return;
 		void mobileApp.togglePower();
@@ -861,7 +856,6 @@
 					hasProfiles={mobileApp.profiles.length > 0}
 					isConnected={mobileApp.connectionState === 'connected'}
 					vpnSupported={mobileApp.vpnSupported}
-					systemProxyEnabled={mobileApp.systemProxyEnabled}
 					probeRunning={mobileApp.isProbeBusy}
 					inlineStatusHint={mobileApp.inlineStatusHint}
 					stepIndex={mobileOnboarding.stepIndex}
@@ -874,7 +868,6 @@
 					}}
 					onSelectMode={handleOnboardingSelectMode}
 					onTriggerProbe={handleOnboardingTriggerProbe}
-					onToggleSystemProxy={handleOnboardingToggleSystemProxy}
 					onTogglePower={handleOnboardingTogglePower}
 					onComplete={handleOnboardingComplete}
 					onStartImport={handleOnboardingStartImport}
