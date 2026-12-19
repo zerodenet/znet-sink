@@ -1,6 +1,6 @@
 {
   "name": "znetsink",
-  "version": "0.0.3-dev.202612130353",
+  "version": "0.0.3-dev.202612191843",
   "description": "ZNet Sink client for ZeroDenet",
   "type": "module",
   "engines": {
