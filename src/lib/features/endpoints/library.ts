@@ -52,6 +52,7 @@ export type UserEndpointProtocol =
 export interface EndpointPolicy {
   capture_cidrs?: string[];
   dns_domains?: string[];
+  capture_mode?: 'translate' | 'preserve_source';
 }
 
 export interface UserEndpoint {
@@ -78,6 +79,7 @@ export interface EndpointPolicySummary {
   active: boolean;
   inactiveReason: string | null;
   captureCidrs: string[];
+  captureMode: 'translate' | 'preserve_source';
   dnsServers: string[];
   dnsDomains: string[];
   searchDomains: string[];
@@ -94,6 +96,7 @@ export interface DerivedRouteEntry {
   protocol: string;
   cidrs: string[];
   outbound: string;
+  routeMode: string;
   active: boolean;
   inactiveReason: string | null;
 }
@@ -312,12 +315,17 @@ export function cleanUserEndpointForSave(endpoint: UserEndpoint): UserEndpoint {
   if (next.policy) {
     const captureCidrs = (next.policy.capture_cidrs ?? []).map((v) => v.trim()).filter(Boolean);
     const dnsDomains = (next.policy.dns_domains ?? []).map((v) => v.trim()).filter(Boolean);
+    const preserveSource =
+      next.policy.capture_mode === 'preserve_source' &&
+      captureCidrs.length > 0 &&
+      Boolean(next.directions.inbound && next.directions.outbound);
     if (captureCidrs.length === 0 && dnsDomains.length === 0) {
       delete next.policy;
     } else {
       next.policy = {
         ...(captureCidrs.length > 0 ? { capture_cidrs: captureCidrs } : {}),
         ...(dnsDomains.length > 0 ? { dns_domains: dnsDomains } : {}),
+        ...(preserveSource ? { capture_mode: 'preserve_source' as const } : {}),
       };
     }
   }

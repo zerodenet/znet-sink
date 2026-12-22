@@ -53,6 +53,11 @@
             {/each}
           </div>
           <p class="block-note">以上网段自动生成指向此端点的路由，并从全局 TUN/系统代理绕过列表中扣除。</p>
+          <p class="block-note">
+             {policySummary.captureMode === 'preserve_source'
+               ? '转发方式：保留原始源地址（仅双向端点；需对端授权该源地址并配置回程路由）。'
+               : '转发方式：自动转换为隧道地址（兼容只授权隧道地址的对端）。'}
+          </p>
         {:else}
           <p class="block-empty">未声明接管网段，仅按普通路由规则命中此端点。</p>
         {/if}

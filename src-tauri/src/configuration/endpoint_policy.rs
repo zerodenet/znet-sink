@@ -33,6 +33,29 @@ pub struct EndpointPolicy {
     pub capture_cidrs: Vec<String>,
     #[serde(default)]
     pub dns_domains: Vec<String>,
+    /// How TUN-originated traffic captured by this endpoint is forwarded.
+    /// `translate` (default) rewrites the TUN source address to the tunnel
+    /// address; `preserve_source` emits explicit native `packet` forwarding
+    /// for peers that authorize the original address and provide a return route.
+    #[serde(default)]
+    pub capture_mode: EndpointCaptureMode,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EndpointCaptureMode {
+    #[default]
+    Translate,
+    PreserveSource,
+}
+
+impl EndpointCaptureMode {
+    pub const fn route_mode(self) -> &'static str {
+        match self {
+            Self::Translate => "translate",
+            Self::PreserveSource => "packet",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -46,6 +69,7 @@ pub struct PolicyCapabilities {
 pub(crate) struct ActiveEndpointCapture {
     pub tag: String,
     pub cidrs: Vec<String>,
+    pub capture_mode: EndpointCaptureMode,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -60,6 +84,7 @@ pub struct EndpointPolicySummary {
     pub active: bool,
     pub inactive_reason: Option<String>,
     pub capture_cidrs: Vec<String>,
+    pub capture_mode: EndpointCaptureMode,
     pub dns_servers: Vec<String>,
     pub dns_domains: Vec<String>,
     pub search_domains: Vec<String>,
@@ -75,6 +100,7 @@ pub struct DerivedRouteEntry {
     pub protocol: String,
     pub cidrs: Vec<String>,
     pub outbound: String,
+    pub route_mode: String,
     pub active: bool,
     pub inactive_reason: Option<String>,
 }
@@ -169,7 +195,9 @@ pub(crate) fn parse_policy(row: &Value) -> AppResult<Option<EndpointPolicy>> {
         return Ok(None);
     }
     serde_json::from_value(raw.clone()).map(Some).map_err(|_| {
-        AppError::invalid_argument("端点策略配置无效，仅支持 capture_cidrs 和 dns_domains")
+        AppError::invalid_argument(
+            "端点策略配置无效，仅支持 capture_cidrs、dns_domains 和 capture_mode",
+        )
     })
 }
 
@@ -188,7 +216,10 @@ pub(crate) fn has_policy_or_dns(row: &Value) -> bool {
     }
     matches!(
         parse_policy(row),
-        Ok(Some(policy)) if !policy.capture_cidrs.is_empty() || !policy.dns_domains.is_empty()
+        Ok(Some(policy))
+            if !policy.capture_cidrs.is_empty()
+                || !policy.dns_domains.is_empty()
+                || policy.capture_mode != EndpointCaptureMode::Translate
     )
 }
 
@@ -315,9 +346,11 @@ fn wireguard_peer_literal_ips(row: &Value) -> Vec<IpAddr> {
         .collect()
 }
 
-fn normalize_and_validate_single_policy(row: &Value) -> AppResult<(Vec<CidrNet>, Vec<String>)> {
+fn normalize_and_validate_single_policy(
+    row: &Value,
+) -> AppResult<(Vec<CidrNet>, Vec<String>, EndpointCaptureMode)> {
     let Some(policy) = parse_policy(row)? else {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok((Vec::new(), Vec::new(), EndpointCaptureMode::Translate));
     };
     let tag = row["tag"].as_str().unwrap_or("<unnamed>");
     let protocol = row
@@ -376,6 +409,22 @@ fn normalize_and_validate_single_policy(row: &Value) -> AppResult<(Vec<CidrNet>,
     }
     let nets = coalesce_cidr_nets(nets);
 
+    if policy.capture_mode == EndpointCaptureMode::PreserveSource && !nets.is_empty() {
+        let bidirectional = row
+            .pointer("/directions/inbound")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            && row
+                .pointer("/directions/outbound")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+        if !bidirectional {
+            return Err(AppError::invalid_argument(format!(
+                "端点 `{tag}` 选择保留原始源地址时需同时启用入站与出站（双向端点）；仅出站端点请使用默认的地址转换，或开启入站后再使用原地址转发"
+            )));
+        }
+    }
+
     if protocol == "wireguard" && !nets.is_empty() {
         for peer_ip in wireguard_peer_literal_ips(row) {
             let peer_net =
@@ -413,7 +462,7 @@ fn normalize_and_validate_single_policy(row: &Value) -> AppResult<(Vec<CidrNet>,
         }
     }
 
-    Ok((nets, domains))
+    Ok((nets, domains, policy.capture_mode))
 }
 
 /// Validate per-endpoint policy declarations AND cross-endpoint conflicts
@@ -423,7 +472,7 @@ pub(crate) fn validate_all(rows: &[Value]) -> AppResult<()> {
     let mut active_domains: Vec<(String, Vec<String>)> = Vec::new();
 
     for row in rows {
-        let (nets, domains) = normalize_and_validate_single_policy(row)?;
+        let (nets, domains, _) = normalize_and_validate_single_policy(row)?;
         if !is_active_outbound(row) {
             continue;
         }
@@ -470,7 +519,7 @@ pub(crate) fn active_capture_cidrs(rows: &[Value]) -> AppResult<Vec<ActiveEndpoi
         if !is_active_outbound(row) {
             continue;
         }
-        let (nets, _) = normalize_and_validate_single_policy(row)?;
+        let (nets, _, capture_mode) = normalize_and_validate_single_policy(row)?;
         if nets.is_empty() {
             continue;
         }
@@ -481,6 +530,7 @@ pub(crate) fn active_capture_cidrs(rows: &[Value]) -> AppResult<Vec<ActiveEndpoi
         result.push(ActiveEndpointCapture {
             tag,
             cidrs: nets.into_iter().map(CidrNet::format).collect(),
+            capture_mode,
         });
     }
     Ok(result)
@@ -491,7 +541,7 @@ pub(crate) fn active_dns_domains(row: &Value) -> AppResult<Vec<String>> {
     if !is_active_outbound(row) {
         return Ok(Vec::new());
     }
-    let (_, domains) = normalize_and_validate_single_policy(row)?;
+    let (_, domains, _) = normalize_and_validate_single_policy(row)?;
     Ok(domains)
 }
 
@@ -526,7 +576,8 @@ pub(crate) fn apply_routes(config: &mut Value, effective_endpoints: &[Value]) ->
             "action": {
                 "type": "route",
                 "outbound": capture.tag,
-            }
+            },
+            "mode": capture.capture_mode.route_mode(),
         }));
     }
     derived.append(rules);
@@ -579,19 +630,24 @@ pub(crate) fn inspect(
         let active = reason.is_none();
         let caps = capabilities_for_protocol(&protocol);
 
-        let (capture_cidrs, dns_domains) = match normalize_and_validate_single_policy(eff_row) {
-            Ok((nets, domains)) => (nets.into_iter().map(CidrNet::format).collect(), domains),
-            Err(err) => {
-                conflicts.push(PolicyConflictNotice {
-                    scope: "policy".to_string(),
-                    severity: "error".to_string(),
-                    endpoint_tag: tag.clone(),
-                    message: err.message,
-                });
-                let raw = parse_policy(eff_row).ok().flatten().unwrap_or_default();
-                (raw.capture_cidrs, raw.dns_domains)
-            }
-        };
+        let (capture_cidrs, dns_domains, capture_mode) =
+            match normalize_and_validate_single_policy(eff_row) {
+                Ok((nets, domains, capture_mode)) => (
+                    nets.into_iter().map(CidrNet::format).collect(),
+                    domains,
+                    capture_mode,
+                ),
+                Err(err) => {
+                    conflicts.push(PolicyConflictNotice {
+                        scope: "policy".to_string(),
+                        severity: "error".to_string(),
+                        endpoint_tag: tag.clone(),
+                        message: err.message,
+                    });
+                    let raw = parse_policy(eff_row).ok().flatten().unwrap_or_default();
+                    (raw.capture_cidrs, raw.dns_domains, raw.capture_mode)
+                }
+            };
 
         let dns_servers: Vec<String> = eff_row
             .pointer("/dns/servers")
@@ -627,6 +683,7 @@ pub(crate) fn inspect(
                 protocol: protocol.clone(),
                 cidrs: capture_cidrs.clone(),
                 outbound: tag.clone(),
+                route_mode: capture_mode.route_mode().to_string(),
                 active,
                 inactive_reason: reason.clone(),
             });
@@ -679,6 +736,7 @@ pub(crate) fn inspect(
             active,
             inactive_reason: reason,
             capture_cidrs,
+            capture_mode,
             dns_servers,
             dns_domains,
             search_domains,
@@ -973,7 +1031,99 @@ mod tests {
         assert_eq!(rules[0]["condition"]["type"], "ip");
         assert_eq!(rules[0]["condition"]["values"], json!(["192.168.1.0/24"]));
         assert_eq!(rules[0]["action"]["outbound"], "office");
+        assert_eq!(rules[0]["mode"], "translate");
         assert_eq!(rules[1]["condition"]["type"], "domain");
+        assert!(rules[1].get("mode").is_none());
+    }
+
+    #[test]
+    fn capture_rules_emit_explicit_translate_and_preserve_source_requires_bidirectional() {
+        let outbound_only = wg(
+            "wg-out",
+            true,
+            true,
+            json!({ "capture_cidrs": ["192.168.1.0/24"] }),
+            None,
+        );
+        let mut config = json!({
+            "route": {
+                "rules": [
+                    { "condition": { "type": "domain", "values": ["manual.example"] }, "action": { "type": "direct" } }
+                ],
+                "final": { "type": "direct" }
+            }
+        });
+        apply_routes(&mut config, std::slice::from_ref(&outbound_only)).unwrap();
+        let rules = config["route"]["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0]["mode"], "translate");
+        assert_eq!(rules[0]["action"]["outbound"], "wg-out");
+        assert_eq!(rules[1]["condition"]["type"], "domain");
+        assert!(rules[1].get("mode").is_none());
+
+        // Existing saved configs without capture_mode keep the explicit translate default.
+        let report = inspect(
+            &AppConfig {
+                user_endpoints: vec![outbound_only.clone()],
+                ..AppConfig::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            report.endpoints[0].capture_mode,
+            EndpointCaptureMode::Translate
+        );
+        assert_eq!(report.derived_routes[0].route_mode, "translate");
+
+        // Preserve-source on outbound-only endpoints is rejected explicitly.
+        let mut bad = outbound_only.clone();
+        bad["policy"] = json!({
+            "capture_cidrs": ["192.168.1.0/24"],
+            "capture_mode": "preserve_source"
+        });
+        let err = validate_all(&[bad]).unwrap_err();
+        assert!(err.message.contains("保留原始源地址"));
+        assert!(err.message.contains("双向端点"));
+
+        // Bidirectional explicit preserve-source emits packet mode; manual rules stay untouched.
+        let mut bidirectional = wg(
+            "wg-both",
+            true,
+            true,
+            json!({
+                "capture_cidrs": ["192.168.2.0/24"],
+                "capture_mode": "preserve_source"
+            }),
+            None,
+        );
+        bidirectional["directions"] = json!({ "inbound": true, "outbound": true });
+        let mut config = json!({
+            "route": {
+                "rules": [
+                    { "condition": { "type": "ip", "values": ["192.168.2.0/24"] }, "action": { "type": "direct" }, "mode": "flow" }
+                ],
+                "final": { "type": "direct" }
+            }
+        });
+        apply_routes(&mut config, &[bidirectional.clone()]).unwrap();
+        let rules = config["route"]["rules"].as_array().unwrap();
+        assert_eq!(rules[0]["mode"], "packet");
+        assert_eq!(rules[0]["action"]["outbound"], "wg-both");
+        assert_eq!(rules[1]["mode"], "flow");
+
+        let report = inspect(
+            &AppConfig {
+                user_endpoints: vec![bidirectional],
+                ..AppConfig::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            report.derived_routes[0].route_mode, "packet",
+            "preview must match the emitted rule mode"
+        );
     }
 
     #[test]
@@ -1060,6 +1210,7 @@ mod tests {
         assert_eq!(rules[0]["condition"]["type"], "ip");
         assert_eq!(rules[0]["condition"]["values"], json!(["192.168.1.0/24"]));
         assert_eq!(rules[0]["action"]["outbound"], "office");
+        assert_eq!(rules[0]["mode"], "translate");
 
         let dispatch = bundle.kernel_config["runtime"]["dns"]["dispatch"]
             .as_array()
@@ -1103,6 +1254,11 @@ mod tests {
         let report = inspect(&app, Some(&proxy)).unwrap();
         assert_eq!(report.derived_routes.len(), 1);
         assert!(report.derived_routes[0].active);
+        assert_eq!(
+            report.endpoints[0].capture_mode,
+            EndpointCaptureMode::Translate
+        );
+        assert_eq!(report.derived_routes[0].route_mode, "translate");
         assert_eq!(report.derived_dns_dispatches.len(), 1);
         assert!(report.derived_dns_dispatches[0].active);
         assert_eq!(report.bypass_plan.subtracted_cidrs.len(), 1);
@@ -1147,5 +1303,18 @@ mod tests {
         assert!(!report_off.derived_routes[0].active);
         assert!(report_off.derived_routes[0].inactive_reason.is_some());
         assert!(report_off.bypass_plan.subtracted_cidrs.is_empty());
+
+        // 3. Re-enable the endpoint: the same explicit mode is derived again.
+        proxy.endpoint_preferences.clear();
+        let bundle_on =
+            compose::build_runtime_config(&app, &proxy, std::path::Path::new("."), None)
+                .expect("compose after re-enabling endpoint policy");
+        let rules_on = bundle_on.kernel_config["route"]["rules"]
+            .as_array()
+            .unwrap();
+        assert_eq!(rules_on[0]["mode"], "translate");
+        assert_eq!(rules_on[0]["action"]["outbound"], "office");
+        let report_on = inspect(&app, Some(&proxy)).unwrap();
+        assert!(report_on.derived_routes[0].active);
     }
 }

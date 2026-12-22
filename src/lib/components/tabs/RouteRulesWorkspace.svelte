@@ -1114,6 +1114,7 @@
                   <code class="derived-cidrs">{item.cidrs.join(', ')}</code>
                   <span class="derived-arrow">→</span>
                   <strong class="derived-outbound">{item.outbound}</strong>
+                  <span class="derived-mode">{item.routeMode === 'packet' ? '保留源地址' : '转换源地址'}</span>
                   <span class="derived-state" class:active={item.active}>
                     {item.active ? '已生效' : (item.inactiveReason ?? '未生效')}
                   </span>
@@ -2338,6 +2339,11 @@
   .derived-outbound {
     color: var(--foreground);
     font-weight: 600;
+  }
+
+  .derived-mode {
+    font-size: 11px;
+    color: var(--muted-foreground);
   }
 
   .derived-state {

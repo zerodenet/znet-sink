@@ -192,6 +192,32 @@ AllowedIPs = 0.0.0.0/0, ::/0
   tsOff.protocol.enable_portmap = false;
   const cleanedTsOff = cleanUserEndpointForSave(tsOff);
   assert.equal(cleanedTsOff.protocol.enable_portmap, false);
+
+  const bidirectional = createWireGuardEndpoint();
+  bidirectional.tag = 'wg-both';
+  bidirectional.directions = { inbound: true, outbound: true };
+  bidirectional.policy = { capture_cidrs: ['192.168.1.0/24'], capture_mode: 'preserve_source' };
+  assert.equal(
+    cleanUserEndpointForSave(bidirectional).policy.capture_mode,
+    'preserve_source',
+  );
+  assert.equal(
+    'capture_mode' in
+      cleanUserEndpointForSave({
+        ...bidirectional,
+        directions: { inbound: false, outbound: true },
+      }).policy,
+    false,
+    'outbound-only endpoints must fall back to the translate default',
+  );
+  assert.equal(
+    'capture_mode' in
+      cleanUserEndpointForSave({
+        ...bidirectional,
+        policy: { capture_cidrs: ['192.168.1.0/24'], capture_mode: 'translate' },
+      }).policy,
+    false,
+  );
 }
 
 console.log('wireguard-tools: ok');

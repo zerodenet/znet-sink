@@ -47,6 +47,7 @@
           active: item.active,
           inactiveReason: item.active ? null : '声明未启用或仅入站',
           captureCidrs: [],
+          captureMode: 'translate' as const,
           dnsServers: item.servers,
           dnsDomains: [],
           searchDomains: item.searchDomains,

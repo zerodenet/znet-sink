@@ -41,6 +41,7 @@
   let library = $state<UserEndpointLibrary | null>(null);
   let draft = $state<UserEndpoint | null>(null);
   let captureCidrsText = $state('');
+  let preserveSource = $state(false);
   let dnsServersText = $state('');
   let dnsDomainsText = $state('');
   let searchDomainsText = $state('');
@@ -62,6 +63,9 @@
   });
 
   const activeAdapter = $derived(draft ? endpointForms[draft.protocol.type] : undefined);
+  const captureBidirectional = $derived(
+    Boolean(draft?.directions.inbound && draft?.directions.outbound),
+  );
   const activeRuntimeEndpoint = $derived.by(() => {
     const targetTag = originalTag ?? draft?.tag?.trim();
     if (!targetTag) return null;
@@ -101,6 +105,7 @@
 
   function syncPolicyInputsFromDraft(next: UserEndpoint | null) {
     captureCidrsText = (next?.policy?.capture_cidrs ?? []).join('\n');
+    preserveSource = next?.policy?.capture_mode === 'preserve_source';
     dnsServersText = (next?.dns?.servers ?? []).join(', ');
     dnsDomainsText = (next?.policy?.dns_domains ?? []).join('\n');
     searchDomainsText = (next?.dns?.search_domains ?? []).join(', ');
@@ -127,6 +132,9 @@
       target.policy = {
         ...(captureCidrs.length > 0 ? { capture_cidrs: captureCidrs } : {}),
         ...(dnsDomains.length > 0 ? { dns_domains: dnsDomains } : {}),
+        ...(captureCidrs.length > 0 && preserveSource && target.directions.inbound && target.directions.outbound
+          ? { capture_mode: 'preserve_source' as const }
+          : {}),
       };
     } else {
       delete target.policy;
@@ -384,6 +392,21 @@
               />
               <small class="field-hint">
                 启用出站时自动生成指向此端点的优先路由，并从全局局域网绕过范围中精确扣除。
+              </small>
+            </div>
+
+            <div class="field">
+              <div class="enabled-box">
+                <span>保留原始源地址（高级，仅双向端点）</span>
+                <Switch
+                  checked={preserveSource && captureBidirectional}
+                  onCheckedChange={(checked) => { preserveSource = checked; }}
+                  disabled={busy || !captureBidirectional}
+                  aria-label="保留 TUN 原始源地址"
+                />
+              </div>
+              <small class="field-hint">
+                默认关闭：自动把 TUN 源地址转换为隧道地址，兼容只允许隧道地址访问的对端。开启后保留原地址，需要同时启用入站与出站，且对端允许该源地址并配置回程路由，否则访问可能超时。
               </small>
             </div>
 
