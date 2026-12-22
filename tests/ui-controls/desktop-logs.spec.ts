@@ -107,11 +107,11 @@ test('desktop raw copy actions copy directly, support repeats, and keep the reda
   await page.getByRole('button', { name: '脱敏导出', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '固定脱敏日志范围' });
   await expect(dialog).toBeVisible();
-  await expect(dialog).toContainText('脱敏导出不会携带原始正文、任意字段、帧 payload 或搜索原文');
+  await expect(dialog).toContainText('脱敏导出不会携带原日志正文、附加字段、调试数据或搜索词');
   await expect(dialog.getByRole('article', { name: '固定脱敏日志预览' })).toContainText('1 条日志');
-  await expect(dialog.getByRole('button', { name: '系统分享原快照', exact: true })).toHaveCount(0);
-  await expect(dialog.getByRole('button', { name: '保存原快照', exact: true })).toHaveCount(0);
-  await dialog.getByRole('button', { name: '复制原脱敏快照', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: '分享脱敏日志', exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: '保存脱敏日志', exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: '复制脱敏日志', exact: true }).click();
   await expect(dialog).toContainText('脱敏日志已复制；原始正文和任意字段未交付');
   await dialog.getByRole('button', { name: '返回日志', exact: true }).click();
   await expect(search).toHaveValue('订阅更新失败');

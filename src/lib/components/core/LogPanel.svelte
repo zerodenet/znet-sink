@@ -977,18 +977,18 @@
 
 <Dialog.Root open={exportOpen} onOpenChange={value=>{if(!exportBusy&&!value)closeExport();}}>
   <Dialog.Content>
-    <Dialog.Header><Dialog.Title>固定脱敏日志范围</Dialog.Title><Dialog.Description>脱敏导出适合对外分享：只交付打开面板时的实际日志 ID，不包含搜索原文、原日志正文、任意字段和帧 payload；匹配宿主封闭分类时重建固定安全文案。列表和筛选保留。</Dialog.Description></Dialog.Header>
+    <Dialog.Header><Dialog.Title>固定脱敏日志范围</Dialog.Title><Dialog.Description>脱敏导出适合对外分享：只交付打开面板时选中的实际日志编号、时间、来源和级别，不包含搜索词、原日志正文、附加字段或调试数据；只有已知安全事件会重新生成固定说明，无法识别的日志仅省略正文。列表和筛选保持不变。</Dialog.Description></Dialog.Header>
     <Dialog.Body>
-    {#if exportBusy}<p role="status">正在处理原脱敏快照…</p>{/if}
-    {#if exportPreview}<article aria-label="固定脱敏日志预览"><p>{exportRangeLabel}</p><p>{exportPreview.count} 条日志，{exportPreview.bytes} 字节；安全文案 {exportPreview.classifiedCount} 条，未分类正文省略 {exportPreview.unclassifiedCount} 条。</p><p>{exportPreview.partial?'仅当前已加载的筛选结果；更早日志未包含。':'固定当前选择，不包含随后新增日志。'}五分钟内有效，最多2000条 / 2MiB；配置或实例变化须重新预览。</p><p>历史可能来自其他实例；不是当前内核或 VPN 健康证明。</p></article>{/if}
+    {#if exportBusy}<p role="status">正在准备脱敏日志…</p>{/if}
+    {#if exportPreview}<article aria-label="固定脱敏日志预览"><p>{exportRangeLabel}</p><p>{exportPreview.count} 条日志，{exportPreview.bytes} 字节；已识别事件 {exportPreview.classifiedCount} 条，无法识别正文省略 {exportPreview.unclassifiedCount} 条。</p><p>{exportPreview.partial?'仅当前已加载的筛选结果；更早日志未包含。':'固定当前选择，不包含随后新增日志。'}五分钟内有效，最多2000条 / 2MiB；配置或实例变化须重新预览。</p><p>历史可能来自其他实例；不是当前内核或 VPN 健康证明。</p></article>{/if}
     {#if exportMessage}<p role="status">{exportMessage}</p>{/if}
     {#if desktopMode}
-      <p>脱敏导出不会携带原始正文、任意字段、帧 payload 或搜索原文；未匹配已知安全事件时仅保留 ID、时间、来源和级别。需要原始日志排障时请使用「复制日志」或「保存日志」。</p>
+      <p>脱敏导出不会携带原日志正文、附加字段、调试数据或搜索词；未识别为已知安全事件时仅保留日志编号、时间、来源和级别。需要原日志排障时请使用「复制日志」或「保存日志」。</p>
     {:else if !nativeDelivery}
-      <p>系统保存/分享适配不可用；仍可通过宿主复制脱敏材料。</p>
+      <p>这台设备暂时无法调用系统保存或分享；仍可复制脱敏日志。</p>
     {/if}
     </Dialog.Body>
-    <Dialog.Footer class="log-export-footer"><Button class="min-h-11" variant="outline" disabled={exportBusy} onclick={closeExport}>返回日志</Button><Button class="min-h-11" variant="outline" disabled={exportBusy||!exportPreview} onclick={()=>deliverExport('copy')}>复制原脱敏快照</Button>{#if !desktopMode}<Button class="min-h-11" variant="outline" disabled={!nativeDelivery||exportBusy||!exportPreview} onclick={()=>deliverExport('share')}>系统分享原快照</Button><Button class="min-h-11" disabled={!nativeDelivery||exportBusy||!exportPreview} onclick={()=>deliverExport('save')}>保存原快照</Button>{/if}</Dialog.Footer>
+    <Dialog.Footer class="log-export-footer"><Button class="min-h-11" variant="outline" disabled={exportBusy} onclick={closeExport}>返回日志</Button><Button class="min-h-11" variant="outline" disabled={exportBusy||!exportPreview} onclick={()=>deliverExport('copy')}>复制脱敏日志</Button>{#if !desktopMode}<Button class="min-h-11" variant="outline" disabled={!nativeDelivery||exportBusy||!exportPreview} onclick={()=>deliverExport('share')}>分享脱敏日志</Button><Button class="min-h-11" disabled={!nativeDelivery||exportBusy||!exportPreview} onclick={()=>deliverExport('save')}>保存脱敏日志</Button>{/if}</Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>
 
