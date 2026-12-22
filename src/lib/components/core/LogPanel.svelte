@@ -7,10 +7,12 @@
     ChevronDown,
     CircleAlert,
     Copy,
+    Download,
     Pause,
     Play,
     RefreshCw,
     Search,
+    Shield,
     Trash2,
     WrapText,
     X,
@@ -18,7 +20,8 @@
   import { getAppErrorMessage, getLogs, clearLogs } from '$lib/services/core';
   import { coreEvents } from '$lib/services/core-events.svelte';
   import { previewLogExport, deliverLogExport, discardLogExport } from '$lib/services/log-export';
-  import { fixedLogSelection, type LogExportPreview } from '$lib/types/log-export';
+  import { copyRawLogs, saveRawLogs } from '$lib/services/log-raw';
+  import { fixedLogSelection, type LogExportPreview, type RawLogReceipt } from '$lib/types/log-export';
   import {getNativeDocumentCapabilities,documentReceiptMessage} from '$lib/services/native-documents';
   import * as Dialog from '$lib/components/ui/dialog';
   import { createLatestRequestGate } from '$lib/services/latest-request-gate.js';
@@ -61,6 +64,12 @@
   let exportMessage = $state<string|null>(null);
   let exportGeneration = 0;
   let exportRangeLabel = $state('');
+  let platform = $state<'desktop' | 'mobile' | null>(null);
+  const desktopMode = $derived(platform !== 'mobile');
+  let copyBusy = $state(false);
+  let rawSaveOpen = $state(false);
+  let rawSaveBusy = $state(false);
+  let rawSaveMessage = $state<string | null>(null);
 
   let viewportTop = $state(0);
   let viewportHeight = $state(500);
@@ -112,6 +121,9 @@
   const renderedLogs = $derived(visibleLogs.slice(windowed.start, windowed.end));
   const errorCount = $derived(logs.filter((log) => log.level === 'error').length);
   const warningCount = $derived(logs.filter((log) => log.level === 'warn').length);
+  const rawSaveScopeLabel = $derived(
+    `保存范围：来源 ${selectedSource === 'all' ? '全部' : selectedSource} · 级别 ${selectedLevel === 'all' ? '全部' : selectedLevel} · ${searchQuery.trim() ? '已应用搜索（不导出搜索词）' : '未搜索'} · 当前可见 ${visibleLogs.length} 条${hasMore ? '（还有更早日志未加载）' : ''}`,
+  );
 
   function buildQuery(beforeId?: number): LogQuery {
     return {
@@ -265,7 +277,16 @@
   async function copyLastError() {
     const errors = logs.filter((log) => log.level === 'error');
     if (errors.length === 0) return;
-    await copyLog(errors[errors.length - 1]);
+    const latest = errors[errors.length - 1];
+    if (desktopMode) {
+      await copyRawLogsSelection(
+        [latest],
+        false,
+        () => `已复制最近错误 #${latest.id}（原始正文与字段）`,
+      );
+    } else {
+      await copyLog(latest);
+    }
   }
 
   function pad(value: number, width = 2): string {
@@ -336,9 +357,109 @@
     } finally {if(!disposed&&generation===exportGeneration)exportBusy=false;}
   }
   async function copyLog(log: LogEntry): Promise<void> {
-    await prepareExport([log]);
+    if (!desktopMode) {
+      await prepareExport([log]);
+      return;
+    }
+    await copyRawLogsSelection(
+      [log],
+      false,
+      () => `已复制日志 #${log.id}（原始正文与字段）`,
+    );
   }
-  async function copyVisibleLogs():Promise<void>{await prepareExport(visibleLogs);}
+  async function copyRawLogsSelection(
+    selected: LogEntry[],
+    partial: boolean,
+    message: (receipt: RawLogReceipt) => string,
+  ) {
+    if (copyBusy || selected.length === 0) return;
+    copyBusy = true;
+    try {
+      const request = fixedLogSelection(
+        selected,
+        selectedSource,
+        selectedLevel,
+        searchQuery,
+        partial,
+      );
+      const receipt = await copyRawLogs(request);
+      if (disposed) return;
+      if (receipt.status !== 'copied') {
+        throw new Error('复制结果未确认，请检查系统剪贴板');
+      }
+      showFeedback('success', message(receipt));
+    } catch (cause) {
+      if (!disposed) {
+        showFeedback('error', getAppErrorMessage(cause, '复制原始日志失败；筛选与列表保持不变'));
+      }
+    } finally {
+      if (!disposed) copyBusy = false;
+    }
+  }
+  async function copyVisibleLogs(): Promise<void> {
+    if (visibleLogs.length === 0) return;
+    if (!desktopMode) {
+      await prepareExport(visibleLogs);
+      return;
+    }
+    await copyRawLogsSelection(
+      visibleLogs,
+      hasMore,
+      (receipt) =>
+        `已复制 ${receipt.count} 条原始日志（含正文与字段）${receipt.partial ? '；仅当前已加载部分' : ''}`,
+    );
+  }
+  async function openSanitizedExport(): Promise<void> {
+    if (visibleLogs.length === 0 || exportBusy) return;
+    await prepareExport(visibleLogs);
+  }
+  function openRawSave() {
+    if (visibleLogs.length === 0 || rawSaveBusy) return;
+    rawSaveMessage = null;
+    rawSaveOpen = true;
+  }
+  function closeRawSave() {
+    if (rawSaveBusy) return;
+    rawSaveOpen = false;
+    rawSaveMessage = null;
+  }
+  async function confirmRawSave(): Promise<void> {
+    if (rawSaveBusy || visibleLogs.length === 0) return;
+    rawSaveBusy = true;
+    rawSaveMessage = null;
+    try {
+      const request = fixedLogSelection(
+        visibleLogs,
+        selectedSource,
+        selectedLevel,
+        searchQuery,
+        hasMore,
+      );
+      const receipt = await saveRawLogs(request);
+      if (disposed) return;
+      if (receipt.status === 'cancelled') {
+        rawSaveMessage = '已取消保存，未写入文件；筛选与列表保持不变。';
+        return;
+      }
+      if (receipt.status !== 'saved') {
+        throw new Error('保存结果未确认，请检查目标文件');
+      }
+      rawSaveOpen = false;
+      showFeedback(
+        'success',
+        `已保存 ${receipt.count} 条原始日志到本机${receipt.partial ? '（仅当前已加载部分）' : ''}`,
+      );
+    } catch (cause) {
+      if (!disposed) {
+        rawSaveMessage = getAppErrorMessage(
+          cause,
+          '保存原始日志失败，未写入文件；筛选与列表保持不变',
+        );
+      }
+    } finally {
+      if (!disposed) rawSaveBusy = false;
+    }
+  }
   function closeExport() {
     exportOpen=false;exportGeneration++;
     const fixed=exportPreview;exportPreview=null;
@@ -438,7 +559,12 @@
   }
 
   onMount(() => {
-    void getNativeDocumentCapabilities().then(value=>{if(!disposed)nativeDelivery=value.available;}).catch(()=>{});
+    void getNativeDocumentCapabilities().then(value=>{
+      if(!disposed){
+        nativeDelivery=value.available;
+        platform=value.platform==='desktop'?'desktop':'mobile';
+      }
+    }).catch(()=>{if(!disposed)platform='desktop';});
     const handleKeydown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLocaleLowerCase() === 'f') {
         event.preventDefault();
@@ -607,27 +733,79 @@
         <WrapText class="h-3.5 w-3.5" />
       </Button>
 
-      <Button variant="ghost" size="icon-sm"
-        type="button"
-        class="max-[900px]:px-2"
-        onclick={copyLastError}
-        disabled={errorCount === 0}
-        title="复制最新错误"
-        aria-label="复制最新错误"
-      >
-        <CircleAlert class="h-3.5 w-3.5" />
-      </Button>
+      {#if desktopMode}
+        <Button variant="ghost" size="icon-sm"
+          type="button"
+          class="max-[900px]:px-2"
+          onclick={copyLastError}
+          disabled={errorCount === 0 || copyBusy}
+          title="复制最近错误（原始正文与字段，仅本机）"
+          aria-label="复制最近错误"
+        >
+          <CircleAlert class="h-3.5 w-3.5" />
+        </Button>
 
-      <Button
-        variant="outline"
-        size="icon-sm"
-        onclick={copyVisibleLogs}
-        disabled={visibleLogs.length === 0}
-        aria-label="脱敏复制 / 导出"
-        title="脱敏复制 / 导出当前筛选日志"
-      >
-        <Copy class="h-3.5 w-3.5" />
-      </Button>
+        <Button
+          variant="outline"
+          size="icon-sm"
+          type="button"
+          class="max-[900px]:px-2"
+          onclick={() => void copyVisibleLogs()}
+          disabled={visibleLogs.length === 0 || copyBusy}
+          aria-label="复制筛选结果"
+          title="复制当前筛选结果中的原始日志（含实际正文与结构化字段）"
+        >
+          <Copy class="h-3.5 w-3.5" />
+        </Button>
+
+        <Button
+          variant="outline"
+          size="icon-sm"
+          type="button"
+          class="max-[900px]:px-2"
+          onclick={openRawSave}
+          disabled={visibleLogs.length === 0 || rawSaveBusy}
+          aria-label="保存日志"
+          title="将当前筛选结果中的原始日志保存到本机"
+        >
+          <Download class="h-3.5 w-3.5" />
+        </Button>
+
+        <Button
+          variant="outline"
+          size="icon-sm"
+          type="button"
+          class="max-[900px]:px-2"
+          onclick={() => void openSanitizedExport()}
+          disabled={visibleLogs.length === 0 || exportBusy}
+          aria-label="脱敏导出"
+          title="脱敏导出（适合对外分享，省略原始正文与任意字段）"
+        >
+          <Shield class="h-3.5 w-3.5" />
+        </Button>
+      {:else}
+        <Button variant="ghost" size="icon-sm"
+          type="button"
+          class="max-[900px]:px-2"
+          onclick={copyLastError}
+          disabled={errorCount === 0}
+          title="复制最新错误"
+          aria-label="复制最新错误"
+        >
+          <CircleAlert class="h-3.5 w-3.5" />
+        </Button>
+
+        <Button
+          variant="outline"
+          size="icon-sm"
+          onclick={copyVisibleLogs}
+          disabled={visibleLogs.length === 0}
+          aria-label="脱敏复制 / 导出"
+          title="脱敏复制 / 导出当前筛选日志"
+        >
+          <Copy class="h-3.5 w-3.5" />
+        </Button>
+      {/if}
 
       <Button variant="destructive" size="sm"
         type="button"
@@ -799,14 +977,37 @@
 
 <Dialog.Root open={exportOpen} onOpenChange={value=>{if(!exportBusy&&!value)closeExport();}}>
   <Dialog.Content>
-    <Dialog.Header><Dialog.Title>固定脱敏日志范围</Dialog.Title><Dialog.Description>只交付打开面板时的实际日志 ID。搜索原文、原日志正文、任意字段和帧 payload 不交付；匹配宿主封闭分类时重建固定安全文案。列表和筛选保留。</Dialog.Description></Dialog.Header>
+    <Dialog.Header><Dialog.Title>固定脱敏日志范围</Dialog.Title><Dialog.Description>脱敏导出适合对外分享：只交付打开面板时的实际日志 ID，不包含搜索原文、原日志正文、任意字段和帧 payload；匹配宿主封闭分类时重建固定安全文案。列表和筛选保留。</Dialog.Description></Dialog.Header>
     <Dialog.Body>
     {#if exportBusy}<p role="status">正在处理原脱敏快照…</p>{/if}
     {#if exportPreview}<article aria-label="固定脱敏日志预览"><p>{exportRangeLabel}</p><p>{exportPreview.count} 条日志，{exportPreview.bytes} 字节；安全文案 {exportPreview.classifiedCount} 条，未分类正文省略 {exportPreview.unclassifiedCount} 条。</p><p>{exportPreview.partial?'仅当前已加载的筛选结果；更早日志未包含。':'固定当前选择，不包含随后新增日志。'}五分钟内有效，最多2000条 / 2MiB；配置或实例变化须重新预览。</p><p>历史可能来自其他实例；不是当前内核或 VPN 健康证明。</p></article>{/if}
     {#if exportMessage}<p role="status">{exportMessage}</p>{/if}
-    {#if !nativeDelivery}<p>系统保存/分享适配不可用；仍可通过宿主复制脱敏材料。</p>{/if}
+    {#if desktopMode}
+      <p>脱敏导出不会携带原始正文、任意字段、帧 payload 或搜索原文；未匹配已知安全事件时仅保留 ID、时间、来源和级别。需要原始日志排障时请使用「复制日志」或「保存日志」。</p>
+    {:else if !nativeDelivery}
+      <p>系统保存/分享适配不可用；仍可通过宿主复制脱敏材料。</p>
+    {/if}
     </Dialog.Body>
-    <Dialog.Footer class="log-export-footer"><Button class="min-h-11" variant="outline" disabled={exportBusy} onclick={closeExport}>返回日志</Button><Button class="min-h-11" variant="outline" disabled={exportBusy||!exportPreview} onclick={()=>deliverExport('copy')}>复制原脱敏快照</Button><Button class="min-h-11" variant="outline" disabled={!nativeDelivery||exportBusy||!exportPreview} onclick={()=>deliverExport('share')}>系统分享原快照</Button><Button class="min-h-11" disabled={!nativeDelivery||exportBusy||!exportPreview} onclick={()=>deliverExport('save')}>保存原快照</Button></Dialog.Footer>
+    <Dialog.Footer class="log-export-footer"><Button class="min-h-11" variant="outline" disabled={exportBusy} onclick={closeExport}>返回日志</Button><Button class="min-h-11" variant="outline" disabled={exportBusy||!exportPreview} onclick={()=>deliverExport('copy')}>复制原脱敏快照</Button>{#if !desktopMode}<Button class="min-h-11" variant="outline" disabled={!nativeDelivery||exportBusy||!exportPreview} onclick={()=>deliverExport('share')}>系统分享原快照</Button><Button class="min-h-11" disabled={!nativeDelivery||exportBusy||!exportPreview} onclick={()=>deliverExport('save')}>保存原快照</Button>{/if}</Dialog.Footer>
+  </Dialog.Content>
+</Dialog.Root>
+
+<Dialog.Root open={rawSaveOpen} onOpenChange={value=>{if(!rawSaveBusy&&!value)closeRawSave();}}>
+  <Dialog.Content>
+    <Dialog.Header>
+      <Dialog.Title>保存原始日志</Dialog.Title>
+      <Dialog.Description>通过桌面系统文件对话框，将当前筛选结果的原始日志保存为 JSON 文件，保留时间、来源、级别、ID、实际正文和结构化字段。</Dialog.Description>
+    </Dialog.Header>
+    <Dialog.Body>
+      <p>{rawSaveScopeLabel}</p>
+      {#if hasMore}<p role="status">仅保存当前已加载的筛选结果；更早的日志未包含，可先在日志页加载更早日志后重试。</p>{/if}
+      <p>文件包含原始日志正文、结构化字段及可能的敏感信息，只会写入你选择的本地路径，不会上传或自动分享；对外分享请改用「脱敏导出」。</p>
+      {#if rawSaveMessage}<p role="status">{rawSaveMessage}</p>{/if}
+    </Dialog.Body>
+    <Dialog.Footer>
+      <Button variant="outline" disabled={rawSaveBusy} onclick={closeRawSave}>取消</Button>
+      <Button disabled={rawSaveBusy||visibleLogs.length===0} onclick={() => void confirmRawSave()}>{rawSaveBusy?'等待系统保存…':'选择保存位置并保存'}</Button>
+    </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>
 

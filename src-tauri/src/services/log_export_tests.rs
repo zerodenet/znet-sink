@@ -28,6 +28,23 @@ fn request(ids: &[u64]) -> LogExportRequest {
         partial: true,
     }
 }
+fn raw_request(ids: &[u64], partial: bool) -> LogExportRequest {
+    LogExportRequest {
+        items: ids
+            .iter()
+            .map(|id| SelectedLog {
+                id: id.to_string(),
+                occurred_at_unix_ms: "100".into(),
+            })
+            .collect(),
+        source: None,
+        level: None,
+        search_applied: true,
+        from_unix_ms: None,
+        until_unix_ms: None,
+        partial,
+    }
+}
 fn fixture(action: impl FnOnce(&AppState)) {
     let dir = tempfile::tempdir().unwrap();
     super::super::log_store::with_test_path(&dir.path().join("logs.jsonl"), || {
@@ -146,5 +163,81 @@ fn dismissing_only_unsubmitted_log_plans_releases_bounded_capacity() {
         diagnostics::discard_selected(state, &plans[0]).unwrap();
         assert!(preview(state, request(&[1])).is_ok());
         assert!(diagnostics::take_selected(state, &plans[0]).is_err());
+    });
+}
+
+#[test]
+fn raw_copy_and_save_preserve_uncategorized_body_and_fields_while_redacted_export_omits_them() {
+    fixture(|state| {
+        super::super::log_store::append(&row(1), 5000).unwrap();
+        let mut error = row(2);
+        error.source = LogSource::Core;
+        error.level = LogLevel::Error;
+        error.message = "raw error reason without classification".into();
+        error.fields = Some(json!({
+            "error": "raw error reason without classification",
+            "detail": { "secret": "secret-canary", "code": 42 }
+        }));
+        super::super::log_store::append(&error, 5000).unwrap();
+
+        let request = raw_request(&[1, 2], true);
+        let (text, count) = raw_clipboard_text(&request).unwrap();
+        assert_eq!(count, 2);
+        let copied: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(copied["schemaId"], "znet.clipboard.logs.v1");
+        assert_eq!(copied["count"], 2);
+        assert_eq!(copied["partial"], true);
+        assert_eq!(copied["searchApplied"], true);
+        assert_eq!(copied["items"][0]["id"], 1);
+        assert_eq!(copied["items"][0]["occurredAtUnixMs"], 100);
+        assert_eq!(copied["items"][0]["source"], "app");
+        assert_eq!(copied["items"][0]["level"], "info");
+        assert_eq!(copied["items"][0]["message"], "password=secret-canary");
+        assert_eq!(copied["items"][0]["fields"]["message"], "secret-canary");
+        assert_eq!(copied["items"][0]["fields"]["count"], 123456789);
+        assert_eq!(copied["items"][1]["id"], 2);
+        assert_eq!(copied["items"][1]["source"], "core");
+        assert_eq!(copied["items"][1]["level"], "error");
+        assert_eq!(
+            copied["items"][1]["message"],
+            "raw error reason without classification"
+        );
+        assert_eq!(
+            copied["items"][1]["fields"]["detail"]["secret"],
+            "secret-canary"
+        );
+
+        let single_request = raw_request(&[1], false);
+        let (single, _) = raw_clipboard_text(&single_request).unwrap();
+        let single: serde_json::Value = serde_json::from_str(&single).unwrap();
+        assert_eq!(single["id"], 1);
+        assert_eq!(single["message"], "password=secret-canary");
+        assert_eq!(single["fields"]["count"], 123456789);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("raw-logs.json");
+        let (saved_count, saved_bytes) = write_raw_save(&path, &request).unwrap();
+        assert_eq!(saved_count, 2);
+        assert!(saved_bytes > 0);
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["schemaId"], "znet.raw-logs.v1");
+        assert_eq!(saved["count"], 2);
+        assert_eq!(saved["partial"], true);
+        assert_eq!(saved["items"], copied["items"]);
+
+        let mut mismatched = raw_request(&[1], false);
+        mismatched.items[0].occurred_at_unix_ms = "101".into();
+        assert!(raw_clipboard_text(&mismatched).is_err());
+        assert!(write_raw_save(dir.path(), &request).is_err());
+
+        let preview = preview(state, request).unwrap();
+        assert_eq!(preview.unclassified_count, 2);
+        let redacted =
+            String::from_utf8(diagnostics::take_selected(state, &preview.plan_id).unwrap())
+                .unwrap();
+        assert!(!redacted.contains("secret-canary"));
+        assert!(!redacted.contains("raw error reason"));
+        assert!(!redacted.contains("123456789"));
     });
 }

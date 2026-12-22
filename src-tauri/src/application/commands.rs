@@ -56,6 +56,8 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         crate::commands::log_export::log_export_preview,
         crate::commands::log_export::log_export_deliver,
         crate::commands::log_export::log_export_discard,
+        crate::commands::log_export::log_copy_raw,
+        crate::commands::log_export::log_save_raw,
         crate::commands::native_documents::native_diagnostic_capture,
         crate::commands::android_plugin_jobs::mobile_plugin_jobs_status,
         crate::commands::android_app_update::mobile_app_update_status,

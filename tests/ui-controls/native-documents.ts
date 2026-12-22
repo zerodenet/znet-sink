@@ -1,4 +1,6 @@
-export const getNativeDocumentCapabilities=async()=>({platform:'android' as const,available:true,reason:'系统文件测试适配器',minimumAndroidApi:24,adaptationState:'fixture',importMaximumBytes:2097152,settingsMaximumBytes:2097152});
+export const getNativeDocumentCapabilities=async()=> new URLSearchParams(window.location.search).get('native-documents')==='desktop'
+  ? {platform:'desktop' as const,available:false,reason:null,minimumAndroidApi:24,adaptationState:'not-applicable',importMaximumBytes:2097152,settingsMaximumBytes:2097152}
+  : {platform:'android' as const,available:true,reason:'系统文件测试适配器',minimumAndroidApi:24,adaptationState:'fixture',importMaximumBytes:2097152,settingsMaximumBytes:2097152};
 export const pickNativeDocument=async()=> {
   const mode=new URLSearchParams(window.location.search).get('document');
   if(mode==='delayed') await new Promise(resolve=>setTimeout(resolve,600));

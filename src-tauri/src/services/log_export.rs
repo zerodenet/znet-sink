@@ -10,12 +10,15 @@ use crate::{
     state::app_state::AppState,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_dialog::DialogExt;
 
 const MAX_SELECTION: usize = 2000;
+const MAX_RAW_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SelectedLog {
@@ -59,6 +62,15 @@ pub struct LogExportReceipt {
     pub status: &'static str,
     pub document: Option<DocumentReceipt>,
 }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawLogReceipt {
+    pub status: &'static str,
+    pub count: usize,
+    pub bytes: usize,
+    pub partial: bool,
+    pub path: Option<String>,
+}
 fn invalid() -> AppError {
     AppError::invalid_argument("日志选择或过滤范围无效；保留列表，请重新选择")
 }
@@ -68,6 +80,172 @@ fn conflict() -> AppError {
         "",
         "原日志身份或过滤结果已变化，请刷新并重新预览",
     )
+}
+
+fn raw_log_value(entry: &LogEntry) -> Value {
+    json!({
+        "id": entry.id,
+        "occurredAtUnixMs": entry.occurred_at_unix_ms,
+        "source": entry.source,
+        "level": entry.level,
+        "message": entry.message,
+        "fields": entry.fields,
+    })
+}
+
+fn raw_selection(request: &LogExportRequest) -> AppResult<Vec<LogEntry>> {
+    let ids = request
+        .items
+        .iter()
+        .map(|item| decimal(&item.id))
+        .collect::<AppResult<BTreeSet<_>>>()?;
+    if ids.is_empty() || request.items.len() > MAX_SELECTION {
+        return Err(invalid());
+    }
+    let rows = super::log_store::read_selection(&ids)?;
+    selection(request, rows)
+}
+
+pub(crate) fn raw_clipboard_text(request: &LogExportRequest) -> AppResult<(String, usize)> {
+    let selected = raw_selection(request)?;
+    let now = now_unix_ms();
+    let document = if request.items.len() == 1 && selected.len() == 1 {
+        raw_log_value(&selected[0])
+    } else {
+        json!({
+            "schemaId": "znet.clipboard.logs.v1",
+            "copiedAtUnixMs": now.to_string(),
+            "source": request.source,
+            "level": request.level,
+            "searchApplied": request.search_applied,
+            "count": selected.len(),
+            "partial": request.partial,
+            "items": selected.iter().map(raw_log_value).collect::<Vec<_>>(),
+        })
+    };
+    let bytes = serde_json::to_vec_pretty(&document)
+        .map_err(|_| AppError::internal("原始日志序列化失败，原列表保留"))?;
+    if bytes.len() > MAX_RAW_BYTES {
+        return Err(AppError::invalid_argument(
+            "原始日志内容超过 16 MiB，请缩小筛选范围后再复制",
+        ));
+    }
+    let text =
+        String::from_utf8(bytes).map_err(|_| AppError::internal("原始日志编码无效，原列表保留"))?;
+    Ok((text, selected.len()))
+}
+
+fn raw_save_bytes(request: &LogExportRequest) -> AppResult<(Vec<u8>, usize)> {
+    let selected = raw_selection(request)?;
+    let document = json!({
+        "schemaId": "znet.raw-logs.v1",
+        "savedAtUnixMs": now_unix_ms().to_string(),
+        "source": request.source,
+        "level": request.level,
+        "searchApplied": request.search_applied,
+        "count": selected.len(),
+        "partial": request.partial,
+        "items": selected.iter().map(raw_log_value).collect::<Vec<_>>(),
+    });
+    let bytes = serde_json::to_vec_pretty(&document)
+        .map_err(|_| AppError::internal("原始日志序列化失败，原列表保留"))?;
+    if bytes.len() > MAX_RAW_BYTES {
+        return Err(AppError::invalid_argument(
+            "原始日志内容超过 16 MiB，请缩小筛选范围后再保存",
+        ));
+    }
+    Ok((bytes, selected.len()))
+}
+
+pub(crate) fn write_raw_save(path: &Path, request: &LogExportRequest) -> AppResult<(usize, usize)> {
+    if !path.is_absolute() || path.file_name().is_none() {
+        return Err(AppError::invalid_argument(
+            "保存位置无效，请重新选择文件路径",
+        ));
+    }
+    if path.is_dir() {
+        return Err(AppError::invalid_argument(
+            "所选保存位置是目录，请选择文件路径",
+        ));
+    }
+    let (bytes, count) = raw_save_bytes(request)?;
+    let length = bytes.len();
+    std::fs::write(path, bytes)
+        .map_err(|error| AppError::internal(format!("保存原始日志失败：{error}")))?;
+    Ok((count, length))
+}
+
+fn write_clipboard(app: &AppHandle, state: &AppState, text: String) -> AppResult<()> {
+    let byte_count = text.len();
+    let permission =
+        znet_client_core::capability::Permission::new("platform.clipboard-write", "text");
+    let lease = znet_client_capabilities::host::operation(
+        state.capabilities(),
+        "builtin.log-export",
+        permission.clone(),
+        1,
+        byte_count.max(1),
+        std::time::Duration::from_secs(15),
+    )
+    .map_err(|_| AppError::internal("剪贴板操作未获宿主能力许可"))?;
+    lease
+        .execute(&permission, || {
+            app.clipboard()
+                .write_text(text)
+                .map(|()| ((), byte_count))
+                .map_err(|_| znet_client_core::capability::Error::Transport)
+        })
+        .and_then(|resource| resource.take(&lease))
+        .map(|_| ())
+        .map_err(|_| AppError::internal("系统剪贴板写入未确认；不会自动重试，原列表保留"))
+}
+
+pub(crate) fn copy_raw(app: &AppHandle, request: LogExportRequest) -> AppResult<RawLogReceipt> {
+    let state = app.state::<AppState>();
+    let (text, count) = raw_clipboard_text(&request)?;
+    let byte_count = text.len();
+    write_clipboard(app, state.inner(), text)?;
+    Ok(RawLogReceipt {
+        status: "copied",
+        count,
+        bytes: byte_count,
+        partial: request.partial,
+        path: None,
+    })
+}
+
+pub(crate) fn save_raw(app: &AppHandle, request: LogExportRequest) -> AppResult<RawLogReceipt> {
+    let (bytes, count) = raw_save_bytes(&request)?;
+    let default_name = format!("znet-raw-logs-{}.json", now_unix_ms());
+    let selected = app
+        .dialog()
+        .file()
+        .set_title("保存原始日志")
+        .set_file_name(default_name)
+        .add_filter("JSON 日志文件", &["json"])
+        .blocking_save_file();
+    let Some(selected) = selected else {
+        return Ok(RawLogReceipt {
+            status: "cancelled",
+            count,
+            bytes: 0,
+            partial: request.partial,
+            path: None,
+        });
+    };
+    let path = selected
+        .into_path()
+        .map_err(|_| AppError::invalid_argument("所选保存位置无效，请重新选择"))?;
+    let length = bytes.len();
+    std::fs::write(&path, bytes)
+        .map_err(|error| AppError::internal(format!("保存原始日志失败：{error}")))?;
+    Ok(RawLogReceipt {
+        status: "saved",
+        count,
+        bytes: length,
+        partial: request.partial,
+        path: Some(path.display().to_string()),
+    })
 }
 fn decimal(text: &str) -> AppResult<u64> {
     let value = text.parse::<u64>().map_err(|_| invalid())?;
@@ -170,30 +348,8 @@ pub(crate) fn deliver(
     state.ensure_client_scope_generation(&scope, scope_generation)?;
     let result = (|| match delivery {
         LogDelivery::Copy => {
-            let permission =
-                znet_client_core::capability::Permission::new("platform.clipboard-write", "text");
-            let lease = znet_client_capabilities::host::operation(
-                state.capabilities(),
-                "builtin.log-export",
-                permission.clone(),
-                1,
-                bytes.len().max(1),
-                std::time::Duration::from_secs(15),
-            )
-            .map_err(|_| AppError::internal("剪贴板操作未获宿主能力许可"))?;
-            let byte_count = bytes.len();
             let text = String::from_utf8(bytes).map_err(|_| invalid())?;
-            lease
-                .execute(&permission, || {
-                    app.clipboard()
-                        .write_text(text)
-                        .map(|()| ((), byte_count))
-                        .map_err(|_| znet_client_core::capability::Error::Transport)
-                })
-                .and_then(|resource| resource.take(&lease))
-                .map_err(|_| {
-                    AppError::internal("系统剪贴板写入未确认；不会自动重试，原列表保留")
-                })?;
+            write_clipboard(app, state.inner(), text)?;
             Ok(LogExportReceipt {
                 status: "copied",
                 document: None,

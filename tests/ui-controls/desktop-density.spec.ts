@@ -87,7 +87,7 @@ for (const [width, height, theme] of [[900, 650, 'dark'], [1200, 800, 'light']] 
   });
 }
 
-test('log export icon still opens the redacted preview', async ({ page }, testInfo) => {
+test('desktop redacted export action still opens the redacted preview', async ({ page }, testInfo) => {
   await page.addInitScript(() => {
     Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {
       invoke: async (command: string, { request }: { request?: { items: unknown[] } } = {}) => {
@@ -97,9 +97,9 @@ test('log export icon still opens the redacted preview', async ({ page }, testIn
       },
     } });
   });
-  await page.goto('/?panel=profiles-shell&log-design&theme=dark');
+  await page.goto('/?panel=profiles-shell&log-design&theme=dark&native-documents=desktop');
   await page.getByRole('navigation', { name: '主导航' }).getByRole('tab', { name: '日志', exact: true }).click();
-  const action = page.getByRole('button', { name: '脱敏复制 / 导出' });
+  const action = page.getByRole('button', { name: '脱敏导出' });
   await expect(action).toBeEnabled();
   await expect(action).toHaveText('');
   await page.screenshot({ path: testInfo.outputPath('logs-dark.png'), animations: 'disabled' });
