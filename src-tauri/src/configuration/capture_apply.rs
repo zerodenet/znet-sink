@@ -394,6 +394,49 @@ fn stop_unconfirmed_error(original: Option<AppError>, tun: Option<&GuiTunStatus>
     }
 }
 
+fn stop_query_failed_error(
+    original: Option<AppError>,
+    query: AppError,
+    tun: Option<&GuiTunStatus>,
+) -> AppError {
+    let phase = tun
+        .map(GuiTunStatus::lifecycle_phase_label)
+        .unwrap_or_else(|| "unknown".to_string());
+    let code = original
+        .as_ref()
+        .map(|error| error.code)
+        .unwrap_or(query.code);
+    let message = match &original {
+        Some(error) => format!(
+            "{}；TUN 停止确认查询失败（当前阶段: {phase}）: {}；已保留恢复旧状态的意图且不会重复发送启动命令，请稍后核对内核运行状态",
+            error.message, query.message
+        ),
+        None => format!(
+            "TUN 停止确认查询失败（当前阶段: {phase}）: {}；已保留恢复旧状态的意图且不会重复发送启动命令，请稍后核对内核运行状态",
+            query.message
+        ),
+    };
+    let mut details = serde_json::Map::new();
+    details.insert("tunTransitionUncertain".into(), json!(true));
+    details.insert("restorePending".into(), json!(true));
+    details.insert("tunLifecyclePhase".into(), json!(phase));
+    details.insert(
+        "queryError".into(),
+        json!({"code": query.code, "message": query.message, "details": query.details}),
+    );
+    if let Some(error) = &original {
+        details.insert(
+            "originalStopError".into(),
+            json!({"code": error.code, "message": error.message, "details": error.details}),
+        );
+    }
+    AppError {
+        code,
+        message,
+        details: Some(Value::Object(details)),
+    }
+}
+
 fn start_unconfirmed_error(original: Option<AppError>, tun: Option<&GuiTunStatus>) -> AppError {
     let phase = tun
         .map(GuiTunStatus::lifecycle_phase_label)
@@ -456,7 +499,7 @@ async fn stop_and_confirm(
         }
     }
     let deadline = tokio::time::Instant::now() + TRANSITION_CONFIRM_TIMEOUT;
-    let mut last: Option<GuiTunStatus>;
+    let mut last: Option<GuiTunStatus> = Some(current.tun.clone());
     loop {
         let snapshot = match observe(backend, identity).await {
             Ok(snapshot) => snapshot,
@@ -466,7 +509,12 @@ async fn stop_and_confirm(
                     None => error,
                 });
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                // Never let a query failure alone decide whether recovery may
+                // run, and never drop the original stop error or the pending
+                // restore marker while safe stop is still unconfirmed.
+                return Err(stop_query_failed_error(stop_error, error, last.as_ref()));
+            }
         };
         if stopped_confirmed(&snapshot.tun, stop_error.is_some()) {
             return match stop_error {
@@ -909,10 +957,15 @@ mod tests {
         }
     }
 
+    enum ScriptedStep {
+        State(ScriptedState),
+        Error(AppError),
+    }
+
     struct ScriptedFake {
         current: Mutex<ScriptedState>,
-        queued: Mutex<std::collections::VecDeque<ScriptedState>>,
-        on_stop: Mutex<std::collections::VecDeque<ScriptedState>>,
+        queued: Mutex<std::collections::VecDeque<ScriptedStep>>,
+        on_stop: Mutex<std::collections::VecDeque<ScriptedStep>>,
         stop_error: Mutex<Option<AppError>>,
         writes: Mutex<Vec<String>>,
         start_phases: Mutex<Vec<String>>,
@@ -939,14 +992,13 @@ mod tests {
 
     impl Backend for ScriptedFake {
         async fn snapshot(&self) -> AppResult<Snapshot> {
-            let state = {
-                let mut queued = self.queued.lock().unwrap();
-                if let Some(state) = queued.pop_front() {
+            let state = match self.queued.lock().unwrap().pop_front() {
+                Some(ScriptedStep::State(state)) => {
                     *self.current.lock().unwrap() = state.clone();
                     state
-                } else {
-                    self.current.lock().unwrap().clone()
                 }
+                Some(ScriptedStep::Error(error)) => return Err(error),
+                None => self.current.lock().unwrap().clone(),
             };
             Ok(Snapshot {
                 identity: KernelRuntimeIdentity {
@@ -980,11 +1032,13 @@ mod tests {
         async fn stop(&self) -> AppResult<()> {
             self.writes.lock().unwrap().push("stop".into());
             {
-                let states: Vec<_> = self.on_stop.lock().unwrap().drain(..).collect();
+                let steps: Vec<_> = self.on_stop.lock().unwrap().drain(..).collect();
                 let mut queued = self.queued.lock().unwrap();
-                for state in states {
-                    *self.current.lock().unwrap() = state.clone();
-                    queued.push_back(state);
+                for step in steps {
+                    if let ScriptedStep::State(state) = &step {
+                        *self.current.lock().unwrap() = state.clone();
+                    }
+                    queued.push_back(step);
                 }
             }
             if let Some(error) = self.stop_error.lock().unwrap().take() {
@@ -1028,10 +1082,10 @@ mod tests {
         {
             let mut on_stop = backend.on_stop.lock().unwrap();
             on_stop.extend([
-                ScriptedState::stopping(),
-                ScriptedState::stopping(),
-                ScriptedState::stopping(),
-                ScriptedState::stopped(),
+                ScriptedStep::State(ScriptedState::stopping()),
+                ScriptedStep::State(ScriptedState::stopping()),
+                ScriptedStep::State(ScriptedState::stopping()),
+                ScriptedStep::State(ScriptedState::stopped()),
             ]);
         }
         *backend.stop_error.lock().unwrap() = Some(AppError::internal("原始 TUN 资源清理未确认"));
@@ -1061,9 +1115,9 @@ mod tests {
         {
             let mut queued = backend.queued.lock().unwrap();
             queued.extend([
-                ScriptedState::stopping(),
-                ScriptedState::stopping(),
-                ScriptedState::stopped(),
+                ScriptedStep::State(ScriptedState::stopping()),
+                ScriptedStep::State(ScriptedState::stopping()),
+                ScriptedStep::State(ScriptedState::stopped()),
             ]);
         }
         let identity = KernelRuntimeIdentity {
@@ -1080,9 +1134,9 @@ mod tests {
         {
             let mut queued = backend.queued.lock().unwrap();
             queued.extend([
-                ScriptedState::stopping(),
-                ScriptedState::stopping(),
-                ScriptedState::stopped(),
+                ScriptedStep::State(ScriptedState::stopping()),
+                ScriptedStep::State(ScriptedState::stopping()),
+                ScriptedStep::State(ScriptedState::stopped()),
             ]);
         }
         start_and_confirm(&backend, &identity, &previous)
@@ -1099,7 +1153,7 @@ mod tests {
             .on_stop
             .lock()
             .unwrap()
-            .push_back(ScriptedState::stopping());
+            .push_back(ScriptedStep::State(ScriptedState::stopping()));
         *backend.stop_error.lock().unwrap() = Some(AppError::internal("原始 TUN 资源清理未确认"));
         let old = json!({"outbounds": [{"tag": "original"}]});
         let new = json!({"outbounds": [{"tag": "replacement"}]});
@@ -1126,6 +1180,59 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn stop_query_failure_preserves_stop_and_query_errors_without_candidate_or_start() {
+        let backend = ScriptedFake::new(ScriptedState::running());
+        {
+            let mut on_stop = backend.on_stop.lock().unwrap();
+            on_stop.extend([
+                ScriptedStep::State(ScriptedState::stopping()),
+                ScriptedStep::Error(AppError {
+                    code: "timeout",
+                    message: "TUN 状态查询超时".into(),
+                    details: None,
+                }),
+                ScriptedStep::State(ScriptedState::stopped()),
+            ]);
+        }
+        *backend.stop_error.lock().unwrap() = Some(AppError::internal(
+            "stop socket closed before acknowledgement",
+        ));
+        let old = json!({"outbounds": [{"tag": "original"}]});
+        let new = json!({"outbounds": [{"tag": "replacement"}]});
+        let previous = tun_plan(1400);
+        let candidate = tun_plan(1500);
+
+        let error = apply(&backend, Some((&old, &previous)), &new, &candidate)
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code, "config_apply_uncertain");
+        assert!(error
+            .message
+            .contains("stop socket closed before acknowledgement"));
+        assert!(error.message.contains("TUN 停止确认查询失败"));
+        assert!(error.message.contains("TUN 状态查询超时"));
+        assert!(error.message.contains("恢复意图"));
+        let details = error.details.unwrap();
+        assert_eq!(details["cause"]["restorePending"], true);
+        assert_eq!(details["cause"]["tunTransitionUncertain"], true);
+        assert_eq!(details["cause"]["tunLifecyclePhase"], "stopping");
+        assert_eq!(details["cause"]["originalStopError"]["code"], "internal");
+        assert_eq!(
+            details["cause"]["originalStopError"]["message"],
+            "stop socket closed before acknowledgement"
+        );
+        assert_eq!(details["cause"]["queryError"]["code"], "timeout");
+        assert_eq!(
+            details["cause"]["queryError"]["message"],
+            "TUN 状态查询超时"
+        );
+        assert_eq!(details["captureRollback"]["succeeded"], false);
+        assert_eq!(backend.writes(), vec!["stop".to_string()]);
+        assert!(backend.start_phases().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn legacy_kernel_without_phase_fails_closed_with_original_stop_error() {
         let backend = ScriptedFake::new(ScriptedState {
             enabled: true,
@@ -1133,12 +1240,16 @@ mod tests {
             phase: None,
             identity: "child",
         });
-        backend.on_stop.lock().unwrap().push_back(ScriptedState {
-            enabled: false,
-            healthy: false,
-            phase: None,
-            identity: "child",
-        });
+        backend
+            .on_stop
+            .lock()
+            .unwrap()
+            .push_back(ScriptedStep::State(ScriptedState {
+                enabled: false,
+                healthy: false,
+                phase: None,
+                identity: "child",
+            }));
         *backend.stop_error.lock().unwrap() =
             Some(AppError::internal("stop timed out on legacy kernel"));
         let old = json!({"outbounds": [{"tag": "original"}]});
@@ -1163,11 +1274,11 @@ mod tests {
         {
             let mut on_stop = backend.on_stop.lock().unwrap();
             on_stop.extend([
-                ScriptedState::stopping(),
-                ScriptedState {
+                ScriptedStep::State(ScriptedState::stopping()),
+                ScriptedStep::State(ScriptedState {
                     identity: "other-child",
                     ..ScriptedState::stopping()
-                },
+                }),
             ]);
         }
         *backend.stop_error.lock().unwrap() = Some(AppError::internal("原始 TUN 资源清理未确认"));
@@ -1194,7 +1305,7 @@ mod tests {
             .on_stop
             .lock()
             .unwrap()
-            .push_back(ScriptedState::running());
+            .push_back(ScriptedStep::State(ScriptedState::running()));
         *backend.stop_error.lock().unwrap() =
             Some(AppError::internal("stop rejected before mutation"));
         let old = json!({"outbounds": [{"tag": "original"}]});
