@@ -409,15 +409,19 @@ fn normalize_and_validate_single_policy(
     }
     let nets = coalesce_cidr_nets(nets);
 
-    if policy.capture_mode == EndpointCaptureMode::PreserveSource && !nets.is_empty() {
+    // `preserve_source` is only enforceable by an active outbound endpoint.
+    // An inbound-only or disabled endpoint is an inactive declaration: it must
+    // stay representable so per-profile direction switches can revoke its
+    // derived packet rule without blocking configuration apply. Active
+    // outbound-only preserve_source remains rejected.
+    if policy.capture_mode == EndpointCaptureMode::PreserveSource
+        && !nets.is_empty()
+        && is_active_outbound(row)
+    {
         let bidirectional = row
             .pointer("/directions/inbound")
             .and_then(Value::as_bool)
-            .unwrap_or(false)
-            && row
-                .pointer("/directions/outbound")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
+            .unwrap_or(false);
         if !bidirectional {
             return Err(AppError::invalid_argument(format!(
                 "端点 `{tag}` 选择保留原始源地址时需同时启用入站与出站（双向端点）；仅出站端点请使用默认的地址转换，或开启入站后再使用原地址转发"
@@ -1124,6 +1128,155 @@ mod tests {
             report.derived_routes[0].route_mode, "packet",
             "preview must match the emitted rule mode"
         );
+    }
+
+    #[test]
+    fn preserve_source_direction_switch_revokes_and_rederives_packet_rule() {
+        use crate::configuration::compose;
+        use crate::models::proxy_config::{EndpointDirections, EndpointPreference};
+        use std::collections::BTreeMap;
+
+        let mut endpoint = wg(
+            "wg-both",
+            true,
+            true,
+            json!({
+                "capture_cidrs": ["192.168.2.0/24"],
+                "capture_mode": "preserve_source"
+            }),
+            None,
+        );
+        endpoint["directions"] = json!({ "inbound": true, "outbound": true });
+        endpoint["listen"] = json!({ "address": "0.0.0.0", "port": 51820 });
+        let mut app = AppConfig::default();
+        app.user_endpoints = vec![endpoint];
+
+        let mut proxy = ProxyConfig {
+            id: "sub-1".into(),
+            name: "dog-sub".into(),
+            position: 0,
+            content: Some(json!({
+                "outbounds": [{ "tag": "proxy-node", "type": "direct" }],
+                "route": {
+                    "rules": [
+                        { "condition": { "type": "ip", "values": ["10.88.0.0/24"] }, "action": { "type": "direct" } }
+                    ],
+                    "final": { "type": "route", "outbound": "proxy-node" }
+                }
+            })),
+            subscription: None,
+            selections: BTreeMap::new(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: BTreeMap::new(),
+            dns_preference: Default::default(),
+            proxy_mode: None,
+            content_redacted: None,
+            managed_source: None,
+            revision: 1,
+            created_at_unix_ms: 0,
+            updated_at_unix_ms: 0,
+            capabilities: Default::default(),
+        };
+
+        // 1. Bidirectional endpoint derives a packet-mode route.
+        let bundle = compose::build_runtime_config(&app, &proxy, std::path::Path::new("."), None)
+            .expect("bidirectional preserve_source must compose");
+        let rules = bundle.kernel_config["route"]["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0]["condition"]["values"], json!(["192.168.2.0/24"]));
+        assert_eq!(rules[0]["action"]["outbound"], "wg-both");
+        assert_eq!(rules[0]["mode"], "packet");
+        assert_eq!(rules[1]["action"]["type"], "direct");
+        let report = inspect(&app, Some(&proxy)).unwrap();
+        assert_eq!(report.derived_routes.len(), 1);
+        assert!(report.derived_routes[0].active);
+        assert_eq!(report.derived_routes[0].route_mode, "packet");
+        assert!(report.conflicts.is_empty());
+
+        // 2. Per-profile preference disables outbound but keeps inbound: the
+        // inactive preserve_source declaration must not block revoking rules.
+        proxy.endpoint_preferences.insert(
+            "wg-both".into(),
+            EndpointPreference {
+                protocol: "wireguard".into(),
+                enabled: Some(true),
+                directions: Some(EndpointDirections {
+                    inbound: Some(true),
+                    outbound: Some(false),
+                }),
+            },
+        );
+        let bundle_off =
+            compose::build_runtime_config(&app, &proxy, std::path::Path::new("."), None)
+                .expect("inbound-only preserve_source declaration must compose");
+        let rules_off = bundle_off.kernel_config["route"]["rules"]
+            .as_array()
+            .unwrap();
+        assert_eq!(rules_off.len(), 1);
+        assert_eq!(rules_off[0]["action"]["type"], "direct");
+        let endpoint_off = bundle_off.kernel_config["endpoints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["tag"] == "wg-both")
+            .unwrap();
+        assert_eq!(endpoint_off["directions"]["inbound"], true);
+        assert_eq!(endpoint_off["directions"]["outbound"], false);
+        let report_off = inspect(&app, Some(&proxy)).unwrap();
+        assert!(!report_off.derived_routes[0].active);
+        assert!(report_off.derived_routes[0].inactive_reason.is_some());
+        assert_eq!(report_off.derived_routes[0].route_mode, "packet");
+        assert!(report_off.conflicts.is_empty());
+
+        // 3. Restoring both directions re-derives the packet-mode route.
+        proxy.endpoint_preferences.insert(
+            "wg-both".into(),
+            EndpointPreference {
+                protocol: "wireguard".into(),
+                enabled: Some(true),
+                directions: Some(EndpointDirections {
+                    inbound: Some(true),
+                    outbound: Some(true),
+                }),
+            },
+        );
+        let bundle_on =
+            compose::build_runtime_config(&app, &proxy, std::path::Path::new("."), None)
+                .expect("restoring bidirectional preserve_source must compose");
+        let rules_on = bundle_on.kernel_config["route"]["rules"]
+            .as_array()
+            .unwrap();
+        assert_eq!(rules_on.len(), 2);
+        assert_eq!(rules_on[0]["action"]["outbound"], "wg-both");
+        assert_eq!(rules_on[0]["mode"], "packet");
+        let report_on = inspect(&app, Some(&proxy)).unwrap();
+        assert!(report_on.derived_routes[0].active);
+        assert_eq!(report_on.derived_routes[0].route_mode, "packet");
+
+        // 4. An active outbound-only preserve_source endpoint is still rejected,
+        // both via per-profile direction overrides and persisted directions.
+        proxy.endpoint_preferences.insert(
+            "wg-both".into(),
+            EndpointPreference {
+                protocol: "wireguard".into(),
+                enabled: Some(true),
+                directions: Some(EndpointDirections {
+                    inbound: Some(false),
+                    outbound: Some(true),
+                }),
+            },
+        );
+        let err = compose::build_runtime_config(&app, &proxy, std::path::Path::new("."), None)
+            .unwrap_err();
+        assert!(err.message.contains("保留原始源地址"));
+        assert!(err.message.contains("双向端点"));
+
+        proxy.endpoint_preferences.clear();
+        app.user_endpoints[0]["directions"] = json!({ "inbound": false, "outbound": true });
+        let err = compose::build_runtime_config(&app, &proxy, std::path::Path::new("."), None)
+            .unwrap_err();
+        assert!(err.message.contains("保留原始源地址"));
+        assert!(err.message.contains("双向端点"));
     }
 
     #[test]

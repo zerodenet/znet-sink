@@ -288,6 +288,45 @@ test('endpoint lifecycle has an independent page and polling ends on leaving it'
   await expect(page.getByLabel('端点目录查询次数')).not.toHaveText(reads!);
 });
 
+test('main tab round-trip keeps the endpoint traffic peak on the first frame and appends the next sample', async ({ page }) => {
+  await page.clock.install();
+  await page.goto('/?panel=endpoints-shell&tab=endpoints');
+  const row = page.getByRole('article', { name: '端点 wg-a', exact: true });
+  await expect(row.getByLabel('端点实时流量')).toBeVisible();
+  const chart = row.locator('.traffic svg[data-ceiling]');
+  const rx = row.locator('.traffic path.rx');
+  const segments = async () => ((await rx.getAttribute('d'))?.match(/[ML]/g) ?? []).length;
+  const refresh = page.getByRole('button', { name: '刷新端点', exact: true });
+  await page.clock.runFor(3000);
+  await refresh.click();
+  await expect(rx).toHaveCount(1);
+  const firstD = await rx.getAttribute('d');
+  await page.clock.runFor(1000);
+  await expect(refresh).toBeEnabled();
+  await refresh.click();
+  await expect.poll(async () => await rx.getAttribute('d')).not.toBe(firstD);
+  const peakCeiling = Number(await chart.getAttribute('data-ceiling'));
+
+  await page.getByRole('tab', { name: '节点', exact: true }).click();
+  await expect(page.locator('.endpoints-workspace')).toHaveCount(0);
+  await page.clock.runFor(1000);
+  await page.getByRole('tab', { name: '端点', exact: true }).click();
+
+  // First frame after returning must reuse the persisted peak and history.
+  await expect(row.getByLabel('端点实时流量')).toBeVisible();
+  await expect(rx).toHaveCount(1);
+  expect(Number(await chart.getAttribute('data-ceiling'))).toBeGreaterThanOrEqual(peakCeiling);
+  const returnedSegments = await segments();
+  expect(returnedSegments).toBeGreaterThan(2);
+
+  // The next sample appends to the restored curve without shrinking the peak scale.
+  await page.clock.runFor(1000);
+  await expect(refresh).toBeEnabled();
+  await refresh.click();
+  await expect.poll(segments).toBeGreaterThan(returnedSegments);
+  expect(Number(await chart.getAttribute('data-ceiling'))).toBeGreaterThanOrEqual(peakCeiling);
+});
+
 test('lite navigation does not expose or query endpoint management', async ({ page }) => {
   await page.goto('/?panel=endpoints-shell&mode=lite');
   await expect(page.locator('.nodes-root')).toBeVisible();
