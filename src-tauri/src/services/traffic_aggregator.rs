@@ -71,6 +71,9 @@ pub struct TrafficViewPayload {
 
 struct TrafficAggregatorInner {
     active: bool,
+    /// Once any UI consumer subscribed, host-owned sampling and reconciliation
+    /// keep running even while the page is hidden so request history survives.
+    engaged: bool,
     subscribed: bool,
     permission_denied: bool,
     revision: u64,
@@ -103,6 +106,7 @@ impl Default for TrafficAggregatorInner {
     fn default() -> Self {
         Self {
             active: false,
+            engaged: false,
             subscribed: false,
             permission_denied: false,
             revision: 0,
@@ -499,6 +503,7 @@ impl TrafficAggregatorInner {
             next.drain(0..excess);
         }
         if next == self.watched {
+            self.watched_set = next.iter().cloned().collect();
             return false;
         }
         self.watched_set = next.iter().cloned().collect();
@@ -588,8 +593,8 @@ impl TrafficAggregatorInner {
         }
 
         self.retired_epochs.retain(|k, _| next_rows.contains_key(k));
-        self.watched.retain(|k| next_rows.contains_key(k));
-        self.watched_set = self.watched.iter().cloned().collect();
+        // Watched scopes are bounded by `update_watched`. A transient absence
+        // from one inventory page must not permanently lose watch status.
         self.rows = next_rows;
         self.order = next_order;
         self.last_query_ms = now_ms;
@@ -983,7 +988,7 @@ fn finish_sync_finally(app: &AppHandle, guard: &mut TrafficAggregatorInner) -> O
     let _ = app;
     guard.in_flight = false;
     guard.loading = false;
-    if guard.active && guard.pending_recovery && !guard.resetting {
+    if guard.engaged && guard.pending_recovery && !guard.resetting {
         let next_rediscover = guard.pending_rediscover;
         guard.pending_recovery = false;
         guard.pending_rediscover = false;
@@ -993,7 +998,7 @@ fn finish_sync_finally(app: &AppHandle, guard: &mut TrafficAggregatorInner) -> O
         let buffered: Vec<Value> = guard.buffered_events.drain().map(|(_, v)| v).collect();
         let now_ms = common::now_unix_ms();
         let (_, needs_recover, rediscover) = guard.apply_sample_batch(&buffered, now_ms);
-        if needs_recover && guard.active {
+        if needs_recover && guard.engaged {
             guard.invalidate_all();
             return Some(rediscover);
         }
@@ -1017,7 +1022,7 @@ pub fn note_stream_status(app: &AppHandle, status: &str) {
             guard.invalidate_all();
             guard.pending_recovery = true;
             guard.pending_rediscover = subscribed;
-            (guard.active && !guard.resetting && subscribed, true)
+            (guard.engaged && !guard.resetting && subscribed, true)
         } else {
             (false, false)
         }
@@ -1036,7 +1041,7 @@ pub fn note_raw_kernel_gap(app: &AppHandle) {
         guard.invalidate_all();
         guard.pending_recovery = true;
         guard.pending_rediscover = true;
-        guard.active && !guard.resetting
+        guard.engaged && !guard.resetting
     };
     emit_view_if_active(app, true);
     if should_sync {
@@ -1054,7 +1059,7 @@ pub fn apply_kernel_event(app: &AppHandle, event_type: &str, data: &Value) {
             guard.apply_kernel_event_inner(event_type, data, now_ms);
         (
             changed,
-            needs_sync && guard.active && !guard.resetting,
+            needs_sync && guard.engaged && !guard.resetting,
             rediscover,
             event_type == "traffic.reset",
         )
@@ -1076,11 +1081,14 @@ pub fn tick(app: &AppHandle) {
         let Ok(mut guard) = store().lock() else {
             return;
         };
-        if !guard.active || guard.resetting || guard.in_flight {
+        if !guard.engaged || guard.resetting || guard.in_flight {
             return;
         }
         let mut force_emit = guard.dirty_emit;
         if !discovery_supported(guard.discovery.as_ref()) {
+            if !guard.active {
+                return;
+            }
             let interval = if guard.discovery.is_some() {
                 30_000
             } else {
@@ -1186,6 +1194,7 @@ pub fn subscribe_view(
         let was_active = guard.active;
         guard.active = active;
         if active {
+            guard.engaged = true;
             guard.update_watched(watched_keys);
         } else {
             guard.dirty_emit = false;
@@ -1503,5 +1512,99 @@ mod tests {
         assert!(!changed);
         assert!(!sync);
         assert!(!inner.stale);
+    }
+
+    #[test]
+    fn hidden_page_keeps_host_sampling_and_preserves_peak_history_across_tabs() {
+        let scope = json!({ "kind": "endpoint", "endpoint_id": "wg-a" });
+        let key = scope_key(&scope).unwrap();
+        let mut inner = TrafficAggregatorInner::default();
+        inner.discovery = Some(supported_discovery());
+        inner.active = true;
+        inner.engaged = true;
+        inner.subscribed = true;
+        inner.streaming = true;
+        inner.update_watched(vec![key.clone()]);
+
+        let page = |mono_ns: u64, t: u64, down: u64, up: u64| {
+            json!({
+                "core_instance_id": "core-1",
+                "registry_revision": "10",
+                "sampled_at_unix_ms": t.to_string(),
+                "scopes": [sample_snapshot(scope.clone(), mono_ns, t, down, up, "ep-1")],
+                "total": 1,
+                "next_offset": null
+            })
+        };
+        let event = |mono_ns: u64, t: u64, down: u64, up: u64| {
+            json!({
+                "core_instance_id": "core-1",
+                "registry_revision": "10",
+                "scopes": [sample_snapshot(scope.clone(), mono_ns, t, down, up, "ep-1")]
+            })
+        };
+
+        inner
+            .accept_inventory(page(1_000_000_000, 10_000, 1_000, 500), 10_000)
+            .unwrap();
+        let (changed, _, _) = inner.apply_kernel_event_inner(
+            "traffic.scopesSampled",
+            &event(3_000_000_000, 12_000, 5_000, 600),
+            12_000,
+        );
+        assert!(changed);
+        let peak_at = inner.rows[&key].points.back().unwrap().at;
+        assert_eq!(
+            inner.rows[&key].points.back().unwrap().values["flow.bytes_down"],
+            Some(2000.0)
+        );
+
+        // UI leaves the endpoint page: Rust subscription becomes inactive but
+        // host-owned sampling stays engaged.
+        inner.active = false;
+        inner.dirty_emit = false;
+        assert_eq!(inner.snapshot_payload().rows[&key].points.len(), 2);
+
+        // A stream resync invalidates baselines while hidden; samples continue
+        // through the periodic query path / events without dropping history.
+        inner.invalidate_all();
+        let (changed, _, _) = inner.apply_kernel_event_inner(
+            "traffic.scopesSampled",
+            &event(5_000_000_000, 14_000, 5_000, 700),
+            14_000,
+        );
+        assert!(
+            !changed,
+            "stale state buffers events instead of applying them"
+        );
+        assert!(!inner.rows[&key].points.is_empty());
+
+        // Returning to the page: activation restores watch scope and the
+        // first frame already carries the previous non-zero peak.
+        inner.active = true;
+        inner.update_watched(vec![key.clone()]);
+        let first_frame = inner.snapshot_payload();
+        assert!(first_frame.rows[&key]
+            .points
+            .iter()
+            .any(|p| p.at == peak_at && p.values["flow.bytes_down"] == Some(2000.0)));
+
+        // The refresh inventory and next sample continue the same window.
+        inner
+            .accept_inventory(page(7_000_000_000, 16_000, 6_000, 800), 16_000)
+            .unwrap();
+        let (changed, _, _) = inner.apply_kernel_event_inner(
+            "traffic.scopesSampled",
+            &event(9_000_000_000, 18_000, 7_000, 900),
+            18_000,
+        );
+        assert!(changed);
+        let row = &inner.rows[&key];
+        assert!(row
+            .points
+            .iter()
+            .any(|p| p.at == peak_at && p.values["flow.bytes_down"] == Some(2000.0)));
+        assert_eq!(row.points.back().unwrap().at, 18_000);
+        assert!(row.points.len() >= 3);
     }
 }

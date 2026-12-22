@@ -2,6 +2,7 @@ import type { TrafficView, TrafficSessionController } from '$lib/features/traffi
 import type { ResetInput, TrafficScope } from '$lib/features/traffic/types';
 import { resetReason } from '$lib/features/traffic/policy';
 import type { TrafficWorkspaceController } from '$lib/features/traffic/workspace';
+import { EndpointTrafficHistory } from '$lib/features/endpoints/traffic';
 
 export interface HostTrafficClient {
   subscribeView(active: boolean, watchedKeys: string[]): Promise<TrafficView>;
@@ -30,7 +31,6 @@ const EMPTY_VIEW: TrafficView = {
 export class HostTrafficSession implements TrafficSessionController {
   view: TrafficView = EMPTY_VIEW;
   private alive = true;
-  private visible = true;
   private hasConsumers = false;
   private watchedKeys: string[] = [];
   private lastSyncSig = '';
@@ -52,12 +52,13 @@ export class HostTrafficSession implements TrafficSessionController {
 
   private syncSubscription(force = false) {
     if (!this.alive) return;
-    const active = this.visible && this.hasConsumers;
-    const keys = active ? this.watchedKeys : [];
-    const sig = `${active ? '1' : '0'}|${keys.join('\n')}`;
+    // Once mounted, host-owned traffic sampling stays active across page
+    // switches and visibility changes so bounded history is not discarded.
+    const keys = this.watchedKeys;
+    const sig = `1|${keys.join('\n')}`;
     if (!force && sig === this.lastSyncSig) return;
     this.lastSyncSig = sig;
-    void this.client.subscribeView(active, keys)
+    void this.client.subscribeView(true, keys)
       .then(view => this.applyView(view))
       .catch(error => {
         if (!this.alive) return;
@@ -88,13 +89,17 @@ export class HostTrafficSession implements TrafficSessionController {
   }
 
   setVisible(visible: boolean) {
-    if (!this.alive || this.visible === visible) return;
-    this.visible = visible;
-    this.syncSubscription();
+    // Host sampling is owned by the application, not by page visibility.
+    void visible;
   }
 
   watch(keys: string[]) {
-    const next = keys.slice(0, 64);
+    const active = keys.slice(0, 64);
+    const activeSet = new Set(active);
+    const next = [
+      ...this.watchedKeys.filter(key => !activeSet.has(key)),
+      ...active,
+    ].slice(-64);
     if (
       next.length === this.watchedKeys.length &&
       next.every((k, i) => k === this.watchedKeys[i])
@@ -102,7 +107,7 @@ export class HostTrafficSession implements TrafficSessionController {
       return;
     }
     this.watchedKeys = next;
-    if (this.visible && this.hasConsumers) {
+    if (this.hasConsumers) {
       this.syncSubscription();
     }
   }
@@ -165,6 +170,7 @@ export class HostTrafficSession implements TrafficSessionController {
 
 export class HostTrafficWorkspace implements TrafficWorkspaceController {
   readonly session: HostTrafficSession;
+  readonly endpointTraffic = new EndpointTrafficHistory();
   tab: 'endpoints' | 'traffic' = 'endpoints';
   statistics: { kind: TrafficScope['kind']; plane: string; query: string; offset: number } = {
     kind: 'global',

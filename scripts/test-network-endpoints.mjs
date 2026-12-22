@@ -264,7 +264,50 @@ test('traffic resets, counter gaps and long pauses never fabricate a continuous 
   assert.equal(outer.source,'outer');
   assert.equal(outer.points[0].rx,null);
   const bounded = sampleEndpointTraffic(history,{...row,observed_at_unix_ms:160000});
-  assert.ok(bounded.points.every(point => point.at >= 40000));
+ assert.ok(bounded.points.every(point => point.at >= 40000));
+});
+
+test('fallback endpoint traffic history survives page remounts with a non-zero peak', async () => {
+  const { EndpointTrafficHistory } = await import('../src/lib/features/endpoints/traffic.ts');
+  const history = new EndpointTrafficHistory(4);
+  const g = gateway();
+  g.catalog = async () => {
+    const c = catalog();
+    c.endpoints[0] = {
+      ...c.endpoints[0],
+      observed_at_unix_ms: 6000,
+      counters: { inner_rx_bytes: 11240, inner_tx_bytes: 7120 },
+    };
+    return c;
+  };
+  let first;
+  {
+    const seeded = { ...endpoint(), observed_at_unix_ms: 1000, counters: { inner_rx_bytes: 1000, inner_tx_bytes: 2000 } };
+    const { sampleEndpointTraffic } = await import('../src/lib/features/endpoints/traffic.ts');
+    history.set(endpoint().endpoint_id, sampleEndpointTraffic(undefined, seeded));
+    const session = new EndpointSession(g, () => {}, history);
+    await session.refresh();
+    first = structuredClone(session.view.traffic[endpoint().endpoint_id]);
+    assert.ok(first.points.some(point => point.rx === 2048));
+  }
+  // A new panel instance after switching main tabs reuses the bounded history.
+  const g2 = gateway();
+  g2.catalog = async () => {
+    const c = catalog();
+    c.endpoints[0] = {
+      ...c.endpoints[0],
+      observed_at_unix_ms: 10000,
+      counters: { inner_rx_bytes: 15240, inner_tx_bytes: 8120 },
+    };
+    return c;
+  };
+  const remounted = new EndpointSession(g2, () => {}, history);
+  await remounted.refresh();
+  const points = remounted.view.traffic[endpoint().endpoint_id].points;
+  assert.equal(points[0].rx, null);
+  assert.equal(points[1].rx, 2048);
+  assert.equal(points.at(-1).rx, 1000);
+  assert.equal(points.length, 3);
 });
 
  test('direction submission gates repeated clicks synchronously and retains confirmed checkbox state', async () => {

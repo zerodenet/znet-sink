@@ -1,6 +1,6 @@
 import { operationReason, sourceRestoreReason, restorationMessage, restorationUnresolved } from '$lib/features/endpoints/policy';
 import type { EndpointAction, EndpointCatalog, EndpointDetails, EndpointGateway, NetworkEndpoint, RestorationPlan, RestorationReceipt, RestoreMode } from './types';
-import { sampleEndpointTraffic, type EndpointTraffic } from '$lib/features/endpoints/traffic';
+import { sampleEndpointTraffic, type EndpointTraffic, type EndpointTrafficHistory } from '$lib/features/endpoints/traffic';
 
 export interface EndpointView {
   catalog: EndpointCatalog | null;
@@ -31,9 +31,11 @@ export class EndpointSession {
   private refreshSettled: Promise<void> | null = null;
   private gateway: EndpointGateway;
   private changed: (view: EndpointView) => void;
-  constructor(gateway: EndpointGateway, changed: (view: EndpointView) => void) {
+  private trafficHistory?: EndpointTrafficHistory;
+  constructor(gateway: EndpointGateway, changed: (view: EndpointView) => void, trafficHistory?: EndpointTrafficHistory) {
     this.gateway = gateway;
     this.changed = changed;
+    this.trafficHistory = trafficHistory;
   }
   private publish(patch: Partial<EndpointView>) {
     if (this.disposed) return;
@@ -79,8 +81,13 @@ export class EndpointSession {
       const details = selected?.supported.operations.includes('details') && previousDetails
         && selected.generation === previousDetails.generation
         && selected.endpoint_id === previousDetails.endpoint_id ? previousDetails : null;
-      const traffic = Object.fromEntries(catalog.endpoints.map(endpoint => [endpoint.endpoint_id,
-        sampleEndpointTraffic(this.view.traffic[endpoint.endpoint_id], endpoint)]));
+      const traffic = Object.fromEntries(catalog.endpoints.map(endpoint => {
+        const previous = this.view.traffic[endpoint.endpoint_id]
+          ?? this.trafficHistory?.get(endpoint.endpoint_id);
+        const sampled = sampleEndpointTraffic(previous, endpoint);
+        this.trafficHistory?.set(endpoint.endpoint_id, sampled);
+        return [endpoint.endpoint_id, sampled];
+      }));
       this.publish({ catalog, stale: false, error: clearError ? null : this.view.error,
         refreshError: null, result: changedScope ? null : this.view.result,
         details, detailsError: null, traffic });

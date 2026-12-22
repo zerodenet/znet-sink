@@ -308,7 +308,78 @@ test('Host discovery opts every page in only after exact capability and never cr
  const rogue=new FixtureGateway();rogue.rows.push(hostSample());const rejected=await started(rogue);try{assert(rejected.view.stale);assert.equal(rejected.view.order.length,0);assert.match(String(rejected.view.error),/未协商/);}finally{rejected.dispose();}
 });
 test('Host event has its own normalized channel and remains an exact Host sample',async()=>{
- const {TrafficStream}=await import('../src/lib/features/traffic/stream.ts');const stream=new TrafficStream(),received=[],statuses=[];
- const host=hostSample();stream.receive({generation:1,event:{eventType:'traffic.hostInterfacesSampled',sourceEventType:'stats.host_interfaces_sampled',sequenceExact:'1',coreInstanceId:'core-a',payload:{kind:'trafficObservation',data:{core_instance_id:'core-a',registry_revision:'1',sampled_at_unix_ms:host.sampled_at_unix_ms,scopes:[host],total:1,next_offset:null}}}},e=>received.push(e),s=>statuses.push(s));
- assert.equal(received.length,1);assert.equal(received[0].payload.scopes[0].scope.kind,'host_interface');assert.deepEqual(statuses,[]);
+  const {TrafficStream}=await import('../src/lib/features/traffic/stream.ts');const stream=new TrafficStream(),received=[],statuses=[];
+  const host=hostSample();stream.receive({generation:1,event:{eventType:'traffic.hostInterfacesSampled',sourceEventType:'stats.host_interfaces_sampled',sequenceExact:'1',coreInstanceId:'core-a',payload:{kind:'trafficObservation',data:{core_instance_id:'core-a',registry_revision:'1',sampled_at_unix_ms:host.sampled_at_unix_ms,scopes:[host],total:1,next_offset:null}}}},e=>received.push(e),s=>statuses.push(s));
+  assert.equal(received.length,1);assert.equal(received[0].payload.scopes[0].scope.kind,'host_interface');assert.deepEqual(statuses,[]);
+});
+
+test('Host workspace keeps sampling active and preserves endpoint peak history across page switches', async () => {
+  const { HostTrafficWorkspace } = await import('../src/lib/features/traffic/host-workspace.ts');
+  const endpointKey = scopeKey({ kind: 'endpoint', endpoint_id: 'wg-a' });
+  const otherKey = scopeKey({ kind: 'global' });
+  const snapshot = sample({ kind: 'endpoint', endpoint_id: 'wg-a' });
+  snapshot.core_instance_id = 'core-a';
+  snapshot.generation = '1';
+  const view = {
+    discovery: discovery(),
+    rows: {
+      [endpointKey]: {
+        snapshot,
+        rates: { 'inner.rx_bytes': 2000 },
+        points: [{
+          at: 1000,
+          values: { 'inner.rx_bytes': 2000, 'inner.tx_bytes': 0 },
+          intervalMs: 1000,
+        }],
+        seenAt: 1000,
+        baselineValid: true,
+      },
+    },
+    order: [endpointKey],
+    loading: false,
+    stale: false,
+    streaming: true,
+    resetting: false,
+    error: null,
+    result: null,
+  };
+  const calls = [];
+  let listens = 0;
+  const client = {
+    subscribeView: async (active, keys) => { calls.push({ active, keys: [...keys] }); return view; },
+    refreshView: async () => view,
+    resetView: async () => view,
+    listenView: async () => { listens += 1; return () => {}; },
+  };
+  const workspace = new HostTrafficWorkspace(client);
+  let returned;
+  const off = workspace.connect(() => {});
+  await flush();
+  workspace.session.watch([endpointKey]);
+  await flush();
+  assert.equal(calls.at(-1).active, true);
+  assert.ok(calls.at(-1).keys.includes(endpointKey));
+  const beforeSwitch = calls.length;
+
+  // Leaving the endpoint tab unsubscribes the page listener but must not
+  // deactivate the host aggregator or forget watched endpoint scopes.
+  workspace.session.setVisible(false);
+  off();
+  await flush();
+  workspace.session.setVisible(true);
+  const offAgain = workspace.connect(next => { returned = next; });
+  await flush();
+  assert.equal(listens, 1, 'host event listener is registered once');
+  assert.ok(calls.slice(beforeSwitch).every(call => call.active === true));
+  assert.equal(returned.rows[endpointKey].points[0].values['inner.rx_bytes'], 2000);
+
+  // Switching to traffic statistics watches other scopes; returning to the
+  // endpoint page promotes endpoint keys again without dropping their history.
+  workspace.session.watch([otherKey]);
+  workspace.session.watch([endpointKey]);
+  await flush();
+  assert.ok(calls.at(-1).keys.includes(endpointKey));
+  assert.ok(calls.at(-1).keys.includes(otherKey));
+  offAgain();
+  workspace.dispose();
 });

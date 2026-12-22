@@ -19,8 +19,10 @@
   import { endpointObservation } from '$lib/features/endpoints/observation';
   import { endpointClientBinding } from '$lib/features/endpoints/traffic-navigation';
   import { supported } from '$lib/features/traffic/policy';
+  import { useTrafficWorkspace } from '$lib/features/traffic/context';
   let { trafficView, trafficSession, onTraffic, sourceIsVisible = () => true }: { trafficView?: TrafficView; trafficSession?: TrafficSessionController; sourceIsVisible?: () => boolean; onTraffic?: (visit: import('$lib/features/endpoints/traffic-navigation').EndpointTrafficVisit) => void } = $props();
-  const session = new EndpointSession(endpointGateway, (next) => { view = next; });
+  const workspace = useTrafficWorkspace();
+  const session = new EndpointSession(endpointGateway, (next) => { view = next; }, workspace.endpointTraffic);
   let view = $state.raw(session.view);
   let query = $state('');
   let userEndpoints = $state<UserEndpoint[]>([]);
@@ -52,10 +54,21 @@
     ),
   );
   let lastWatchedEndpointKeys = '';
+  let endpointSourceVisible = false;
   $effect(() => {
-    if (!sourceIsVisible()) return;
+    const visible = sourceIsVisible();
+    if (!visible) {
+      endpointSourceVisible = false;
+      return;
+    }
     const keys = endpoints.map(row => endpointObservation(row, trafficView?.rows ?? {}).key);
     const sig = keys.join('\n');
+    if (!endpointSourceVisible) {
+      endpointSourceVisible = true;
+      lastWatchedEndpointKeys = sig;
+      trafficSession?.watch(keys);
+      return;
+    }
     if (sig === lastWatchedEndpointKeys) return;
     lastWatchedEndpointKeys = sig;
     trafficSession?.watch(keys);

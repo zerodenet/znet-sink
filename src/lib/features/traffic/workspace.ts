@@ -1,8 +1,10 @@
 import { TrafficSession, type TrafficSessionController, type TrafficView } from '$lib/features/traffic/session';
 import type { TrafficGateway, TrafficScope } from './types';
+import { EndpointTrafficHistory } from '$lib/features/endpoints/traffic';
 
 export interface TrafficWorkspaceController {
   readonly session: TrafficSessionController;
+  readonly endpointTraffic: EndpointTrafficHistory;
   tab: 'endpoints' | 'traffic';
   statistics: { kind: TrafficScope['kind']; plane: string; query: string; offset: number };
   connect(listener: (view: TrafficView) => void): () => void;
@@ -12,6 +14,7 @@ export interface TrafficWorkspaceController {
 /** The app owns sampling; mounted pages only observe the shared view. */
 export class TrafficWorkspace implements TrafficWorkspaceController {
   readonly session: TrafficSession;
+  readonly endpointTraffic = new EndpointTrafficHistory();
   tab: 'endpoints' | 'traffic' = 'endpoints';
   statistics: { kind: TrafficScope['kind']; plane: string; query: string; offset: number } = {
     kind: 'global', plane: 'flow', query: '', offset: 0,

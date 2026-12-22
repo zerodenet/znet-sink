@@ -10,6 +10,35 @@ export interface EndpointTraffic {
 }
 export const TRAFFIC_WINDOW_MS = 120_000;
 const MAX_SAMPLE_GAP_MS = 15_000;
+const DEFAULT_HISTORY_ENTRIES = 64;
+
+/** Bounded per-endpoint fallback history shared across page mounts. */
+export class EndpointTrafficHistory {
+  private entries = new Map<string, EndpointTraffic>();
+  private readonly maxEntries: number;
+  constructor(maxEntries = DEFAULT_HISTORY_ENTRIES) {
+    this.maxEntries = maxEntries;
+  }
+  get(endpointId: string): EndpointTraffic | undefined {
+    const value = this.entries.get(endpointId);
+    if (!value) return undefined;
+    this.entries.delete(endpointId);
+    this.entries.set(endpointId, value);
+    return value;
+  }
+  set(endpointId: string, value: EndpointTraffic) {
+    this.entries.delete(endpointId);
+    this.entries.set(endpointId, value);
+    while (this.entries.size > this.maxEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+  }
+  clear() {
+    this.entries.clear();
+  }
+}
 
 function counter(value: number | null | undefined): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
