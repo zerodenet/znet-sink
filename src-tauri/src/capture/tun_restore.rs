@@ -2,7 +2,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use crate::errors::{AppError, AppResult};
-use crate::models::zero_runtime::GuiTunStatus;
+use crate::models::zero_runtime::{GuiTunStatus, TunLifecycleState};
 
 pub(crate) async fn restart_intent<Q, F>(
     saved: Option<bool>,
@@ -58,6 +58,18 @@ where
     loop {
         let result = query().await;
         let error = match result {
+            Ok(status)
+                if matches!(
+                    status.lifecycle_state(),
+                    TunLifecycleState::Stopping | TunLifecycleState::Starting
+                ) =>
+            {
+                // An in-flight stop/start must settle before we decide whether
+                // TUN needs restoration. Never submit `tun.start` while the
+                // kernel still reports `stopping`.
+                unhealthy_since = None;
+                None
+            }
             Ok(status) if status.enabled && status.healthy => return Ok(()),
             Ok(status) if !status.supported => {
                 return Err(AppError::invalid_argument(

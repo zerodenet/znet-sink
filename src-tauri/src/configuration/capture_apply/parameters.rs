@@ -1,4 +1,4 @@
-use crate::models::zero_runtime::GuiTunStatus;
+use crate::models::zero_runtime::{GuiTunStatus, TunLifecycleState};
 use serde_json::Value;
 
 pub(super) fn matches(tun: &GuiTunStatus, params: &Value) -> bool {
@@ -53,7 +53,12 @@ pub(super) fn matches_plan(tun: &GuiTunStatus, params: &Value) -> bool {
             actual_set == expected_set
         })
     };
+    let lifecycle_transitioning = matches!(
+        tun.lifecycle_state(),
+        TunLifecycleState::Stopping | TunLifecycleState::Starting
+    );
     tun.enabled
+        && !lifecycle_transitioning
         && !tun.managed_by_config
         && tun
             .addr

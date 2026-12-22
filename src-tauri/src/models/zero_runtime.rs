@@ -59,3 +59,49 @@ pub struct GuiTunStatus {
     pub last_error: Option<String>,
     pub managed_by_config: bool,
 }
+
+/// Authoritative TUN lifecycle phase reported by Zero. Older kernels omit
+/// `lifecycle_phase`, so callers must decide whether `enabled` alone is
+/// sufficient proof for the operation they are about to perform.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TunLifecycleState {
+    Stopped,
+    Starting,
+    Running,
+    Stopping,
+    Unknown,
+}
+
+impl GuiTunStatus {
+    pub(crate) fn lifecycle_state(&self) -> TunLifecycleState {
+        match self
+            .lifecycle_phase
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("stopped") => TunLifecycleState::Stopped,
+            Some("starting") => TunLifecycleState::Starting,
+            Some("running") => TunLifecycleState::Running,
+            Some("stopping") => TunLifecycleState::Stopping,
+            _ if self.enabled => TunLifecycleState::Running,
+            _ => TunLifecycleState::Unknown,
+        }
+    }
+
+    pub(crate) fn lifecycle_phase_label(&self) -> String {
+        self.lifecycle_phase
+            .as_deref()
+            .map(str::trim)
+            .filter(|phase| !phase.is_empty())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_else(|| {
+                if self.enabled {
+                    "running".to_string()
+                } else {
+                    "unknown".to_string()
+                }
+            })
+    }
+}

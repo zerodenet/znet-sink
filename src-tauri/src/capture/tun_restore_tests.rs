@@ -134,6 +134,16 @@ fn status(enabled: bool) -> GuiTunStatus {
     }
 }
 
+fn phase_status(enabled: bool, healthy: bool, phase: &str) -> GuiTunStatus {
+    GuiTunStatus {
+        enabled,
+        healthy,
+        supported: true,
+        lifecycle_phase: Some(phase.to_string()),
+        ..Default::default()
+    }
+}
+
 fn timeout() -> AppError {
     AppError {
         code: "timeout",
@@ -275,4 +285,65 @@ async fn stalled_enable_is_submitted_once_and_remains_unconfirmed() {
     .unwrap_err();
     assert_eq!(error.code, "tun_restore_unconfirmed");
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn stopping_phase_is_not_restored_until_stopped_and_enables_once() {
+    let queries = Cell::new(0);
+    let starts = Cell::new(0);
+    restore(
+        || {
+            queries.set(queries.get() + 1);
+            ready(Ok(match queries.get() {
+                1 | 2 => phase_status(false, false, "stopping"),
+                _ => phase_status(false, false, "stopped"),
+            }))
+        },
+        || {
+            starts.set(starts.get() + 1);
+            ready(Ok(phase_status(true, true, "running")))
+        },
+        Duration::from_secs(1),
+        Duration::from_millis(1),
+    )
+    .await
+    .unwrap();
+    assert_eq!(queries.get(), 3, "enable must wait for the stopped phase");
+    assert_eq!(starts.get(), 1);
+}
+
+#[tokio::test]
+async fn timeout_while_stopping_never_enables_tun() {
+    let starts = Cell::new(0);
+    let error = restore(
+        || ready(Ok(phase_status(false, false, "stopping"))),
+        || {
+            starts.set(starts.get() + 1);
+            ready(Ok(status(true)))
+        },
+        Duration::from_millis(20),
+        Duration::from_millis(1),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "tun_restore_unconfirmed");
+    assert_eq!(starts.get(), 0);
+}
+
+#[tokio::test]
+async fn stopping_with_healthy_flag_is_not_reported_as_restored() {
+    let starts = Cell::new(0);
+    let error = restore(
+        || ready(Ok(phase_status(true, true, "stopping"))),
+        || {
+            starts.set(starts.get() + 1);
+            ready(Ok(status(true)))
+        },
+        Duration::ZERO,
+        Duration::ZERO,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "tun_restore_unconfirmed");
+    assert_eq!(starts.get(), 0);
 }

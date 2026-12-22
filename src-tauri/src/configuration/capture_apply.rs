@@ -3,6 +3,7 @@
 use crate::errors::{AppError, AppResult};
 use crate::kernel::configuration::BoundControl;
 use crate::kernel::zero::{queries::KernelRuntimeIdentity, runtime};
+use crate::models::zero_runtime::TunLifecycleState;
 use crate::models::{
     core::CoreIpcOptions, gui_core::GuiZeroCapabilities, zero_runtime::GuiTunStatus,
 };
@@ -124,6 +125,15 @@ impl Backend for Live<'_> {
                 if status.enabled {
                     return Ok(());
                 }
+                match status.lifecycle_state() {
+                    TunLifecycleState::Stopping => {
+                        return Err(conflict());
+                    }
+                    // A concurrent start is already in flight; do not submit a
+                    // duplicate command, let the caller poll for confirmation.
+                    TunLifecycleState::Starting => return Ok(()),
+                    _ => {}
+                }
                 if !status.supported {
                     return Err(AppError::invalid_argument("当前内核或平台不支持 TUN 接管"));
                 }
@@ -229,16 +239,20 @@ pub(crate) async fn apply_bundle(
                 params: tun_params.clone(),
             })
         }
-        Err(error)
-            if uncertain(error)
-                || error
-                    .details
-                    .as_ref()
-                    .is_some_and(|d| d["captureRollback"]["succeeded"] == false) =>
-        {
-            *confirmed = None
+        Err(error) => {
+            let rollback = error
+                .details
+                .as_ref()
+                .and_then(|d| d.get("captureRollback"))
+                .and_then(|r| r.get("succeeded"))
+                .and_then(Value::as_bool);
+            if rollback == Some(true) {
+                // The previous confirmed config/TUN was restored. Retain its
+                // material so the next TUN rebuild can still prove ownership.
+            } else if uncertain(error) || rollback == Some(false) {
+                *confirmed = None;
+            }
         }
-        _ => {}
     }
     result
 }
@@ -278,48 +292,243 @@ fn uncertain(error: &AppError) -> bool {
             .as_ref()
             .is_some_and(|d| d["tunTransitionUncertain"] == true)
 }
-async fn transition(
+
+const TRANSITION_CONFIRM_TIMEOUT: Duration = Duration::from_secs(15);
+const TRANSITION_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+fn lost_ack(error: &AppError) -> bool {
+    error.is_unavailable() || error.code == "io_error"
+}
+
+fn can_attempt_recovery(error: &AppError) -> bool {
+    if error
+        .details
+        .as_ref()
+        .is_some_and(|details| details["tunStoppedConfirmed"] == true)
+    {
+        return true;
+    }
+    !uncertain(error)
+}
+
+/// `running=false` alone cannot distinguish an in-progress stop from a
+/// finished one. Prefer Zero's explicit `lifecycle_phase`; legacy kernels
+/// without the field are only trusted after a successful stop command.
+fn stopped_confirmed(tun: &GuiTunStatus, stop_failed: bool) -> bool {
+    if tun.enabled {
+        return false;
+    }
+    match tun.lifecycle_state() {
+        TunLifecycleState::Stopped => true,
+        TunLifecycleState::Unknown => !stop_failed && tun.lifecycle_phase.is_none(),
+        _ => false,
+    }
+}
+
+fn mark_stop_confirmed(mut error: AppError) -> AppError {
+    let mut map = match error.details.take() {
+        Some(Value::Object(map)) => map,
+        Some(other) => {
+            let mut map = serde_json::Map::new();
+            map.insert("originalDetails".into(), other);
+            map
+        }
+        None => serde_json::Map::new(),
+    };
+    map.insert("tunStoppedConfirmed".into(), json!(true));
+    error.details = Some(Value::Object(map));
+    error
+}
+
+fn with_original_stop_error(mut error: AppError, original: AppError) -> AppError {
+    let mut map = match error.details.take() {
+        Some(Value::Object(map)) => map,
+        Some(other) => {
+            let mut map = serde_json::Map::new();
+            map.insert("originalDetails".into(), other);
+            map
+        }
+        None => serde_json::Map::new(),
+    };
+    map.insert("restorePending".into(), json!(true));
+    map.insert(
+        "originalStopError".into(),
+        json!({"code": original.code, "message": original.message, "details": original.details}),
+    );
+    error.message = format!("{}；原始停止错误: {}", error.message, original.message);
+    error.details = Some(Value::Object(map));
+    error
+}
+
+fn stop_unconfirmed_error(original: Option<AppError>, tun: Option<&GuiTunStatus>) -> AppError {
+    let phase = tun
+        .map(GuiTunStatus::lifecycle_phase_label)
+        .unwrap_or_else(|| "unknown".to_string());
+    let code = original
+        .as_ref()
+        .map(|error| error.code)
+        .unwrap_or("timeout");
+    let message = match &original {
+        Some(error) => format!(
+            "{}；TUN 停止清理尚未确认（当前阶段: {phase}），已保留恢复旧状态的意图且不会重复发送启动命令，请稍后核对内核运行状态",
+            error.message
+        ),
+        None => format!(
+            "等待 TUN 停止确认超时（当前阶段: {phase}），已保留恢复旧状态的意图且不会重复发送启动命令，请稍后核对内核运行状态"
+        ),
+    };
+    let mut details = serde_json::Map::new();
+    details.insert("tunTransitionUncertain".into(), json!(true));
+    details.insert("restorePending".into(), json!(true));
+    details.insert("tunLifecyclePhase".into(), json!(phase));
+    if let Some(error) = &original {
+        details.insert(
+            "originalStopError".into(),
+            json!({"code": error.code, "message": error.message, "details": error.details}),
+        );
+    }
+    AppError {
+        code,
+        message,
+        details: Some(Value::Object(details)),
+    }
+}
+
+fn start_unconfirmed_error(original: Option<AppError>, tun: Option<&GuiTunStatus>) -> AppError {
+    let phase = tun
+        .map(GuiTunStatus::lifecycle_phase_label)
+        .unwrap_or_else(|| "unknown".to_string());
+    let code = original
+        .as_ref()
+        .map(|error| error.code)
+        .unwrap_or("timeout");
+    let message = match &original {
+        Some(error) => format!(
+            "{}；TUN 启动确认尚未完成（当前阶段: {phase}），已保留恢复意图且不会重复发送启动命令，请稍后核对内核运行状态",
+            error.message
+        ),
+        None => format!(
+            "等待 TUN 启动确认超时（当前阶段: {phase}），已保留恢复意图且不会重复发送启动命令，请稍后核对内核运行状态"
+        ),
+    };
+    let mut details = serde_json::Map::new();
+    details.insert("tunTransitionUncertain".into(), json!(true));
+    details.insert("restorePending".into(), json!(true));
+    details.insert("tunLifecyclePhase".into(), json!(phase));
+    if let Some(error) = &original {
+        details.insert(
+            "originalStartError".into(),
+            json!({"code": error.code, "message": error.message, "details": error.details}),
+        );
+    }
+    AppError {
+        code,
+        message,
+        details: Some(Value::Object(details)),
+    }
+}
+
+async fn stop_and_confirm(
     backend: &impl Backend,
     identity: &KernelRuntimeIdentity,
-    from: Option<&Value>,
-    to: Option<&Value>,
+    plan: &Value,
 ) -> AppResult<()> {
     let current = observe(backend, identity).await?;
-    if !from.map_or(!current.tun.enabled, |p| {
-        if to.is_none() {
-            matches_plan(&current.tun, p)
-        } else {
-            matches(&current.tun, p)
+    if stopped_confirmed(&current.tun, false) {
+        return Ok(());
+    }
+    if !current.tun.enabled {
+        if current.tun.lifecycle_phase.is_none()
+            && current.tun.lifecycle_state() != TunLifecycleState::Stopping
+        {
+            // Legacy kernel without lifecycle_phase already reports disabled.
+            return Ok(());
         }
-    }) {
+    } else if !matches_plan(&current.tun, plan) {
         return Err(conflict());
     }
-    let result = match to {
-        Some(p) => backend.start(p).await,
-        None => backend.stop().await,
-    };
-    if let Err(error) = result {
-        if !error.is_unavailable() {
+    let mut stop_error = None;
+    if current.tun.enabled {
+        match backend.stop().await {
+            Ok(()) => {}
+            Err(error) if error.code == "conflict" => return Err(error),
+            Err(error) => stop_error = Some(error),
+        }
+    }
+    let deadline = tokio::time::Instant::now() + TRANSITION_CONFIRM_TIMEOUT;
+    let mut last: Option<GuiTunStatus>;
+    loop {
+        let snapshot = match observe(backend, identity).await {
+            Ok(snapshot) => snapshot,
+            Err(error) if error.code == "conflict" => {
+                return Err(match stop_error.take() {
+                    Some(original) => with_original_stop_error(error, original),
+                    None => error,
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        if stopped_confirmed(&snapshot.tun, stop_error.is_some()) {
+            return match stop_error {
+                Some(error) => Err(mark_stop_confirmed(error)),
+                None => Ok(()),
+            };
+        }
+        last = Some(snapshot.tun);
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(TRANSITION_POLL_INTERVAL).await;
+    }
+    if last.as_ref().is_some_and(|tun| matches_plan(tun, plan)) {
+        if let Some(error) = stop_error.take() {
+            // The stop failed without altering the confirmed old TUN.
             return Err(error);
         }
     }
-    // A lost acknowledgement does not license a second start/stop command.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    Err(stop_unconfirmed_error(stop_error, last.as_ref()))
+}
+
+async fn start_and_confirm(
+    backend: &impl Backend,
+    identity: &KernelRuntimeIdentity,
+    plan: &Value,
+) -> AppResult<()> {
+    let deadline = tokio::time::Instant::now() + TRANSITION_CONFIRM_TIMEOUT;
+    let mut submitted = false;
+    let mut start_error: Option<AppError> = None;
+    let mut last: Option<GuiTunStatus>;
     loop {
-        match observe(backend, identity).await {
-            Ok(s) if to.map_or(!s.tun.enabled, |p| matches(&s.tun, p)) => return Ok(()),
-            Err(e) if e.code == "conflict" => return Err(e),
-            _ => {}
+        let snapshot = observe(backend, identity).await?;
+        if matches(&snapshot.tun, plan) {
+            return Ok(());
         }
+        if snapshot.tun.enabled && snapshot.tun.healthy && !matches_plan(&snapshot.tun, plan) {
+            return Err(conflict());
+        }
+        let state = snapshot.tun.lifecycle_state();
+        let explicit_unknown_phase =
+            state == TunLifecycleState::Unknown && snapshot.tun.lifecycle_phase.is_some();
+        if !submitted
+            && !snapshot.tun.enabled
+            && state != TunLifecycleState::Stopping
+            && state != TunLifecycleState::Starting
+            && !explicit_unknown_phase
+        {
+            submitted = true;
+            match backend.start(plan).await {
+                Ok(()) => {}
+                Err(error) if lost_ack(&error) => start_error = Some(error),
+                Err(error) => return Err(error),
+            }
+        }
+        last = Some(snapshot.tun);
         if tokio::time::Instant::now() >= deadline {
-            return Err(AppError {
-                code: "timeout",
-                message: "TUN 切换结果无法确认，请检查当前状态".into(),
-                details: Some(json!({"tunTransitionUncertain":true})),
-            });
+            break;
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::sleep(TRANSITION_POLL_INTERVAL).await;
     }
+    Err(start_unconfirmed_error(start_error, last.as_ref()))
 }
 /// Modern Zero v2 kernels reconcile endpoints, outbounds, inbounds, and
 /// detour-bound DNS atomically under a live command-managed TUN without
@@ -428,7 +637,7 @@ async fn apply(
     let mut expected = before.identity;
     let mut applied = false;
     let result = async {
-        transition(backend, &expected, Some(previous), None).await?;
+        stop_and_confirm(backend, &expected, previous).await?;
         observe(backend, &expected).await?;
         let confirmed = backend.apply(next).await?;
         if confirmed.core_instance_id != expected.core_instance_id {
@@ -437,14 +646,14 @@ async fn apply(
         expected = confirmed;
         applied = true;
         observe(backend, &expected).await?;
-        transition(backend, &expected, None, Some(candidate)).await?;
+        start_and_confirm(backend, &expected, candidate).await?;
         Ok(expected.clone())
     }
     .await;
     let Err(mut error) = result else {
         return result;
     };
-    let recovery = if uncertain(&error) {
+    let recovery = if !can_attempt_recovery(&error) {
         Err(AppError::internal(
             "执行结果、归属或原运行材料未确认，未自动重发或回滚",
         ))
@@ -455,11 +664,10 @@ async fn apply(
                 return Ok(());
             }
             if current.tun.enabled {
-                transition(
+                stop_and_confirm(
                     backend,
                     &expected,
-                    Some(if applied { candidate } else { previous }),
-                    None,
+                    if applied { candidate } else { previous },
                 )
                 .await?;
             }
@@ -471,15 +679,21 @@ async fn apply(
                 expected = restored;
                 observe(backend, &expected).await?;
             }
-            transition(backend, &expected, None, Some(previous)).await
+            start_and_confirm(backend, &expected, previous).await
         }
         .await
     };
     if recovery.is_err() {
         error.code = "config_apply_uncertain";
     }
+    let restore_pending = error
+        .details
+        .as_ref()
+        .is_some_and(|details| details["restorePending"] == true);
     error.message.push_str(if recovery.is_ok() {
         "；已恢复原配置和 TUN"
+    } else if restore_pending {
+        "；原 TUN 恢复意图仍保留，但尚未确认安全恢复，请检查当前状态"
     } else {
         "；未能确认恢复原状态，请检查 TUN 和当前配置"
     });
@@ -645,5 +859,356 @@ mod tests {
             *backend.writes.lock().unwrap(),
             vec![json!("stop"), next, tun_plan]
         );
+    }
+
+    fn tun_plan(mtu: u16) -> Value {
+        json!({
+            "addr": "10.0.0.1/30",
+            "mtu": mtu,
+            "auto_route": false,
+            "strict_route": false,
+            "dual_stack": false,
+            "dns_hijack": false,
+            "include_cidrs": [],
+            "exclude_cidrs": []
+        })
+    }
+
+    #[derive(Clone)]
+    struct ScriptedState {
+        enabled: bool,
+        healthy: bool,
+        phase: Option<&'static str>,
+        identity: &'static str,
+    }
+
+    impl ScriptedState {
+        fn running() -> Self {
+            Self {
+                enabled: true,
+                healthy: true,
+                phase: Some("running"),
+                identity: "child",
+            }
+        }
+        fn stopping() -> Self {
+            Self {
+                enabled: false,
+                healthy: false,
+                phase: Some("stopping"),
+                identity: "child",
+            }
+        }
+        fn stopped() -> Self {
+            Self {
+                enabled: false,
+                healthy: false,
+                phase: Some("stopped"),
+                identity: "child",
+            }
+        }
+    }
+
+    struct ScriptedFake {
+        current: Mutex<ScriptedState>,
+        queued: Mutex<std::collections::VecDeque<ScriptedState>>,
+        on_stop: Mutex<std::collections::VecDeque<ScriptedState>>,
+        stop_error: Mutex<Option<AppError>>,
+        writes: Mutex<Vec<String>>,
+        start_phases: Mutex<Vec<String>>,
+    }
+
+    impl ScriptedFake {
+        fn new(current: ScriptedState) -> Self {
+            Self {
+                current: Mutex::new(current),
+                queued: Mutex::new(std::collections::VecDeque::new()),
+                on_stop: Mutex::new(std::collections::VecDeque::new()),
+                stop_error: Mutex::new(None),
+                writes: Mutex::new(Vec::new()),
+                start_phases: Mutex::new(Vec::new()),
+            }
+        }
+        fn writes(&self) -> Vec<String> {
+            self.writes.lock().unwrap().clone()
+        }
+        fn start_phases(&self) -> Vec<String> {
+            self.start_phases.lock().unwrap().clone()
+        }
+    }
+
+    impl Backend for ScriptedFake {
+        async fn snapshot(&self) -> AppResult<Snapshot> {
+            let state = {
+                let mut queued = self.queued.lock().unwrap();
+                if let Some(state) = queued.pop_front() {
+                    *self.current.lock().unwrap() = state.clone();
+                    state
+                } else {
+                    self.current.lock().unwrap().clone()
+                }
+            };
+            Ok(Snapshot {
+                identity: KernelRuntimeIdentity {
+                    core_instance_id: state.identity.into(),
+                },
+                tun: GuiTunStatus {
+                    enabled: state.enabled,
+                    healthy: state.healthy,
+                    lifecycle_phase: state.phase.map(str::to_string),
+                    supported: true,
+                    addr: Some("10.0.0.1/30".into()),
+                    mtu: Some(1400),
+                    include_cidrs: Some(vec![]),
+                    exclude_cidrs: Some(vec![]),
+                    ..Default::default()
+                },
+            })
+        }
+        async fn supports_live_reload_under_tun(&self) -> bool {
+            false
+        }
+        async fn apply(&self, config: &Value) -> AppResult<KernelRuntimeIdentity> {
+            self.writes.lock().unwrap().push(format!(
+                "apply:{}",
+                config["outbounds"][0]["tag"].as_str().unwrap_or("")
+            ));
+            Ok(KernelRuntimeIdentity {
+                core_instance_id: "child".into(),
+            })
+        }
+        async fn stop(&self) -> AppResult<()> {
+            self.writes.lock().unwrap().push("stop".into());
+            {
+                let states: Vec<_> = self.on_stop.lock().unwrap().drain(..).collect();
+                let mut queued = self.queued.lock().unwrap();
+                for state in states {
+                    *self.current.lock().unwrap() = state.clone();
+                    queued.push_back(state);
+                }
+            }
+            if let Some(error) = self.stop_error.lock().unwrap().take() {
+                return Err(error);
+            }
+            let mut current = self.current.lock().unwrap();
+            current.enabled = false;
+            current.healthy = false;
+            current.phase = Some("stopped");
+            Ok(())
+        }
+        async fn start(&self, params: &Value) -> AppResult<()> {
+            let phase = self
+                .current
+                .lock()
+                .unwrap()
+                .phase
+                .unwrap_or("unknown")
+                .to_string();
+            self.start_phases.lock().unwrap().push(phase.clone());
+            let mtu = params["mtu"].as_u64().unwrap_or(0);
+            self.writes.lock().unwrap().push(format!("start:{mtu}"));
+            if phase == "stopping" || phase == "starting" {
+                return Err(AppError {
+                    code: "internal",
+                    message: "Prepare: Capacity (Component, NotSubmitted)".into(),
+                    details: None,
+                });
+            }
+            let mut current = self.current.lock().unwrap();
+            current.enabled = true;
+            current.healthy = true;
+            current.phase = Some("running");
+            Ok(())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_failure_waits_through_stopping_before_restoring_previous_tun_once() {
+        let backend = ScriptedFake::new(ScriptedState::running());
+        {
+            let mut on_stop = backend.on_stop.lock().unwrap();
+            on_stop.extend([
+                ScriptedState::stopping(),
+                ScriptedState::stopping(),
+                ScriptedState::stopping(),
+                ScriptedState::stopped(),
+            ]);
+        }
+        *backend.stop_error.lock().unwrap() = Some(AppError::internal("原始 TUN 资源清理未确认"));
+        let old = json!({"outbounds": [{"tag": "original"}]});
+        let new = json!({"outbounds": [{"tag": "replacement"}]});
+        let previous = tun_plan(1400);
+        let candidate = tun_plan(1500);
+
+        let error = apply(&backend, Some((&old, &previous)), &new, &candidate)
+            .await
+            .unwrap_err();
+
+        assert!(error.message.contains("原始 TUN 资源清理未确认"));
+        assert!(error.message.contains("已恢复原配置和 TUN"));
+        assert_eq!(backend.start_phases(), vec!["stopped".to_string()]);
+        assert_eq!(
+            backend.writes(),
+            vec!["stop".to_string(), "start:1400".to_string()]
+        );
+        assert!(!error.message.contains("Capacity"));
+        assert!(backend.current.lock().unwrap().enabled);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn first_read_already_stopping_never_issues_start_until_stopped() {
+        let backend = ScriptedFake::new(ScriptedState::stopped());
+        {
+            let mut queued = backend.queued.lock().unwrap();
+            queued.extend([
+                ScriptedState::stopping(),
+                ScriptedState::stopping(),
+                ScriptedState::stopped(),
+            ]);
+        }
+        let identity = KernelRuntimeIdentity {
+            core_instance_id: "child".into(),
+        };
+        let previous = tun_plan(1400);
+
+        stop_and_confirm(&backend, &identity, &previous)
+            .await
+            .unwrap();
+        assert!(backend.writes().is_empty());
+
+        let backend = ScriptedFake::new(ScriptedState::stopped());
+        {
+            let mut queued = backend.queued.lock().unwrap();
+            queued.extend([
+                ScriptedState::stopping(),
+                ScriptedState::stopping(),
+                ScriptedState::stopped(),
+            ]);
+        }
+        start_and_confirm(&backend, &identity, &previous)
+            .await
+            .unwrap();
+        assert_eq!(backend.start_phases(), vec!["stopped".to_string()]);
+        assert_eq!(backend.writes(), vec!["start:1400".to_string()]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_failure_without_confirmed_stopped_preserves_original_error_and_restore_intent() {
+        let backend = ScriptedFake::new(ScriptedState::running());
+        backend
+            .on_stop
+            .lock()
+            .unwrap()
+            .push_back(ScriptedState::stopping());
+        *backend.stop_error.lock().unwrap() = Some(AppError::internal("原始 TUN 资源清理未确认"));
+        let old = json!({"outbounds": [{"tag": "original"}]});
+        let new = json!({"outbounds": [{"tag": "replacement"}]});
+        let previous = tun_plan(1400);
+        let candidate = tun_plan(1500);
+
+        let error = apply(&backend, Some((&old, &previous)), &new, &candidate)
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code, "config_apply_uncertain");
+        assert!(error.message.contains("原始 TUN 资源清理未确认"));
+        assert!(error.message.contains("恢复意图"));
+        assert!(!error.message.contains("Capacity"));
+        let details = error.details.unwrap();
+        assert_eq!(details["cause"]["restorePending"], true);
+        assert_eq!(
+            details["cause"]["originalStopError"]["message"],
+            "原始 TUN 资源清理未确认"
+        );
+        assert_eq!(details["captureRollback"]["succeeded"], false);
+        assert_eq!(backend.writes(), vec!["stop".to_string()]);
+        assert!(backend.start_phases().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn legacy_kernel_without_phase_fails_closed_with_original_stop_error() {
+        let backend = ScriptedFake::new(ScriptedState {
+            enabled: true,
+            healthy: true,
+            phase: None,
+            identity: "child",
+        });
+        backend.on_stop.lock().unwrap().push_back(ScriptedState {
+            enabled: false,
+            healthy: false,
+            phase: None,
+            identity: "child",
+        });
+        *backend.stop_error.lock().unwrap() =
+            Some(AppError::internal("stop timed out on legacy kernel"));
+        let old = json!({"outbounds": [{"tag": "original"}]});
+        let new = json!({"outbounds": [{"tag": "replacement"}]});
+        let previous = tun_plan(1400);
+        let candidate = tun_plan(1500);
+
+        let error = apply(&backend, Some((&old, &previous)), &new, &candidate)
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code, "config_apply_uncertain");
+        assert!(error.message.contains("stop timed out on legacy kernel"));
+        assert!(error.message.contains("停止清理尚未确认"));
+        assert_eq!(backend.writes(), vec!["stop".to_string()]);
+        assert!(backend.start_phases().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn instance_change_during_stop_wait_aborts_without_start() {
+        let backend = ScriptedFake::new(ScriptedState::running());
+        {
+            let mut on_stop = backend.on_stop.lock().unwrap();
+            on_stop.extend([
+                ScriptedState::stopping(),
+                ScriptedState {
+                    identity: "other-child",
+                    ..ScriptedState::stopping()
+                },
+            ]);
+        }
+        *backend.stop_error.lock().unwrap() = Some(AppError::internal("原始 TUN 资源清理未确认"));
+        let old = json!({"outbounds": [{"tag": "original"}]});
+        let new = json!({"outbounds": [{"tag": "replacement"}]});
+        let previous = tun_plan(1400);
+        let candidate = tun_plan(1500);
+
+        let error = apply(&backend, Some((&old, &previous)), &new, &candidate)
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code, "config_apply_uncertain");
+        assert!(error.message.contains("原始 TUN 资源清理未确认"));
+        assert!(error.message.contains("TUN 或内核运行状态已变化"));
+        assert_eq!(backend.writes(), vec!["stop".to_string()]);
+        assert!(backend.start_phases().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stop_failure_with_old_tun_intact_does_not_restart_it() {
+        let backend = ScriptedFake::new(ScriptedState::running());
+        backend
+            .on_stop
+            .lock()
+            .unwrap()
+            .push_back(ScriptedState::running());
+        *backend.stop_error.lock().unwrap() =
+            Some(AppError::internal("stop rejected before mutation"));
+        let old = json!({"outbounds": [{"tag": "original"}]});
+        let new = json!({"outbounds": [{"tag": "replacement"}]});
+        let previous = tun_plan(1400);
+        let candidate = tun_plan(1500);
+
+        let error = apply(&backend, Some((&old, &previous)), &new, &candidate)
+            .await
+            .unwrap_err();
+
+        assert!(error.message.contains("stop rejected before mutation"));
+        assert!(error.message.contains("已恢复原配置和 TUN"));
+        assert_eq!(backend.writes(), vec!["stop".to_string()]);
+        assert!(backend.start_phases().is_empty());
     }
 }
