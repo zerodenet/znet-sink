@@ -255,6 +255,15 @@ fn subscribe_and_forward_events(
                                 crate::services::runtime_state::RefreshScope::Full,
                             );
                         }
+                        GuiEventData::ProbeInvalidated => {
+                            let _ = app.emit("client-core:probe-invalidated", ());
+                            if event.source_event_type != "probe.progress" {
+                                crate::services::runtime_state::schedule_refresh(
+                                    &app,
+                                    crate::services::runtime_state::RefreshScope::Full,
+                                );
+                            }
+                        }
                         GuiEventData::PolicySelected(_) => {
                             // `policy.selected` is an authoritative runtime-state
                             // invalidation even when no probe-completion payload is

@@ -120,7 +120,6 @@ pub fn normalize_url(raw: &str) -> AppResult<String> {
     Ok(url.to_string())
 }
 
-#[cfg(feature = "tool-node-probe")]
 pub fn configured_url(state: &AppState) -> AppResult<String> {
     let config = state.get_app_config()?;
     if let Some(source) = state.get_active_proxy_config()?.and_then(|p| p.content) {

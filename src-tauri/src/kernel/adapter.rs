@@ -21,6 +21,7 @@ use std::pin::Pin;
 use serde_json::Value;
 
 use crate::errors::{AppError, AppResult};
+use crate::kernel::probes;
 use crate::models::app_config::AppConfig;
 use crate::models::core::CoreIpcOptions;
 #[cfg(feature = "tool-dns")]
@@ -192,6 +193,30 @@ pub trait KernelAdapter: Send + Sync {
         Box::pin(async move { Ok(false) })
     }
 
+    /// Read kernel-owned observations without starting a measurement.
+    fn probe_snapshot<'a>(
+        &'a self,
+        _request: probes::Query,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, probes::Snapshot> {
+        unsupported_future(self.descriptor().display_name, "共享测速")
+    }
+    #[cfg(feature = "tool-node-probe")]
+    fn run_probes<'a>(
+        &'a self,
+        _request: probes::Run,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, probes::Operation> {
+        unsupported_future(self.descriptor().display_name, "共享测速")
+    }
+    #[cfg(feature = "tool-node-probe")]
+    fn cancel_probes<'a>(
+        &'a self,
+        _request: String,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, bool> {
+        unsupported_future(self.descriptor().display_name, "共享测速")
+    }
     /// Kernel capability surface (features, adapters, contracts, protocols).
     fn capabilities<'a>(&'a self, options: CoreIpcOptions)
         -> KernelFuture<'a, GuiZeroCapabilities>;

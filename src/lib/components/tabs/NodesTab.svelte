@@ -18,6 +18,7 @@
   import { getGroupKindStyle, parseNodeName } from '$lib/services/node-utils';
   import type { ProxyNode } from '$lib/types/protocol';
   import type { NodeScreenSnapshot, PolicyGroup, ProbeJobSnapshot } from '$lib/types/gui-api';
+  import { decisionText, exclusionText } from '$lib/features/probes/decision';
   import NodesDelayPopover from '$lib/components/tabs/NodesDelayPopover.svelte';
   import NodesGridCard from '$lib/components/tabs/NodesGridCard.svelte';
   import NodesGroupSidebar from '$lib/components/tabs/NodesGroupSidebar.svelte';
@@ -153,7 +154,12 @@
   const probeDisabledReason = $derived(
     !isCoreAvailable ? '内核未就绪，无法测速' : null,
   );
-  function refreshNodeScreen(reason: string) { return screen.refresh(reason); }
+  async function refreshNodeScreen(reason: string) {
+    await screen.refresh(reason);
+    // Use one render clock after the read, including the initial mount. A
+    // pre-request clock can round a two-minute sample down to one minute.
+    if (!screen.disposed) observationNow = Date.now();
+  }
   $effect(()=>{const active=!!nodeLocation && ownPageActive();if(active && !wasLocationActive && screen.nodeScreen)untrack(()=>void refreshNodeScreen('location_resume'));wasLocationActive=active;});
   function applyProbeJob(job: ProbeJobSnapshot) { probeJobs?.apply(job); }
 
@@ -164,12 +170,15 @@
 
   function handleProbeJobUpdate(job: ProbeJobSnapshot) {
     if (!probeJobs || probeJobs.disposed) return;
+    if (!job.scope || (screen.nodeScreen && !sameProbeScope(job.scope, screen.nodeScreen.scope))) return;
     applyProbeJob(job);
     lastProbeJob = latestProbeJob(lastProbeJob,job);
     if (job.state === 'running') return;
+    if (job.sharedProgress && job.state === 'failed' && !job.failed) {
+      lastError = '未能取得测速结果，请确认内核运行正常后重试。';
+    }
 
-    // Node observations/history are refreshed only after the authoritative job
-    // enters a terminal state. The spinner is driven by the job snapshot itself.
+    // Always reconcile on completion, even if the last invalidation was missed.
     void refreshNodeScreen('probe_terminal');
     if (probeJobs.reportedProbeJobs.has(job.id)) return;
     probeJobs.reportedProbeJobs.add(job.id);
@@ -205,6 +214,14 @@
       reconciling = true;
       try { await refreshNodeScreen(reason); } finally { reconciling = false; }
     };
+    let invalidation: ReturnType<typeof setTimeout> | undefined;
+    void screen.attach(listen('client-core:probe-invalidated', () => {
+      if (invalidation || !pageVisible()) return;
+      invalidation = setTimeout(() => {
+        invalidation = undefined;
+        void reconcile('shared_probe');
+      }, 120);
+    }));
     const resume=()=>{void reconcile('foreground');};
     // One page-owned timer advances relative time and repairs missed events.
     // This reads observations only; it never starts another network probe.
@@ -216,7 +233,7 @@
     }, 5_000);
     document.addEventListener('visibilitychange',resume);
     window.addEventListener('focus', resume);
-    return()=>{clearInterval(timer);unregister?.();document.removeEventListener('visibilitychange',resume);window.removeEventListener('focus',resume);};
+    return()=>{clearTimeout(invalidation);clearInterval(timer);unregister?.();document.removeEventListener('visibilitychange',resume);window.removeEventListener('focus',resume);};
   });
 
   onMount(() => {
@@ -255,18 +272,20 @@
     })),
   );
 
+  const shared = $derived(screen.nodeScreen?.sharedProbes);
+  const decision = $derived(shared?.decisions.find(d => d.policyTag === selectedGroup));
   const canSortByDelay = true;
 
   const activeProbeJobs = $derived.by(() => mergeActiveProbeJobs(
     screen.nodeScreen?.activeProbeJobs ?? [],
     probeJobs?.directProbeJobs ?? new Map(),
     probeJobs?.terminalProbeJobIds ?? new Set(),
-  ));
+  ).filter(job => job.scope && screen.nodeScreen?.scope && sameProbeScope(job.scope, screen.nodeScreen.scope)));
 
   const inFlightProbeResults = $derived.by(() => {
     const map = new Map<string, { reachable: boolean; latencyMs?: number; observedAtUnixMs: number }>();
     for (const job of activeProbeJobs) {
-      if (job.kind !== 'outbound' || !Array.isArray(job.results)) continue;
+      if (shared || job.kind !== 'outbound' || !Array.isArray(job.results)) continue;
       for (const result of job.results) {
         const prev = map.get(result.targetTag);
         if (!prev || result.observedAtUnixMs >= prev.observedAtUnixMs) {
@@ -290,6 +309,7 @@
       return {
         id: `${node.id.profileId}:${node.id.configRevision}:${node.id.tag}`,
         tag: node.tag,
+        actualTarget: shared?.actualTargets[node.tag],
         name: node.tag,
         emoji: parsed.emoji,
         flagCode: parsed.flagCode,
@@ -454,7 +474,7 @@
       const job = await probeJobs.start({
         kind: policyProbe ? 'manual_policy' : 'outbound',
         targetTags: [node.tag],
-        expectedScope: mobile ? screen.nodeScreen?.scope : undefined,
+        expectedScope: screen.nodeScreen?.scope,
         timeoutMs: 30_000,
       });
       applyProbeJob(job);
@@ -507,6 +527,7 @@
       const waves = Math.max(1, Math.ceil(targets.nodes.length / 8));
       const job = await probeJobs.start({
         kind: 'outbound',
+        expectedScope: screen.nodeScreen?.scope,
         targetTags: targets.nodes.map((node) => node.tag),
         timeoutMs: Math.min(300_000, Math.max(30_000, 15_000 + waves * 15_000)),
       });
@@ -602,13 +623,14 @@
   let popover = $state.raw<PopoverState | null>(null);
   let popoverElement = $state<HTMLDivElement | null>(null);
   let popoverPositionVersion = $state(0);
-  function historyForNode(tag: string): DelayEntry[] {
+  function historyForNode(card: ProxyNode): DelayEntry[] {
+    const tag = card.historyTag ?? card.tag;
     return (screen.nodeScreen?.nodes.find((node) => node.tag === tag)?.history ?? []).flatMap((entry) => {
       if (entry.latencyMs != null) {
         return [{
           delay: entry.latencyMs,
           at: entry.observedAtUnixMs,
-          selectedTag: entry.selectedTag,
+          selectedTag: card.historyTag ?? entry.selectedTag,
         }];
       }
       if (entry.reachable) {
@@ -623,8 +645,9 @@
       }];
     });
   }
+  const liveCard = $derived(popover ? filteredNodes.find(item => item.id === popover?.node.id) : undefined);
   const popoverHistory = $derived.by<DelayEntry[]>(() =>
-    popover ? historyForNode(popover.node.tag) : [],
+    liveCard ? historyForNode(liveCard) : [],
   );
 
   function choosePopoverPlacement(anchor: HTMLElement): PopoverPlacement {
@@ -655,7 +678,7 @@
 
   function showPopover(e: MouseEvent, node: ProxyNode) {
     const anchor = e.currentTarget;
-    if (!(anchor instanceof HTMLElement) || !anchor.isConnected || !historyForNode(node.tag).length) {
+    if (!(anchor instanceof HTMLElement) || !anchor.isConnected || !historyForNode(node).length) {
       closePopover();
       return;
     }
@@ -736,7 +759,7 @@
 
 {#if mobile}
   {#if nodeLocation}<section class="location-notice" aria-label="概览出口定位"><strong>{nodeLocation.selection.kind==='global' ? `定位出口 ${nodeLocation.selection.rootTag}` : nodeLocation.selection.kind==='direct' ? '直连模式' : nodeLocation.selection.kind==='rule' ? '按规则选择出口' : '出口未确认'}</strong><p role="status">{locationError ?? (locationChecking ? '正在核对原出口身份…' : nodeLocation.selection.kind==='unconfirmed' ? '运行态未确认，显示当前配置目录，不指定唯一出口。' : nodeLocation.selection.kind==='rule' ? '不同连接按规则选择；没有唯一全局最终节点。' : nodeLocation.selection.kind==='direct' ? '直连是模式，不会创建或选择一个虚构的 direct 节点。' : locationChain?.reason ?? `已定位实际选择链：${locationChain?.tags.join(' → ')??'未提供'}`)}</p><Button variant="outline" onclick={()=>{locationReleased=true;locationConfirmed=false;locationError=null;void refreshNodeScreen('location_release');}}>浏览当前配置节点</Button></section>{/if}
-  <MobileNodesList {groups} nodes={inventory} bind:query={searchQuery} scopeKey={mobileScopeKey} locationTags={locationConfirmed ? locationChain?.tags??[] : []} ready={isCoreAvailable} busy={switching!==null || locationChecking} probingTags={new Set([...probingNodeTags,...probingPolicyTags])} jobs={activeProbeJobs} error={lastError ?? screen.error} loading={!screen.nodeScreen} onSelect={handleMobileSelect} onProbe={probeJobs ? handleProbe : undefined} onProbeGroup={probeJobs ? handleMobileGroupProbe : undefined} onStop={probeJobs && activeProbeJobs.length ? () => handleStopProbes(activeProbeJobs) : undefined} onRetry={probeJobs && retryTargets.length ? handleRetryFailed : undefined} stopping={stoppingProbes} stopRequested={probeStopPending} draining={probeJobs?.runtime?.draining ?? null} drainingError={probeJobs?.runtimeError ?? null} lastJob={lastProbeJob && screen.nodeScreen && sameProbeScope(lastProbeJob.scope,screen.nodeScreen.scope) ? lastProbeJob : null} historyForTag={tag=>screen.nodeScreen?.nodes.find(node=>node.tag===tag)?.history ?? []}/>
+  <MobileNodesList {groups} decisions={shared?.decisions} probeMode={screen.nodeScreen?.probeMode} nodes={inventory} bind:query={searchQuery} scopeKey={mobileScopeKey} locationTags={locationConfirmed ? locationChain?.tags??[] : []} ready={isCoreAvailable} busy={switching!==null || locationChecking} probingTags={new Set([...probingNodeTags,...probingPolicyTags])} jobs={activeProbeJobs} error={lastError ?? screen.error} loading={!screen.nodeScreen} onSelect={handleMobileSelect} onProbe={probeJobs ? handleProbe : undefined} onProbeGroup={probeJobs ? handleMobileGroupProbe : undefined} onStop={probeJobs && activeProbeJobs.length ? () => handleStopProbes(activeProbeJobs) : undefined} onRetry={probeJobs && retryTargets.length ? handleRetryFailed : undefined} stopping={stoppingProbes} stopRequested={probeStopPending} draining={probeJobs?.runtime?.draining ?? null} drainingError={probeJobs?.runtimeError ?? null} lastJob={lastProbeJob && screen.nodeScreen && sameProbeScope(lastProbeJob.scope,screen.nodeScreen.scope) ? lastProbeJob : null} historyForTag={tag=>screen.nodeScreen?.nodes.find(node=>node.tag===tag)?.history ?? []}/>
 {:else}
 <div
   class="nodes-root animate-fade-in"
@@ -783,13 +806,26 @@
         {/if}
       </div>
     {/if}
+    {#if screen.nodeScreen?.probeMode === 'diagnostic' && probeJobs}
+      <p class="endpoint-note">普通测速只显示延迟，不会自动切换出口。要重新选择，请刷新整个自动组。</p>
+    {:else if screen.nodeScreen?.probeMode === 'offline'}
+      <p class="endpoint-note">暂时连不上内核，以下为历史记录。时间表示上次测量完成的时间。</p>
+    {/if}
+    {#if decision && isCoreAvailable}
+      <div class="endpoint-note decision-note">
+        <span>{decisionText(decision)}</span>
+        {#if decision.excluded.length}
+          <details><summary>未参与比较的节点（{decision.excluded.length}）</summary>{exclusionText(decision)}</details>
+        {/if}
+      </div>
+    {/if}
     {#if viewingGlobal}
       <p class="endpoint-note">当前全局出口：{guiState.proxyMode?.globalOutbound ?? '未确认'}。选择节点或非 selector 组作为统一出口；手动选择组在左侧管理，循环引用的组不可选。</p>
     {:else if nodeView === 'all'}
       <p class="endpoint-note">全部出站节点的去重列表，节点组在左侧独立展示。此处用于查看和测速；切换节点请先选择左侧策略组。</p>
     {/if}
     {#if viewingWireguard}
-      <p class="endpoint-note">端点来自当前配置，可独立用于路由和 DNS。节点选择仍由策略组成员决定；此视图不会切换策略。</p>
+      <p class="endpoint-note">端点来自当前配置，可独立用于路由和 DNS。节点选择仍由策略组成员决定；手动选择的出口保持不变。</p>
     {/if}
 
     <!-- Node content -->
@@ -925,7 +961,7 @@
     role="tooltip"
   >
     {#key popover.node.id}
-      <NodesDelayPopover node={popover.node} hist={popoverHistory} now={observationNow} />
+      <NodesDelayPopover node={liveCard ?? popover.node} hist={popoverHistory} now={observationNow} />
     {/key}
   </div>
 {/if}
@@ -957,6 +993,8 @@
     position: relative;
   }
 
+  .endpoint-note.decision-note { font-size: 12px; color: var(--foreground); overflow-wrap: anywhere; max-height: 8rem; overflow: auto; flex-shrink: 0; }
+  .decision-note summary { cursor: pointer; }
   .has-floating-probe {
     padding-bottom: 58px !important;
   }

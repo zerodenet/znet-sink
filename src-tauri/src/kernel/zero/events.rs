@@ -51,6 +51,7 @@ pub fn gui_event_type(source_event_type: &str) -> &'static str {
         "flow.updated" => "connection.updated",
         "flow.completed" => "connection.closed",
         "flow.snapshot" => "connection.snapshot",
+        "probe.changed" | "probe.progress" | "policy.evaluated" => "probe.invalidated",
         "policy.selected" => "policy.selected",
         "policy.probe.completed" => "policy.probeCompleted",
         "policy.passive_relay_health.changed" => "policy.passiveRelayHealthChanged",
@@ -116,6 +117,7 @@ fn normalize_payload(source_event_type: &str, payload: &Value) -> GuiEventData {
                 .unwrap_or_default();
             GuiEventData::Connections(connections)
         }
+        "probe.changed" | "probe.progress" | "policy.evaluated" => GuiEventData::ProbeInvalidated,
         "policy.selected" => parse_policy_selected(payload)
             .map(GuiEventData::PolicySelected)
             .unwrap_or_else(|| unknown_payload("invalid policy.selected event payload", payload)),

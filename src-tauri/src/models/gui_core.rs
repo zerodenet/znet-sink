@@ -808,6 +808,7 @@ pub enum GuiEventData {
     ConfigChanged(GuiConfigChangedEvent),
     Connection(Box<GuiConnection>),
     Connections(Vec<GuiConnection>),
+    ProbeInvalidated,
     PolicySelected(GuiPolicySelectedEvent),
     PolicyProbeCompleted(GuiPolicyProbeCompletedEvent),
     TrafficStats(GuiTrafficStats),

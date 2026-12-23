@@ -173,6 +173,8 @@ pub struct ProbeObservation {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeJobSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_progress: Option<SharedProgress>,
     pub id: ProbeJobId,
     pub scope: ClientScope,
     pub kind: ProbeJobKind,
@@ -358,6 +360,10 @@ pub struct NodeGroupSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeScreenSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_probes: Option<SharedProbeView>,
+    #[serde(default)]
+    pub probe_mode: Option<String>,
     pub revision: SnapshotRevision,
     pub scope: ClientScope,
     pub source_status: SourceStatus,
@@ -433,4 +439,44 @@ mod failure_classification_tests {
         assert!(!ProbeFailureKind::Cancelled.implies_remote_failure());
         assert!(ProbeFailureKind::RemoteUnreachable.implies_remote_failure());
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedProgress {
+    pub operation_id: String,
+    pub completed: usize,
+    pub total: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedProbeView {
+    pub core_instance_id: String,
+    pub config_generation: String,
+    pub network_generation: String,
+    pub version: String,
+    pub actual_targets: std::collections::BTreeMap<String, String>,
+    pub decisions: Vec<ProbeDecision>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct ProbeDecision {
+    pub policy_tag: String,
+    pub selected: String,
+    pub previous_selected: String,
+    pub best_candidate: Option<String>,
+    pub current_latency_ms: Option<u64>,
+    pub best_latency_ms: Option<u64>,
+    pub tolerance_ms: u64,
+    pub reason: String,
+    pub evaluated_at_unix_ms: u64,
+    pub excluded: Vec<ProbeExclusion>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbeExclusion {
+    pub member: String,
+    pub reason: String,
 }

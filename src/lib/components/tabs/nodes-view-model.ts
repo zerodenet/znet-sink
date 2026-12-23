@@ -11,7 +11,7 @@ export interface ProbeTargets {
 }
 
 /**
- * Build one outbound diagnostic target for every visible node card.
+ * Build one outbound target for every visible node card.
  *
  * Nested policy groups are effective outbounds in their parent group, so a
  * URLTest card probes its currently selected route instead of implicitly
@@ -94,8 +94,15 @@ export function summarizeProbeProgress(
   const groupsByName = new Map(groups.map((group) => [group.name, group]));
   const requested = new Set<string>();
   const completed = new Set<string>();
+  let sharedTotal = 0;
+  let sharedDone = 0;
 
   for (const job of jobs) {
+    if (job.sharedProgress) {
+      sharedTotal += job.sharedProgress.total;
+      sharedDone += job.sharedProgress.completed;
+      continue;
+    }
     if (job.kind === 'outbound') {
       for (const targetTag of job.targetTags) requested.add(targetTag);
       for (const result of job.results) completed.add(result.targetTag);
@@ -116,7 +123,7 @@ export function summarizeProbeProgress(
   for (const tag of requested) {
     if (completed.has(tag)) done += 1;
   }
-  return { done, total: requested.size };
+  return { done: done + sharedDone, total: requested.size + sharedTotal };
 }
 
 export function matchesSearch(node: ProxyNode, query: string): boolean {
@@ -182,7 +189,9 @@ export function projectNestedGroupNodes(
   };
 
   return allNodes.map((node) => {
-    if (!groupsByName.has(node.tag)) return node;
+    // A kernel-resolved path can carry a different observation from a
+    // same-named leaf (e.g. a relay). Keep its sample and history together.
+    if (!groupsByName.has(node.tag) || node.actualTarget) return node;
     const effective = resolveEffectiveNode(node.tag, new Set<string>());
     if (!effective || effective.tag === node.tag) return node;
     if (node.lastObservationSource === 'manual_outbound'
@@ -191,6 +200,9 @@ export function projectNestedGroupNodes(
 
     return {
       ...node,
+      actualTarget: effective.tag,
+      historyTag: effective.tag,
+      failureKind: effective.failureKind,
       delay: effective.delay,
       lastProbeAt: effective.lastProbeAt,
       alive: effective.alive,

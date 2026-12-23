@@ -21,7 +21,8 @@ export async function cancelProbeJob(jobId: number): Promise<ProbeJobSnapshot> {
 export interface ProbeRuntimeSnapshot {
   maxConcurrency: number; maxPendingTargets: number;
   queued: number; inFlight: number; draining: number; jobs: number;
-  kernelCancellation: 'unsupported';
+  activeRequests?: number;
+  kernelCancellation: 'unsupported' | 'shared';
 }
 export async function getProbeRuntimeSnapshot(): Promise<ProbeRuntimeSnapshot> {
   return invoke('gui_probe_runtime_snapshot');

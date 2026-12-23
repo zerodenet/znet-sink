@@ -71,6 +71,7 @@ export interface ProbeObservation extends ProbeTargetResult {
 }
 
 export interface ProbeJobSnapshot {
+  sharedProgress?: { operationId: string; completed: number; total: number };
   id: number;
   scope: ClientScope;
   kind: ProbeJobKind;
@@ -216,7 +217,31 @@ export interface NodeGroupSnapshot {
   reason?: string;
 }
 
+export interface ProbeDecision {
+  policyTag: string;
+  selected: string;
+  previousSelected: string;
+  bestCandidate?: string;
+  currentLatencyMs?: number;
+  bestLatencyMs?: number;
+  toleranceMs: number;
+  reason: string;
+  evaluatedAtUnixMs: number;
+  excluded: { member: string; reason: string }[];
+}
+
+export interface SharedProbeView {
+  coreInstanceId: string;
+  configGeneration: string;
+  networkGeneration: string;
+  version: string;
+  actualTargets: Record<string, string>;
+  decisions: ProbeDecision[];
+}
+
 export interface NodeScreenSnapshot {
+  sharedProbes?: SharedProbeView;
+  probeMode?: 'diagnostic' | 'shared' | 'offline';
   revision: number;
   scope: ClientScope;
   sourceStatus: ClientSourceStatus;

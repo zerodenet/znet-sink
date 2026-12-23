@@ -62,4 +62,33 @@ assert.equal(shouldApplyNodeScreenSnapshot({
   lastAppliedRequest: 3,
 }), false);
 
+{
+  const currentShared = { coreInstanceId: 'kernel-a', configGeneration: '1', networkGeneration: '4', version: '9007199254740993' };
+  const accept = candidate => shouldApplyNodeScreenSnapshot({
+    currentShared, candidateShared: { ...currentShared, ...candidate },
+    currentRevision: 5, candidateRevision: 6, requestSequence: 3, lastAppliedRequest: 2,
+  });
+  assert.equal(accept({version:'9007199254740992'}), false);
+  assert.equal(accept({networkGeneration:'3', version:'9007199254740994'}), false);
+  assert.equal(accept({networkGeneration:'5', version:'0'}), true);
+  assert.equal(accept({configGeneration:'0', networkGeneration:'9'}), false);
+  assert.equal(accept({coreInstanceId:'kernel-b', version:'0'}), true);
+}
+
+// Host timestamps can tie when the command reply, progress and a snapshot
+// cross in flight. A late start must not discard the operation or its progress.
+{
+  const state = { directJobs: new Map(), terminalJobIds: new Set() };
+  const progress = (completed, operationId = 'run-7') => job(7, 'running', 200, {
+    sharedProgress: { operationId, completed, total: 3 },
+  });
+  const latest = progress(2);
+  const running = applyProbeJobSnapshot(state, latest);
+  for (const stale of [job(7, 'running', 200), progress(1), progress(3, 'previous')]) {
+    assert.equal(applyProbeJobSnapshot(running, stale).directJobs.get(7), latest);
+    assert.equal(mergeActiveProbeJobs([latest], new Map([[7, stale]]), new Set())[0], latest);
+  }
+  assert.equal(applyProbeJobSnapshot(running, job(7, 'cancelled', 200)).directJobs.size, 0);
+}
+
 console.log('nodes probe state tests passed');

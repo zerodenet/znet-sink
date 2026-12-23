@@ -289,3 +289,75 @@ fn delayed_acknowledgement_cannot_resurrect_completed_or_disconnected_policy_wor
     runtime.acknowledge(id, "auto", "late-id".into());
     assert_eq!(runtime.expected(id, "auto"), None);
 }
+
+#[tokio::test]
+async fn shared_probe_timeout_preserves_measured_paths_without_inventing_failures() {
+    use crate::client_core::{ProbeObservationSource, ProbeTargetResult, SharedProgress};
+    let runtime = ProbeRuntime::default();
+    let id = start(&runtime, &["a", "b", "alias"]);
+    let lease = runtime.acquire_batch(id, "a").await.unwrap();
+    assert_eq!(
+        runtime.semaphore().available_permits(),
+        MAX_CONCURRENT_PROBES - 1
+    );
+    let progress = SharedProgress {
+        operation_id: "current".into(),
+        total: 2,
+        completed: 1,
+    };
+    {
+        let mut jobs = runtime.jobs.lock().unwrap();
+        let result = ProbeTargetResult {
+            target_tag: "a".into(),
+            reachable: true,
+            latency_ms: Some(80),
+            message: None,
+            source: ProbeObservationSource::ManualOutbound,
+            observed_at_unix_ms: 22,
+        };
+        let job = jobs
+            .update_shared_probe(
+                id,
+                &scope(),
+                progress.clone(),
+                vec![result.clone(), result],
+                None,
+                30,
+            )
+            .unwrap();
+        assert_eq!(job.results.len(), 1);
+        assert_eq!(job.results[0].observed_at_unix_ms, 22);
+        assert!(jobs
+            .update_shared_probe(
+                id,
+                &scope(),
+                SharedProgress {
+                    operation_id: "stale".into(),
+                    ..progress.clone()
+                },
+                vec![],
+                Some(ProbeJobState::Completed),
+                40
+            )
+            .is_none());
+        let timed = jobs.timeout_probe(id, 50).unwrap();
+        assert_eq!((timed.completed, timed.failed), (1, 0));
+        assert!(jobs.take_observations().is_empty());
+        assert!(jobs
+            .update_shared_probe(
+                id,
+                &scope(),
+                progress,
+                vec![],
+                Some(ProbeJobState::Completed),
+                60
+            )
+            .is_none());
+    }
+    runtime.cancel_execution(id);
+    assert_eq!(runtime.snapshot().draining, 3);
+    assert_eq!(runtime.snapshot().active_requests, 1);
+    assert_eq!(runtime.snapshot().kernel_cancellation, "shared");
+    drop(lease);
+    assert_eq!(runtime.snapshot().jobs, 0);
+}

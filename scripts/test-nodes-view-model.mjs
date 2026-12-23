@@ -362,3 +362,25 @@ console.log('nodes-view-model: ok');
   assert.deepEqual(nodeInventory([...targets, targets[0]], []).map(item => item.tag),
     ['direct', 'DIRECT', 'block', 'REJECT']);
 }
+
+{
+  const { decisionText, exclusionText } = await import('../src/lib/features/probes/decision.ts');
+  const auto = group('auto', ['A','B'], 'url_test');
+  auto.selected = 'A';
+  const a = { ...node('A'), delay:150, lastProbeAt:100 };
+  const b = { ...node('B'), delay:80, lastProbeAt:200 };
+  const card = { ...node('auto','url_test'), delay:999, lastProbeAt:5 };
+  const project = () => projectNestedGroupNodes([card,a,b],[auto])[0];
+  assert.deepEqual([project().historyTag,project().delay,project().lastProbeAt],['A',150,100]);
+  auto.selected = 'B';
+  assert.deepEqual([project().historyTag,project().delay,project().lastProbeAt],['B',80,200]);
+  const bound = { ...card,actualTarget:'B',delay:95,lastProbeAt:250 };
+  assert.deepEqual(projectNestedGroupNodes([bound,a,b],[auto])[0],bound);
+  const decision = {selected:'A', bestCandidate:'B', currentLatencyMs:150, bestLatencyMs:80,
+    toleranceMs:70, reason:'within_tolerance', excluded:[{member:'C',reason:'unavailable'},{member:'D',reason:'expired'}]};
+  assert.match(decisionText(decision), /当前出口 A.*最快可用 B 80 ms.*相差 70 ms.*容差 70 ms.*保留/);
+  const switched = { ...decision, previousSelected:'A', selected:'B', toleranceMs:50, reason:'better_beyond_tolerance' };
+  assert.match(decisionText(switched), /当前出口 B.*原出口 A 150 ms.*最快可用 B 80 ms.*相差 70 ms.*已切换/);
+  assert.match(exclusionText(decision), /C 暂不可用.*D 测速已过期/);
+  assert.deepEqual(summarizeProbeProgress([], [{kind:'outbound',targetTags:['A','auto','B'],sharedProgress:{total:2,completed:1}}]),{done:1,total:2});
+}

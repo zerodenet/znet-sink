@@ -9,7 +9,10 @@ use tauri::{AppHandle, Emitter, Manager};
 
 pub const CLIENT_CORE_UPDATED_EVENT: &str = "client-core:updated";
 #[cfg(feature = "tool-node-probe")]
+mod batch;
+#[cfg(feature = "tool-node-probe")]
 mod manual;
+pub(crate) mod shared;
 #[cfg(feature = "tool-node-probe")]
 pub use manual::{
     normalize_start_request, run_probe_job, spawn_probe_timeout, PROBE_JOB_UPDATED_EVENT,

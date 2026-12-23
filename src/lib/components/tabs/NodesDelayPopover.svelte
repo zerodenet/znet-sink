@@ -18,13 +18,11 @@
   let viewMode = $state<ViewMode>('chart');
   let hoveredIndex = $state<number | null>(null);
 
-  // `node` is the card snapshot captured when the popover opened. The node
-  // list is rebuilt after every policy probe, so an already-open popover must
-  // use the live history tail rather than keeping that snapshot's delay/time.
-  const latestEntry = $derived(hist.length > 0 ? hist[hist.length - 1] : undefined);
-  const currentDelay = $derived(latestEntry?.delay ?? node.delay);
-  const currentAlive = $derived(latestEntry ? latestEntry.delay >= 0 : node.alive);
-  const currentProbeAt = $derived(latestEntry?.at ?? node.lastProbeAt);
+  // The parent re-resolves the live card and its history together.
+  const latestEntry = $derived(hist.at(-1));
+  const currentDelay = $derived(node.delay);
+  const currentAlive = $derived(node.alive);
+  const currentProbeAt = $derived(node.lastProbeAt);
   const delayState = $derived(gradeDelay(currentDelay, currentAlive));
   const spark = $derived(buildSparkline(hist));
   const lastProbeLabel = $derived(formatProbeTime(currentProbeAt, now));
@@ -221,7 +219,7 @@
   {#if latestEntry}
     <div class="popover-stats">
       <span class="popover-stats-summary">
-        最新 {latestEntry.delay > 0 ? latestEntry.delay + 'ms' : '超时'} · 均 {averageDelayLabel}
+        最新 {currentAlive === false ? '失败' : currentAlive && currentDelay != null ? currentDelay + 'ms' : '暂无结果'} · 均 {averageDelayLabel}
       </span>
       {#if latestTarget && latestEntry.selectedTag}
         <span class="popover-stats-target" title={latestEntry.selectedTag}>
@@ -234,13 +232,13 @@
           {:else if latestTarget.emoji}
             <span class="target-emoji">{latestTarget.emoji}</span>
           {/if}
-          <span>{latestTarget.cleanName}</span>
+          <span>{node.actualTarget && node.actualTarget !== node.tag ? '出口 ' : ''}{latestTarget.cleanName}</span>
         </span>
       {/if}
     </div>
   {/if}
   {#if currentProbeAt}
-    <span class="popover-time">测速: {lastProbeLabel}</span>
+    <span class="popover-time">测于 {lastProbeLabel}</span>
   {/if}
 </div>
 

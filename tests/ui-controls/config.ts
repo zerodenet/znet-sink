@@ -1,7 +1,7 @@
 import { checkApply } from '../../src/lib/services/apply-outcome';
 import builtinCatalog from '../fixtures/builtin-rule-sets.json';
 import { mobileLocationProfiles, mobileLocationNodes, mobileLocationClientSnapshot } from './mobile-location';
-import { nodeRecoverySnapshot } from './node-recovery';
+import { nodeRecoverySnapshot, sharedProbeSnapshot } from './node-recovery';
 // In-memory fixture only: the UI suite must never call Tauri, DNS or a kernel.
 import type {
   AddSubscriptionInput,
@@ -849,6 +849,7 @@ export const guiSelectPolicy = async (policy: string, tag: string) => {
   return {accepted: true};
 };
 export const getNodeScreenSnapshot = async (): Promise<import('../../src/lib/types/gui-api').NodeScreenSnapshot> => {
+  if (new URLSearchParams(location.search).has("shared-probes")) return sharedProbeSnapshot();
   if (new URLSearchParams(location.search).has('node-recovery')) return nodeRecoverySnapshot();
   if (new URLSearchParams(location.search).get('fixture')==='mobile-location') return mobileLocationNodes();
   const params = new URLSearchParams(location.search);

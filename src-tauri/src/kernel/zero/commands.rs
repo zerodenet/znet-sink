@@ -41,6 +41,7 @@ const TUN_RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) fn command_response_timeout(method: &str) -> Option<Duration> {
     match method {
+        "probes.run" => Some(Duration::from_secs(610)),
         "tun.start" | "tun.stop" | "tun.recover" => Some(TUN_RESPONSE_TIMEOUT),
         _ => None,
     }
@@ -264,6 +265,15 @@ pub async fn disable_tun(options: Option<CoreIpcOptions>) -> AppResult<GuiFeatur
 }
 
 // ── Internal helpers ────────────────────────────────────────────────
+
+/// Shared operations require an affirmative receipt and typed payload.
+pub(super) fn shared_result<T: serde::de::DeserializeOwned>(mut reply: Value) -> AppResult<T> {
+    if reply["accepted"].as_bool() != Some(true) {
+        return Err(crate::errors::AppError::core_response(reply));
+    }
+    serde_json::from_value(reply["result"].take())
+        .map_err(|_| crate::errors::AppError::internal("内核返回的测速记录不完整"))
+}
 
 /// Send a command and unwrap the response. Shared with queries.rs.
 pub(crate) async fn run_command(

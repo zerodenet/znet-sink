@@ -1,8 +1,19 @@
-import type { ProbeJobSnapshot } from '$lib/types/gui-api';
+import type { ProbeJobSnapshot, SharedProbeView } from '$lib/types/gui-api';
 
 export interface ProbeJobViewState {
   directJobs: Map<number, ProbeJobSnapshot>;
   terminalJobIds: Set<number>;
+}
+
+// A delayed command response can share the timestamp of the first event.
+// Once bound, a running job cannot change operation or lose measured paths.
+function acceptsUpdate(current: ProbeJobSnapshot, incoming: ProbeJobSnapshot): boolean {
+  if (incoming.updatedAtUnixMs < current.updatedAtUnixMs) return false;
+  if (incoming.state !== 'running' || !current.sharedProgress) return true;
+  const progress = incoming.sharedProgress;
+  return progress?.operationId === current.sharedProgress.operationId
+    && progress.completed >= current.sharedProgress.completed
+    && incoming.completed >= current.completed;
 }
 
 /**
@@ -18,7 +29,7 @@ export function applyProbeJobSnapshot(
   const directJobs = new Map(state.directJobs);
   const terminalJobIds = new Set(state.terminalJobIds);
   const current = directJobs.get(job.id);
-  if (current && current.updatedAtUnixMs > job.updatedAtUnixMs) return state;
+  if (current && !acceptsUpdate(current, job)) return state;
 
   if (job.state === 'running') {
     // Probe jobs have an irreversible lifecycle. A terminal update may arrive
@@ -48,7 +59,7 @@ export function mergeActiveProbeJobs(
   for (const job of directJobs.values()) {
     if (job.state !== 'running' || terminalJobIds.has(job.id)) continue;
     const current = jobs.get(job.id);
-    if (!current || current.updatedAtUnixMs <= job.updatedAtUnixMs) {
+    if (!current || acceptsUpdate(current, job)) {
       jobs.set(job.id, job);
     }
   }
@@ -56,11 +67,20 @@ export function mergeActiveProbeJobs(
 }
 
 export function shouldApplyNodeScreenSnapshot(input: {
+  currentShared?: SharedProbeView;
+  candidateShared?: SharedProbeView;
   currentRevision?: number;
   candidateRevision: number;
   requestSequence: number;
   lastAppliedRequest: number;
 }): boolean {
   if (input.requestSequence < input.lastAppliedRequest) return false;
+  const a = input.currentShared, b = input.candidateShared;
+  if (a && b && a.coreInstanceId === b.coreInstanceId) {
+    for (const key of ['configGeneration', 'networkGeneration', 'version'] as const) {
+      if (BigInt(b[key]) < BigInt(a[key])) return false;
+      if (b[key] !== a[key]) break;
+    }
+  }
   return input.currentRevision === undefined || input.candidateRevision >= input.currentRevision;
 }

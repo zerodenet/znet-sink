@@ -82,6 +82,9 @@
       </span>
       <div class="node-meta">
         <span class="proto-label">{getGroupKindStyle(node.protocol)?.label ?? protocolStyle.label}</span>
+        {#if node.actualTarget && node.actualTarget !== node.tag}
+          <span class="actual-target" title={node.actualTarget}>出口 {node.actualTarget}</span>
+        {/if}
         {#each chips as chip (chip.key)}
           <span class="attr-chip tone-{chip.tone}" title={chip.title}>{chip.label}</span>
         {/each}
@@ -128,7 +131,7 @@
           class="probe-btn"
           onclick={() => onProbeNode?.(node)}
           disabled={probeDisabled || isProbing || probingAll}
-          title="测试延迟"
+          title={/^url[_-]?test$/i.test(node.protocol) ? '刷新整个自动组' : '测试延迟'}
           aria-label="测试 {node.name} 延迟"
         >
           {#if isProbing}
@@ -146,6 +149,7 @@
 </div>
 
 <style>
+  .actual-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .node-row {
     display: flex;
     align-items: center;

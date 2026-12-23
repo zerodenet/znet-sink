@@ -16,6 +16,7 @@ use crate::kernel::descriptor::{
     KernelArtifactPolicy, KernelControlTransport, KernelDescriptor, KernelStaticCapabilities,
     DEFAULT_KERNEL_ID,
 };
+use crate::kernel::probes;
 use crate::kernel::{protocol, transport};
 use crate::models::app_config::AppConfig;
 use crate::models::core::CoreIpcOptions;
@@ -237,6 +238,55 @@ impl KernelAdapter for ZeroAdapter {
         Box::pin(async move { queries::core_readiness_health(Some(options)).await })
     }
 
+    fn probe_snapshot<'a>(
+        &'a self,
+        request: probes::Query,
+        options: CoreIpcOptions,
+    ) -> KernelFuture<'a, probes::Snapshot> {
+        Box::pin(async move {
+            let params = json!({
+                "target_tags": request.tags,
+                "url": request.url,
+                "history": request.history,
+                "operation_id": request.operation_id,
+            });
+            let reply = commands::run_command("probes.snapshot", params, Some(options)).await?;
+            commands::shared_result(reply)
+        })
+    }
+    #[cfg(feature = "tool-node-probe")]
+    fn run_probes<'a>(
+        &'a self,
+        request: probes::Run,
+        options: CoreIpcOptions,
+    ) -> KernelFuture<'a, probes::Operation> {
+        Box::pin(async move {
+            let params = json!({
+                "target_tags": request.tags,
+                "url": request.url,
+                "timeout_ms": request.timeout_ms,
+                "operation_id": request.operation_id,
+            });
+            let reply = commands::run_command("probes.run", params, Some(options)).await?;
+            commands::shared_result(reply)
+        })
+    }
+    #[cfg(feature = "tool-node-probe")]
+    fn cancel_probes<'a>(
+        &'a self,
+        request: String,
+        options: CoreIpcOptions,
+    ) -> KernelFuture<'a, bool> {
+        Box::pin(async move {
+            let reply = commands::run_command(
+                "probes.cancel",
+                json!({"operation_id":request}),
+                Some(options),
+            )
+            .await?;
+            Ok(reply["accepted"].as_bool() == Some(true))
+        })
+    }
     fn capabilities<'a>(
         &'a self,
         options: CoreIpcOptions,
@@ -248,7 +298,12 @@ impl KernelAdapter for ZeroAdapter {
         &'a self,
         options: CoreIpcOptions,
     ) -> KernelFuture<'a, Vec<String>> {
-        Box::pin(async move { queries::capability_feature_keys(Some(options)).await })
+        Box::pin(async move {
+            match queries::capability_feature_keys(Some(options)).await {
+                Err(error) if queries::is_health_query_unsupported(&error) => Ok(Vec::new()),
+                other => other,
+            }
+        })
     }
 
     fn traffic_stats<'a>(&'a self, options: CoreIpcOptions) -> KernelFuture<'a, GuiTrafficStats> {

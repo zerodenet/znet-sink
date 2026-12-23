@@ -577,6 +577,37 @@ impl AppState {
     }
 
     #[cfg(feature = "tool-node-probe")]
+    pub(crate) fn update_shared_probe(
+        &self,
+        job: &ProbeJobSnapshot,
+        progress: crate::client_core::SharedProgress,
+        results: Vec<ProbeTargetResult>,
+        terminal: Option<crate::client_core::ProbeJobState>,
+    ) -> Option<ProbeJobSnapshot> {
+        let mut core = self.client_core.lock().unwrap_or_else(|e| e.into_inner());
+        if core.snapshot().scope != job.scope {
+            return None;
+        }
+        let updated = self
+            .probe_runtime
+            .jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .update_shared_probe(
+                job.id,
+                &job.scope,
+                progress,
+                results,
+                terminal,
+                crate::services::common::now_unix_ms(),
+            )?;
+        core.advance_snapshot();
+        drop(core);
+        self.checkpoint_probe_jobs();
+        Some(updated)
+    }
+
+    #[cfg(feature = "tool-node-probe")]
     pub(crate) fn record_client_probe_result(
         &self,
         id: ProbeJobId,

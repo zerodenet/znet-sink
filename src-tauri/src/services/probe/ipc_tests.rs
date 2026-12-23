@@ -32,6 +32,9 @@ async fn manual_probe_sends_the_client_url_on_the_real_ipc_boundary() {
                 assert_eq!(request["params"]["url"], "https://client.example/204");
                 assert_eq!(request["params"]["target_tag"], "node-a");
                 json!({"reachable":true,"latency_ms":12})
+            } else if request["type"] == "query" {
+                assert_eq!(request["request"], json!({"capabilities": {}}));
+                json!({"capabilities":{"features":["urltest_tolerance"]}})
             } else {
                 assert_eq!(request["type"], "subscribe");
                 json!("subscribed")
@@ -51,6 +54,12 @@ async fn manual_probe_sends_the_client_url_on_the_real_ipc_boundary() {
     config.core.socket = Some(path.to_string_lossy().into_owned());
     config.core.url_test.url = " https://client.example/204 ".into();
     let state = AppState::new(config);
+    // A pre-v1 peer must be usable without sending any shared commands.
+    let adapter = state.active_kernel().unwrap();
+    let options = default_ipc_options(&state).unwrap().unwrap();
+    assert!(!super::super::shared::supported(adapter.as_ref(), &options)
+        .await
+        .unwrap());
     let result = probe_single(&state, ProbeJobId(1), "node-a").await;
     worker.join().unwrap();
     assert!(result.reachable, "{:?}", result.message);

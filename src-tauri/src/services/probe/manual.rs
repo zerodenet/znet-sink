@@ -391,6 +391,9 @@ pub async fn run_probe_job(app_handle: AppHandle, job: ProbeJobSnapshot) {
 }
 
 async fn run_outbound_probe_job(app_handle: AppHandle, job: ProbeJobSnapshot) {
+    if super::batch::try_shared(&app_handle, &job).await {
+        return;
+    }
     let mut handles = Vec::with_capacity(job.target_tags.len());
 
     for target_tag in job.target_tags.clone() {

@@ -28,3 +28,37 @@ export function nodeRecoverySnapshot(): NodeScreenSnapshot {
     })),
   };
 }
+
+export function sharedProbeSnapshot(): NodeScreenSnapshot {
+  observedAt ||= Date.now();
+  const scope = { profileId: 'fixture', configRevision: 1, coreInstanceId: 1 };
+  const selected = recovered ? 'B' : 'A';
+  const groups = [
+    { tag: 'AI Suite', kind: 'selector', selected: 'A', memberTags: ['auto','A','B'] },
+    { tag: 'auto', kind: 'url_test', selected, memberTags: ['A','B'] },
+  ].map(group => ({ ...group, id: { ...scope, tag: group.tag }, runtimeAvailable: true, available: true }));
+  return {
+    revision: 1, scope, sourceStatus: 'ready', groups, activeProbeJobs: [], probeMode:'shared',
+    sharedProbes: {
+      coreInstanceId:'kernel',configGeneration:'1',networkGeneration:'1',version:recovered?'2':'1',
+      actualTargets: {auto:selected, A:'A', B:'B'},
+      decisions: [{
+        policyTag:'auto', selected, previousSelected:'A',bestCandidate:selected, currentLatencyMs:150,
+        bestLatencyMs:recovered?80:150,toleranceMs:50, reason:recovered?'better_beyond_tolerance':'within_tolerance',
+        excluded:[{member:'C',reason:'expired'}],evaluatedAtUnixMs:observedAt,
+      }],
+    },
+    nodes: ['auto','A','B'].map(tag => {
+      const actual = tag==='auto'?selected:tag;
+      const latencyMs = actual==='B'?80:150;
+      const observedAtUnixMs = observedAt - (actual==='B'?0:120_000);
+      return {
+        id: {...scope,tag}, tag, protocol:tag==='auto'?'url_test':'vless',
+        groupTags:['AI Suite'],selectedIn:[],runtimeAvailable:true,actionValid:true,activeProbeJobIds:[],
+        alive:true,latencyMs,lastObservedAtUnixMs:observedAtUnixMs,
+        history:[{scope,targetTag:tag,selectedTag:tag==='auto'?actual:undefined,observedAtUnixMs,
+          latencyMs,reachable:true,source:'manual_outbound',jobKind:'outbound'}],
+      };
+    }),
+  };
+}

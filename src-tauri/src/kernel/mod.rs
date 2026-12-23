@@ -32,6 +32,7 @@ pub mod adapter;
 pub mod connection;
 pub mod descriptor;
 pub mod observation;
+pub mod probes;
 pub mod protocol;
 pub mod registry;
 pub mod traffic;

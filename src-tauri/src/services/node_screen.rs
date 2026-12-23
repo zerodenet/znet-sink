@@ -24,6 +24,8 @@ pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeS
             revision: client.revision,
             scope: client.scope,
             source_status: client.source_status,
+            shared_probes: None,
+            probe_mode: None,
             groups: Vec::new(),
             nodes: Vec::new(),
             active_probe_jobs: client.active_probe_jobs,
@@ -58,7 +60,7 @@ pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeS
         match if cfg!(any(target_os = "android", target_os = "ios")) {
             Err(crate::mobile_host::unavailable("gui_policy_groups"))
         } else {
-            adapter.policy_groups(options).await
+            adapter.policy_groups(options.clone()).await
         } {
             Ok(groups) => (groups, true, None, None),
             Err(error) => (
@@ -68,14 +70,40 @@ pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeS
                 Some(error.message),
             ),
         };
-    if runtime_available {
-        state.ensure_client_scope_generation(&client.scope, client.scope_generation.0)?;
-    }
-
     // Configuration is the ordering and membership skeleton. Runtime state
     // overlays it by tag, but must never reorder groups/nodes or replace a
     // direct member list with an incomplete kernel snapshot.
-    let merged_groups = merge_policy_groups(config_groups, runtime_groups);
+    let mut merged_groups = merge_policy_groups(config_groups, runtime_groups);
+    let shared = if runtime_available {
+        let tags = config_nodes
+            .iter()
+            .map(|n| n.tag.clone())
+            .chain(
+                merged_groups
+                    .iter()
+                    .flat_map(|g| g.outbounds.iter().map(|m| m.tag.clone())),
+            )
+            .chain(merged_groups.iter().map(|g| g.name.clone()))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let data =
+            super::probe::shared::read(state, adapter.as_ref(), &options, &tags, true).await?;
+        if let Some(snapshot) = &data {
+            super::probe::shared::project_groups(snapshot, &mut merged_groups);
+        }
+        data
+    } else {
+        None
+    };
+    state.ensure_client_scope_generation(&client.scope, client.scope_generation.0)?;
+    let probe_mode = if !runtime_available {
+        "offline"
+    } else if shared.is_some() {
+        "shared"
+    } else {
+        "diagnostic"
+    };
     let mut groups: Vec<_> = merged_groups
         .iter()
         .map(|group| group_snapshot(&client.scope, group, runtime_available))
@@ -112,7 +140,12 @@ pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeS
             }
         }
     }
-    for observation in state.client_probe_observations_for_config(&client.scope) {
+    let legacy_observations = if shared.is_none() {
+        state.client_probe_observations_for_config(&client.scope)
+    } else {
+        Vec::new()
+    };
+    for observation in legacy_observations {
         let policy_summary =
             observation.policy_tag.as_deref() == Some(observation.target_tag.as_str());
         if policy_summary {
@@ -151,7 +184,11 @@ pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeS
         node.action_valid = source_status == SourceStatus::Ready && action_valid(&node.protocol);
     }
 
+    let shared_probes =
+        shared.map(|data| super::probe::shared::project_nodes(data, &client.scope, &mut nodes));
     let snapshot = NodeScreenSnapshot {
+        shared_probes,
+        probe_mode: Some(probe_mode.into()),
         revision: client.revision,
         scope: client.scope,
         source_status,

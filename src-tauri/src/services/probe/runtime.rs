@@ -114,6 +114,7 @@ mod tests;
 
 const MAX_PENDING_TARGETS: usize = 256;
 struct Control {
+    shared: bool,
     cancelled: tokio::sync::watch::Sender<bool>,
     targets: HashMap<String, bool>, // false queued, true in flight
 }
@@ -124,6 +125,7 @@ pub(crate) struct ProbeRuntimeSnapshot {
     max_pending_targets: usize,
     queued: usize,
     in_flight: usize,
+    active_requests: usize,
     draining: usize,
     jobs: usize,
     kernel_cancellation: &'static str,
@@ -168,6 +170,7 @@ impl ProbeRuntime {
             controls.insert(
                 outcome.job.id,
                 Control {
+                    shared: false,
                     cancelled: tokio::sync::watch::channel(false).0,
                     targets: outcome
                         .job
@@ -223,12 +226,29 @@ impl ProbeRuntime {
             .get(&id)
             .map(|v| v.cancelled.subscribe())
     }
+    /// A shared batch consumes one execution permit and retains every
+    /// requested target in the pending budget until the kernel drains.
+    pub(crate) async fn acquire_batch(&self, id: ProbeJobId, first: &str) -> Option<Lease<'_>> {
+        let mut lease = self.acquire(id, first).await?;
+        lease.batch = true;
+        let mut controls = self.controls.lock().unwrap_or_else(|e| e.into_inner());
+        let control = controls.get_mut(&id)?;
+        if *control.cancelled.borrow() {
+            return None;
+        }
+        control.shared = true;
+        for running in control.targets.values_mut() {
+            *running = true;
+        }
+        Some(lease)
+    }
     pub(crate) async fn acquire(&self, id: ProbeJobId, target: &str) -> Option<Lease<'_>> {
         let mut lease = Lease {
             owner: self,
             id,
             target: target.to_owned(),
             permit: None,
+            batch: false,
         };
         let mut cancelled = self.cancellation(id)?;
         if *cancelled.borrow() {
@@ -256,11 +276,15 @@ impl ProbeRuntime {
             max_pending_targets: MAX_PENDING_TARGETS,
             queued: 0,
             in_flight: 0,
+            active_requests: MAX_CONCURRENT_PROBES - self.concurrency.available_permits(),
             draining: 0,
             jobs: controls.len(),
             kernel_cancellation: "unsupported",
         };
         for control in controls.values() {
+            if control.shared {
+                snapshot.kernel_cancellation = "shared";
+            }
             for running in control.targets.values() {
                 if *running {
                     snapshot.in_flight += 1;
@@ -282,6 +306,7 @@ pub(crate) struct Lease<'a> {
     id: ProbeJobId,
     target: String,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
+    batch: bool,
 }
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
@@ -291,7 +316,11 @@ impl Drop for Lease<'_> {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if let Some(control) = controls.get_mut(&self.id) {
-            control.targets.remove(&self.target);
+            if self.batch {
+                control.targets.clear();
+            } else {
+                control.targets.remove(&self.target);
+            }
             if control.targets.is_empty() {
                 controls.remove(&self.id);
             }

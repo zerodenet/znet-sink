@@ -20,7 +20,7 @@ pub(crate) async fn snapshot(state: &AppState) -> AppResult<Vec<GuiPolicyGroup>>
     let options = super::core_config::ipc_options_from_app_config(&state.get_app_config()?.core);
     // A static configuration is not a successful runtime observation. Let the
     // caller retain its last snapshot with an error if the active kernel cannot be read.
-    let mut groups = adapter.policy_groups(options).await?;
+    let mut groups = adapter.policy_groups(options.clone()).await?;
     state.ensure_client_scope_generation(&scope, client.scope_generation.0)?;
     for group in &mut groups {
         for member in &mut group.outbounds {
@@ -28,6 +28,19 @@ pub(crate) async fn snapshot(state: &AppState) -> AppResult<Vec<GuiPolicyGroup>>
                 member.kind = kinds.get(&member.tag).cloned();
             }
         }
+    }
+    let tags = groups
+        .iter()
+        .flat_map(|g| g.outbounds.iter().map(|m| m.tag.clone()))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    if let Some(snapshot) =
+        super::probe::shared::read(state, adapter.as_ref(), &options, &tags, false).await?
+    {
+        state.ensure_client_scope_generation(&scope, client.scope_generation.0)?;
+        super::probe::shared::project_groups(&snapshot, &mut groups);
+        return Ok(groups);
     }
     let started_at = state
         .runtime_host()

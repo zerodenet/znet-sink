@@ -15,7 +15,7 @@ export class NodeScreenState {
     const request = ++this.sequence;
     try {
       const snapshot = await this.query(reason);
-      if (this.disposed || !shouldApplyNodeScreenSnapshot({currentRevision: this.nodeScreen?.revision, candidateRevision: snapshot.revision, requestSequence: request, lastAppliedRequest: this.applied})) return;
+      if (this.disposed || !shouldApplyNodeScreenSnapshot({currentShared: this.nodeScreen?.sharedProbes, candidateShared: snapshot.sharedProbes, currentRevision: this.nodeScreen?.revision, candidateRevision: snapshot.revision, requestSequence: request, lastAppliedRequest: this.applied})) return;
       this.applied = request; this.nodeScreen = snapshot; this.error = null;
     } catch (error) {
       if (!this.disposed && request >= this.applied) { this.applied = request; this.error = error instanceof Error ? error.message : String(error); }

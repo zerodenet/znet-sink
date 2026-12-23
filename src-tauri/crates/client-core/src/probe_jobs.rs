@@ -88,6 +88,7 @@ impl ProbeJobs {
             .unwrap_or(DEFAULT_PROBE_TIMEOUT_MS)
             .clamp(MIN_PROBE_TIMEOUT_MS, MAX_PROBE_TIMEOUT_MS);
         let job = ProbeJobSnapshot {
+            shared_progress: None,
             id,
             scope: scope.clone(),
             kind: request.kind,
@@ -105,6 +106,66 @@ impl ProbeJobs {
         self.prune_probe_jobs();
 
         Ok(StartProbeOutcome { job, created: true })
+    }
+
+    /// Progress counts actual kernel paths (including any added baseline).
+    /// Results refer only to requested tags. Never synthesize observations for
+    /// missing paths or persist unscoped copies of the kernel's live history.
+    pub fn update_shared_probe(
+        &mut self,
+        id: ProbeJobId,
+        scope: &ClientScope,
+        progress: crate::SharedProgress,
+        results: Vec<crate::ProbeTargetResult>,
+        terminal: Option<ProbeJobState>,
+        now: u64,
+    ) -> Option<ProbeJobSnapshot> {
+        let job = self.probe_jobs.get_mut(&id)?;
+        if job.state.is_terminal()
+            || &job.scope != scope
+            || job.kind != ProbeJobKind::Outbound
+            || progress.completed > progress.total
+            || progress.operation_id.is_empty()
+            || job.shared_progress.as_ref().is_some_and(|old| {
+                old.operation_id != progress.operation_id || old.completed > progress.completed
+            })
+        {
+            return None;
+        }
+        let before = job.results.len();
+        for result in results {
+            if result.source != job.kind.observation_source()
+                || !job.target_tags.contains(&result.target_tag)
+                || job
+                    .results
+                    .iter()
+                    .any(|r| r.target_tag == result.target_tag)
+            {
+                continue;
+            }
+            job.succeeded += usize::from(result.reachable);
+            job.failed += usize::from(!result.reachable);
+            job.results.push(result);
+        }
+        if before == job.results.len()
+            && job.shared_progress.as_ref() == Some(&progress)
+            && terminal.is_none()
+        {
+            return None;
+        }
+        job.completed = job.results.len();
+        job.shared_progress = Some(progress);
+        job.updated_at_unix_ms = now.max(job.updated_at_unix_ms);
+        if let Some(state) = terminal {
+            job.state = match state {
+                ProbeJobState::Completed if job.failed > 0 && job.succeeded == 0 => {
+                    ProbeJobState::Failed
+                }
+                ProbeJobState::Completed if job.failed > 0 => ProbeJobState::PartiallyFailed,
+                other => other,
+            };
+        }
+        Some(job.clone())
     }
 
     pub fn record_probe_result(
@@ -171,7 +232,7 @@ impl ProbeJobs {
 
     pub fn timeout_probe(&mut self, id: ProbeJobId, now_unix_ms: u64) -> Option<ProbeJobSnapshot> {
         let pending_observations = self.probe_jobs.get(&id).and_then(|job| {
-            (!job.state.is_terminal()).then(|| {
+            (!job.state.is_terminal() && job.shared_progress.is_none()).then(|| {
                 job.target_tags
                     .iter()
                     .filter(|target| {

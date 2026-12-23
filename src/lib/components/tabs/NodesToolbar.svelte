@@ -171,7 +171,7 @@
           aria-label={stoppingProbes ? '正在停止节点测速' : probing ? '停止全部节点测速' : '测试全部节点延迟'}
           title={probing
             ? '停止批量测速'
-            : probeDisabledReason ?? '测试当前列表全部节点延迟'}
+            : probeDisabledReason ?? '测速当前列表（' + filteredCount + ' 个节点）'}
         >
           {#if stoppingProbes}
             <LoaderCircle class="animate-spin" />

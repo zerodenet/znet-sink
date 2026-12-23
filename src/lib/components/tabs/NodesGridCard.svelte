@@ -90,6 +90,9 @@
       <WireGuardEndpointSummary {node} />
       <div class="grid-badges">
         <span class="proto-label" title={protocolStyle.label}>{getGroupKindStyle(node.protocol)?.label ?? protocolStyle.label}</span>
+        {#if node.actualTarget && node.actualTarget !== node.tag}
+          <span class="actual-target" title={node.actualTarget}>出口 {node.actualTarget}</span>
+        {/if}
         {#each chips as chip (chip.key)}
           <span class="attr-chip tone-{chip.tone}" title={chip.title}>{chip.label}</span>
         {/each}
@@ -133,7 +136,7 @@
       onclick={() => onProbeNode?.(node)}
       onmouseenter={() => onHidePopover(0)}
       disabled={probeDisabled || isProbing || probingAll}
-      title="测试延迟"
+      title={/^url[_-]?test$/i.test(node.protocol) ? '刷新整个自动组' : '测试延迟'}
       aria-label="测试 {node.name} 延迟"
     >
       {#if isProbing}
@@ -146,6 +149,7 @@
 </div>
 
 <style>
+  .actual-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .grid-card-wrap {
     position: relative;
     height: 104px;
@@ -155,7 +159,7 @@
   .grid-card {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: 22px minmax(0, 1fr) 16px;
+    grid-template-rows: 22px minmax(0, 1fr) 18px;
     gap: 3px;
     width: 100%;
     height: 100%;

@@ -11,6 +11,7 @@ use crate::state::app_state::AppState;
 
 fn job(started_at: u64) -> ProbeJobSnapshot {
     ProbeJobSnapshot {
+        shared_progress: None,
         id: ProbeJobId(1),
         scope: ClientScope {
             profile_id: Some(ProfileId("profile-a".to_string())),
