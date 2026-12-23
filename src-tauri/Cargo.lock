@@ -1853,7 +1853,7 @@ dependencies = [
 
 [[package]]
 name = "gui"
-version = "0.0.3-dev.202612191843"
+version = "0.0.3-dev.202612231433"
 dependencies = [
  "base64 0.22.1",
  "block2",
