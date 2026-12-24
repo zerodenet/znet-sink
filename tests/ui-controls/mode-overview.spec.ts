@@ -371,3 +371,48 @@ test('unknown legacy ping-only kernel health never renders green healthy in Lite
   await expect(tunCard.getByRole('switch')).toBeChecked();
   await expect(tunCard.getByRole('switch')).toBeEnabled();
 });
+
+test('outbound peer metadata follows config generation and ignores late details and same-key polls', async ({ page }) => {
+  await page.addInitScript(() => {
+    for (const event of ['fixture-endpoint-catalog-read', 'fixture-peer-read']) {
+      window.addEventListener(event, () => {
+        sessionStorage.setItem(event, String(Number(sessionStorage.getItem(event)) + 1));
+      });
+    }
+  });
+  const reads = () => page.evaluate(() =>
+    ['fixture-endpoint-catalog-read', 'fixture-peer-read'].map(key => Number(sessionStorage.getItem(key))));
+  const snapshot = (generation: number, age: number) => page.evaluate(detail => {
+    window.dispatchEvent(new CustomEvent('fixture-peer-snapshot', { detail }));
+  }, { generation, age });
+
+  await page.goto('/?panel=mode-overview&mode=peer-refresh');
+  await page.getByRole('button', { name: '专业视图' }).click();
+  const alert = page.getByRole('region', { name: '需要处理' });
+  await expect(alert).toContainText('name1');
+  await alert.getByRole('button', { name: '查看原因' }).click();
+  const card = page.locator('.outbound-group-card[data-endpoint-tag="wg-a"]');
+  await card.locator('.outbound-group-trigger').click();
+  const row = card.locator('.outbound-peer-row');
+  await expect(row).toContainText('10.0.0.1/32');
+  await snapshot(1, 120000);
+  await expect(row).toContainText('2 分钟前');
+  expect(await reads()).toEqual([1, 1]);
+
+  await page.evaluate(() => window.dispatchEvent(new Event('fixture-endpoint-hold-read')));
+  await snapshot(2, 180000);
+  await expect.poll(reads).toEqual([2, 1]);
+  await expect(row).toContainText('Peer 1');
+  await expect(row).not.toContainText('name1');
+  await expect(row.locator('.outbound-ip-chip')).toHaveCount(0);
+  await page.evaluate(() => window.dispatchEvent(new Event('fixture-endpoint-release-read')));
+  await expect.poll(reads).toEqual([2, 2]);
+  await snapshot(3, 240000);
+  await expect(row).toContainText('10.0.0.3/32');
+  await page.evaluate(() => window.dispatchEvent(new Event('fixture-release-peer')));
+  await snapshot(3, 300000);
+  await expect(row).toContainText('5 分钟前');
+  await expect(row).toContainText('name3');
+  await expect(row.locator('.outbound-ip-chip')).toHaveText('10.0.0.3/32');
+  expect(await reads()).toEqual([3, 3]);
+});

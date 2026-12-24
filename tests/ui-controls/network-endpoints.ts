@@ -44,6 +44,7 @@ function observeTraffic() {
 // This fixture models the client overlay, never a kernel source-file save.
 const localOverrides: Record<string, {enabled?:boolean;directions?:NetworkEndpoint['allowed']}> = {};
 let readState={delay:0,catalogError:false,detailsError:false};
+let peerReads = 0;
 let holdCatalog = false;
 let releaseCatalog: (()=>void) | undefined;
 window.addEventListener('fixture-endpoint-hold-read',()=>{holdCatalog=true;});
@@ -126,6 +127,17 @@ export const endpointGateway: EndpointGateway = {
     return structuredClone(row);
   },
   async details(endpointId) {
+    if (params().get('mode') === 'peer-refresh') {
+      const request = ++peerReads;
+      window.dispatchEvent(new Event('fixture-peer-read'));
+      if (request === 2) {
+        await new Promise<void>(resolve => window.addEventListener('fixture-release-peer', () => resolve(), { once: true }));
+      }
+      return {
+        endpoint_id: endpointId, generation: 1, schema_id: 'zero.endpoint.wireguard.v1', schema_version: 1,
+        details: { peers: [{ peer_id: `name${request}`, allowed_ips: [`10.0.0.${request}/32`] }] },
+      };
+    }
     if(readState.delay)await new Promise(resolve=>setTimeout(resolve,readState.delay));
     if(readState.detailsError)throw {code:'connection_closed',message:'协议详情读取中断'};
     if (params().has('slow-observation')) await new Promise(resolve => setTimeout(resolve, 250));

@@ -9,6 +9,7 @@
   import type { GuiManagedTunStatus } from '$lib/types/tun';
 
   const scenario = new URLSearchParams(location.search).get('mode') ?? '';
+  let peerSnapshot = $state({ generation: 1, age: 60000 });
   let ready = $state(false);
   let action = $state('');
   let mode = $state<ProxyMode>('rule');
@@ -78,7 +79,13 @@
     overviewData.applyTrafficRateSample({ sampledAtUnixMs:at, stable:true, uploadBytesPerSec:80000, downloadBytesPerSec:500000, totalUploadBytes:12000000, totalDownloadBytes:320000000, connectionCount:4 });
   }
   $effect(() => {
-    Object.assign(guiState, { connection, connectionUpdatedAt:updatedAt, connectionError, coreOverview: scenario === 'kernel-degraded'
+    Object.assign(guiState, { connection, connectionUpdatedAt:updatedAt, connectionError, coreOverview: scenario === 'peer-refresh'
+      ? {
+          coreState: 'running', coreInstanceId: 'core-1', configGeneration: peerSnapshot.generation,
+          outboundDevices: [{ tag: 'wg-a', peerIndex: 0, state: 'degraded',
+            endpointResolutionFailed: true, lastHandshakeAgeMs: peerSnapshot.age }],
+        }
+      : scenario === 'kernel-degraded'
       ? {
           coreState: 'running',
           processAlive: true,
@@ -126,6 +133,10 @@
     ready=true;
   });
   onMount(() => {
+    const updatePeer = (event: Event) => {
+      peerSnapshot = (event as CustomEvent<typeof peerSnapshot>).detail;
+    };
+    window.addEventListener('fixture-peer-snapshot', updatePeer);
     const applyPolicies = (event: Event) => {
       groups = (event as CustomEvent<PolicyGroup[]>).detail;
       updatedAt=Date.now();
@@ -141,6 +152,7 @@
     overviewData.beginCaptureSession();
     overviewData.applyTrafficRateSample({sampledAtUnixMs:Date.now(),stable:true,uploadBytesPerSec:80000,downloadBytesPerSec:500000,totalUploadBytes:13000000,totalDownloadBytes:322000000,connectionCount:4});
     return () => {
+      window.removeEventListener('fixture-peer-snapshot', updatePeer);
       window.removeEventListener('fixture-traffic-sample',applySample);
       window.removeEventListener('fixture-policies',applyPolicies);
     };
