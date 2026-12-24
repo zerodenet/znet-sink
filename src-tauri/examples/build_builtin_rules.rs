@@ -189,20 +189,98 @@ fn convert_rules(
         .into_iter()
         .enumerate()
         .map(|(index, raw)| match kind {
-            SourceKind::Domain => {
-                let domain = raw
-                    .strip_prefix("+.")
-                    .or_else(|| raw.strip_prefix("*."))
-                    .or_else(|| raw.strip_prefix('.'))
-                    .ok_or_else(|| format!("unsupported domain entry at {index}: {raw}"))?;
-                Ok(Rule::DomainSuffix(domain.to_string()))
-            }
+            SourceKind::Domain => parse_domain_entry(index, &raw),
             SourceKind::Ip if raw.contains(':') => Ok(Rule::Ipv6Cidr(raw.parse()?)),
             SourceKind::Ip => Ok(Rule::Ipv4Cidr(raw.parse()?)),
         })
         .collect()
 }
 
+fn parse_domain_entry(index: usize, raw: &str) -> Result<Rule, Box<dyn std::error::Error>> {
+    let trimmed = raw.trim();
+    if let Some(domain) = trimmed
+        .strip_prefix("+.")
+        .or_else(|| trimmed.strip_prefix("*."))
+        .or_else(|| trimmed.strip_prefix('.'))
+    {
+        if domain.is_empty()
+            || domain.contains('*')
+            || domain.contains('+')
+            || domain.contains(',')
+            || domain.contains('/')
+            || domain.contains(':')
+            || domain.chars().any(char::is_whitespace)
+        {
+            return Err(format!("unsupported domain entry at {index}: {raw}").into());
+        }
+        return Ok(Rule::DomainSuffix(domain.to_string()));
+    }
+    if trimmed.is_empty()
+        || trimmed.contains('*')
+        || trimmed.contains('+')
+        || trimmed.contains(',')
+        || trimmed.contains('/')
+        || trimmed.contains(':')
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return Err(format!("unsupported domain entry at {index}: {raw}").into());
+    }
+    Ok(Rule::DomainExact(trimmed.to_string()))
+}
+
 fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_suffix_and_exact_domain_entries_and_rejects_invalid_syntax() {
+        let rules = convert_rules(
+            vec![
+                "+.example.com".to_string(),
+                "*.sub.example.net".to_string(),
+                ".dot.example.org".to_string(),
+                "account-cn.alibabacloud.com".to_string(),
+            ],
+            SourceKind::Domain,
+        )
+        .expect("domain entries should convert");
+
+        assert_eq!(
+            rules,
+            vec![
+                Rule::DomainSuffix("example.com".to_string()),
+                Rule::DomainSuffix("sub.example.net".to_string()),
+                Rule::DomainSuffix("dot.example.org".to_string()),
+                Rule::DomainExact("account-cn.alibabacloud.com".to_string()),
+            ]
+        );
+
+        let rule_set = RuleSet {
+            display_name: Some("test".to_string()),
+            rules,
+        };
+        let (compiled, report) = RuleSetCompiler
+            .compile(rule_set)
+            .expect("rule set should compile with exact and suffix domains");
+        assert_eq!(report.output_entries, 4);
+        let zrs = encode(&compiled).expect("zrs encode");
+        verify(&zrs, VerifyMode::FullChecksum).expect("zrs verify");
+
+        for invalid in [
+            "",
+            "+.",
+            "a.*.example.com",
+            "DOMAIN,example.com",
+            "http://a.com",
+        ] {
+            assert!(
+                convert_rules(vec![invalid.to_string()], SourceKind::Domain).is_err(),
+                "expected invalid entry to fail: {invalid}"
+            );
+        }
+    }
 }
