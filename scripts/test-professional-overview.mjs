@@ -742,6 +742,31 @@ test('outbound device health groups by tag, sorts by zero-based peerIndex, align
   assert.equal(mismatchedGen.MacHome.peers, undefined);
 });
 
+test('WireGuard health keeps public-key identities out of alerts and rejects conflicting peer mappings', () => {
+  const key = Buffer.alloc(32, 7).toString('base64');
+  const endpoint = { endpoint_id: 'wg', core_instance_id: 'core', generation: 3, protocol: 'wireguard', tag: 'WG', outbound_tags: ['WG'] };
+  const peer = { peer_index: 0, peer_id: `wireguard:${key}`, public_key: key, allowed_ips: ['192.0.2.1/32'] };
+  const metadata = (peers, endpoints = [endpoint]) => extractOutboundEndpointMetadata(
+    { endpoints },
+    new Map([['wg', { endpoint_id: 'wg', generation: 3, schema_id: 'zero.endpoint.wireguard.v1', schema_version: 1, details: { peers } }]]),
+    'core',
+  );
+  const outboundEndpointMetadata = metadata([peer]);
+  const model = buildOverview({
+    ...baseline(), outboundEndpointMetadata,
+    core: { coreState: 'running', coreInstanceId: 'core', outboundDevices: [
+      { tag: 'WG', peerIndex: 0, state: 'degraded', endpointResolutionFailed: false },
+    ] },
+  });
+  assert.equal(JSON.stringify(outboundEndpointMetadata).includes(key), false);
+  assert.equal(model.outboundDeviceGroups[0].peers[0].displayName, 'Peer 1');
+  assert.deepEqual(model.outboundDeviceGroups[0].peers[0].allowedIps, peer.allowed_ips);
+  assert.equal(model.findings.find(f => f.title === '出站设备健康异常')?.detail, 'WG Peer 1 连接退化');
+  assert.equal(metadata([{ ...peer, peer_id: key }]).WG.peers[0].peerId, null);
+  assert.equal(metadata([{ ...peer, peer_index: 1 }]).WG.peers, undefined);
+  assert.equal(metadata([peer], [endpoint, { ...endpoint, endpoint_id: 'other', tag: 'Other' }]).WG, undefined);
+});
+
 test('overview widget registry resolves defaults, filters unknown ids, and omits default overrides on save', () => {
   assert.deepEqual(resolveOverviewWidgets(undefined), [...DEFAULT_OVERVIEW_WIDGETS]);
   assert.deepEqual(resolveOverviewWidgets({}), [...DEFAULT_OVERVIEW_WIDGETS]);

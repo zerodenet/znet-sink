@@ -72,7 +72,7 @@
         generation: 3,
         peers: [
           { peerIndex: 0, peerId: 'Home-MBP', allowedIps: ['10.0.0.1/32'] },
-          { peerIndex: 1, peerId: null, allowedIps: ['10.0.0.4/32', '192.168.50.0/24', 'fd00:1::/64'] },
+          { peerIndex: 1, peerId: 'wireguard:' + btoa('x'.repeat(32)), allowedIps: ['10.0.0.4/32', '192.168.50.0/24', 'fd00:1::/64'] },
           { peerIndex: 2, peerId: null, allowedIps: ['10.0.0.2/32'] },
         ],
       },

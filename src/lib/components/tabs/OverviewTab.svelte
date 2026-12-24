@@ -1,6 +1,6 @@
 <script lang="ts">
   import { selectionMessage } from '$lib/services/apply-outcome';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { store } from '$lib/services/store.svelte';
   import { overviewData } from '$lib/services/overview-data.svelte';
   import { overviewTrafficTotals, formatOverviewBytes as formatBytes, formatOverviewSpeed as formatSpeed } from '$lib/services/overview-traffic';
@@ -34,49 +34,38 @@
   import { Check, CircleAlert, LoaderCircle, Power, RefreshCw } from '@lucide/svelte';
 
   let now = $state(Date.now());
-  let outboundEndpointMetadata = $state<Record<string, OutboundEndpointMetadata>>({});
   let outboundMetadataRefreshNonce = $state(0);
-  let outboundMetadataEpoch = 0;
-  let lastOutboundMetadataCoreId: string | undefined = undefined;
-
-  const outboundMetadataRequestKey = $derived.by(() => {
-    const ready = guiState.connection?.coreAvailable === true;
-    const devices = ready ? (guiState.coreOverview?.outboundDevices ?? []) : [];
-    if (!devices.length) return '';
-    const coreId = guiState.coreOverview?.coreInstanceId ?? guiState.connection?.coreInstanceId ?? '';
-    const configGen = guiState.coreOverview?.configGeneration ?? guiState.connection?.configGeneration ?? '';
-    const deviceKey = [...devices]
-      .map((device) => `${device.tag}:${device.peerIndex}`)
-      .sort()
-      .join(',');
-    return `${coreId}|${configGen}|${coreEvents.endpointTick}|${outboundMetadataRefreshNonce}|${deviceKey}`;
+  let loadedMetadata = $state<{ key: string; data: Record<string, OutboundEndpointMetadata> } | null>(null);
+  const outboundCoreId = $derived(guiState.coreOverview?.coreInstanceId ?? guiState.connection?.coreInstanceId);
+  const outboundDevices = $derived(guiState.coreOverview?.outboundDevices ?? []);
+  const outboundMetadataKey = $derived.by(() => {
+    if (!guiState.connection?.coreAvailable || !outboundCoreId || !outboundDevices.length) return '';
+    const generation = guiState.coreOverview?.configGeneration ?? guiState.connection?.configGeneration;
+    const identities = outboundDevices.map(device => JSON.stringify([device.tag, device.peerIndex])).sort();
+    return JSON.stringify([outboundCoreId, generation, coreEvents.endpointTick, identities]);
   });
+  // Never display the previous generation's IPs while the next lookup is pending.
+  const outboundEndpointMetadata = $derived(loadedMetadata?.key === outboundMetadataKey ? loadedMetadata.data : null);
 
   $effect(() => {
-    const requestKey = outboundMetadataRequestKey;
-    const requestId = ++outboundMetadataEpoch;
-    if (!requestKey) {
-      lastOutboundMetadataCoreId = undefined;
-      outboundEndpointMetadata = {};
+    const key = outboundMetadataKey;
+    if (!key) {
+      loadedMetadata = null;
       return;
     }
-    const coreId = guiState.coreOverview?.coreInstanceId ?? guiState.connection?.coreInstanceId;
-    if (lastOutboundMetadataCoreId !== undefined && lastOutboundMetadataCoreId !== coreId) {
-      outboundEndpointMetadata = {};
-    }
-    lastOutboundMetadataCoreId = coreId;
-    const tags = Array.from(new Set((guiState.coreOverview?.outboundDevices ?? []).map((device) => device.tag)));
-    void loadOutboundEndpointMetadata(tags, coreId, endpointGateway)
-      .then((metadata) => {
-        if (!disposed && requestId === outboundMetadataEpoch) {
-          outboundEndpointMetadata = metadata;
-        }
+    void outboundMetadataRefreshNonce;
+    // Health ages update frequently. Only the stable identity above or a manual
+    // refresh should trigger catalog/details IPC.
+    const tags = untrack(() => [...new Set(outboundDevices.map(device => device.tag))]);
+    let cancelled = false;
+    void loadOutboundEndpointMetadata(tags, outboundCoreId, endpointGateway)
+      .then(data => {
+        if (!cancelled) loadedMetadata = { key, data };
       })
       .catch(() => {
-        if (!disposed && requestId === outboundMetadataEpoch) {
-          outboundEndpointMetadata = {};
-        }
+        if (!cancelled) loadedMetadata = null;
       });
+    return () => { cancelled = true; };
   });
 
   const model = $derived(buildOverview({ now, connection: guiState.connection, connectionAt: guiState.connectionUpdatedAt,

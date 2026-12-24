@@ -476,6 +476,7 @@ test('outbound device health groups WireGuard peers by endpoint tag, aligns aler
   await expect(issueBar).toContainText('出站设备健康异常');
   await expect(issueBar).toContainText('MacHome Peer 2 端点地址解析失败');
   await expect(issueBar).not.toContainText('OfficeWG');
+  await expect(issueBar).not.toContainText(btoa('x'.repeat(32)));
 
   await issueBar.getByRole('button', { name: '查看原因', exact: true }).click();
   const dialog = page.getByRole('dialog');
@@ -526,6 +527,7 @@ test('outbound device health groups WireGuard peers by endpoint tag, aligns aler
   await expect(rows.nth(0)).toContainText('握手 1 分钟前 · 认证包 5 秒前');
 
   await expect(rows.nth(1)).toContainText('Peer 2');
+  await expect(dialog).not.toContainText(btoa('x'.repeat(32)));
   await expect(rows.nth(1)).toContainText('10.0.0.4/32');
   await expect(rows.nth(1)).toContainText('+2 个网段');
   await expect(rows.nth(1)).toContainText('连接退化');

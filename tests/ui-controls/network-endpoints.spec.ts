@@ -412,6 +412,7 @@ test('endpoint details retain long public facts at narrow widths and distinguish
   const row = page.getByRole('article', {name:'端点 wg-a', exact:true});
   await menu(row, '协议详情');
   const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { level: 4, name: 'Peer 1', exact: true })).toBeVisible();
   await expect(dialog).toContainText('q3b2T3yN7WvK5sR8dM1xP4cL6jH9aF0uE2nG5zB7kVQ=');
   await expect(dialog).toContainText('fd00:1234:5678:9abc::/64');
   for (const width of [752, 360]) {

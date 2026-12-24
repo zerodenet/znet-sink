@@ -158,7 +158,7 @@ export const endpointGateway: EndpointGateway = {
       };
     }
     return {endpoint_id:endpointId,generation:row.generation,schema_id:row.protocol==='wireguard'?'zero.endpoint.wireguard.v1':'zero.endpoint.future.v1',schema_version:1,
-      details:row.protocol==='wireguard'?{peers:[{peer_id:'peer-1',public_key:params().has('long-details') ? 'q3b2T3yN7WvK5sR8dM1xP4cL6jH9aF0uE2nG5zB7kVQ=' : 'public-only',allowed_ips:params().has('long-details') ? ['10.0.0.0/24','fd00:1234:5678:9abc::/64'] : ['10.0.0.0/24'],configured_endpoint:params().has('long-details') ? 'wireguard.' + 'long-hostname.'.repeat(6) + 'example.test:51820' : configuredPeer,authenticated_endpoint:null,source_known:null,health:null}]}:{connected:null}};
+      details:row.protocol==='wireguard'?{peers:[{peer_id:params().has('long-details') ? 'wireguard:q3b2T3yN7WvK5sR8dM1xP4cL6jH9aF0uE2nG5zB7kVQ=' : 'peer-1',public_key:params().has('long-details') ? 'q3b2T3yN7WvK5sR8dM1xP4cL6jH9aF0uE2nG5zB7kVQ=' : 'public-only',allowed_ips:params().has('long-details') ? ['10.0.0.0/24','fd00:1234:5678:9abc::/64'] : ['10.0.0.0/24'],configured_endpoint:params().has('long-details') ? 'wireguard.' + 'long-hostname.'.repeat(6) + 'example.test:51820' : configuredPeer,authenticated_endpoint:null,source_known:null,health:null}]}:{connected:null}};
   },
 };
 

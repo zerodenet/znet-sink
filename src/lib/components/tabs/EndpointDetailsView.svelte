@@ -1,5 +1,6 @@
 <script lang="ts">
   import { KeyRound, Network, Clock3, ShieldCheck, ChevronRight, Globe, Server, AlertTriangle } from '@lucide/svelte';
+  import { wireGuardPeerLabel } from '$lib/features/endpoints/peer-label';
   import type { EndpointDetails } from '$lib/features/endpoints/types';
   let { snapshot }: { snapshot: EndpointDetails } = $props();
   type WireGuardPeer = {
@@ -100,7 +101,7 @@
     <section class="peer" aria-label={`Peer ${index + 1}`}>
       <div class="peer-heading">
         <span class="peer-icon"><Network size={17} /></span>
-        <h4>{peer.peer_id?.trim() || `Peer ${index + 1}`}</h4>
+        <h4>{wireGuardPeerLabel(index, peer.peer_id)}</h4>
         <span class="health" title="内核报告的健康事实">{peer.health?.state === 'healthy' ? '健康' : peer.health?.state === 'degraded' ? '降级' : peer.health?.state ?? '健康未知'}</span>
       </div>
       <dl class="peer-fields">

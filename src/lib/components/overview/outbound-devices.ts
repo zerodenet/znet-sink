@@ -1,3 +1,4 @@
+import { wireGuardPeerAlias, wireGuardPeerLabel } from '$lib/features/endpoints/peer-label';
 import type { EndpointCatalog, EndpointDetails, EndpointGateway, NetworkEndpoint } from '$lib/features/endpoints/types';
 import { healthAgeLabel, outboundDeviceStateLabel } from '$lib/services/kernel-health';
 import type { GuiOutboundDeviceHealth } from '$lib/types/gui-api';
@@ -66,6 +67,7 @@ export interface OutboundDeviceGroup {
 
 type RawWireGuardPeerDetails = {
   peer_id?: unknown;
+  peer_index?: unknown;
   allowed_ips?: unknown;
 };
 
@@ -86,9 +88,7 @@ export function formatOutboundPeerLabel(
   peerIndex: number,
   peerMeta?: Pick<OutboundEndpointPeerMeta, 'peerId'> | null,
 ): string {
-  const peerId = peerMeta?.peerId?.trim();
-  if (peerId) return peerId;
-  return `Peer ${peerIndex + 1}`;
+  return wireGuardPeerLabel(peerIndex, peerMeta?.peerId);
 }
 
 function normalizeAllowedIps(raw: unknown): string[] {
@@ -117,62 +117,39 @@ function extractVerifiedWireGuardPeers(
   const rawPeers = (details.details as { peers?: unknown }).peers;
   if (!Array.isArray(rawPeers)) return undefined;
 
-  return rawPeers.map((item, peerIndex) => {
-    const peer = item && typeof item === 'object' ? (item as RawWireGuardPeerDetails) : null;
-    const peerId = typeof peer?.peer_id === 'string' && peer.peer_id.trim().length > 0
-      ? peer.peer_id.trim()
-      : null;
-    return {
+  const peers: OutboundEndpointPeerMeta[] = [];
+  for (const [peerIndex, item] of rawPeers.entries()) {
+    if (!item || typeof item !== 'object') return undefined;
+    const peer = item as RawWireGuardPeerDetails;
+    // Older details are positional. If an explicit index disagrees, the
+    // snapshot cannot be safely joined to health or to the details view.
+    if (peer.peer_index !== undefined && peer.peer_index !== peerIndex) return undefined;
+    peers.push({
       peerIndex,
-      peerId,
-      allowedIps: normalizeAllowedIps(peer?.allowed_ips),
-    };
-  });
+      peerId: wireGuardPeerAlias(peer.peer_id),
+      allowedIps: normalizeAllowedIps(peer.allowed_ips),
+    });
+  }
+  return peers;
 }
 
 function matchEndpointsByTag(
   endpoints: readonly NetworkEndpoint[],
   expectedCoreInstanceId?: string | null,
 ): Map<string, NetworkEndpoint> {
-  const eligible = endpoints.filter(
-    (endpoint) =>
-      !expectedCoreInstanceId
-      || !endpoint.core_instance_id
-      || endpoint.core_instance_id === expectedCoreInstanceId,
-  );
-  const directMatches = new Map<string, NetworkEndpoint[]>();
-  const outboundTagMatches = new Map<string, NetworkEndpoint[]>();
-
-  for (const endpoint of eligible) {
-    const primaryTag = endpoint.tag?.trim();
-    if (primaryTag) {
-      const list = directMatches.get(primaryTag);
-      if (list) list.push(endpoint);
-      else directMatches.set(primaryTag, [endpoint]);
-    }
-    const seenOutbound = new Set<string>();
-    for (const rawOutboundTag of endpoint.outbound_tags ?? []) {
-      const outboundTag = rawOutboundTag?.trim();
-      if (!outboundTag || seenOutbound.has(outboundTag)) continue;
-      seenOutbound.add(outboundTag);
-      const list = outboundTagMatches.get(outboundTag);
-      if (list) list.push(endpoint);
-      else outboundTagMatches.set(outboundTag, [endpoint]);
-    }
-  }
-
   const resolved = new Map<string, NetworkEndpoint>();
-  const allKeys = new Set<string>([...directMatches.keys(), ...outboundTagMatches.keys()]);
-  for (const key of allKeys) {
-    const direct = directMatches.get(key) ?? [];
-    if (direct.length === 1) {
-      resolved.set(key, direct[0]);
-      continue;
-    }
-    if (direct.length > 1) continue;
-    const byOutbound = outboundTagMatches.get(key) ?? [];
-    if (byOutbound.length === 1) {
-      resolved.set(key, byOutbound[0]);
+  const ambiguous = new Set<string>();
+  for (const endpoint of endpoints) {
+    if (!expectedCoreInstanceId || endpoint.core_instance_id !== expectedCoreInstanceId) continue;
+    const tags = new Set([endpoint.tag, ...(endpoint.outbound_tags ?? [])]);
+    for (const tag of tags) {
+      if (!tag || ambiguous.has(tag)) continue;
+      if (resolved.has(tag)) {
+        resolved.delete(tag);
+        ambiguous.add(tag);
+      } else {
+        resolved.set(tag, endpoint);
+      }
     }
   }
   return resolved;
@@ -205,8 +182,8 @@ export async function loadOutboundEndpointMetadata(
   expectedCoreInstanceId: string | null | undefined,
   gateway: Pick<EndpointGateway, 'catalog' | 'details'>,
 ): Promise<Record<string, OutboundEndpointMetadata>> {
-  const wantedTags = new Set(tags.map((tag) => tag.trim()).filter(Boolean));
-  if (wantedTags.size === 0) return {};
+  const wantedTags = new Set(tags.filter(Boolean));
+  if (!expectedCoreInstanceId || wantedTags.size === 0) return {};
 
   const catalog = await gateway.catalog();
   const matched = matchEndpointsByTag(catalog.endpoints ?? [], expectedCoreInstanceId);
@@ -238,16 +215,8 @@ export async function loadOutboundEndpointMetadata(
 function buildVerifiedPeerMetaMap(
   devices: readonly GuiOutboundDeviceHealth[],
   metadata: OutboundEndpointMetadata | null | undefined,
-  expectedCoreInstanceId?: string | null,
 ): Map<number, OutboundEndpointPeerMeta> | null {
   if (!metadata?.peers) return null;
-  if (
-    expectedCoreInstanceId
-    && metadata.coreInstanceId
-    && metadata.coreInstanceId !== expectedCoreInstanceId
-  ) {
-    return null;
-  }
 
   const peerMap = new Map<number, OutboundEndpointPeerMeta>();
   for (const peer of metadata.peers) {
@@ -304,10 +273,10 @@ export function groupOutboundDevices(
 
     const rawMetadata = metadataByTag?.[tag] ?? null;
     const metadata = rawMetadata
-      && (!expectedCoreInstanceId || !rawMetadata.coreInstanceId || rawMetadata.coreInstanceId === expectedCoreInstanceId)
+      && rawMetadata.tag === tag && expectedCoreInstanceId && rawMetadata.coreInstanceId === expectedCoreInstanceId
       ? rawMetadata
       : null;
-    const peerMetaMap = buildVerifiedPeerMetaMap(sortedDevices, metadata, expectedCoreInstanceId);
+    const peerMetaMap = buildVerifiedPeerMetaMap(sortedDevices, metadata);
 
     const seenPeerIndexCount = new Map<number, number>();
     let endpointUnresolvedCount = 0;
