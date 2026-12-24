@@ -110,37 +110,37 @@
         <div>
           <h4 class="text-xs font-medium text-foreground mb-2">协议能力矩阵</h4>
           <div class="overflow-x-auto">
-            <table class="w-full text-[10px]">
+            <table class="w-full text-[10px]" aria-label="协议能力矩阵">
               <thead>
                 <tr class="text-muted-foreground border-b border-card-border">
-                  <th class="text-left py-1 pr-2">协议</th>
-                  <th class="text-center py-1 px-1">状态</th>
-                  <th class="text-center py-1 px-1">已编译</th>
-                  <th class="text-center py-1 px-1">入站TCP</th>
-                  <th class="text-center py-1 px-1">入站UDP</th>
-                  <th class="text-center py-1 px-1">出站TCP</th>
-                  <th class="text-center py-1 px-1">出站UDP</th>
-                  <th class="text-center py-1 px-1">MUX</th>
-                  <th class="text-left py-1 pl-2">限制</th>
+                  <th class="text-left py-1.5 pr-3 whitespace-nowrap">协议</th>
+                  <th class="text-center py-1.5 px-2 whitespace-nowrap">状态</th>
+                  <th class="text-center py-1.5 px-2 whitespace-nowrap">已编译</th>
+                  <th class="text-center py-1.5 px-2 whitespace-nowrap">入站TCP</th>
+                  <th class="text-center py-1.5 px-2 whitespace-nowrap">入站UDP</th>
+                  <th class="text-center py-1.5 px-2 whitespace-nowrap">出站TCP</th>
+                  <th class="text-center py-1.5 px-2 whitespace-nowrap">出站UDP</th>
+                  <th class="text-center py-1.5 px-2 whitespace-nowrap">MUX</th>
+                  <th class="text-left py-1.5 pl-3 whitespace-nowrap">限制</th>
                 </tr>
               </thead>
               <tbody>
                 {#each kernelCaps.protocols as proto (proto.name)}
                   <tr class="border-b border-card-border/50">
-                    <td class="py-1 pr-2 font-medium text-foreground" title={proto.compatibilityBaseline ?? ''}>{proto.name}</td>
-                    <td class="py-1 px-1 text-center">
-                      <span class="inline-flex items-center gap-1">
-                        <span class="w-1.5 h-1.5 rounded-full {statusColor(proto.status)}"></span>
-                        {statusLabel(proto.status)}
+                    <td class="py-1.5 pr-3 font-medium text-foreground whitespace-nowrap" title={proto.compatibilityBaseline ?? ''}>{proto.name}</td>
+                    <td class="py-1.5 px-2 text-center whitespace-nowrap">
+                      <span class="status-badge inline-flex items-center gap-1.5 whitespace-nowrap">
+                        <span class="status-dot w-1.5 h-1.5 rounded-full shrink-0 {statusColor(proto.status)}"></span>
+                        <span>{statusLabel(proto.status)}</span>
                       </span>
                     </td>
-                    <td class="py-1 px-1 text-center">{proto.compiled == null ? '未知' : proto.compiled ? '是' : '否'}</td>
-                    <td class="py-1 px-1 text-center" title={capabilityStateTitle(proto.inboundTcpState)}>{proto.inboundTcp ? '✓' : '—'}</td>
-                    <td class="py-1 px-1 text-center" title={capabilityStateTitle(proto.inboundUdpState)}>{proto.inboundUdp ? '✓' : '—'}</td>
-                    <td class="py-1 px-1 text-center" title={capabilityStateTitle(proto.outboundTcpState)}>{proto.outboundTcp ? '✓' : '—'}</td>
-                    <td class="py-1 px-1 text-center" title={capabilityStateTitle(proto.outboundUdpState)}>{proto.outboundUdp ? '✓' : '—'}</td>
-                    <td class="py-1 px-1 text-center" title={capabilityStateTitle(proto.muxState)}>{proto.mux ? '✓' : '—'}</td>
-                    <td class="py-1 pl-2 text-muted-foreground">
+                    <td class="py-1.5 px-2 text-center whitespace-nowrap">{proto.compiled == null ? '未知' : proto.compiled ? '是' : '否'}</td>
+                    <td class="py-1.5 px-2 text-center whitespace-nowrap" title={capabilityStateTitle(proto.inboundTcpState)}>{proto.inboundTcp ? '✓' : '—'}</td>
+                    <td class="py-1.5 px-2 text-center whitespace-nowrap" title={capabilityStateTitle(proto.inboundUdpState)}>{proto.inboundUdp ? '✓' : '—'}</td>
+                    <td class="py-1.5 px-2 text-center whitespace-nowrap" title={capabilityStateTitle(proto.outboundTcpState)}>{proto.outboundTcp ? '✓' : '—'}</td>
+                    <td class="py-1.5 px-2 text-center whitespace-nowrap" title={capabilityStateTitle(proto.outboundUdpState)}>{proto.outboundUdp ? '✓' : '—'}</td>
+                    <td class="py-1.5 px-2 text-center whitespace-nowrap" title={capabilityStateTitle(proto.muxState)}>{proto.mux ? '✓' : '—'}</td>
+                    <td class="py-1.5 pl-3 text-muted-foreground min-w-[180px] [overflow-wrap:anywhere]">
                       {#if proto.limitations.length > 0}
                         {proto.limitations.join(', ')}
                       {:else}
@@ -247,22 +247,22 @@
             <table class="w-full text-[10px]" aria-label="隧道设备状态">
               <thead>
                 <tr class="text-muted-foreground border-b border-card-border">
-                  <th class="text-left py-1 pr-2">出站 / Peer</th>
-                  <th class="text-left py-1 px-2">状态</th>
-                  <th class="text-left py-1 px-2">最近握手</th>
-                  <th class="text-left py-1 px-2">最近认证数据</th>
+                  <th class="text-left py-1.5 pr-3 whitespace-nowrap">出站 / Peer</th>
+                  <th class="text-left py-1.5 px-2 whitespace-nowrap">状态</th>
+                  <th class="text-left py-1.5 px-2 whitespace-nowrap">最近握手</th>
+                  <th class="text-left py-1.5 px-2 whitespace-nowrap">最近认证数据</th>
                 </tr>
               </thead>
               <tbody>
                 {#each health.outboundDevices as device, index (index)}
                   <tr class="border-b border-card-border/50">
-                    <td class="py-1 pr-2">{device.tag} / {device.peerIndex + 1}</td>
-                    <td class="py-1 px-2">
+                    <td class="py-1.5 pr-3 whitespace-nowrap">{device.tag} / {device.peerIndex + 1}</td>
+                    <td class="py-1.5 px-2">
                       {outboundDeviceStateLabel(device)}
                       {#if device.endpointResolutionFailed}<span class="text-destructive">；最近端点解析失败</span>{/if}
                     </td>
-                    <td class="py-1 px-2">{healthAgeLabel(device.lastHandshakeAgeMs)}</td>
-                    <td class="py-1 px-2">{healthAgeLabel(device.lastAuthenticatedPacketAgeMs)}</td>
+                    <td class="py-1.5 px-2 whitespace-nowrap">{healthAgeLabel(device.lastHandshakeAgeMs)}</td>
+                    <td class="py-1.5 px-2 whitespace-nowrap">{healthAgeLabel(device.lastAuthenticatedPacketAgeMs)}</td>
                   </tr>
                 {/each}
               </tbody>
@@ -333,7 +333,7 @@
                 <div class="bg-muted/30 border border-card-border rounded-lg p-2 flex flex-col gap-1">
                   <div class="flex items-center justify-between">
                     <span class="text-[11px] font-medium text-foreground">{item.key}</span>
-                    <div class="w-1.5 h-1.5 rounded-full {item.enabled ? 'bg-green-500' : 'bg-muted'}"></div>
+                    <div class="w-1.5 h-1.5 rounded-full shrink-0 {item.enabled ? 'bg-green-500' : 'bg-muted'}"></div>
                   </div>
                 </div>
               {/each}
@@ -350,7 +350,7 @@
                 <div class="bg-muted/30 border border-card-border rounded-lg p-2 flex flex-col gap-1">
                   <div class="flex items-center justify-between">
                     <span class="text-[11px] font-medium text-foreground">{item.key}</span>
-                    <div class="w-1.5 h-1.5 rounded-full {item.enabled ? 'bg-green-500' : 'bg-yellow-500'}"></div>
+                    <div class="w-1.5 h-1.5 rounded-full shrink-0 {item.enabled ? 'bg-green-500' : 'bg-yellow-500'}"></div>
                   </div>
                   {#if item.reason}
                     <span class="text-[10.5px] text-muted-foreground">{item.reason}</span>

@@ -37,3 +37,59 @@ test('an opt-in protocol not compiled into the kernel is shown explicitly', asyn
   await expect(protocol.getByRole('cell').nth(2)).toHaveText('否');
   await expect(protocol.getByRole('cell').nth(3)).toHaveText('—');
 });
+
+for (const [theme, width, height] of [
+  ['light', 1200, 800],
+  ['dark', 900, 650],
+] as const) {
+  test(`protocol matrix keeps status badges single-line and circular dots un-squished with long limitations (${theme} ${width}x${height})`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height });
+    await page.goto(`/?panel=capabilities&long-limitations&theme=${theme}`);
+
+    const table = page.getByRole('table', { name: '协议能力矩阵' });
+    await expect(table).toBeVisible();
+    await expect(table).toContainText('不支持');
+    await expect(table).toContainText('inbound_tailnet_connections_require_endpoint_directions_inbound');
+
+    const layout = await table.evaluate((tableEl) => {
+      const headers = Array.from(tableEl.querySelectorAll('thead th')).map((th) => {
+        const rect = th.getBoundingClientRect();
+        const lineHeight = parseFloat(getComputedStyle(th).lineHeight) || 15;
+        return { text: th.textContent?.trim() ?? '', height: rect.height, maxSingleLine: lineHeight * 1.9 + 12 };
+      });
+      const statuses = Array.from(tableEl.querySelectorAll('.status-badge')).map((badge) => {
+        const dot = badge.querySelector('.status-dot') as HTMLElement;
+        const label = badge.querySelector('span:last-child') as HTMLElement;
+        const dotRect = dot.getBoundingClientRect();
+        const labelRect = label.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(label);
+        return {
+          text: label.textContent?.trim() ?? '',
+          lineCount: range.getClientRects().length,
+          labelHeight: labelRect.height,
+          dotWidth: dotRect.width,
+          dotHeight: dotRect.height,
+        };
+      });
+      return {
+        headers,
+        statuses,
+        bodyOverflows: document.body.scrollWidth > document.body.clientWidth + 1,
+      };
+    });
+
+    expect(layout.bodyOverflows).toBe(false);
+    for (const header of layout.headers) {
+      expect(header.height, `header "${header.text}" wrapped`).toBeLessThanOrEqual(header.maxSingleLine);
+    }
+    expect(layout.statuses.length).toBe(4);
+    for (const status of layout.statuses) {
+      expect(status.lineCount, `status "${status.text}" wrapped vertically`).toBe(1);
+      expect(Math.abs(status.dotWidth - status.dotHeight), `dot for "${status.text}" squished`).toBeLessThan(0.5);
+      expect(status.dotWidth).toBeGreaterThanOrEqual(5.5);
+    }
+
+    await page.screenshot({ path: testInfo.outputPath(`capabilities-matrix-${theme}.png`) });
+  });
+}
