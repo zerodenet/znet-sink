@@ -32,6 +32,38 @@ export function nodeRecoverySnapshot(): NodeScreenSnapshot {
 export function sharedProbeSnapshot(): NodeScreenSnapshot {
   observedAt ||= Date.now();
   const scope = { profileId: 'fixture', configRevision: 1, coreInstanceId: 1 };
+  const params = new URLSearchParams(location.search);
+  if (params.has('long-exit')) {
+    const exitTag = '🇯🇵 日本 SS [0x01] [IX]';
+    const siblingTag = '🇯🇵 日本 SS [0x01] [Lite]';
+    const groups = [
+      { tag: 'AI Suite', kind: 'selector', selected: siblingTag, memberTags: ['节点选择', siblingTag, exitTag] },
+      { tag: '节点选择', kind: 'selector', selected: exitTag, memberTags: [exitTag, siblingTag] },
+    ].map(group => ({ ...group, id: { ...scope, tag: group.tag }, runtimeAvailable: true, available: true }));
+    return {
+      revision: 1, scope, sourceStatus: 'ready', groups, activeProbeJobs: [], probeMode: 'shared',
+      sharedProbes: {
+        coreInstanceId: 'kernel', configGeneration: '1', networkGeneration: '1', version: '1',
+        actualTargets: { '节点选择': exitTag, [siblingTag]: siblingTag, [exitTag]: exitTag },
+        decisions: [],
+      },
+      nodes: [
+        { tag: '节点选择', protocol: 'selector', latencyMs: 146, udp: false },
+        { tag: siblingTag, protocol: 'shadowsocks', latencyMs: 770, udp: true },
+        { tag: exitTag, protocol: 'shadowsocks', latencyMs: 146, udp: true },
+      ].map(({ tag, protocol, latencyMs, udp }) => ({
+        id: { ...scope, tag }, tag, protocol, udp,
+        groupTags: ['AI Suite'], selectedIn: tag === siblingTag ? ['AI Suite'] : [],
+        runtimeAvailable: true, actionValid: true, activeProbeJobIds: [],
+        alive: true, latencyMs, lastObservedAtUnixMs: observedAt - 120_000,
+        history: [{
+          scope, targetTag: tag, selectedTag: tag === '节点选择' ? exitTag : undefined,
+          observedAtUnixMs: observedAt - 120_000, latencyMs, reachable: true,
+          source: 'manual_outbound', jobKind: 'outbound',
+        }],
+      })),
+    };
+  }
   const selected = recovered ? 'B' : 'A';
   const groups = [
     { tag: 'AI Suite', kind: 'selector', selected: 'A', memberTags: ['auto','A','B'] },

@@ -9,6 +9,7 @@
     gradeDelay,
     getProbeTimeStyle,
     getGroupKindStyle,
+    parseNodeName,
   } from '$lib/services/node-utils';
 
   interface Props {
@@ -49,6 +50,11 @@
   const protocolStyle = $derived(getProtocolStyle(node.protocol));
   const chips = $derived(getNodeChips(node));
   const probeTimeState = $derived(getProbeTimeStyle(node.lastProbeAt, now));
+  const actualTarget = $derived(
+    node.actualTarget && node.actualTarget !== node.tag
+      ? parseNodeName(node.actualTarget)
+      : null,
+  );
 </script>
 
 <div class="node-row {isActive ? 'active' : ''}" role="listitem">
@@ -82,8 +88,20 @@
       </span>
       <div class="node-meta">
         <span class="proto-label">{getGroupKindStyle(node.protocol)?.label ?? protocolStyle.label}</span>
-        {#if node.actualTarget && node.actualTarget !== node.tag}
-          <span class="actual-target" title={node.actualTarget}>出口 {node.actualTarget}</span>
+        {#if actualTarget}
+          <span class="actual-target" title={`出口 ${node.actualTarget}`}>
+            <span class="actual-target-label">出口</span>
+            {#if actualTarget.flagCode}
+              <span
+                class="actual-target-flag fi fi-{actualTarget.flagCode.toLowerCase()}"
+                role="img"
+                aria-label="国旗 {actualTarget.flagCode}"
+              ></span>
+            {:else if actualTarget.emoji}
+              <span class="actual-target-emoji">{actualTarget.emoji}</span>
+            {/if}
+            <span class="actual-target-name">{actualTarget.cleanName}</span>
+          </span>
         {/if}
         {#each chips as chip (chip.key)}
           <span class="attr-chip tone-{chip.tone}" title={chip.title}>{chip.label}</span>
@@ -149,7 +167,43 @@
 </div>
 
 <style>
-  .actual-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .actual-target {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+    max-width: 100%;
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 1.3;
+    color: var(--muted-foreground);
+  }
+
+  .actual-target-label {
+    flex-shrink: 0;
+  }
+
+  .actual-target-flag {
+    display: inline-block;
+    width: 13px;
+    height: 9.75px;
+    border-radius: 1.5px;
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--border) 82%, transparent);
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .actual-target-emoji {
+    flex-shrink: 0;
+    font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  }
+
+  .actual-target-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .node-row {
     display: flex;
     align-items: center;
@@ -269,6 +323,7 @@
     align-items: center;
     gap: 5px;
     flex-wrap: wrap;
+    min-width: 0;
   }
 
   .proto-label {

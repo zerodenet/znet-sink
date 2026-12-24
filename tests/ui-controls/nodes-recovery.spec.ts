@@ -54,3 +54,55 @@ for (const [view,theme,width,height] of [['grid','light',1200,800],['list','dark
     await page.screenshot({path:testInfo.outputPath('decision.png')});
   });
 }
+
+for (const [view, theme, width, height] of [
+  ['grid', 'light', 1200, 800],
+  ['grid', 'dark', 900, 650],
+  ['list', 'light', 1200, 800],
+  ['list', 'dark', 900, 650],
+] as const) {
+  test(`actual target uses secondary typography, bundled flag, and stays clear in ${view} (${theme})`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height });
+    await page.goto(`/?panel=nodes&shared-probes&long-exit&theme=${theme}`);
+    if (view === 'list') await page.getByTitle('列表视图').click();
+
+    const row = page.locator(view === 'grid' ? '.grid-card-wrap' : '.node-row').first();
+    const title = row.locator(view === 'grid' ? '.grid-card-name' : '.node-name');
+    const actualTarget = row.locator('.actual-target');
+
+    await expect(actualTarget).toBeVisible();
+    await expect(actualTarget).toContainText('出口');
+    await expect(actualTarget).toContainText('日本 SS [0x01] [IX]');
+    await expect(actualTarget.locator('.actual-target-flag.fi-jp')).toBeVisible();
+
+    const metrics = await row.evaluate((el, currentView) => {
+      const titleEl = el.querySelector(currentView === 'grid' ? '.grid-card-name' : '.node-name') as HTMLElement;
+      const targetEl = el.querySelector('.actual-target') as HTMLElement;
+      const footerEl = el.querySelector('.grid-history-trigger') as HTMLElement | null;
+      const cardRect = el.getBoundingClientRect();
+      const targetRect = targetEl.getBoundingClientRect();
+      const footerRect = footerEl?.getBoundingClientRect();
+      return {
+        titleFontSize: parseFloat(getComputedStyle(titleEl).fontSize),
+        targetFontSize: parseFloat(getComputedStyle(targetEl).fontSize),
+        titleColor: getComputedStyle(titleEl).color,
+        targetColor: getComputedStyle(targetEl).color,
+        targetRight: targetRect.right,
+        cardRight: cardRect.right,
+        targetBottom: targetRect.bottom,
+        footerTop: footerRect?.top ?? null,
+      };
+    }, view);
+
+    expect(metrics.targetFontSize).toBeLessThan(metrics.titleFontSize);
+    expect(metrics.targetFontSize).toBeLessThanOrEqual(11);
+    expect(metrics.targetColor).not.toBe(metrics.titleColor);
+    expect(metrics.targetRight).toBeLessThanOrEqual(metrics.cardRight);
+    if (view === 'grid') {
+      expect(metrics.footerTop).not.toBeNull();
+      expect(metrics.targetBottom).toBeLessThanOrEqual(metrics.footerTop! - 4);
+    }
+
+    await page.screenshot({ path: testInfo.outputPath(`actual-target-${view}-${theme}.png`) });
+  });
+}
