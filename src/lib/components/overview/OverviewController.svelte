@@ -37,11 +37,13 @@
     trafficUnavailable,
     trafficStatusLabel = null,
     trafficRecovering = false,
+    onRefreshOutboundMetadata,
   }: {
     model: OverviewModel;
     trafficUnavailable: string | null;
     trafficStatusLabel?: string | null;
     trafficRecovering?: boolean;
+    onRefreshOutboundMetadata?: () => void;
   } = $props();
   let profiles = $state<ProxyConfig[]>([]);
   let activeConfigId = $state<string | null>(null);
@@ -167,6 +169,7 @@
   const actions: OverviewActions = {
     navigate,
     refresh: () => run('checks', async () => {
+      onRefreshOutboundMetadata?.();
       await Promise.all([
         guiState.refreshAll(),
         guiState.probeNetwork(),

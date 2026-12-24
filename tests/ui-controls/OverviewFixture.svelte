@@ -38,6 +38,46 @@
   if (scenario === 'nested-policy') input.groups.unshift({ name: '节点选择', kind: 'selector', selected: '自动选择', outbounds: [{tag:'自动选择',type:'urltest'}] });
   if (scenario === 'empty') { input.groups = []; input.selfTest = null; }
   if (scenario === 'ipv4-only-network' || scenario === 'ipv6-required') { input.tun!.ipv6Egress = { availability:'unavailable' }; input.tun!.addressFamilyPolicy = scenario === 'ipv6-required' ? 'ipv6_only' : 'prefer_ipv4'; }
+  if (scenario === 'outbound-health') {
+    input.core = {
+      ...input.core!,
+      coreInstanceId: 'inst-wg-1',
+      outboundDevices: [
+        // Deliberately out-of-order peerIndex to verify zero-based sorting & matching.
+        { tag: 'MacHome', peerIndex: 2, state: 'awaiting_handshake', endpointResolutionFailed: false },
+        { tag: 'OfficeWG', peerIndex: 0, state: 'awaiting_handshake', endpointResolutionFailed: false },
+        {
+          tag: 'MacHome',
+          peerIndex: 0,
+          state: 'reachable',
+          lastHandshakeAgeMs: 60_000,
+          lastAuthenticatedPacketAgeMs: 5_000,
+          endpointResolutionFailed: false,
+        },
+        {
+          tag: 'MacHome',
+          peerIndex: 1,
+          state: 'degraded',
+          lastHandshakeAgeMs: 120_000,
+          lastAuthenticatedPacketAgeMs: 64 * 60_000,
+          endpointResolutionFailed: true,
+        },
+      ],
+    };
+    input.outboundEndpointMetadata = {
+      MacHome: {
+        tag: 'MacHome',
+        protocol: 'wireguard',
+        coreInstanceId: 'inst-wg-1',
+        generation: 3,
+        peers: [
+          { peerIndex: 0, peerId: 'Home-MBP', allowedIps: ['10.0.0.1/32'] },
+          { peerIndex: 1, peerId: null, allowedIps: ['10.0.0.4/32', '192.168.50.0/24', 'fd00:1::/64'] },
+          { peerIndex: 2, peerId: null, allowedIps: ['10.0.0.2/32'] },
+        ],
+      },
+    };
+  }
   if (scenario === 'v2-widgets') {
     input.deviceLoad = {
       coreInstanceId: 'inst-demo',
@@ -142,6 +182,49 @@
     setTun: (enabled) => { void operations.run('tun', () => change(() => { input.tun!.enabled = input.tun!.desiredEnabled = input.tun!.healthy = enabled; })); },
   };
   onDestroy(() => operations.destroy());
+  $effect(() => {
+    if (scenario !== 'outbound-health') return;
+    const onRefresh = () => {
+      const nextNow = Date.now();
+      input = {
+        ...input,
+        now: nextNow,
+        connectionAt: nextNow,
+        core: {
+          ...input.core!,
+          outboundDevices: [
+            {
+              tag: 'MacHome',
+              peerIndex: 2,
+              state: 'recently_handshaken',
+              lastHandshakeAgeMs: 12_000,
+              lastAuthenticatedPacketAgeMs: 18_000,
+              endpointResolutionFailed: false,
+            },
+            { tag: 'OfficeWG', peerIndex: 0, state: 'awaiting_handshake', endpointResolutionFailed: false },
+            {
+              tag: 'MacHome',
+              peerIndex: 0,
+              state: 'reachable',
+              lastHandshakeAgeMs: 8_000,
+              lastAuthenticatedPacketAgeMs: 2_000,
+              endpointResolutionFailed: false,
+            },
+            {
+              tag: 'MacHome',
+              peerIndex: 1,
+              state: 'degraded',
+              lastHandshakeAgeMs: 180_000,
+              lastAuthenticatedPacketAgeMs: 65 * 60_000,
+              endpointResolutionFailed: true,
+            },
+          ],
+        },
+      };
+    };
+    window.addEventListener('fixture-outbound-refresh', onRefresh);
+    return () => window.removeEventListener('fixture-outbound-refresh', onRefresh);
+  });
 </script>
 <ProfessionalOverview bind:this={view} {model} {profiles} {network} feedback={operations.feedback} {actions} {busy} refreshing={operations.feedback.pending === 'checks'} canDisableTun={input.tun?.enabled || input.tun?.desiredEnabled} {widgets} {widgetData} onSaveWidgets={scenario === 'v2-widgets' ? async (next) => { widgets = next; action = `widgets:${next.join(',')}`; } : undefined}>
   {#snippet core()}<CoreStatusCard {busy} stateUnknown={model.stale} onToggleSystemProxy={()=>{void operations.run('system-proxy', () => change(() => { input.connection!.systemProxyEnabled = !input.connection!.systemProxyEnabled; action='system-proxy'; }));}} />{/snippet}

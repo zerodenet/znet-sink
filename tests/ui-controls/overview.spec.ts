@@ -466,3 +466,105 @@ test('foreground live traffic samples continuously update TrafficChart SVG paths
   const thirdDownPath = await chart.locator('path.traffic-line.down').getAttribute('d');
   expect(thirdDownPath).not.toBe(nextDownPath);
 });
+
+test('outbound device health groups WireGuard peers by endpoint tag, aligns alert naming, expands multi-CIDRs, and preserves state on live refresh', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1000, height: 820 });
+  await page.goto('/?panel=overview&mode=outbound-health');
+
+  // Health alert bar uses consistent 1-based Peer 2 (zero-based peerIndex 1), not filtered row index.
+  const issueBar = page.getByRole('region', { name: '需要处理' });
+  await expect(issueBar).toContainText('出站设备健康异常');
+  await expect(issueBar).toContainText('MacHome Peer 2 端点地址解析失败');
+  await expect(issueBar).not.toContainText('OfficeWG');
+
+  await issueBar.getByRole('button', { name: '查看原因', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('radio', { name: '网络出口', exact: true })).toHaveAttribute('data-state', 'on');
+
+  // Grouped cards: never render flat MacHome#0 / MacHome#1 / MacHome#2 headers.
+  await expect(dialog).not.toContainText('MacHome#0');
+  await expect(dialog).not.toContainText('MacHome#1');
+  await expect(dialog).not.toContainText('MacHome#2');
+
+  const macCard = dialog.locator('.outbound-group-card[data-endpoint-tag="MacHome"]');
+  const officeCard = dialog.locator('.outbound-group-card[data-endpoint-tag="OfficeWG"]');
+  await expect(macCard).toHaveCount(1);
+  await expect(officeCard).toHaveCount(1);
+
+  // Collapsed header still surfaces Peer count and attention/fault summary; awaiting_handshake is not an error.
+  const macTrigger = macCard.locator('.outbound-group-trigger');
+  const officeTrigger = officeCard.locator('.outbound-group-trigger');
+  await expect(macTrigger).toHaveAttribute('aria-expanded', 'false');
+  await expect(macTrigger).toContainText('MacHome');
+  await expect(macTrigger).toContainText('WireGuard');
+  await expect(macTrigger).toContainText('3 个 Peer');
+  await expect(macTrigger).toContainText('1 个端点未解析');
+  await expect(macTrigger).toContainText('1 个等待握手');
+  await expect(macCard).toHaveClass(/is-error/);
+  await expect(macCard.locator('.outbound-peer-row')).toHaveCount(0);
+
+  await expect(officeTrigger).toHaveAttribute('aria-expanded', 'false');
+  await expect(officeTrigger).toContainText('OfficeWG');
+  await expect(officeTrigger).toContainText('1 个 Peer');
+  await expect(officeTrigger).toContainText('1 个等待握手');
+  await expect(officeTrigger).not.toContainText('WireGuard');
+  await expect(officeCard).not.toHaveClass(/is-error/);
+
+  // Expand MacHome and verify original zero-based peerIndex ordering (0, 1, 2).
+  await macTrigger.click();
+  await expect(macTrigger).toHaveAttribute('aria-expanded', 'true');
+  const rows = macCard.locator('.outbound-peer-row');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(0)).toHaveAttribute('data-peer-index', '0');
+  await expect(rows.nth(1)).toHaveAttribute('data-peer-index', '1');
+  await expect(rows.nth(2)).toHaveAttribute('data-peer-index', '2');
+
+  await expect(rows.nth(0)).toContainText('Home-MBP');
+  await expect(rows.nth(0)).toContainText('10.0.0.1/32');
+  await expect(rows.nth(0)).toContainText('近期收到认证数据');
+  await expect(rows.nth(0)).toContainText('握手 1 分钟前 · 认证包 5 秒前');
+
+  await expect(rows.nth(1)).toContainText('Peer 2');
+  await expect(rows.nth(1)).toContainText('10.0.0.4/32');
+  await expect(rows.nth(1)).toContainText('+2 个网段');
+  await expect(rows.nth(1)).toContainText('连接退化');
+  await expect(rows.nth(1)).toContainText('端点解析失败');
+
+  await expect(rows.nth(2)).toContainText('Peer 3');
+  await expect(rows.nth(2)).toContainText('10.0.0.2/32');
+  await expect(rows.nth(2)).toContainText('等待握手');
+  await expect(rows.nth(2)).toContainText('握手 暂无记录 · 认证包 暂无记录');
+
+  // Expand multi-CIDR Allowed IPs on Peer 2 without duplicating the first CIDR.
+  await rows.nth(1).getByRole('button', { name: '+2 个网段' }).click();
+  await expect(rows.nth(1).getByRole('button', { name: '收起网段' })).toHaveAttribute('aria-expanded', 'true');
+  await expect(rows.nth(1).locator('.outbound-ip-chip')).toHaveCount(3);
+  await expect(rows.nth(1)).toContainText('192.168.50.0/24');
+  await expect(rows.nth(1)).toContainText('fd00:1::/64');
+
+  // Live refresh updates peer states & ages in-place without resetting expanded/collapsed state.
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent('fixture-outbound-refresh'));
+  });
+  await expect(macTrigger).toHaveAttribute('aria-expanded', 'true');
+  await expect(officeTrigger).toHaveAttribute('aria-expanded', 'false');
+  await expect(rows.nth(1).getByRole('button', { name: '收起网段' })).toHaveAttribute('aria-expanded', 'true');
+  await expect(rows.nth(0)).toContainText('握手 8 秒前 · 认证包 2 秒前');
+  await expect(rows.nth(2)).toContainText('近期已握手');
+  await expect(rows.nth(2)).toContainText('握手 12 秒前 · 认证包 18 秒前');
+  await expect(macTrigger).not.toContainText('等待握手');
+
+  // Expand unmapped OfficeWG: shows fallback Peer 1 with no Allowed IPs leaked from MacHome.
+  await officeTrigger.click();
+  const officeRow = officeCard.locator('.outbound-peer-row');
+  await expect(officeRow).toHaveCount(1);
+  await expect(officeRow).toContainText('Peer 1');
+  await expect(officeRow).toContainText('等待握手');
+  await expect(officeRow.locator('.outbound-ip-chip')).toHaveCount(0);
+
+  // Ensure no horizontal overflow in the dialog.
+  const dialogOverflow = await dialog.locator('[data-slot="dialog-body"]').evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+  expect(dialogOverflow).toBe(false);
+  await dialog.screenshot({ path: testInfo.outputPath('outbound-health-grouped.png') });
+});

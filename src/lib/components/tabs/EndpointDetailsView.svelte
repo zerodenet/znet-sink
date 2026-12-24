@@ -100,7 +100,7 @@
     <section class="peer" aria-label={`Peer ${index + 1}`}>
       <div class="peer-heading">
         <span class="peer-icon"><Network size={17} /></span>
-        <h4>{peer.peer_id ?? `Peer ${index + 1}`}</h4>
+        <h4>{peer.peer_id?.trim() || `Peer ${index + 1}`}</h4>
         <span class="health" title="内核报告的健康事实">{peer.health?.state === 'healthy' ? '健康' : peer.health?.state === 'degraded' ? '降级' : peer.health?.state ?? '健康未知'}</span>
       </div>
       <dl class="peer-fields">

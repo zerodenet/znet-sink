@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { RefreshCw } from '@lucide/svelte';
+  import { ChevronRight, RefreshCw } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import FieldSelect from '$lib/components/ui/select/field-select.svelte';
   import * as SegmentedControl from '$lib/components/AppSegmentedControl';
@@ -7,7 +7,7 @@
   import { guiState } from '$lib/services/gui-state.svelte';
   import { runtimeSignals } from '$lib/features/observations/runtime-signals.svelte';
   import { setDetailStreams } from '$lib/features/observations/overview-digest.svelte';
-  import { configApplyHealthSummary, controlLinkBackoffLabel, controlLinkPhaseLabel, degradedReasonLabel, healthAgeLabel, outboundDeviceStateLabel } from '$lib/services/kernel-health';
+  import { configApplyHealthSummary, controlLinkBackoffLabel, controlLinkPhaseLabel, degradedReasonLabel } from '$lib/services/kernel-health';
   import { formatOverviewSpeed } from '$lib/services/overview-traffic';
   import { formatBinaryBytes, passiveRelayStateLabel, type OverviewModel } from './model';
   import type { OverviewActions, OverviewFeedback, OverviewNetwork } from './types';
@@ -21,6 +21,30 @@
 
   let refreshingDnsQueries = $state(false);
   let inspectContentRef = $state<HTMLElement | null>(null);
+  let expandedOutboundGroups = $state<Record<string, boolean>>({});
+  let expandedPeerAllowedIps = $state<Record<string, boolean>>({});
+
+  function isOutboundGroupExpanded(tag: string): boolean {
+    return expandedOutboundGroups[tag] === true;
+  }
+
+  function toggleOutboundGroup(tag: string) {
+    expandedOutboundGroups = {
+      ...expandedOutboundGroups,
+      [tag]: !isOutboundGroupExpanded(tag),
+    };
+  }
+
+  function isPeerAllowedIpsExpanded(key: string): boolean {
+    return expandedPeerAllowedIps[key] === true;
+  }
+
+  function togglePeerAllowedIps(key: string) {
+    expandedPeerAllowedIps = {
+      ...expandedPeerAllowedIps,
+      [key]: !isPeerAllowedIpsExpanded(key),
+    };
+  }
 
   function focusActiveInspectTab(event: Event) {
     event.preventDefault();
@@ -178,19 +202,98 @@
               </dd>
             </div>
           {/if}
-          {#if model.outboundDevices.length > 0}
+          {#if model.outboundDeviceGroups.length > 0}
             <div>
               <dt>出站设备健康</dt>
               <dd class="obs-stack">
-                {#each model.outboundDevices as dev (`${dev.tag}:${dev.peerIndex}`)}
-                  <div class="obs-item">
-                    <span class="obs-title mono">{dev.tag}#{dev.peerIndex}</span>
-                    <span class="obs-badge" class:danger-badge={dev.state === 'degraded' || dev.endpointResolutionFailed}>
-                      {dev.endpointResolutionFailed ? '端点未解析' : outboundDeviceStateLabel(dev)}
-                    </span>
-                    <span class="obs-meta">
-                      握手：{healthAgeLabel(dev.lastHandshakeAgeMs)} · 认证包：{healthAgeLabel(dev.lastAuthenticatedPacketAgeMs)}
-                    </span>
+                {#each model.outboundDeviceGroups as group (group.tag)}
+                  {@const expanded = isOutboundGroupExpanded(group.tag)}
+                  <div
+                    class="outbound-group-card"
+                    class:is-error={group.severity === 'error'}
+                    data-endpoint-tag={group.tag}
+                  >
+                    <button
+                      type="button"
+                      data-slot="surface-button"
+                      class="outbound-group-trigger"
+                      aria-expanded={expanded}
+                      onclick={() => toggleOutboundGroup(group.tag)}
+                    >
+                      <span class="outbound-chevron" class:expanded aria-hidden="true">
+                        <ChevronRight size={13} />
+                      </span>
+                      <span class="outbound-group-heading">
+                        <span class="outbound-group-identity">
+                          <span class="obs-title mono">{group.tag}</span>
+                          {#if group.protocolLabel}
+                            <span class="outbound-sep" aria-hidden="true">·</span>
+                            <span class="obs-meta">{group.protocolLabel}</span>
+                          {/if}
+                          <span class="outbound-sep" aria-hidden="true">·</span>
+                          <span class="obs-meta">{group.peerCount} 个 Peer</span>
+                        </span>
+                        <span class="outbound-group-badges">
+                          {#each group.summaryBadges as badge (badge.key)}
+                            <span
+                              class="obs-badge"
+                              class:danger-badge={badge.tone === 'error'}
+                              class:healthy-badge={badge.tone === 'healthy'}
+                            >
+                              {badge.label}
+                            </span>
+                          {/each}
+                        </span>
+                      </span>
+                    </button>
+                    {#if expanded}
+                      <div class="outbound-peer-list" role="list" aria-label={`${group.tag} Peer 健康列表`}>
+                        {#each group.peers as peer (peer.key)}
+                          {@const ipsExpanded = isPeerAllowedIpsExpanded(peer.key)}
+                          <div class="outbound-peer-row" role="listitem" data-peer-index={peer.peerIndex}>
+                            <div class="outbound-peer-main">
+                              <span class="outbound-peer-name">{peer.displayName}</span>
+                              {#if peer.allowedIps.length === 1}
+                                <span class="outbound-ip-chip mono">{peer.allowedIps[0]}</span>
+                              {:else if peer.allowedIps.length > 1}
+                                {#if !ipsExpanded}
+                                  <span class="outbound-ip-chip mono">{peer.allowedIps[0]}</span>
+                                {/if}
+                                <button
+                                  type="button"
+                                  data-slot="surface-button"
+                                  class="outbound-ip-toggle"
+                                  aria-expanded={ipsExpanded}
+                                  onclick={() => togglePeerAllowedIps(peer.key)}
+                                >
+                                  {ipsExpanded ? '收起网段' : `+${peer.allowedIps.length - 1} 个网段`}
+                                </button>
+                              {/if}
+                              <span
+                                class="obs-badge outbound-peer-state"
+                                class:danger-badge={peer.severity === 'error'}
+                                class:healthy-badge={peer.severity === 'healthy'}
+                              >
+                                {peer.stateLabel}
+                              </span>
+                              {#if peer.resolutionFailureHint}
+                                <span class="obs-badge danger-badge">{peer.resolutionFailureHint}</span>
+                              {/if}
+                            </div>
+                            {#if peer.allowedIps.length > 1 && ipsExpanded}
+                              <div class="outbound-ip-expanded" aria-label={`${peer.displayName} 允许网段`}>
+                                {#each peer.allowedIps as cidr (cidr)}
+                                  <span class="outbound-ip-chip mono">{cidr}</span>
+                                {/each}
+                              </div>
+                            {/if}
+                            <div class="outbound-peer-meta">
+                              握手 {peer.handshakeAgeLabel} · 认证包 {peer.authenticatedPacketAgeLabel}
+                            </div>
+                          </div>
+                        {/each}
+                      </div>
+                    {/if}
                   </div>
                 {/each}
               </dd>
@@ -351,7 +454,30 @@
 <style>
   .policy-edit + .policy-edit { margin-top:18px; }.policy-name { display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; font-size:12px; }.policy-name span, .policy-edit p, .hint { color:var(--muted-foreground); font-size:11px; }.policy-edit p { margin:6px 0 0; }.policy-edit .automatic-choice { color:var(--foreground); font-size:12px; }
   .diagnostic-facts { margin:12px 0 0; }.diagnostic-facts > div { display:grid; grid-template-columns:100px minmax(0,1fr); gap:10px; padding:10px 0; border-bottom:1px solid var(--border); }dt { font-size:12px; color:var(--muted-foreground); }dd { font-size:12px; margin:0; overflow-wrap:anywhere; }.danger { color:var(--destructive); }.warning { color:var(--warning); }.mono { font-family:var(--font-mono); font-variant-numeric:tabular-nums; }
-  .obs-stack { display:flex; flex-direction:column; gap:6px; }.obs-item { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:11.5px; }.obs-title { font-weight:500; color:var(--foreground); }.obs-meta { font-size:11px; color:var(--muted-foreground); }.obs-badge { display:inline-flex; align-items:center; padding:1px 6px; border-radius:999px; font-size:10.5px; background:var(--muted); color:var(--foreground); }.danger-badge { background:color-mix(in srgb,var(--destructive) 14%,transparent); color:var(--destructive); }.warning-badge { background:color-mix(in srgb,var(--warning) 16%,transparent); color:var(--warning); }
+  .obs-stack { display:flex; flex-direction:column; gap:6px; }.obs-item { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:11.5px; }.obs-title { font-weight:500; color:var(--foreground); }.obs-meta { font-size:11px; color:var(--muted-foreground); }.obs-badge { display:inline-flex; align-items:center; padding:1px 6px; border-radius:999px; font-size:10.5px; background:var(--muted); color:var(--foreground); }.danger-badge { background:color-mix(in srgb,var(--destructive) 14%,transparent); color:var(--destructive); }.warning-badge { background:color-mix(in srgb,var(--warning) 16%,transparent); color:var(--warning); }.healthy-badge { background:color-mix(in srgb,#16a34a 14%,transparent); color:#15803d; }:global(.dark) .healthy-badge { background:color-mix(in srgb,#22c55e 18%,transparent); color:#86efac; }
+  .outbound-group-card { border:1px solid var(--border); border-radius:8px; background:color-mix(in srgb,var(--muted) 32%,transparent); overflow:hidden; }
+  .outbound-group-card.is-error { border-color:color-mix(in srgb,var(--destructive) 35%,var(--border)); }
+  .outbound-group-trigger { width:100%; display:flex; align-items:flex-start; gap:6px; padding:7px 9px; text-align:left; background:transparent; border:0; color:inherit; cursor:pointer; font:inherit; }
+  .outbound-group-trigger:hover { background:color-mix(in srgb,var(--muted) 55%,transparent); }
+  .outbound-group-trigger:focus-visible { outline:2px solid var(--ring); outline-offset:-2px; }
+  .outbound-chevron { display:inline-flex; align-items:center; justify-content:center; margin-top:2px; color:var(--muted-foreground); flex-shrink:0; transition:transform .14s ease; }
+  .outbound-chevron.expanded { transform:rotate(90deg); }
+  .outbound-group-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 8px; flex:1; min-width:0; font-size:11.5px; line-height:1.45; }
+  .outbound-group-identity { display:inline-flex; flex-wrap:wrap; align-items:center; gap:3px 5px; min-width:0; }
+  .outbound-group-badges { display:inline-flex; flex-wrap:wrap; align-items:center; gap:4px; }
+  .outbound-sep { color:var(--muted-foreground); font-size:11px; }
+  .outbound-peer-list { display:flex; flex-direction:column; gap:6px; padding:7px 9px 8px 18px; border-top:1px solid var(--border); background:var(--background); }
+  .outbound-peer-row { display:flex; flex-direction:column; gap:3px; padding-bottom:6px; border-bottom:1px dashed color-mix(in srgb,var(--border) 75%,transparent); }
+  .outbound-peer-row:last-child { padding-bottom:0; border-bottom:0; }
+  .outbound-peer-main { display:flex; flex-wrap:wrap; align-items:center; gap:4px 6px; font-size:11.5px; }
+  .outbound-peer-name { font-weight:500; color:var(--foreground); overflow-wrap:anywhere; }
+  .outbound-peer-state { margin-left:auto; white-space:nowrap; }
+  .outbound-peer-meta { font-size:11px; color:var(--muted-foreground); font-variant-numeric:tabular-nums; }
+  .outbound-ip-chip { display:inline-flex; align-items:center; padding:0 5px; border-radius:4px; border:1px solid var(--border); background:color-mix(in srgb,var(--muted) 45%,transparent); font-size:10px; line-height:1.65; color:var(--foreground); max-width:100%; overflow-wrap:anywhere; }
+  .outbound-ip-toggle { border:0; background:transparent; padding:1px 4px; border-radius:4px; font-size:10.5px; color:var(--primary); cursor:pointer; }
+  .outbound-ip-toggle:hover { background:color-mix(in srgb,var(--primary) 10%,transparent); }
+  .outbound-ip-toggle:focus-visible { outline:2px solid var(--ring); outline-offset:1px; }
+  .outbound-ip-expanded { display:flex; flex-wrap:wrap; gap:4px; padding-top:2px; }
   .dns-history-section { margin-top:12px; }.dns-history-header { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px; }.dns-history-title { font-size:12px; font-weight:500; color:var(--foreground); }.dns-history-list { display:flex; flex-direction:column; gap:6px; max-height:190px; overflow:auto; padding-right:2px; }.dns-history-row { padding:6px 8px; border-radius:6px; background:color-mix(in srgb,var(--muted) 45%,transparent); border:1px solid var(--border); }.dns-history-main { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:11.5px; }.dns-qname { font-weight:500; max-width:210px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.dns-history-detail { margin-top:3px; font-size:11px; color:var(--muted-foreground); overflow-wrap:anywhere; }
   :global(.inspection-tabs) { flex-wrap:wrap; }
 </style>

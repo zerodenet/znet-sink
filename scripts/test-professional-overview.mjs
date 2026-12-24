@@ -2,7 +2,15 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { formatOverviewBytes, formatOverviewSpeed, overviewTrafficTotals } from '../src/lib/services/overview-traffic.ts';
 import { flagTextParts } from '../src/lib/services/flag-text.ts';
-import { buildOverview, capturePresentation, trafficUnavailableReason, presentTrafficObservation, formatUptime } from '../src/lib/components/overview/model.ts';
+import {
+  buildOverview,
+  capturePresentation,
+  extractOutboundEndpointMetadata,
+  loadOutboundEndpointMetadata,
+  trafficUnavailableReason,
+  presentTrafficObservation,
+  formatUptime,
+} from '../src/lib/components/overview/model.ts';
 import { mapConnectionStatus, mapCoreOverview } from '../src/lib/services/core.ts';
 import { ForegroundRecovery } from '../src/lib/services/foreground-recovery.ts';
 import {
@@ -445,7 +453,7 @@ test('Zero v2 TUN lifecycle, generation reconciliation, outbound devices, passiv
     (f) => f.title === '出站设备健康异常' && f.target === 'endpoints',
   );
   assert.ok(singleDegradedFinding);
-  assert.equal(singleDegradedFinding.detail, 'Starters peer 0 连接退化');
+  assert.equal(singleDegradedFinding.detail, 'Starters Peer 1 连接退化');
   assert.ok(degradedV2.findings.some((f) => f.title === '节点触发被动隔离' && f.target === 'nodes'));
 });
 
@@ -484,7 +492,7 @@ test('multi-peer degraded outbound devices distinguish peer indices and reasons 
   assert.ok(finding);
   assert.equal(
     finding.detail,
-    'MacHome 有 2 个 peer 连接退化：peer 0（最近握手 104 分钟前）、peer 1（最近握手 100 分钟前）',
+    'MacHome 有 2 个 Peer 连接退化：Peer 1（最近握手 104 分钟前）、Peer 2（最近握手 100 分钟前）',
   );
   assert.equal(macHome.outboundDevices.length, 3);
   assert.equal(macHome.outboundDevices[2].state, 'awaiting_handshake');
@@ -515,8 +523,223 @@ test('multi-peer degraded outbound devices distinguish peer indices and reasons 
   assert.ok(mixedFinding);
   assert.equal(
     mixedFinding.detail,
-    'MacHome 有 2 个 peer 异常：peer 0 端点地址解析失败、peer 1 连接退化（最近握手 4 分钟前，认证包 3 分钟前）',
+    'MacHome 有 2 个 Peer 异常：Peer 1 端点地址解析失败、Peer 2 连接退化（最近握手 4 分钟前，认证包 3 分钟前）',
   );
+});
+
+test('outbound device health groups by tag, sorts by zero-based peerIndex, aligns peer_id/allowed_ips safely, and never treats awaiting_handshake as endpoint fault', async () => {
+  const catalog = {
+    capabilities: { available: true, features: [], buildFeatures: [], globalLimitations: [], errorCodes: [], permissions: [], adapters: [], sinks: [], protocols: [] },
+    profileId: 'main',
+    editableEndpointIds: [],
+    localOverrideIds: [],
+    endpoints: [
+      {
+        endpoint_id: 'ep-machome',
+        tag: 'MacHome',
+        protocol: 'wireguard',
+        inbound_tags: ['MacHome'],
+        outbound_tags: ['MacHome'],
+        supported: { directions: { inbound: true, outbound: true }, operations: ['details'], packet: true, stream: true, datagram: true, derived_stream: true, derived_datagram: true },
+        enabled: true,
+        allowed: { inbound: true, outbound: true },
+        effective: { inbound: true, outbound: true },
+        state: 'running',
+        health: 'healthy',
+        state_source: 'config',
+        core_instance_id: 'core-inst-1',
+        generation: 7,
+        observed_at_unix_ms: now,
+        started_at_unix_ms: now - 10_000,
+        counters: {},
+        last_error: null,
+      },
+      // Ambiguous duplicate tag must never be matched to avoid misattributing peer details.
+      {
+        endpoint_id: 'ep-dup-1',
+        tag: 'DupWG',
+        protocol: 'wireguard',
+        inbound_tags: [],
+        outbound_tags: ['DupWG'],
+        supported: { directions: { inbound: false, outbound: true }, operations: ['details'], packet: true, stream: true, datagram: true, derived_stream: true, derived_datagram: true },
+        enabled: true,
+        allowed: { inbound: false, outbound: true },
+        effective: { inbound: false, outbound: true },
+        state: 'running',
+        health: 'healthy',
+        state_source: 'config',
+        core_instance_id: 'core-inst-1',
+        generation: 1,
+        observed_at_unix_ms: now,
+        started_at_unix_ms: now - 10_000,
+        counters: {},
+        last_error: null,
+      },
+      {
+        endpoint_id: 'ep-dup-2',
+        tag: 'DupWG',
+        protocol: 'wireguard',
+        inbound_tags: [],
+        outbound_tags: ['DupWG'],
+        supported: { directions: { inbound: false, outbound: true }, operations: ['details'], packet: true, stream: true, datagram: true, derived_stream: true, derived_datagram: true },
+        enabled: true,
+        allowed: { inbound: false, outbound: true },
+        effective: { inbound: false, outbound: true },
+        state: 'running',
+        health: 'healthy',
+        state_source: 'config',
+        core_instance_id: 'core-inst-1',
+        generation: 1,
+        observed_at_unix_ms: now,
+        started_at_unix_ms: now - 10_000,
+        counters: {},
+        last_error: null,
+      },
+    ],
+  };
+
+  const metadata = await loadOutboundEndpointMetadata(['MacHome', 'DupWG'], 'core-inst-1', {
+    catalog: async () => catalog,
+    details: async (endpointId) => ({
+      endpoint_id: endpointId,
+      generation: 7,
+      schema_id: 'zero.endpoint.wireguard.v1',
+      schema_version: 1,
+      details: {
+        peers: [
+          { peer_id: '  Home-MBP  ', public_key: 'SECRET-PUBKEY-0', allowed_ips: ['10.0.0.1/32', '10.0.0.1/32'] },
+          { peer_id: '   ', public_key: 'SECRET-PUBKEY-1', allowed_ips: ['10.0.0.4/32', '192.168.50.0/24'] },
+          { peer_id: null, public_key: 'SECRET-PUBKEY-2', allowed_ips: ['10.0.0.2/32'] },
+        ],
+      },
+    }),
+  });
+
+  assert.ok(metadata.MacHome);
+  assert.equal(metadata.DupWG, undefined);
+  assert.equal(JSON.stringify(metadata).includes('SECRET-PUBKEY'), false);
+
+  // Out-of-order records + multi-endpoint + awaiting_handshake-only endpoint.
+  const model = buildOverview({
+    ...baseline(),
+    core: {
+      coreState: 'running',
+      coreInstanceId: 'core-inst-1',
+      outboundDevices: [
+        { tag: 'MacHome', peerIndex: 2, state: 'awaiting_handshake', endpointResolutionFailed: false },
+        { tag: 'OfficeWG', peerIndex: 0, state: 'awaiting_handshake', endpointResolutionFailed: false },
+        { tag: 'MacHome', peerIndex: 0, state: 'reachable', lastHandshakeAgeMs: 60_000, lastAuthenticatedPacketAgeMs: 5_000, endpointResolutionFailed: false },
+        { tag: 'MacHome', peerIndex: 1, state: 'recently_handshaken', lastHandshakeAgeMs: 60_000, lastAuthenticatedPacketAgeMs: 64 * 60_000, endpointResolutionFailed: false },
+      ],
+    },
+    outboundEndpointMetadata: metadata,
+  });
+
+  // All 4 kernel records preserved, grouped into 2 endpoints in first-seen order.
+  assert.equal(model.outboundDevices.length, 4);
+  assert.equal(model.outboundDeviceGroups.length, 2);
+  assert.equal(model.outboundDeviceGroups[0].tag, 'MacHome');
+  assert.equal(model.outboundDeviceGroups[1].tag, 'OfficeWG');
+
+  const macGroup = model.outboundDeviceGroups[0];
+  assert.equal(macGroup.protocolLabel, 'WireGuard');
+  assert.equal(macGroup.peerCount, 3);
+  assert.equal(macGroup.severity, 'neutral');
+  assert.equal(macGroup.faultCount, 0);
+  assert.equal(macGroup.awaitingHandshakeCount, 1);
+  assert.equal(macGroup.summaryText, '1 个等待握手');
+  assert.deepEqual(macGroup.peers.map((p) => p.peerIndex), [0, 1, 2]);
+  assert.deepEqual(macGroup.peers.map((p) => p.displayName), ['Home-MBP', 'Peer 2', 'Peer 3']);
+  assert.deepEqual(macGroup.peers[0].allowedIps, ['10.0.0.1/32']);
+  assert.deepEqual(macGroup.peers[1].allowedIps, ['10.0.0.4/32', '192.168.50.0/24']);
+  assert.deepEqual(macGroup.peers[2].allowedIps, ['10.0.0.2/32']);
+  assert.equal(macGroup.peers[2].handshakeAgeLabel, '暂无记录');
+  assert.equal(macGroup.peers[2].authenticatedPacketAgeLabel, '暂无记录');
+
+  // awaiting_handshake alone never triggers an error finding or error severity.
+  assert.equal(model.findings.some((f) => f.title === '出站设备健康异常'), false);
+  const officeGroup = model.outboundDeviceGroups[1];
+  assert.equal(officeGroup.protocolLabel, null);
+  assert.equal(officeGroup.peerCount, 1);
+  assert.equal(officeGroup.severity, 'neutral');
+  assert.equal(officeGroup.peers[0].displayName, 'Peer 1');
+  assert.deepEqual(officeGroup.peers[0].allowedIps, []);
+
+  // Partial degradation on peerIndex 2 only: alert must reference Peer 3 (zero-based index 2), NEVER filtered row index 1.
+  const partialDegraded = buildOverview({
+    ...baseline(),
+    core: {
+      coreState: 'running',
+      coreInstanceId: 'core-inst-1',
+      outboundDevices: [
+        { tag: 'MacHome', peerIndex: 2, state: 'degraded', lastHandshakeAgeMs: 120_000, endpointResolutionFailed: true },
+        { tag: 'MacHome', peerIndex: 0, state: 'reachable', lastHandshakeAgeMs: 5_000, endpointResolutionFailed: false },
+      ],
+    },
+    outboundEndpointMetadata: metadata,
+  });
+  const degradedGroup = partialDegraded.outboundDeviceGroups[0];
+  assert.equal(degradedGroup.severity, 'error');
+  assert.equal(degradedGroup.faultCount, 1);
+  assert.equal(degradedGroup.peers[1].peerIndex, 2);
+  assert.equal(degradedGroup.peers[1].displayName, 'Peer 3');
+  assert.deepEqual(degradedGroup.peers[1].allowedIps, ['10.0.0.2/32']);
+  assert.equal(degradedGroup.peers[1].stateLabel, '连接退化');
+  assert.equal(degradedGroup.peers[1].resolutionFailureHint, '端点解析失败');
+  const partialFinding = partialDegraded.findings.find((f) => f.title === '出站设备健康异常');
+  assert.equal(partialFinding?.detail, 'MacHome Peer 3 端点地址解析失败');
+
+  // Mismatched coreInstanceId or out-of-bounds peerIndex drops metadata instead of cross-wiring addresses.
+  const wrongInstance = buildOverview({
+    ...baseline(),
+    core: {
+      coreState: 'running',
+      coreInstanceId: 'core-inst-2',
+      outboundDevices: [
+        { tag: 'MacHome', peerIndex: 0, state: 'reachable', endpointResolutionFailed: false },
+      ],
+    },
+    outboundEndpointMetadata: metadata,
+  });
+  assert.equal(wrongInstance.outboundDeviceGroups[0].protocolLabel, null);
+  assert.equal(wrongInstance.outboundDeviceGroups[0].peers[0].displayName, 'Peer 1');
+  assert.deepEqual(wrongInstance.outboundDeviceGroups[0].peers[0].allowedIps, []);
+
+  const outOfBounds = buildOverview({
+    ...baseline(),
+    core: {
+      coreState: 'running',
+      coreInstanceId: 'core-inst-1',
+      outboundDevices: [
+        { tag: 'MacHome', peerIndex: 0, state: 'reachable', endpointResolutionFailed: false },
+        { tag: 'MacHome', peerIndex: 3, state: 'degraded', endpointResolutionFailed: false },
+      ],
+    },
+    outboundEndpointMetadata: metadata,
+  });
+  assert.equal(outOfBounds.outboundDeviceGroups[0].peers[0].displayName, 'Peer 1');
+  assert.deepEqual(outOfBounds.outboundDeviceGroups[0].peers[0].allowedIps, []);
+  assert.equal(outOfBounds.outboundDeviceGroups[0].peers[1].displayName, 'Peer 4');
+
+  // Generation mismatch in details snapshot ignores stale details cleanly.
+  const mismatchedGen = extractOutboundEndpointMetadata(
+    catalog,
+    new Map([
+      [
+        'ep-machome',
+        {
+          endpoint_id: 'ep-machome',
+          generation: 999,
+          schema_id: 'zero.endpoint.wireguard.v1',
+          schema_version: 1,
+          details: { peers: [{ peer_id: 'WrongGen', public_key: 'k', allowed_ips: ['10.9.9.9/32'] }] },
+        },
+      ],
+    ]),
+    'core-inst-1',
+  );
+  assert.equal(mismatchedGen.MacHome.protocol, 'wireguard');
+  assert.equal(mismatchedGen.MacHome.peers, undefined);
 });
 
 test('overview widget registry resolves defaults, filters unknown ids, and omits default overrides on save', () => {

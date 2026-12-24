@@ -5,6 +5,8 @@
   import { overviewData } from '$lib/services/overview-data.svelte';
   import { overviewTrafficTotals, formatOverviewBytes as formatBytes, formatOverviewSpeed as formatSpeed } from '$lib/services/overview-traffic';
   import { guiState } from '$lib/services/gui-state.svelte';
+  import { coreEvents } from '$lib/services/core-events.svelte';
+  import { endpointGateway } from '$lib/features/endpoints/client';
   import { runtimeSignals } from '$lib/features/observations/runtime-signals.svelte';
   import { foregroundObservationRecovery } from '$lib/features/observations/foreground-resume.svelte';
   import { getAppConfig, getAppErrorMessage } from '$lib/services/core';
@@ -18,18 +20,71 @@
   import OverviewController from '$lib/components/overview/OverviewController.svelte';
   import RuntimePerformance from '$lib/components/RuntimePerformance.svelte';
   import SystemProxyRecovery from '$lib/components/core/SystemProxyRecovery.svelte';
-  import { buildOverview, capturePresentation, presentTrafficObservation, TRAFFIC_SAMPLE_TTL_MS } from '$lib/components/overview/model';
+  import {
+    buildOverview,
+    capturePresentation,
+    loadOutboundEndpointMetadata,
+    presentTrafficObservation,
+    TRAFFIC_SAMPLE_TTL_MS,
+    type OutboundEndpointMetadata,
+  } from '$lib/components/overview/model';
   import * as SegmentedControl from '$lib/components/AppSegmentedControl';
   import * as Select from '$lib/components/ui/select';
   import { Button } from '$lib/components/ui/button';
   import { Check, CircleAlert, LoaderCircle, Power, RefreshCw } from '@lucide/svelte';
 
   let now = $state(Date.now());
+  let outboundEndpointMetadata = $state<Record<string, OutboundEndpointMetadata>>({});
+  let outboundMetadataRefreshNonce = $state(0);
+  let outboundMetadataEpoch = 0;
+  let lastOutboundMetadataCoreId: string | undefined = undefined;
+
+  const outboundMetadataRequestKey = $derived.by(() => {
+    const ready = guiState.connection?.coreAvailable === true;
+    const devices = ready ? (guiState.coreOverview?.outboundDevices ?? []) : [];
+    if (!devices.length) return '';
+    const coreId = guiState.coreOverview?.coreInstanceId ?? guiState.connection?.coreInstanceId ?? '';
+    const configGen = guiState.coreOverview?.configGeneration ?? guiState.connection?.configGeneration ?? '';
+    const deviceKey = [...devices]
+      .map((device) => `${device.tag}:${device.peerIndex}`)
+      .sort()
+      .join(',');
+    return `${coreId}|${configGen}|${coreEvents.endpointTick}|${outboundMetadataRefreshNonce}|${deviceKey}`;
+  });
+
+  $effect(() => {
+    const requestKey = outboundMetadataRequestKey;
+    const requestId = ++outboundMetadataEpoch;
+    if (!requestKey) {
+      lastOutboundMetadataCoreId = undefined;
+      outboundEndpointMetadata = {};
+      return;
+    }
+    const coreId = guiState.coreOverview?.coreInstanceId ?? guiState.connection?.coreInstanceId;
+    if (lastOutboundMetadataCoreId !== undefined && lastOutboundMetadataCoreId !== coreId) {
+      outboundEndpointMetadata = {};
+    }
+    lastOutboundMetadataCoreId = coreId;
+    const tags = Array.from(new Set((guiState.coreOverview?.outboundDevices ?? []).map((device) => device.tag)));
+    void loadOutboundEndpointMetadata(tags, coreId, endpointGateway)
+      .then((metadata) => {
+        if (!disposed && requestId === outboundMetadataEpoch) {
+          outboundEndpointMetadata = metadata;
+        }
+      })
+      .catch(() => {
+        if (!disposed && requestId === outboundMetadataEpoch) {
+          outboundEndpointMetadata = {};
+        }
+      });
+  });
+
   const model = $derived(buildOverview({ now, connection: guiState.connection, connectionAt: guiState.connectionUpdatedAt,
     connectionError: guiState.connectionError, core: guiState.coreOverview, tun: guiState.tunStatus,
     tunError: guiState.tunStatusError, selfTest: guiState.selfTest, selfTestAt: guiState.selfTestUpdatedAt,
     mode: guiState.proxyMode, groups: guiState.policyGroups, groupsAt: guiState.policyGroupsUpdatedAt, groupsError: guiState.policyGroupsError,
-    deviceLoad: runtimeSignals.deviceLoad, deviceLoadAt: runtimeSignals.deviceLoadUpdatedAt, passiveRelayAlerts: runtimeSignals.passiveRelayHealth }));
+    deviceLoad: runtimeSignals.deviceLoad, deviceLoadAt: runtimeSignals.deviceLoadUpdatedAt, passiveRelayAlerts: runtimeSignals.passiveRelayHealth,
+    outboundEndpointMetadata }));
   // The general overview clock ticks less often than samples expire. Keep
   // the expiry deadline local to traffic so a quiet stream cannot look live.
   let trafficClock = $state(Date.now());
@@ -457,7 +512,13 @@
 </script>
 
 {#if store.uiMode === 'pro'}
-  <OverviewController {model} {trafficUnavailable} trafficStatusLabel={trafficState.statusLabel} trafficRecovering={trafficState.status === 'recovering'} />
+  <OverviewController
+    {model}
+    {trafficUnavailable}
+    trafficStatusLabel={trafficState.statusLabel}
+    trafficRecovering={trafficState.status === 'recovering'}
+    onRefreshOutboundMetadata={() => { outboundMetadataRefreshNonce++; }}
+  />
 
 {:else}
   <!-- ============ LITE MODE ============ -->
