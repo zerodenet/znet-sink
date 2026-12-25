@@ -612,9 +612,7 @@
 
   $effect(() => {
     const latest = connectionObservations.connectionHistory[0];
-    const key = latest
-      ? `${latest.flowId}:${latest.startedAtUnixMs ?? ''}:${latest.endedAtUnixMs ?? ''}`
-      : '';
+    const key = latest ? connectionLifecycleKey(latest) : '';
     if (!key || key === latestObservedHistoryKey) return;
     latestObservedHistoryKey = key;
     historyPendingEvents += 1;

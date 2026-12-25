@@ -16,7 +16,9 @@ export class ConnectionObservations {
 
   get deltaSeq() { return this._deltaSeq; }
 
-  bindRuntime(runtimeId: string) {
+  get runtimeId() { return this._runtimeId; }
+
+  bindRuntime(runtimeId: string | null) {
     if (runtimeId !== this._runtimeId) {
       this.reset();
       this._runtimeId = runtimeId;

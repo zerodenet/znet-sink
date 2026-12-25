@@ -43,7 +43,7 @@ export function buildConnectionView({
 
   const active = activeCandidates
     .filter((connection) => {
-      const completed = latestCompletedById.get(connection.flowId);
+      const completed = latestCompletedById.get(connectionIdentity(connection));
       return !completed || activeRepresentsNewLifetime(connection, completed);
     })
     .sort((left, right) => connectionTimestamp(right) - connectionTimestamp(left))
@@ -76,7 +76,7 @@ export function toDisplayConnection(
 export function mergeConnectionLists(
   primary: GuiConnectionItem[],
   fallback: GuiConnectionItem[],
-  keyOf: (connection: GuiConnectionItem) => string = (connection) => connection.flowId,
+  keyOf: (connection: GuiConnectionItem) => string = connectionIdentity,
 ): GuiConnectionItem[] {
   const merged = new Map<string, GuiConnectionItem>();
 
@@ -102,6 +102,10 @@ export function compareConnectionFreshness(
   return connectionTimestamp(left) - connectionTimestamp(right);
 }
 
+function connectionIdentity(connection: GuiConnectionItem): string {
+  return JSON.stringify([connection.coreInstanceId, connection.flowId]);
+}
+
 export function connectionLifecycleKey(connection: GuiConnectionItem): string {
   return [
     connection.coreInstanceId ?? 'unknown',
@@ -117,9 +121,10 @@ function latestCompletedConnections(
   const latest = new Map<string, GuiConnectionItem>();
 
   for (const connection of connections) {
-    const current = latest.get(connection.flowId);
+    const key = connectionIdentity(connection);
+    const current = latest.get(key);
     if (!current || completedTimestamp(connection) >= completedTimestamp(current)) {
-      latest.set(connection.flowId, connection);
+      latest.set(key, connection);
     }
   }
 

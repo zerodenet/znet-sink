@@ -936,7 +936,8 @@ export async function getGuiDebugFrames(query: import('../../src/lib/types/debug
   const items = Array.from({length: 120}, (_, index) => ({
     id: index + 1, atMs: 1789110000000 + index * 1000, direction: 'rx' as const, frameType: 'event',
     payload: { event_type: 'flow.completed', core_instance_id: 'fixture-kernel', payload: {record: {
-      flow_id: String(index + 1), network: 'tcp', target: {host: 'records.test', port: 443},
+      flow_id: String(index + 1), network: 'tcp',
+      target: {host: 'records.test', port: 443, original_ip: '198.18.0.2', host_source: 'fake_ip', fake_ip_reverse_status: 'hit'},
       timing: {started_at_unix_ms: 1789110000000 + index * 1000, ended_at_unix_ms: 1789110000500 + index * 1000},
       result: {outcome: 'success'},
     }}},

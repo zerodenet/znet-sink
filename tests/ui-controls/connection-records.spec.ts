@@ -54,6 +54,10 @@ test('history explains retention and exports the filter independently of loaded 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.getByRole('button', {name: '查看连接 records.test:443'}).first().scrollIntoViewIfNeeded();
   await page.getByRole('button', {name: '查看连接 records.test:443'}).first().click();
-  await expect(page.getByRole('dialog')).toBeVisible();
+  const details = page.getByRole('dialog');
+  await expect(details).toBeVisible();
+  await expect(details.getByText('198.18.0.2', { exact: true })).toBeVisible();
+  await expect(details.getByText('fake_ip', { exact: true })).toBeVisible();
+  await expect(details.getByText('hit', { exact: true })).toBeVisible();
   await page.screenshot({path: testInfo.outputPath('connection-records-narrow.png'), fullPage: true});
 });

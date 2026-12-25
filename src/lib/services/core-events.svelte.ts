@@ -404,7 +404,12 @@ class CoreEventsService {
 
     const eventType = event.eventType;
     guiState.noteEventStreamHeartbeat();
-    if (eventType.startsWith('connection.') && !this.isSubscribed) return;
+    if (eventType.startsWith('connection.')) {
+      if (!this.isSubscribed) return;
+      // Periodic host snapshots and older envelopes may omit the instance.
+      // Only a subscription baseline can change the bound kernel.
+      if (event.coreInstanceId != null && event.coreInstanceId !== connectionObservations.runtimeId) return;
+    }
     const eventPayload = event.payload;
     const data = this._eventData(eventPayload);
     const obj = data && typeof data === 'object'
@@ -692,6 +697,7 @@ class CoreEventsService {
 
     return {
       flowId,
+      coreInstanceId: connectionObservations.runtimeId ?? undefined,
       revision: typeof o['revision'] === 'number' ? o['revision'] : undefined,
       state: typeof o['state'] === 'string' ? o['state'] : undefined,
       network: typeof o['network'] === 'string' ? o['network'] : 'tcp',
@@ -707,6 +713,9 @@ class CoreEventsService {
       targetHost: typeof o['targetHost'] === 'string' ? o['targetHost'] : undefined,
       targetIp: typeof o['targetIp'] === 'string' ? o['targetIp'] : undefined,
       targetPort: typeof o['targetPort'] === 'number' ? o['targetPort'] : undefined,
+      originalIp: typeof o['originalIp'] === 'string' ? o['originalIp'] : undefined,
+      hostSource: typeof o['hostSource'] === 'string' ? o['hostSource'] : undefined,
+      fakeIpReverseStatus: typeof o['fakeIpReverseStatus'] === 'string' ? o['fakeIpReverseStatus'] : undefined,
       sniffedHost: typeof o['sniffedHost'] === 'string' ? o['sniffedHost'] : undefined,
       inboundTag: typeof o['inboundTag'] === 'string' ? o['inboundTag'] : undefined,
       inboundProtocol: typeof o['inboundProtocol'] === 'string' ? o['inboundProtocol'] : undefined,
@@ -797,10 +806,10 @@ class CoreEventsService {
     if (policies) overviewData.applyPolicyEvent(policies);
     // Apply the baseline synchronously. Awaiting another feature here lets
     // its delayed response overwrite connection deltas that arrived meanwhile.
-    if (includeConnections && runtime && typeof runtime === 'object') {
-      const identity = runtime as Record<string, unknown>;
-      const runtimeId = identity['core_instance_id'] ?? identity['coreInstanceId'];
-      if (typeof runtimeId === 'string') connectionObservations.bindRuntime(runtimeId);
+    if (includeConnections) {
+      const identity = runtime && typeof runtime === 'object' ? runtime as Record<string, unknown> : null;
+      const runtimeId = identity?.['core_instance_id'] ?? identity?.['coreInstanceId'];
+      connectionObservations.bindRuntime(typeof runtimeId === 'string' ? runtimeId : null);
     }
     if (includeConnections && connectionSnapshot && typeof connectionSnapshot === 'object') {
       const items = (connectionSnapshot as Record<string, unknown>)['items'];

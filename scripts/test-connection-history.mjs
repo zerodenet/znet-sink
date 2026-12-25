@@ -26,6 +26,9 @@ const completed = {
           host: 'example.com',
           port: 443,
           resolved_ip: '203.0.113.8',
+          original_ip: '198.18.0.2',
+          host_source: 'fake_ip',
+          fake_ip_reverse_status: 'hit',
         },
         inbound: { tag: 'mixed-in', protocol: 'mixed' },
         route: {
@@ -149,6 +152,9 @@ assert.equal(
   'physical IPv6 route unavailable',
 );
 assert.equal(history[0].networkContext.socketBinding.interfaceBound, false);
+assert.equal(history[0].originalIp, '198.18.0.2');
+assert.equal(history[0].hostSource, 'fake_ip');
+assert.equal(history[0].fakeIpReverseStatus, 'hit');
 assert.equal(history[0].eventSequence, 9);
 assert.deepEqual(history[0].rawEnvelope, completed.payload);
 

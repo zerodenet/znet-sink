@@ -124,4 +124,15 @@ function connection(flowId, overrides = {}) {
   );
 }
 
+{
+  const view = buildConnectionView({
+    activeSnapshot: [connection('42', { coreInstanceId: 'new', revision: 1 })],
+    activeEvents: [],
+    recentSnapshot: [],
+    recentEvents: [connection('42', { coreInstanceId: 'old', revision: 9, state: 'completed' })],
+  });
+  assert.equal(view.active.length, 1, 'another instance cannot suppress a reused active ID');
+  assert.equal(view.recent[0].coreInstanceId, 'old');
+}
+
 console.log('connection view reconciliation tests passed');

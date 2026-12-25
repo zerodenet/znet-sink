@@ -755,7 +755,7 @@ export interface GuiConnectionNetworkContext {
 
 export interface GuiConnectionItem {
   flowId: string;
-  /** Present only when reported by the original event. */
+  /** Reported by the subscription baseline or the original journal event. */
   coreInstanceId?: string;
   revision?: number;
   state?: 'opening' | 'active' | 'completed' | string;

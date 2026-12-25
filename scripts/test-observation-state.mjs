@@ -51,7 +51,7 @@ async function harness() {
   const feature=modules.get(new URL('../src/lib/features/observations/connections.svelte.ts',import.meta.url).href).namespace;
   return {state,adapters,service:service.namespace.coreEvents,feature,
     status:(status,response,generation=state.generation)=>state.callbacks.get('gui:event-status')?.({payload:{generation,status,response}}),
-    event:(eventType,data,generation=state.generation,sourceEventType=eventType)=>state.callbacks.get('gui:event')?.({payload:{generation,event:{eventType,sourceEventType,payload:{data}}}}),
+    event:(eventType,data,generation=state.generation,sourceEventType=eventType,coreInstanceId)=>state.callbacks.get('gui:event')?.({payload:{generation,event:{eventType,sourceEventType,coreInstanceId,payload:{data}}}}),
   };
 }
 
@@ -95,6 +95,61 @@ test('runtime replacement permits a reused flow ID and drops old runtime history
   assert.equal(h.feature.connectionObservations.connectionHistory.length,0);
   h.event('connection.updated',flow('one',2));
   assert.equal(h.feature.connectionObservations.activeConnections[0].revision,2);
+});
+
+test('old kernel events cannot overwrite a reused flow or replace its snapshot on the same stream', async () => {
+  const h = await harness();
+  await h.service.start();
+  h.status('subscribed', snapshot('engine-a'));
+  h.status('subscribed', snapshot('engine-b'));
+  const store = h.feature.connectionObservations;
+  store.drainDeltas();
+  for (const [type, data] of [
+    ['connection.updated', flow('one', 8)],
+    ['connection.closed', flow('one', 9)],
+    ['connection.started', flow('stale')],
+    ['connection.snapshot', []],
+  ]) {
+    h.event(type, data, 1, type, 'engine-a');
+    assert.equal(store.drainDeltas().length, 0, type);
+  }
+  assert.equal(store.activeConnections[0].coreInstanceId, 'engine-b');
+  assert.equal(store.activeConnections[0].revision, 1);
+  assert.equal(store.connectionHistory.length, 0);
+  h.event('connection.closed', flow('one', 2), 1, 'flow.completed', 'engine-b');
+  assert.equal(store.activeConnections.length, 0);
+  assert.equal(store.connectionHistory[0].coreInstanceId, 'engine-b');
+});
+
+test('untagged host snapshots follow the baseline and legacy baselines do not inherit identity', async () => {
+  const h = await harness();
+  await h.service.start();
+  h.status('subscribed', snapshot());
+  const store = h.feature.connectionObservations;
+  h.event('connection.snapshot', [flow('next')]);
+  assert.equal(store.activeConnections[0].coreInstanceId, 'engine-a');
+  h.status('subscribed', { runtime: {}, connections: { items: [flow('legacy')] } });
+  assert.equal(store.activeConnections[0].coreInstanceId, undefined);
+  h.event('connection.closed', flow('legacy', 2), 1, 'flow.completed', 'engine-a');
+  assert.equal(store.activeConnections.length, 1);
+  h.event('connection.closed', flow('legacy', 2));
+  assert.equal(store.connectionHistory[0].flowId, 'legacy');
+});
+
+test('flow target diagnostics survive the subscription baseline and live projections', async () => {
+  const h = await harness();
+  await h.service.start();
+  const fields = { originalIp: '198.18.0.2', hostSource: 'fake_ip', fakeIpReverseStatus: 'hit' };
+  h.status('subscribed', snapshot('engine-a', [{ ...flow(), ...fields }]));
+  const store = h.feature.connectionObservations;
+  const check = item => {
+    for (const [key, value] of Object.entries(fields)) assert.equal(item[key], value, key);
+  };
+  check(store.activeConnections[0]);
+  h.event('connection.updated', flow('one', 2));
+  check(store.activeConnections[0]);
+  h.event('connection.closed', { ...flow('one', 3), ...fields });
+  check(store.connectionHistory[0]);
 });
 
 test('restarted stream rejects the previous generation and releases listeners',async()=>{
