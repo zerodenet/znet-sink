@@ -1,0 +1,66 @@
+{
+  "schema": "znet.builtin-rules/v1",
+  "version": 2,
+  "generatedAtUnixMs": 1798235007000,
+  "sourceRepository": "https://github.com/MetaCubeX/meta-rules-dat",
+  "sourceCommit": "d03eb1d1a9bf8daa5017c98c02595cf00b24d31c",
+  "sourceLicense": "GPL-3.0-only",
+  "assets": [
+    {
+      "id": "builtin-private-ip",
+      "name": "私有网络地址",
+      "zrsFile": "builtin-private-ip.zrs",
+      "sourceUrl": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/d03eb1d1a9bf8daa5017c98c02595cf00b24d31c/geo/geoip/private.yaml",
+      "sourceSha256": "5c8fcfcb7305fe6a74fb279bf9aa05047fcb4b0a6289a96c81a6ee2b084148e9",
+      "irSha256": "20f595c9308708600963c95fbf0d12570eea8691e937ac454719186d700bdb25",
+      "zrsChecksum": 778107070,
+      "zrsSha256": "98d712089398fb0705b84947b6911fb2184c25c72369e199c05464c25271029f",
+      "zrsFileSize": 872,
+      "entryCount": 28,
+      "defaultAction": "direct",
+      "defaultOrder": 10
+    },
+    {
+      "id": "builtin-cn-domain",
+      "name": "中国大陆域名",
+      "zrsFile": "builtin-cn-domain.zrs",
+      "sourceUrl": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/d03eb1d1a9bf8daa5017c98c02595cf00b24d31c/geo/geosite/cn.yaml",
+      "sourceSha256": "24e815ef07552d16b221761b24393271a674547c2588a2ba409dd4da361d5c7a",
+      "irSha256": "7c12aedf7f2dfaca77b9cfc5cb152e9fbb364d67010a3f3ed6c8087c673e6061",
+      "zrsChecksum": 315291219,
+      "zrsSha256": "afc05859a74212789a9959d3e93cb5c1678acf42468d3a4b2baf12043e304bcd",
+      "zrsFileSize": 803936,
+      "entryCount": 108136,
+      "defaultAction": "direct",
+      "defaultOrder": 20
+    },
+    {
+      "id": "builtin-cn-ip",
+      "name": "中国大陆 IP",
+      "zrsFile": "builtin-cn-ip.zrs",
+      "sourceUrl": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/d03eb1d1a9bf8daa5017c98c02595cf00b24d31c/geo/geoip/cn.yaml",
+      "sourceSha256": "a7bc840a24b8e1ec60240d746ee3de97b1dcf4fdf1b588532f9c44712751f7f6",
+      "irSha256": "1d2c0236de63cbe46f21b19934dd0373eacf30f2eec2a90e9e532eea101359c8",
+      "zrsChecksum": 1383625855,
+      "zrsSha256": "f434014c9e7c0bf1da3f4b7f0e2fd28358f84ca47f8e1ac5f3ed4b2290c28276",
+      "zrsFileSize": 50696,
+      "entryCount": 3670,
+      "defaultAction": "direct",
+      "defaultOrder": 30
+    },
+    {
+      "id": "builtin-gfw-domain",
+      "name": "GFW 域名",
+      "zrsFile": "builtin-gfw-domain.zrs",
+      "sourceUrl": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/d03eb1d1a9bf8daa5017c98c02595cf00b24d31c/geo/geosite/gfw.yaml",
+      "sourceSha256": "f778238d682f6bc19d25f4439012c682161223bbdcee7c3406b50ef1b30de065",
+      "irSha256": "c78a89eadb79f0f75ecae09d5b0571bd83a6a09718a4ca672697785b82f908ed",
+      "zrsChecksum": 2396667414,
+      "zrsSha256": "bf35d43d37f026448483fc286c3259d33656ff9a584c9f5239559805d9df6c20",
+      "zrsFileSize": 39696,
+      "entryCount": 4474,
+      "defaultAction": "proxy",
+      "defaultOrder": 40
+    }
+  ]
+}
