@@ -351,6 +351,28 @@ test('compact cards plot counter deltas without save or apply steps', async ({pa
   await expect(page.getByLabel('保存结果')).toBeEmpty();
 });
 
+test('a temporary loss of both endpoint counters leaves a gap in the retained curve', async ({ page }) => {
+  await page.clock.install();
+  await open(page);
+  const row = page.getByRole('article', { name: '端点 wg-a', exact: true });
+  const rx = row.locator('.traffic path.rx');
+  const refresh = async () => {
+    await page.clock.runFor(1000);
+    await page.getByRole('button', { name: '刷新端点', exact: true }).click();
+  };
+  await expect(row.getByLabel('端点实时流量')).toBeVisible();
+  await refresh();
+  await expect(rx).toHaveCount(1);
+  await page.evaluate(() => history.replaceState(null, '', location.search + '&missing-counters=1'));
+  await refresh();
+  await expect(row.locator('.rates')).toContainText('—');
+  await expect(rx).toHaveCount(1);
+  await page.evaluate(() => history.replaceState(null, '', '?panel=endpoints-shell'));
+  await refresh();
+  await refresh();
+  await expect.poll(async () => ((await rx.getAttribute('d'))?.match(/M/g) ?? []).length).toBeGreaterThanOrEqual(2);
+});
+
 test('missing byte counters do not become a fake zero rate or decorative chart', async ({page}) => {
   await open(page,'&missing-counters=1');
   const row = page.getByRole('article', {name:'端点 wg-a',exact:true});

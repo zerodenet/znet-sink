@@ -33,7 +33,11 @@ function observeTraffic() {
   sample++;
   endpoints.forEach((row, index) => {
     row.observed_at_unix_ms = now;
-    if (params().has('missing-counters')) return;
+    if (params().has('missing-counters')) {
+      row.counters.inner_rx_bytes = null;
+      row.counters.inner_tx_bytes = null;
+      return;
+    }
     const activity = row.enabled ? .55 + .45 * Math.sin(sample * 1.3 + index) : 0;
     row.counters.inner_rx_bytes = (row.counters.inner_rx_bytes ?? 2500000) + Math.round(elapsed * activity * (index ? 16000 : 84000));
     row.counters.inner_tx_bytes = (row.counters.inner_tx_bytes ?? 1400000) + Math.round(elapsed * activity * (index ? 42000 : 24000));

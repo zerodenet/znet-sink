@@ -267,6 +267,29 @@ test('traffic resets, counter gaps and long pauses never fabricate a continuous 
  assert.ok(bounded.points.every(point => point.at >= 40000));
 });
 
+test('missing endpoint counters leave gaps without erasing the previous peak or joining different sources', async () => {
+  const { sampleEndpointTraffic } = await import('../src/lib/features/endpoints/traffic.ts');
+  const row = endpoint();
+  const sampleAt = (previous, at, counters, overrides = {}) =>
+    sampleEndpointTraffic(previous, { ...row, observed_at_unix_ms: at, counters, ...overrides });
+  for (const [counter, other] of [['inner_rx_bytes', 'outer_rx_bytes'], ['outer_rx_bytes', 'inner_rx_bytes']]) {
+    const baseline = sampleAt(undefined, 1000, { [counter]: 0 });
+    const peak = sampleAt(baseline, 2000, { [counter]: 4096 });
+    const gap = sampleAt(sampleAt(peak, 3000, {}), 4000, {});
+    assert.equal(gap.source, null);
+    assert.equal(gap.points.at(-1).gapReason, 'counter_missing');
+    assert.deepEqual(gap.points.map(point => point.rx), [null, 4096, null, null]);
+    const resumed = sampleAt(gap, 5000, { [counter]: 8192 });
+    assert.equal(resumed.points.at(-1).rx, null, 'do not interpolate the missing interval');
+    const zero = sampleAt(resumed, 6000, { [counter]: 8192 });
+    assert.deepEqual(zero.points.map(point => point.rx), [null, 4096, null, null, null, 0]);
+    assert.equal(sampleAt(gap, 5000, { [other]: 8192 }).points.length, 1);
+    assert.equal(sampleAt(gap, 5000, {}, { core_instance_id: 'other' }).points.length, 1);
+    assert.equal(sampleAt(gap, 5000, {}, { generation: 77 }).points.length, 1);
+    assert.equal(sampleAt(gap, 125000, {}).points.length, 1);
+  }
+});
+
 test('fallback endpoint traffic history survives page remounts with a non-zero peak', async () => {
   const { EndpointTrafficHistory } = await import('../src/lib/features/endpoints/traffic.ts');
   const history = new EndpointTrafficHistory(4);
