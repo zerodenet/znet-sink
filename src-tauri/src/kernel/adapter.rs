@@ -182,6 +182,25 @@ pub trait KernelAdapter: Send + Sync {
         Box::pin(async move { self.readiness_health(options).await.map(|_| ()) })
     }
 
+    /// Read-only second opinion on a fresh connection. Unsupported adapters
+    /// never inherit another kernel's policy for terminating a silent child.
+    fn probe_watchdog_identity<'a>(
+        &'a self,
+        _pid: u32,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, ()> {
+        Box::pin(async { Err(AppError::unsupported("independent identity probe")) })
+    }
+
+    /// Confirm traffic on the replacement, not merely a listening socket.
+    fn watchdog_transfer<'a>(
+        &'a self,
+        _pid: u32,
+        _options: CoreIpcOptions,
+    ) -> KernelFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Optional control-plane graceful stop hook invoked before closing the
     /// lifetime pipe or sending OS termination signals. Returns `Ok(true)` if
     /// the kernel accepted a graceful shutdown request.

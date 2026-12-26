@@ -14,11 +14,13 @@ pub(super) struct CaptureIntent {
     tun_disable_revision: u64,
     proxy_revision: u64,
     proxy: AppResult<Option<restart::SuspendedProxy>>,
+    dns_cleanup_failed: bool,
 }
 
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct CaptureRecovery {
+    dns_cleanup_failed: bool,
     tun_restore_error: Option<AppError>,
     system_proxy_restore_error: Option<AppError>,
 }
@@ -33,8 +35,9 @@ impl CaptureIntent {
             .map(|config| config.system_proxy.tun.enabled || legacy_tun_enabled);
         let tun_disable_revision = host.tun_disable_revision();
         let proxy_revision = host.proxy_intent_revision();
-        if let Err(error) = crate::capture::dns::release() {
-            log_error(state, "dns.cleanup", &error);
+        let dns = crate::capture::dns::release();
+        if let Err(error) = &dns {
+            log_error(state, "dns.cleanup", error);
         }
         let proxy = restart::suspend();
         if let Err(error) = &proxy {
@@ -44,6 +47,7 @@ impl CaptureIntent {
             tun_enabled,
             tun_disable_revision,
             proxy_revision,
+            dns_cleanup_failed: dns.is_err(),
             proxy,
         }
     }
@@ -77,6 +81,7 @@ impl CaptureIntent {
             log_error(state, "system_proxy.restore", error);
         }
         CaptureRecovery {
+            dns_cleanup_failed: self.dns_cleanup_failed,
             tun_restore_error,
             system_proxy_restore_error,
         }
@@ -174,9 +179,62 @@ fn log_error(state: &AppState, stage: &str, error: &AppError) {
         state,
         HostDiagnosticEvent::Process(ProcessEvent::CaptureRecoveryFailed),
         LogLevel::Warn,
-        format!("capture recovery failed ({stage}): {}", error.message),
-        Some(json!({ "stage": stage, "error": error })),
+        format!("capture recovery failed ({stage})"),
+        Some(
+            json!({ "stage": stage, "code": error.code, "generation":state.core_process_monitor_generation() }),
+        ),
     );
+}
+
+impl CaptureRecovery {
+    pub(super) fn confirmed(&self) -> bool {
+        !self.dns_cleanup_failed
+            && self.tun_restore_error.is_none()
+            && self.system_proxy_restore_error.is_none()
+    }
+}
+
+pub(super) fn transferred(
+    state: &AppState,
+    pid: u32,
+    endpoint: &crate::models::core::CoreEndpoint,
+) -> bool {
+    let Ok(adapter) = state.active_kernel() else {
+        return false;
+    };
+    tauri::async_runtime::block_on(async {
+        matches!(
+            tokio::time::timeout(
+                super::PING_TIMEOUT,
+                adapter
+                    .watchdog_transfer(pid, super::health::options(endpoint, super::PING_TIMEOUT))
+            )
+            .await,
+            Ok(Ok(true))
+        )
+    })
+}
+
+/// Called under the lifecycle and configuration guards. An exit receipt is
+/// necessary but insufficient: never overwrite a replacement's live handle.
+pub(super) fn begin_attempt(
+    state: &AppState,
+    generation: u64,
+    plan: &serde_json::Value,
+) -> Option<u64> {
+    let host = state.runtime_host();
+    let process = host.process().lock().ok()?;
+    if state.is_shutting_down()
+        || host.generation() != generation
+        || !host.snapshot().desired_running
+        || process.child.is_some()
+        || process.status.pid.is_some()
+    {
+        return None;
+    }
+    let next = state.next_core_process_monitor_generation();
+    super::audit::decision(state, "restart", json!({"generation":next,"plan":plan})).ok()?;
+    (!state.is_shutting_down() && host.generation() == next).then_some(next)
 }
 
 #[cfg(all(test, unix))]

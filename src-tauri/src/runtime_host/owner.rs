@@ -5,6 +5,7 @@ pub(super) struct ManagedCoreProcess {
     pub stderr_handle: Option<JoinHandle<()>>,
     pub status: CoreProcessStatus,
     pub endpoint: Option<crate::models::core::CoreEndpoint>,
+    pub last_probe: Option<serde_json::Value>,
     pub legacy_tun_enabled: bool,
 }
 
@@ -42,6 +43,7 @@ impl Default for ManagedCoreProcess {
         Self {
             child: None,
             endpoint: None,
+            last_probe: None,
             legacy_tun_enabled: false,
             stderr_handle: None,
             status: CoreProcessStatus {

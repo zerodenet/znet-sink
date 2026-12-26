@@ -48,6 +48,7 @@ fn fixture(tun: bool, proxy: bool) -> (AppState, u64, CaptureIntent) {
         (proxy.host, proxy.port)
     };
     let intent = CaptureIntent {
+        dns_cleanup_failed: false,
         tun_enabled: Ok(tun),
         proxy: Ok(proxy.then(|| restart::SuspendedProxy::fixture(proxy_host, port))),
         proxy_revision: host.proxy_intent_revision(),
@@ -191,4 +192,56 @@ fn watchdog_capture_skips_unowned_proxy_and_honors_direct_tun_disable() {
             |_| panic!("proxy was not owned"),
         )
         .unwrap();
+}
+
+#[test]
+fn real_crash_loop_consumes_only_authorized_generations_and_stops_at_five() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("decisions.jsonl");
+    let (state, mut generation, _) = fixture(false, false);
+    let host = state.runtime_host();
+    let mut used = 0;
+    crate::services::log_store::with_test_path(&log, || {
+        loop {
+            let mut child = Command::new("sh").args(["-c", "exit 23"]).spawn().unwrap();
+            let pid = child.id();
+            let exit = child.wait().unwrap();
+            assert_eq!(exit.code(), Some(23));
+            let Some(attempt) = super::super::next_attempt(used) else {
+                break;
+            };
+            let _guard = host.monitor_operation(generation).unwrap();
+            let previous = generation;
+            let plan = json!({"pid":pid,"exit":super::super::audit::exit(exit),"attempt":attempt});
+            generation = begin_attempt(&state, generation, &plan).unwrap();
+            assert_eq!(generation, previous + 1);
+            assert!(begin_attempt(&state, previous, &plan).is_none());
+            used = attempt;
+        }
+        assert_eq!(used, 5);
+        let instance = launch_instance(&state);
+        assert!(begin_attempt(&state, generation, &json!({})).is_none());
+        assert!(is_current(&state, &instance));
+    });
+    let rows = std::fs::read_to_string(log).unwrap();
+    assert_eq!(rows.lines().count(), 5);
+    for (index, row) in rows.lines().enumerate() {
+        let entry: serde_json::Value = serde_json::from_str(row).unwrap();
+        assert_eq!(entry["fields"]["plan"]["attempt"], index + 1);
+        assert_eq!(entry["fields"]["plan"]["exit"]["exitCode"], 23);
+    }
+}
+
+#[test]
+fn capture_failure_never_confirms_recovery() {
+    let mut receipt = CaptureRecovery::default();
+    assert!(receipt.confirmed());
+    receipt.dns_cleanup_failed = true;
+    assert!(!receipt.confirmed());
+    receipt.dns_cleanup_failed = false;
+    receipt.tun_restore_error = Some(AppError::internal("unconfirmed"));
+    assert!(!receipt.confirmed());
+    receipt.tun_restore_error = None;
+    receipt.system_proxy_restore_error = Some(AppError::internal("unconfirmed"));
+    assert!(!receipt.confirmed());
 }

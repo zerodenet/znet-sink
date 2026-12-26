@@ -44,16 +44,18 @@ pub(super) fn spawn_core_child(
         return Err(error);
     }
 
-    let _ = logs::append_host_entry(
+    let generation = state.core_process_monitor_generation();
+    let operation = state.runtime_host().snapshot().operation;
+    if let Err(error) = super::audit::decision(
         state,
-        HostEvent::Process(ProcessEvent::Spawning),
-        LogLevel::Info,
-        format!(
-            "core process: spawning {} with args {:?}",
-            executable_path, snapshot.launch_args
-        ),
-        None,
-    );
+        "spawn",
+        json!({"trigger":operation,"generation":generation}),
+    ) {
+        let mut process = lock(state.runtime_host().process(), "core_process")?;
+        process.status.state = CoreProcessState::Failed;
+        process.status.last_error = Some(error.message.clone());
+        return Err(error);
+    }
 
     let mut command = crate::services::kernel_command::command(executable_path);
     command.args(&snapshot.launch_args);
@@ -86,10 +88,9 @@ pub(super) fn spawn_core_child(
                 LogLevel::Error,
                 message.clone(),
                 Some(json!({
-                    "executablePath": executable_path,
-                    "args": snapshot.launch_args,
-                    "workingDir": snapshot.working_dir,
-                    "configPath": snapshot.config_path,
+                    "generation":generation,
+                    "trigger":operation,
+                    "osErrorCode":error.raw_os_error(),
                 })),
             );
             return Err(AppError::internal(message));
@@ -98,15 +99,13 @@ pub(super) fn spawn_core_child(
 
     let pid = child.id();
     if needs_stdin_pipe && child.stdin.is_none() {
-        let _ = child.kill();
-        let _ = child.wait();
+        retire_candidate(state, &mut child, "missing_lifetime_pipe");
         return Err(AppError::internal(
             "core process parent-lifetime pipe was not available",
         ));
     }
     let stderr = child.stderr.take().ok_or_else(|| {
-        let _ = child.kill();
-        let _ = child.wait();
+        retire_candidate(state, &mut child, "missing_stderr");
         AppError::internal("core process stderr pipe was not available")
     })?;
 
@@ -156,8 +155,7 @@ pub(super) fn spawn_core_child(
             })
         });
     if let Err((event, phase, error)) = ready {
-        let _ = child.kill();
-        let exit_status = child.wait().ok();
+        let exit_status = retire_candidate(state, &mut child, phase);
         drop(stderr_handle);
         let exit_code = exit_status.and_then(|status| status.code());
         let message = format!(
@@ -188,16 +186,15 @@ pub(super) fn spawn_core_child(
             Some(json!({
                 "pid": pid,
                 "exitCode": exit_code,
-                "configPath": snapshot.config_path,
-                "endpoint": snapshot.endpoint,
+                "generation": generation,
                 "phase": phase,
-                "startupError": error,
+                "code": error.code,
             })),
         );
         return Err(AppError::internal(message));
     }
 
-    let (status, executable_path_for_log) = {
+    let status = {
         let mut process = lock(state.runtime_host().process(), "core_process")?;
         process.status = CoreProcessStatus {
             state: CoreProcessState::Running,
@@ -214,13 +211,11 @@ pub(super) fn spawn_core_child(
             last_error: None,
         };
         process.endpoint = Some(snapshot.endpoint.clone());
+        process.last_probe = None;
         process.legacy_tun_enabled = false;
         process.child = Some(child);
         process.stderr_handle = Some(stderr_handle);
-        (
-            process.status.clone(),
-            process.status.executable_path.clone(),
-        )
+        process.status.clone()
     };
 
     // Only advance the Client Core generation after the process has survived
@@ -238,10 +233,39 @@ pub(super) fn spawn_core_child(
         "core process started".to_string(),
         Some(json!({
             "pid": pid,
-            "executablePath": executable_path_for_log,
-            "args": snapshot.launch_args,
+            "generation": generation,
+            "trigger": operation,
         })),
     );
 
     Ok(status)
+}
+
+fn retire_candidate(
+    state: &AppState,
+    child: &mut std::process::Child,
+    phase: &'static str,
+) -> Option<std::process::ExitStatus> {
+    let pid = child.id();
+    let generation = state.core_process_monitor_generation();
+    let exit = if let Ok(Some(exit)) = child.try_wait() {
+        exit
+    } else {
+        // An uncommitted child cannot be left running on failed startup.
+        let _ = super::audit::decision(
+            state,
+            "retire candidate",
+            json!({"trigger":"startup","reason":phase,"generation":generation,"pid":pid}),
+        );
+        let _ = child.kill();
+        child.wait().ok()?
+    };
+    let _ = logs::append_host_entry(
+        state,
+        HostEvent::Process(ProcessEvent::Exited),
+        LogLevel::Warn,
+        "startup candidate reaped".into(),
+        Some(json!({"generation":generation,"pid":pid,"exit":super::audit::exit(exit)})),
+    );
+    Some(exit)
 }

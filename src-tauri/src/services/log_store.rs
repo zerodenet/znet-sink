@@ -40,6 +40,20 @@ pub(crate) fn append(entry: &LogEntry, limit: usize) -> AppResult<()> {
     if entry.id.is_multiple_of(LOG_ROTATE_EVERY) {
         rotate_path(&path, persisted_limit(limit))?;
     }
+    // The lifecycle owner must know a decision survived the write (and
+    // possible rotation) before signalling a child. Ordinary logs stay cheap.
+    if matches!(
+        entry.diagnostic_event,
+        Some(crate::models::logs::HostDiagnosticEvent::Process(
+            crate::models::logs::ProcessEvent::LifecycleDecision
+        ))
+    ) {
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .and_then(|f| f.sync_data())
+            .map_err(|_| AppError::internal("failed to sync process decision"))?;
+    }
     Ok(())
 }
 

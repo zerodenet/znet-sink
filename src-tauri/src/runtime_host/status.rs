@@ -70,9 +70,7 @@ pub(super) fn refresh_locked_status(
             process.status.exit_code = status.code();
             // Only set exit_reason if not already set by stop()
             if process.status.exit_reason.is_none() {
-                // code == None ⇒ killed by signal (Unix) → crashed
-                // code == Some(_) ⇒ normal exit (any code) → exited
-                process.status.exit_reason = if status.code().is_none() {
+                process.status.exit_reason = if !status.success() {
                     Some(CoreProcessExitReason::Crashed)
                 } else {
                     Some(CoreProcessExitReason::Exited)
@@ -116,9 +114,12 @@ pub(super) fn refresh_locked_status(
                 ),
                 level,
                 message,
-                Some(
-                    serde_json::json!({ "pid": pid, "exitCode": status.code(), "exitReason": process.status.exit_reason }),
-                ),
+                Some(serde_json::json!({
+                    "pid":pid, "exitCode":status.code(), "exitReason":process.status.exit_reason,
+                    "exit":super::audit::exit(status), "generation":state.core_process_monitor_generation(),
+                    "trigger":if status.code().is_some() {"self_exit"} else {"unknown"},
+                    "progress":process.last_probe,
+                })),
             );
             Ok(Some(cleanup))
         }

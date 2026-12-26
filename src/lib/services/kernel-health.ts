@@ -110,10 +110,22 @@ export function healthProbeErrorSummary(code?: string | null, rawMessage?: strin
   detail: string;
 } {
   switch (code) {
+    case 'resource_exhausted':
+    case 'client_busy':
+      return {
+        title: '控制通道繁忙',
+        detail: '请求仍在排队或通道资源不足，暂时无法确认控制状态；这不代表内核已退出。',
+      };
+    case 'core_unavailable':
+    case 'not_found':
+      return {
+        title: '控制接口不可达',
+        detail: '请核对控制接口路径和监听状态，已有连接可能仍在转发。',
+      };
     case 'timeout':
       return {
         title: '进程存活，控制接口响应超时',
-        detail: '控制通道暂时无响应；未重复启动内核，请稍后重新检查或重启内核。',
+        detail: '控制状态待确认，已有连接可能仍在转发。请稍后重新检查，勿重复提交未确认的操作。',
       };
     case 'connection_closed':
       return {

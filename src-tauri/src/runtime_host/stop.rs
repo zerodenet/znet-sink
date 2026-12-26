@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 pub fn stop(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<CoreProcessStatus> {
     state.runtime_host().run("stop", false, || {
-        stop_with_proxy_cleanup(app_handle.clone(), state.clone(), true)
+        stop_with_proxy_cleanup(app_handle.clone(), state.clone(), true, "user_stop")
     })
 }
 
@@ -27,7 +27,7 @@ pub(crate) fn stop_preserving_system_proxy(
     state: State<'_, AppState>,
 ) -> AppResult<CoreProcessStatus> {
     state.runtime_host().run("stop_for_restart", false, || {
-        stop_with_proxy_cleanup(app_handle.clone(), state.clone(), false)
+        stop_with_proxy_cleanup(app_handle.clone(), state.clone(), false, "upgrade")
     })
 }
 
@@ -36,7 +36,7 @@ pub(crate) fn stop_managed_child_headless(
     cleanup_system_proxy: bool,
 ) -> AppResult<CoreProcessStatus> {
     state.runtime_host().run("stop_headless", false, || {
-        stop_with_cleanup_inner(None, state, cleanup_system_proxy, None)
+        stop_with_cleanup_inner(None, state, cleanup_system_proxy, None, "host_stop")
     })
 }
 
@@ -44,8 +44,15 @@ pub(super) fn stop_with_proxy_cleanup(
     app_handle: AppHandle,
     state: State<'_, AppState>,
     cleanup_system_proxy: bool,
+    trigger: &'static str,
 ) -> AppResult<CoreProcessStatus> {
-    stop_with_cleanup_inner(Some(&app_handle), state.inner(), cleanup_system_proxy, None)
+    stop_with_cleanup_inner(
+        Some(&app_handle),
+        state.inner(),
+        cleanup_system_proxy,
+        None,
+        trigger,
+    )
 }
 
 pub(super) fn stop_for_exit(
@@ -78,6 +85,7 @@ pub(super) fn stop_for_exit(
         state.inner(),
         cleanup_system_proxy,
         owned_listener,
+        "shutdown",
     )
 }
 
@@ -86,9 +94,21 @@ fn stop_with_cleanup_inner(
     state: &AppState,
     cleanup_system_proxy: bool,
     owned_listener: Option<(String, u16)>,
+    trigger: &'static str,
 ) -> AppResult<CoreProcessStatus> {
-    // Cancel the old watchdog even when the child already exited or is in backoff.
-    state.next_core_process_monitor_generation();
+    let generation = state.core_process_monitor_generation();
+    let decision = {
+        let process = lock(state.runtime_host().process(), "core_process")?;
+        super::audit::decision(
+            state,
+            "stop",
+            json!({"trigger":trigger,"generation":generation,
+            "pid":process.child.as_ref().map(std::process::Child::id),"exitCode":process.status.exit_code,
+            "progress":process.last_probe}),
+        )
+    };
+    // Never strand owned OS capture on logout or explicit stop because
+    // storage failed. Surface the failure before any subsequent restart.
     // A failed DNS restore must not prevent proxy cleanup or owned-child
     // termination. Return the cleanup error only after the child is reaped.
     let capture_result =
@@ -98,6 +118,9 @@ fn stop_with_cleanup_inner(
     let (child, stderr_handle, exit_cleanup, owned_kernel, owned_endpoint) = {
         let mut process = lock(state.runtime_host().process(), "core_process")?;
         let exit_cleanup = refresh_locked_status(&mut process, state)?;
+        // The lifecycle guard excludes the monitor during cleanup. Keep the
+        // previous generation for its exit receipt, then cancel even in backoff.
+        state.next_core_process_monitor_generation();
         if process.child.is_some() {
             // Mark the stop intent before releasing the child handle.
             // The watchdog polls `child.is_none()` once per second; without
@@ -139,6 +162,7 @@ fn stop_with_cleanup_inner(
         // The GUI only controls children it owns. An independently launched
         // kernel process is deliberately outside this lifecycle.
         capture_result?;
+        decision?;
         let status = refresh_status(state);
         return status;
     };
@@ -178,7 +202,9 @@ fn stop_with_cleanup_inner(
                 HostEvent::Process(ProcessEvent::Stopped),
                 LogLevel::Info,
                 "core process stopped".to_string(),
-                Some(json!({ "pid": pid, "exitCode": status.code() })),
+                Some(
+                    json!({ "pid": pid, "exitCode": status.code(), "exit":super::audit::exit(status), "generation":generation, "trigger":trigger }),
+                ),
             );
 
             let status = process.status.clone();
@@ -191,6 +217,7 @@ fn stop_with_cleanup_inner(
                 );
             }
             capture_result?;
+            decision?;
             Ok(status)
         }
         Err(error) => {
@@ -249,5 +276,51 @@ fn stop_owned_child_with_hint(
             return child.wait();
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn stop_and_upgrade_leave_distinct_decisions_before_reap_and_cancel_the_monitor() {
+    for trigger in ["user_stop", "user_restart", "upgrade", "shutdown"] {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("audit.jsonl");
+        let state = AppState::default();
+        let host = state.runtime_host();
+        let generation = host
+            .run("start", true, || Ok(host.advance_generation()))
+            .unwrap();
+        let child = std::process::Command::new("sh")
+            .args(["-c", "read unused; exit 0"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        {
+            let mut process = host.process().lock().unwrap();
+            process.child = Some(child);
+            process.status.pid = Some(pid);
+        }
+        let status = crate::services::log_store::with_test_path(&log, || {
+            host.run("stop", false, || {
+                stop_with_cleanup_inner(None, &state, false, None, trigger)
+            })
+        })
+        .unwrap();
+        assert_eq!(status.exit_reason, Some(CoreProcessExitReason::Stopped));
+        assert_eq!(status.exit_code, Some(0));
+        assert!(host.monitor_operation(generation).is_none());
+        let rows = std::fs::read_to_string(log).unwrap();
+        let entries: Vec<serde_json::Value> = rows
+            .lines()
+            .map(|row| serde_json::from_str(row).unwrap())
+            .collect();
+        let first = &entries.first().unwrap()["fields"];
+        assert_eq!(first["trigger"], trigger);
+        assert_eq!(first["pid"], pid);
+        assert_eq!(first["generation"], generation);
+        let last = &entries.last().unwrap()["fields"];
+        assert_eq!(last["exit"]["reaped"], true);
+        assert_eq!(last["trigger"], trigger);
     }
 }

@@ -57,7 +57,6 @@ pub async fn shutdown_managed_runtime(app_handle: AppHandle) {
         // A storage failure must not prevent stopping the owned runtime.
         persist_exit_tun_intent(&stop_app);
         state.runtime_host().run("shutdown", false, || {
-            state.next_core_process_monitor_generation();
             let owned = {
                 let process = lock(state.runtime_host().process(), "core_process")?;
                 process

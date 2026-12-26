@@ -230,6 +230,38 @@ impl KernelAdapter for ZeroAdapter {
         })
     }
 
+    fn probe_watchdog_identity<'a>(
+        &'a self,
+        pid: u32,
+        options: CoreIpcOptions,
+    ) -> KernelFuture<'a, ()> {
+        Box::pin(async move {
+            let runtime = queries::query_value_once("runtime", options).await?;
+            if runtime["pid"].as_u64() != Some(u64::from(pid)) {
+                return Err(AppError::internal("watchdog identity mismatch"));
+            }
+            Ok(())
+        })
+    }
+
+    fn watchdog_transfer<'a>(
+        &'a self,
+        pid: u32,
+        options: CoreIpcOptions,
+    ) -> KernelFuture<'a, bool> {
+        Box::pin(async move {
+            let binding = znet_engine_client::Binding {
+                endpoint: protocol::endpoint_from_options(Some(&options))?,
+                timeout: protocol::timeout_from_options(Some(&options))?,
+            };
+            let (runtime, stats) = crate::kernel::observation::traffic_once(&binding).await?;
+            Ok(runtime["pid"].as_u64() == Some(u64::from(pid))
+                && stats.total_started > 0
+                && stats.bytes_up > 0
+                && stats.bytes_down > 0)
+        })
+    }
+
     fn health<'a>(&'a self, options: CoreIpcOptions) -> KernelFuture<'a, GuiCoreHealth> {
         Box::pin(async move { queries::core_health(Some(options)).await })
     }

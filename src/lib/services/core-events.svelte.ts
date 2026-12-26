@@ -4,7 +4,7 @@ import { overviewData } from '$lib/services/overview-data.svelte';
 import { guiState } from '$lib/services/gui-state.svelte';
 import { EventLifecycleQueue } from '$lib/services/event-lifecycle';
 import { parseConnectionNetworkContext } from '$lib/services/connection-network';
-import { warning as showWarningToast } from '$lib/services/toast.svelte';
+import { warning as showWarningToast, success as showSuccessToast } from '$lib/services/toast.svelte';
 import type { AppError, CoreEventStatus, GuiEventPayload, TunStatusEvent, StackStatusEvent } from '$lib/types/core';
 import type { GuiConnectionItem, PolicyProbeCompletedEvent, TrafficRateSample } from '$lib/types/gui-api';
 
@@ -20,8 +20,14 @@ type Incoming =
   | { kind: 'event'; payload: GuiEventPayload }
   | { kind: 'status'; payload: CoreEventStatus }
   | { kind: 'traffic'; payload: TrafficRateSample & { generation: number } };
+type ProcessHealth = {
+  generation: number;
+  phase: 'unconfirmed' | 'responsive' | 'reconnecting' | 'recovered';
+};
 type ProcessRestarted = {
+  generation?: number;
   capture?: {
+    dnsCleanupFailed?: boolean;
     tunRestoreError?: AppError | null;
     systemProxyRestoreError?: AppError | null;
   };
@@ -44,6 +50,10 @@ export interface CoreWarning {
 }
 
 class CoreEventsService {
+  // Host lifecycle and event subscription generations are unrelated.
+  processPhase = $state<ProcessHealth['phase'] | 'unknown' | 'exited' | 'verifying' | 'capture_failed'>('unknown');
+  private _processGeneration = 0;
+  private _unlistenHealth: UnlistenFn | null = null;
   isSubscribed = $state(false);
   status = $state<'idle' | 'subscribed' | 'reconnecting' | 'offline' | 'error' | 'disconnected'>('idle');
   lastError = $state<string | null>(null);
@@ -114,6 +124,7 @@ class CoreEventsService {
       && this._unlistenEvent
       && this._unlistenStatus
       && this._unlistenProcess
+      && this._unlistenHealth
       && this._unlistenRestart
       && this._unlistenHostNetwork
       && this._unlistenTrafficRate
@@ -143,16 +154,26 @@ class CoreEventsService {
           this._receive({ kind: 'status', payload: event.payload });
         });
       }
+      if (!this._unlistenHealth) {
+        this._unlistenHealth = await listen<ProcessHealth>('core:process-health', ({ payload }) => {
+          if (!this._acceptProcessEvent(payload.generation)) return;
+          this.processPhase = payload.phase;
+          this.statusTick++;
+          if (payload.phase === 'recovered') showSuccessToast('内核已恢复，新连接已确认双向传输');
+        });
+      }
       if (!this._unlistenProcess) {
-        this._unlistenProcess = await listen<{ reason: string; code: number | null; message: string }>('core:process-exited', (event) => {
+        this._unlistenProcess = await listen<{ generation?: number; reason: string; code: number | null; message: string }>('core:process-exited', (event) => {
           this._handleProcessExited(event.payload);
         });
       }
       if (!this._unlistenRestart) {
         this._unlistenRestart = await listen<ProcessRestarted>('core:process-restarted', (event) => {
-          if (this._stopped) return;
+          if (!this._acceptProcessEvent(event.payload.generation)) return;
           this.statusTick++;
           const capture = event.payload.capture;
+          this.processPhase = capture?.dnsCleanupFailed || capture?.tunRestoreError || capture?.systemProxyRestoreError ? 'capture_failed' : 'verifying';
+          if (capture?.dnsCleanupFailed) showWarningToast('内核重启前系统 DNS 清理失败，请检查接管状态', 8000);
           if (capture?.tunRestoreError) {
             showWarningToast(`内核重启后 TUN 恢复失败：${capture.tunRestoreError.message}`, 8000);
           }
@@ -293,6 +314,9 @@ class CoreEventsService {
     this.tunStateMessage = null;
     this._unlistenEvent?.();
     this._unlistenStatus?.();
+    this.processPhase = 'unknown';
+    this._unlistenHealth?.();
+    this._unlistenHealth = null;
     this._unlistenProcess?.();
     this._unlistenRestart?.();
     this._unlistenHostNetwork?.();
@@ -662,10 +686,25 @@ class CoreEventsService {
   }
 
   // ── 内核进程退出（崩溃监控线程通知）──
-  private _handleProcessExited(payload: { reason: string; code: number | null; message: string }) {
+  private _acceptProcessEvent(generation?: number): boolean {
+    if (this._stopped) return false;
+    if (generation === undefined) return this._processGeneration === 0;
+    if (!Number.isSafeInteger(generation) || generation < this._processGeneration) return false;
+    this._processGeneration = generation;
+    return true;
+  }
+
+  private _handleProcessExited(payload: { generation?: number; reason: string; code: number | null; message: string }) {
+    if (!this._acceptProcessEvent(payload.generation)) return;
+    this.processPhase = 'exited';
     this.statusTick++;
-    if (payload.reason === 'crashed') {
-      showWarningToast(`内核崩溃 (code=${payload.code ?? '?'})`, 8000);
+    if (payload.reason === 'gave_up') {
+      showWarningToast('内核自动恢复已停止，请检查日志', 8000);
+    } else if (payload.reason === 'watchdog') {
+      showWarningToast('内核持续无响应，已结束原进程，正在重新连接', 8000);
+    } else {
+      const code = payload.code == null ? '' : `（退出码 ${payload.code}）`;
+      showWarningToast(`内核已退出${code}，正在重新连接`, 8000);
     }
   }
 

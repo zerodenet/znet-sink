@@ -12,7 +12,7 @@ const snapshot = (id='engine-a',flows=[flow()]) => ({runtime:{core_instance_id:i
 // Execute actual stores and lifecycle code. Only the Tauri and sibling-feature
 // adapters are substituted; no DOM, host network, or installed kernel is used.
 async function harness() {
-  const state={generation:1,callbacks:new Map(),warnings:[],startGate:null,policyGate:null,readGate:null,reads:0,stats:[],rates:[],runtimeStates:[],policyRefreshes:0,tunRefreshes:0,hostRuntimeStateActive:false,runtimes:[],stopCalls:0,startCalls:0,endpoint:'desktop/zero-control.sock',bindings:[],startEntered:deferred()};
+  const state={generation:1,callbacks:new Map(),warnings:[],successes:[],startGate:null,policyGate:null,readGate:null,reads:0,stats:[],rates:[],runtimeStates:[],policyRefreshes:0,tunRefreshes:0,hostRuntimeStateActive:false,runtimes:[],stopCalls:0,startCalls:0,endpoint:'desktop/zero-control.sock',bindings:[],startEntered:deferred()};
   const stateRune = Object.assign(value => value, { raw: value => value });
   const context=createContext({$state:stateRune,console,Date,Map,Set,setTimeout,clearTimeout});
   const noOp=async()=>{};
@@ -28,7 +28,7 @@ async function harness() {
     '$lib/services/core':core,
     '$lib/services/overview-data.svelte':{overviewData:{isLive:false,applyStatsEvent:value=>state.stats.push(copy(value)),applyRuntimeEvent:value=>state.runtimes.push(copy(value)),applyPolicyEvent(){},applyTrafficRateSample:value=>state.rates.push(copy(value)),refreshPolicyNodes:noOp}},
     '$lib/services/gui-state.svelte':{guiState:{get hostRuntimeStateActive(){return state.hostRuntimeStateActive;},applyRuntimeStateSnapshot:(snap)=>{state.hostRuntimeStateActive=true;state.runtimeStates.push(copy(snap));return true;},refreshPolicyGroups:async()=>{state.policyRefreshes++;if(state.policyGate)await state.policyGate;},refreshTunStatus:async()=>{state.tunRefreshes++;},refreshNodeStateAfterConfigChange:noOp,applyPolicyProbeCompleted(){},probeNetwork:noOp,refreshSelfTest:noOp,setEventStreamLive(){},noteEventStreamHeartbeat(){}}},
-    '$lib/services/toast.svelte':{warning(message){state.warnings.push(message);}},
+    '$lib/services/toast.svelte':{warning(message){state.warnings.push(message);},success(message){state.successes.push(message);}},
   };
   const modules=new Map();
   async function load(url) {
@@ -220,7 +220,7 @@ test('kernel installation, rollback and endpoint edits rebind the stream and res
     assert.equal(h.state.rates.length,0);
     rate({payload:{generation:h.state.generation,stable:true,sampledAtUnixMs:Date.now(),downloadBytesPerSec:12000}});
     assert.equal(h.service.status,'subscribed');assert.equal(h.state.rates.at(-1).downloadBytesPerSec,12000);
-    assert.equal(h.state.callbacks.size,8);
+    assert.equal(h.state.callbacks.size,9);
   }
 });
 
@@ -353,4 +353,42 @@ test('native theme updates coalesce, stay ordered and retry a rejected write', a
   await settle();
   assert.deepEqual(writes, [1, 2, 1, 1]);
   assert.deepEqual(windows, writes);
+});
+
+
+test('watchdog phases are host-owned, not inferred from event loss or child readiness', async () => {
+  const h = await harness();
+  await h.service.start();
+  const health = h.state.callbacks.get('core:process-health');
+  const exit = h.state.callbacks.get('core:process-exited');
+  const started = h.state.callbacks.get('core:process-restarted');
+  h.status('reconnecting');
+  h.status('offline');
+  assert.equal(h.service.processPhase, 'unknown');
+  health({payload:{generation:9,phase:'unconfirmed'}});
+  assert.equal(h.service.processPhase, 'unconfirmed');
+  assert.deepEqual(h.state.warnings, []);
+  exit({payload:{generation:9,reason:'watchdog',code:null}});
+  assert.equal(h.service.processPhase, 'exited');
+  assert.match(h.state.warnings[0], /持续无响应/);
+  health({payload:{generation:9,phase:'reconnecting'}});
+  assert.equal(h.service.processPhase, 'reconnecting');
+  started({payload:{generation:10,capture:{tunRestoreError:null,systemProxyRestoreError:null}}});
+  health({payload:{generation:9,phase:'recovered'}});
+  exit({payload:{generation:9,reason:'crashed',code:23}});
+  assert.equal(h.service.processPhase, 'verifying');
+  assert.deepEqual(h.state.successes, []);
+  assert.equal(h.state.warnings.length, 1);
+  health({payload:{generation:10,phase:'recovered'}});
+  assert.equal(h.service.processPhase, 'recovered');
+  assert.equal(h.state.successes.length, 1);
+  h.status('offline');
+  assert.equal(h.service.processPhase, 'recovered');
+  started({payload:{generation:11,capture:{tunRestoreError:{message:'未确认'}}}});
+  assert.equal(h.service.processPhase, 'capture_failed');
+  assert.equal(h.state.successes.length, 1);
+  await h.service.stop();
+  health({payload:{generation:12,phase:'recovered'}});
+  assert.equal(h.service.processPhase, 'unknown');
+  assert.equal(h.state.successes.length, 1);
 });

@@ -84,6 +84,19 @@ impl Default for AppState {
     }
 }
 
+impl Drop for AppStateInner {
+    fn drop(&mut self) {
+        let limit = self
+            .app_config
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .logs
+            .max_entries;
+        self.runtime_host
+            .finish_on_drop(*self.next_record_id.get_mut(), limit);
+    }
+}
+
 impl AppState {
     #[cfg(test)]
     pub(crate) fn with_plugin_fixture(

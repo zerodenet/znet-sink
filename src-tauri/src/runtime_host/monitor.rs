@@ -9,7 +9,7 @@ use crate::state::app_state::AppState;
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
 
-use super::spawn::spawn_core_child;
+use super::{audit, spawn::spawn_core_child};
 
 mod health;
 mod recovery;
@@ -20,6 +20,10 @@ use std::time::{Duration, Instant};
 const PING_INTERVAL: Duration = Duration::from_secs(10);
 const PING_TIMEOUT: Duration = Duration::from_secs(2);
 
+const MAX_RESTARTS: u32 = 5;
+const RESTART_BACKOFF: Duration = Duration::from_secs(3);
+const STABLE_RUN: Duration = Duration::from_secs(60);
+
 /// Background watchdog for the kernel child process.
 ///
 /// Polls the child for exit and, when it dies unexpectedly (crash / abnormal
@@ -29,33 +33,29 @@ const PING_TIMEOUT: Duration = Duration::from_secs(2);
 ///   - app shutdown has begun (`AppState::is_shutting_down`),
 ///   - the crash-restart budget is exhausted.
 ///
-/// A run lasting at least `STABLE_RUN` resets the restart budget, so a
+/// A successful probe after `STABLE_RUN` resets the restart budget, so a
 /// kernel that flaps occasionally still recovers, while a genuinely broken
 /// kernel eventually gives up instead of looping forever.
 pub(super) fn spawn_monitor(
     app_handle: AppHandle,
     snapshot: CoreConfigSnapshot,
-    monitor_generation: u64,
+    mut monitor_generation: u64,
 ) {
     /// How often to poll the child for exit.
     const POLL_INTERVAL: Duration = Duration::from_secs(1);
-    /// Cooldown between a crash and the next restart attempt.
-    const RESTART_BACKOFF: Duration = Duration::from_secs(3);
-    /// Max consecutive crash-restarts before giving up.
-    const MAX_RESTARTS: u32 = 5;
-    /// A run lasting at least this long counts as "stable" — the next crash
-    /// resets the restart budget instead of accumulating toward the cap.
-    const STABLE_RUN: Duration = Duration::from_secs(60);
     std::thread::spawn(move || {
         let state = app_handle.state::<AppState>();
         let mut restart_budget: u32 = 0;
         let mut last_started_at = Instant::now();
         let mut last_ping_at = Instant::now();
-        let mut ping_failures: u32 = 0;
+        let mut history = health::History::new(last_started_at);
+        let mut termination_requested = false;
+        let mut awaiting_transfer = false;
+        let mut control_confirmed = true;
 
         'outer: loop {
             // ── Phase 1: monitor the current child until it exits ──
-            let (was_stable, capture_intent) = loop {
+            let (capture_intent, evidence) = loop {
                 std::thread::sleep(POLL_INTERVAL);
                 if state.is_shutting_down() {
                     return;
@@ -63,6 +63,23 @@ pub(super) fn spawn_monitor(
                 if state.core_process_monitor_generation() != monitor_generation {
                     return;
                 }
+
+                // A queued IPC worker or a silent child must not prevent a
+                // manual stop/upgrade. Only reads run outside the lifecycle
+                // guards. Commit their results against the same generation,
+                // child and endpoint after acquiring both guards.
+                let checked = if !termination_requested && last_ping_at.elapsed() >= PING_INTERVAL {
+                    last_ping_at = Instant::now();
+                    managed_ipc(state.inner()).map(|(pid, endpoint)| {
+                        health::check(state.inner(), pid, &endpoint, PING_TIMEOUT, &mut history);
+                        let transferred = awaiting_transfer
+                            && history.responsive()
+                            && recovery::transferred(state.inner(), pid, &endpoint);
+                        (pid, endpoint, transferred)
+                    })
+                } else {
+                    None
+                };
 
                 let Ok(_configuration_operation) = state.proxy_config_operation().try_lock() else {
                     continue;
@@ -76,28 +93,53 @@ pub(super) fn spawn_monitor(
                     continue;
                 };
 
-                if last_ping_at.elapsed() >= PING_INTERVAL {
-                    last_ping_at = Instant::now();
-                    if let Some((pid, endpoint)) = managed_ipc(state.inner()) {
-                        if health::check(
-                            state.inner(),
-                            pid,
-                            &endpoint,
-                            PING_TIMEOUT,
-                            &mut ping_failures,
-                        ) {
-                            let _ = logs::append_host_entry(
-                                &state,
-                                HostEvent::Process(ProcessEvent::Unresponsive),
-                                LogLevel::Error,
-                                format!(
-                                    "kernel unresponsive for {ping_failures} consecutive IPC pings"
-                                ),
-                                Some(json!({ "pid": pid })),
+                if let Some((pid, endpoint, transferred)) = checked {
+                    if !state.is_shutting_down()
+                        && state.runtime_host().owned_endpoint()
+                            == Some((pid, endpoint.path.clone()))
+                    {
+                        if let Ok(mut process) = state.runtime_host().process().lock() {
+                            process.last_probe = Some(history.summary());
+                        }
+                        if history.stalled() {
+                            termination_requested = kill_unresponsive_child(
+                                state.inner(),
+                                monitor_generation,
+                                pid,
+                                &endpoint,
+                                &history,
                             );
-                            kill_unresponsive_child(state.inner(), pid);
-                        } else if ping_failures == 0 {
+                        } else if history.responsive() {
+                            if last_started_at.elapsed() >= STABLE_RUN {
+                                restart_budget = 0;
+                            }
                             remember_legacy_tun(state.inner(), &endpoint, PING_TIMEOUT);
+                            if transferred && !state.is_shutting_down() {
+                                awaiting_transfer = false;
+                                let _ = logs::append_host_entry(
+                                    &state,
+                                    HostEvent::Process(ProcessEvent::HealthProbe),
+                                    LogLevel::Info,
+                                    "kernel recovery confirmed".into(),
+                                    Some(
+                                        json!({"generation":monitor_generation,"pid":pid,"captureConfirmed":true,"transferConfirmed":true}),
+                                    ),
+                                );
+                                control_confirmed = true;
+                                emit_health(&app_handle, monitor_generation, "recovered");
+                            }
+                        }
+                        if control_confirmed != history.responsive() {
+                            control_confirmed = history.responsive();
+                            emit_health(
+                                &app_handle,
+                                monitor_generation,
+                                if control_confirmed {
+                                    "responsive"
+                                } else {
+                                    "unconfirmed"
+                                },
+                            );
                         }
                     }
                 }
@@ -108,37 +150,47 @@ pub(super) fn spawn_monitor(
                 };
                 // The generation may have changed after the pre-lock check
                 // while this monitor was waiting for the process mutex.
-                // Re-check under the same lock used by start() before
-                // interpreting an empty child slot as an unexpected exit.
-                if state.core_process_monitor_generation() != monitor_generation {
-                    return;
-                }
-                let exited_info = match process.child.as_mut() {
-                    Some(child) => child.try_wait().ok().flatten(),
-                    None => None,
-                };
-                // Still running → keep polling.
-                if exited_info.is_none() && process.child.is_some() {
-                    continue;
-                }
-                // Either the child exited, or stop() took it. A user-
-                // initiated stop must NOT trigger a restart.
-                if process.child.is_none()
-                    && matches!(
-                        process.status.exit_reason,
-                        Some(CoreProcessExitReason::Stopped)
-                    )
+                // Recheck under the same lock used by start().
+                if state.core_process_monitor_generation() != monitor_generation
+                    || state.is_shutting_down()
                 {
                     return;
                 }
-                let code = exited_info.as_ref().and_then(|es| es.code());
-                let was_stable = last_started_at.elapsed() >= STABLE_RUN;
-                let reason = if code.is_none() {
+                // Neither an empty slot nor a failed wait is an exit receipt.
+                let Some(child) = process.child.as_mut() else {
+                    return;
+                };
+                let pid = child.id();
+                let exit = match child.try_wait() {
+                    Ok(Some(status)) => status,
+                    Ok(None) => continue,
+                    Err(_) => {
+                        state
+                            .runtime_host()
+                            .record_error("managed child wait failed; status unknown");
+                        continue;
+                    }
+                };
+                let code = exit.code();
+                let evidence = exit_evidence(
+                    monitor_generation,
+                    pid,
+                    exit,
+                    termination_requested,
+                    &history,
+                );
+                let reason = if !exit.success() {
                     CoreProcessExitReason::Crashed
                 } else {
                     CoreProcessExitReason::Exited
                 };
-                let reason_str = if code.is_none() { "crashed" } else { "exited" };
+                let reason_str = if termination_requested {
+                    "watchdog"
+                } else if !exit.success() {
+                    "crashed"
+                } else {
+                    "exited"
+                };
                 process.status.exit_code = code;
                 process.status.state = CoreProcessState::Exited;
                 process.status.exit_reason = Some(reason);
@@ -155,6 +207,20 @@ pub(super) fn spawn_monitor(
                 let stderr_handle = process.stderr_handle.take();
                 let legacy_tun_enabled = process.legacy_tun_enabled;
                 drop(process);
+                let msg = format!("core process {reason_str} ({exit})");
+                let _ = logs::append_host_entry(
+                    &state,
+                    HostEvent::Process(if termination_requested {
+                        ProcessEvent::Unresponsive
+                    } else if !exit.success() {
+                        ProcessEvent::Crashed
+                    } else {
+                        ProcessEvent::Exited
+                    }),
+                    LogLevel::Warn,
+                    msg.clone(),
+                    Some(evidence.clone()),
+                );
                 let capture_intent = CaptureIntent::suspend(state.inner(), legacy_tun_enabled);
                 drop(stderr_handle);
 
@@ -164,27 +230,15 @@ pub(super) fn spawn_monitor(
                     state.client_core_snapshot(),
                 );
 
-                let msg = format!("core process {} (code={})", reason_str, code.unwrap_or(-1));
-                let _ = logs::append_host_entry(
-                    &state,
-                    HostEvent::Process(if code.is_none() {
-                        ProcessEvent::Crashed
-                    } else {
-                        ProcessEvent::Exited
-                    }),
-                    LogLevel::Warn,
-                    msg.clone(),
-                    None,
-                );
                 let _ = app_handle.emit(
                     "core:process-exited",
                     json!({
-                        "reason": reason_str,
+                        "reason": reason_str, "generation": monitor_generation, "pid":pid,
                         "code": code,
                         "message": msg,
                     }),
                 );
-                break (was_stable, capture_intent);
+                break (capture_intent, evidence);
             };
 
             // ── Phase 2: restart with backoff (handles spawn retries too) ──
@@ -194,15 +248,10 @@ pub(super) fn spawn_monitor(
             if state.core_process_monitor_generation() != monitor_generation {
                 return;
             }
-            if was_stable {
-                restart_budget = 0;
-                eprintln!("[ZNet] watchdog: previous run was stable, reset restart budget");
-            }
             loop {
-                restart_budget += 1;
-                if restart_budget > MAX_RESTARTS {
+                let Some(attempt) = next_attempt(restart_budget) else {
                     let msg = format!(
-                        "core process crashed {} times consecutively; giving up auto-restart",
+                        "core process recovery exhausted after {} restart attempts",
                         MAX_RESTARTS
                     );
                     let _ = logs::append_host_entry(
@@ -215,24 +264,20 @@ pub(super) fn spawn_monitor(
                     state.runtime_host().record_error(msg.clone());
                     let _ = app_handle.emit(
                         "core:process-exited",
-                        json!({ "reason": "gave_up", "code": null, "message": msg }),
+                        json!({ "reason": "gave_up", "generation":monitor_generation, "code": null, "message": msg }),
                     );
                     return;
-                }
-                eprintln!(
-                    "[ZNet] watchdog: kernel exited, restarting in {:?} (attempt {}/{})",
-                    RESTART_BACKOFF, restart_budget, MAX_RESTARTS
-                );
+                };
+                let plan = json!({"trigger":"watchdog","previous":evidence,"attempt":attempt,
+                    "maxAttempts":MAX_RESTARTS,"backoffMs":RESTART_BACKOFF.as_millis()});
                 let _ = logs::append_host_entry(
                     &state,
                     HostEvent::Process(ProcessEvent::AutoRestartScheduled),
                     LogLevel::Info,
-                    format!(
-                        "core process: auto-restart in {:?} (attempt {}/{})",
-                        RESTART_BACKOFF, restart_budget, MAX_RESTARTS
-                    ),
-                    None,
+                    "kernel restart backoff".into(),
+                    Some(plan.clone()),
                 );
+                emit_health(&app_handle, monitor_generation, "reconnecting");
                 std::thread::sleep(RESTART_BACKOFF);
                 if state.is_shutting_down() {
                     return;
@@ -249,7 +294,9 @@ pub(super) fn spawn_monitor(
                 let Some(mut operation) =
                     state.runtime_host().monitor_operation(monitor_generation)
                 else {
-                    restart_budget = restart_budget.saturating_sub(1);
+                    if !state.runtime_host().snapshot().desired_running {
+                        return;
+                    }
                     continue;
                 };
                 let launch_snapshot =
@@ -262,6 +309,11 @@ pub(super) fn spawn_monitor(
                     operation.finish(&status);
                     return;
                 }
+                let Some(next) = recovery::begin_attempt(&state, monitor_generation, &plan) else {
+                    return;
+                };
+                restart_budget = attempt;
+                monitor_generation = next;
                 let result = crate::services::core_config::prepare_bootstrap(state.inner())
                     .and_then(|_| spawn_core_child(state.inner(), &launch_snapshot, &app_handle));
                 operation.finish(&result);
@@ -271,7 +323,9 @@ pub(super) fn spawn_monitor(
                     Ok(instance) => {
                         last_started_at = Instant::now();
                         last_ping_at = last_started_at;
-                        ping_failures = 0;
+                        history = health::History::new(last_started_at);
+                        termination_requested = false;
+                        control_confirmed = true;
                         let capture =
                             capture_intent.restore(state.inner(), monitor_generation, &instance);
                         if state.core_process_monitor_generation() != monitor_generation
@@ -282,9 +336,20 @@ pub(super) fn spawn_monitor(
                         if !recovery::is_current(state.inner(), &instance) {
                             continue 'outer;
                         }
+                        awaiting_transfer = capture.confirmed();
+                        let _ = logs::append_host_entry(
+                            &state,
+                            HostEvent::Process(ProcessEvent::HealthProbe),
+                            LogLevel::Info,
+                            "replacement ready; transfer unconfirmed".into(),
+                            Some(
+                                json!({"generation":monitor_generation,"pid":instance.pid,"attempt":restart_budget,
+                                "captureConfirmed":awaiting_transfer,"transferConfirmed":false}),
+                            ),
+                        );
                         let _ = app_handle.emit(
                             "core:process-restarted",
-                            json!({ "attempt": restart_budget, "pid": instance.pid, "capture": capture }),
+                            json!({ "generation":monitor_generation, "attempt": restart_budget, "pid": instance.pid, "capture": capture }),
                         );
                         crate::services::network_probe::emit_host_network_changed(
                             &app_handle,
@@ -293,9 +358,14 @@ pub(super) fn spawn_monitor(
                         continue 'outer; // back to Phase 1 with the new child
                     }
                     Err(error) => {
-                        eprintln!(
-                            "[ZNet] watchdog: restart spawn failed: {:?}; will retry",
-                            error
+                        let _ = logs::append_host_entry(
+                            &state,
+                            HostEvent::Process(ProcessEvent::SpawnFailed),
+                            LogLevel::Warn,
+                            "kernel restart failed".into(),
+                            Some(
+                                json!({"generation":monitor_generation,"attempt":restart_budget,"code":error.code}),
+                            ),
                         );
                         // spawn_core_child already set status=Failed. Loop:
                         // budget++ and another backed-off retry.
@@ -306,14 +376,87 @@ pub(super) fn spawn_monitor(
     });
 }
 
-fn kill_unresponsive_child(state: &AppState, pid: u32) {
-    if let Ok(mut process) = lock(state.runtime_host().process(), "core_process") {
-        if !state.is_shutting_down() {
-            if let Some(child) = process.child.as_mut().filter(|child| child.id() == pid) {
-                let _ = child.kill();
-            }
-        }
+fn next_attempt(used: u32) -> Option<u32> {
+    (used < MAX_RESTARTS).then(|| used + 1)
+}
+
+fn emit_health(app: &AppHandle, generation: u64, phase: &str) {
+    let _ = app.emit(
+        "core:process-health",
+        json!({"generation":generation,"phase":phase}),
+    );
+}
+
+fn exit_evidence(
+    generation: u64,
+    pid: u32,
+    exit: std::process::ExitStatus,
+    requested: bool,
+    history: &health::History,
+) -> serde_json::Value {
+    let trigger = if requested {
+        "watchdog"
+    } else if exit.code().is_some() {
+        "self_exit"
+    } else {
+        "unknown"
+    };
+    json!({"generation":generation,"pid":pid,"trigger":trigger,"exit":audit::exit(exit),"progress":history.summary()})
+}
+
+fn kill_unresponsive_child(
+    state: &AppState,
+    generation: u64,
+    pid: u32,
+    endpoint: &crate::models::core::CoreEndpoint,
+    history: &health::History,
+) -> bool {
+    let Ok(mut process) = lock(state.runtime_host().process(), "core_process") else {
+        return false;
+    };
+    let current = || {
+        !state.is_shutting_down()
+            && state.core_process_monitor_generation() == generation
+            && state.runtime_host().snapshot().desired_running
+    };
+    if !history.stalled()
+        || !current()
+        || history.fresh_sample(state).is_some()
+        || process
+            .endpoint
+            .as_ref()
+            .is_none_or(|owned| owned.path != endpoint.path)
+        || process.status.exit_reason == Some(CoreProcessExitReason::Stopped)
+    {
+        return false;
     }
+    let Some(child) = process.child.as_mut().filter(|child| child.id() == pid) else {
+        return false;
+    };
+    if !matches!(child.try_wait(), Ok(None)) {
+        return false;
+    }
+    if audit::decision(
+        state,
+        "terminate",
+        json!({"trigger":"watchdog","generation":generation,
+        "pid":pid,"exitCode":null,"reason":"no_progress","progress":history.summary()}),
+    )
+    .is_err()
+    {
+        return false;
+    }
+    if !current() || history.fresh_sample(state).is_some() || !matches!(child.try_wait(), Ok(None))
+    {
+        return false;
+    }
+    if child.kill().is_err() {
+        state
+            .runtime_host()
+            .record_error("managed child termination failed");
+        return false;
+    }
+    true
 }
 
 fn managed_ipc(state: &AppState) -> Option<(u32, crate::models::core::CoreEndpoint)> {
@@ -342,9 +485,13 @@ fn remember_legacy_tun(
     {
         return;
     }
-    if let Ok(status) = tauri::async_runtime::block_on(
-        crate::kernel::zero::runtime::observe_tun_once(health::options(endpoint, timeout)),
-    ) {
+    if let Ok(Ok(status)) = tauri::async_runtime::block_on(async {
+        tokio::time::timeout(
+            timeout,
+            crate::kernel::zero::runtime::observe_tun_once(health::options(endpoint, timeout)),
+        )
+        .await
+    }) {
         state
             .runtime_host()
             .remember_tun_state(status.enabled && !status.managed_by_config);

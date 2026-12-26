@@ -1219,6 +1219,9 @@ test('unified contract scenarios B, D (forwarding ok), E, F, G, and H map accura
 
   // Scenario G: process alive + real IPC failure differentiates timeout / disconnect / permission / parse.
   for (const [code, expectedTitle] of [
+    ['client_busy', '控制通道繁忙'],
+    ['resource_exhausted', '控制通道繁忙'],
+    ['core_unavailable', '控制接口不可达'],
     ['timeout', '进程存活，控制接口响应超时'],
     ['connection_closed', '进程存活，控制接口连接已断开'],
     ['permission_denied', '进程存活，控制接口访问权限不足'],
