@@ -32,10 +32,9 @@ pub(super) const BADGE_COMBINED_CORE_RADIUS: f64 = 1.05;
 pub(super) const BADGE_CENTER_INSET_X: f64 = 3.3;
 pub(super) const BADGE_CENTER_INSET_Y: f64 = 3.1;
 
-/// Cap cached base tray bitmaps on Windows/Linux to 64×64px so theme updates
+/// Cap cached base tray bitmaps to 64×64px so theme updates
 /// using full-resolution 1254×1254 PNG assets stay crisp at 200%+ DPI without
-/// pushing multi-megabyte bitmaps across Win32 or Linux D-Bus tray APIs.
-#[cfg(any(not(target_os = "macos"), test, feature = "acceptance-test-utils"))]
+/// sending multi-megabyte bitmaps to the native tray.
 const MAX_BADGED_TRAY_ICON_DIM: u32 = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -65,7 +64,6 @@ pub(super) fn resolve_badge_visual(style: TrayRateStyle) -> BadgeVisual {
     }
 }
 
-#[cfg(any(not(target_os = "macos"), test, feature = "acceptance-test-utils"))]
 #[derive(Debug, Clone)]
 pub struct TrayIconBase {
     pub rgba: Vec<u8>,
@@ -297,7 +295,16 @@ pub fn render_badged_rgba(base: &TrayIconBase, style: TrayRateStyle) -> (Vec<u8>
     (out, base.width, base.height)
 }
 
-#[cfg(any(not(target_os = "macos"), test, feature = "acceptance-test-utils"))]
+#[cfg(target_os = "macos")]
+pub(super) fn bounded_tray_image(icon: &tauri::image::Image<'_>) -> tauri::image::Image<'static> {
+    let (w, h) = (icon.width(), icon.height());
+    if w.max(h) <= MAX_BADGED_TRAY_ICON_DIM {
+        return tauri::image::Image::new_owned(icon.rgba().to_vec(), w, h);
+    }
+    let small = downsample_box(icon.rgba(), w, h, MAX_BADGED_TRAY_ICON_DIM);
+    tauri::image::Image::new_owned(small.rgba, small.width, small.height)
+}
+
 fn downsample_box(src: &[u8], src_w: u32, src_h: u32, max_dim: u32) -> TrayIconBase {
     let (dst_w, dst_h) = if src_w >= src_h {
         let h = ((u64::from(src_h) * u64::from(max_dim) + u64::from(src_w) / 2) / u64::from(src_w))

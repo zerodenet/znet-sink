@@ -26,7 +26,7 @@ mod macos;
 pub(crate) mod macos_acceptance {
     pub use super::macos::{
         apply_stacked_rate, apply_stacked_rate_with_bps, clear_stacked_rate, is_tray_target_view,
-        set_stacked_rate_style,
+        set_stacked_rate_style, take_render_counts, RenderCounts,
     };
     pub use super::{TrayCaptureMode, TrayRateStyle, TrayRoutingMode};
 }
@@ -309,7 +309,11 @@ impl TrayLiveState {
     }
 
     pub(super) fn set_rates(&mut self, upload_bps: u64, download_bps: u64) -> TrayLiveDiff {
+        let previous = self.effective_rates();
         self.rates = Some((upload_bps, download_bps));
+        if self.effective_rates() == previous {
+            return TrayLiveDiff::default();
+        }
         self.recompute_rate_diff()
     }
 
@@ -394,11 +398,13 @@ pub(super) fn update_style(app: &AppHandle, style: TrayRateStyle) {
 
 pub(crate) fn set_rate_display_enabled(app: &AppHandle, enabled: bool) {
     if let Some(menu) = app.try_state::<TrayMenuItems>() {
-        let (diff, effective_rates) = menu
-            .live
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .set_rate_display_enabled(enabled);
+        let (diff, effective_rates) = {
+            let mut live = menu.live.lock().unwrap_or_else(|error| error.into_inner());
+            if live.rate_display_enabled() == enabled {
+                return;
+            }
+            live.set_rate_display_enabled(enabled)
+        };
         apply_live_diff(app, &menu, diff);
 
         #[cfg(target_os = "macos")]

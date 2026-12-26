@@ -172,6 +172,7 @@ struct SpeedOverlay {
     arrow_glyph_width: f64,
     value_glyph_width: f64,
     visible: bool,
+    arrows_active: (bool, bool),
     last_layout: Option<StackedRateLayout>,
     last_badge_frame: Option<CGRect>,
     last_up: String,
@@ -180,7 +181,22 @@ struct SpeedOverlay {
     last_is_dark: Option<bool>,
 }
 
+#[cfg(feature = "acceptance-test-utils")]
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RenderCounts {
+    pub styled_texts: usize,
+    pub pulses: usize,
+    pub removals: usize,
+}
+
+#[cfg(feature = "acceptance-test-utils")]
+pub fn take_render_counts() -> RenderCounts {
+    RENDER_COUNTS.with(|counts| counts.take())
+}
+
 thread_local! {
+    #[cfg(feature = "acceptance-test-utils")]
+    static RENDER_COUNTS: RefCell<RenderCounts> = RefCell::default();
     static SPEED_OVERLAY: RefCell<Option<SpeedOverlay>> = const { RefCell::new(None) };
     static CURRENT_STYLE: Cell<TrayRateStyle> = const { Cell::new(TrayRateStyle {
         routing: None,
@@ -263,7 +279,7 @@ pub fn set_stacked_rate_style(
     SPEED_OVERLAY.with(|slot| {
         if let Some(overlay) = slot.borrow_mut().as_mut() {
             if overlay.button_ptr == button_ptr && overlay.visible {
-                render_overlay_rows(overlay, style, is_dark, false);
+                render_overlay_rows(overlay, style, is_dark, None, false);
             }
         }
     });
@@ -374,27 +390,13 @@ pub fn apply_stacked_rate_with_bps(
             overlay.last_badge_frame = Some(badge_frame);
         }
 
-        let up_changed = overlay.last_up != up_text;
-        let down_changed = overlay.last_down != down_text;
-        if up_changed {
-            overlay.last_up.clear();
-            overlay.last_up.push_str(up_text);
-        }
-        if down_changed {
-            overlay.last_down.clear();
-            overlay.last_down.push_str(down_text);
-        }
-        let style_changed =
-            overlay.last_style != Some(style) || overlay.last_is_dark != Some(is_dark);
-
-        if becoming_visible || up_changed || down_changed || style_changed {
-            render_overlay_rows(
-                overlay,
-                style,
-                is_dark,
-                becoming_visible || up_changed || down_changed,
-            );
-        }
+        render_overlay_rows(
+            overlay,
+            style,
+            is_dark,
+            Some((up_text, down_text)),
+            becoming_visible,
+        );
 
         update_arrow_motion(overlay, button.isFlipped(), upload_bps, download_bps);
     });
@@ -419,6 +421,7 @@ pub fn clear_stacked_rate(status_item: &NSStatusItem, mtm: MainThreadMarker) {
                 overlay.up_value.setHidden(true);
                 overlay.down_value.setHidden(true);
                 overlay.visible = false;
+                overlay.arrows_active = (false, false);
                 overlay.last_layout = None;
                 overlay.last_badge_frame = None;
                 overlay.last_up.clear();
@@ -444,12 +447,24 @@ fn render_overlay_rows(
     overlay: &mut SpeedOverlay,
     style: TrayRateStyle,
     is_dark: bool,
-    force_text_update: bool,
+    rates: Option<(&str, &str)>,
+    becoming_visible: bool,
 ) {
-    if !force_text_update
-        && overlay.last_style == Some(style)
-        && overlay.last_is_dark == Some(is_dark)
-    {
+    let restyle = becoming_visible
+        || overlay.last_style != Some(style)
+        || overlay.last_is_dark != Some(is_dark);
+    let (mut up, mut down) = (restyle, restyle);
+    if let Some((up_text, down_text)) = rates {
+        if overlay.last_up != up_text {
+            up_text.clone_into(&mut overlay.last_up);
+            up = true;
+        }
+        if overlay.last_down != down_text {
+            down_text.clone_into(&mut overlay.last_down);
+            down = true;
+        }
+    }
+    if !up && !down {
         return;
     }
 
@@ -464,38 +479,24 @@ fn render_overlay_rows(
     let standby_shadow =
         (style.capture == TrayCaptureMode::Standby && !is_dark).then(make_standby_white_shadow);
 
-    let should_pop_badge = overlay.last_style.is_some() && overlay.last_style != Some(style);
-    overlay
-        .badge_view
-        .set_visual(resolve_badge_visual(style), should_pop_badge);
-
-    let up_arrow_attr =
-        make_styled_text(UP_ARROW, arrow_font, &text_color, standby_shadow.as_deref());
-    let down_arrow_attr = make_styled_text(
-        DOWN_ARROW,
-        arrow_font,
-        &text_color,
-        standby_shadow.as_deref(),
-    );
-    let up_val_attr = make_styled_text(
-        &overlay.last_up,
-        value_font,
-        &text_color,
-        standby_shadow.as_deref(),
-    );
-    let down_val_attr = make_styled_text(
-        &overlay.last_down,
-        value_font,
-        &text_color,
-        standby_shadow.as_deref(),
-    );
-
-    overlay.up_arrow.setAttributedStringValue(&up_arrow_attr);
-    overlay
-        .down_arrow
-        .setAttributedStringValue(&down_arrow_attr);
-    overlay.up_value.setAttributedStringValue(&up_val_attr);
-    overlay.down_value.setAttributedStringValue(&down_val_attr);
+    let update = |label: &NSTextField, text: &str, font: &NSFont| {
+        let attr = make_styled_text(text, font, &text_color, standby_shadow.as_deref());
+        label.setAttributedStringValue(&attr);
+    };
+    if restyle {
+        let should_pop_badge = overlay.last_style.is_some() && overlay.last_style != Some(style);
+        overlay
+            .badge_view
+            .set_visual(resolve_badge_visual(style), should_pop_badge);
+        update(&overlay.up_arrow, UP_ARROW, arrow_font);
+        update(&overlay.down_arrow, DOWN_ARROW, arrow_font);
+    }
+    if up {
+        update(&overlay.up_value, &overlay.last_up, value_font);
+    }
+    if down {
+        update(&overlay.down_value, &overlay.last_down, value_font);
+    }
 
     overlay.last_style = Some(style);
     overlay.last_is_dark = Some(is_dark);
@@ -590,6 +591,7 @@ fn create_overlay(
         arrow_glyph_width,
         value_glyph_width,
         visible: false,
+        arrows_active: (false, false),
         last_layout: None,
         last_badge_frame: None,
         last_up: String::new(),
@@ -619,35 +621,30 @@ fn make_arrow_label(font: &NSFont, mtm: MainThreadMarker) -> Retained<NSTextFiel
     label
 }
 
-fn update_arrow_motion(overlay: &SpeedOverlay, flipped: bool, upload_bps: u64, download_bps: u64) {
-    if should_reduce_motion() {
-        remove_arrow_animation(&overlay.up_arrow);
-        remove_arrow_animation(&overlay.down_arrow);
-        return;
-    }
-
-    let both_active = upload_bps > 0 && download_bps > 0;
+fn update_arrow_motion(
+    overlay: &mut SpeedOverlay,
+    flipped: bool,
+    upload_bps: u64,
+    download_bps: u64,
+) {
+    let animate = (upload_bps > 0 || download_bps > 0) && !should_reduce_motion();
+    let up = animate && upload_bps > 0;
+    let down = animate && download_bps > 0;
     let up_sign = if flipped { -1.0 } else { 1.0 };
-    let down_sign = -up_sign;
-
-    if upload_bps > 0 {
+    if up {
         let (amplitude, duration) = arrow_pulse_params(upload_bps);
         pulse_arrow(&overlay.up_arrow, up_sign * amplitude, duration, 0.0);
-    } else {
+    } else if overlay.arrows_active.0 {
         remove_arrow_animation(&overlay.up_arrow);
     }
-
-    if download_bps > 0 {
+    if down {
         let (amplitude, duration) = arrow_pulse_params(download_bps);
-        let delay = if both_active {
-            BIDIRECTIONAL_STAGGER_SECS
-        } else {
-            0.0
-        };
-        pulse_arrow(&overlay.down_arrow, down_sign * amplitude, duration, delay);
-    } else {
+        let delay = if up { BIDIRECTIONAL_STAGGER_SECS } else { 0.0 };
+        pulse_arrow(&overlay.down_arrow, -up_sign * amplitude, duration, delay);
+    } else if overlay.arrows_active.1 {
         remove_arrow_animation(&overlay.down_arrow);
     }
+    overlay.arrows_active = (up, down);
 }
 
 fn arrow_pulse_params(bytes_per_second: u64) -> (f64, f64) {
@@ -667,10 +664,14 @@ fn pulse_arrow(label: &NSTextField, signed_offset: f64, duration: f64, delay: f6
     let Some(layer) = label.layer() else {
         return;
     };
-    layer.setMasksToBounds(false);
-
     let key = NSString::from_str(ARROW_BOUNCE_ANIM_KEY);
-    layer.removeAnimationForKey(&key);
+    // Pulses self-remove within 440ms. A burst must not interrupt one,
+    // but a fresh 1Hz sample still pulses even at a constant nonzero rate.
+    // SAFETY: only query our own layer key on the AppKit main thread.
+    if unsafe { layer.animationForKey(&key) }.is_some() {
+        return;
+    }
+    layer.setMasksToBounds(false);
 
     let key_path = NSString::from_str("transform.translation.y");
     let anim = CAKeyframeAnimation::animationWithKeyPath(Some(&key_path));
@@ -704,10 +705,14 @@ fn pulse_arrow(label: &NSTextField, signed_offset: f64, duration: f64, delay: f6
     }
     anim.setRemovedOnCompletion(true);
 
+    #[cfg(feature = "acceptance-test-utils")]
+    RENDER_COUNTS.with_borrow_mut(|counts| counts.pulses += 1);
     layer.addAnimation_forKey(&anim, Some(&key));
 }
 
 fn remove_arrow_animation(label: &NSTextField) {
+    #[cfg(feature = "acceptance-test-utils")]
+    RENDER_COUNTS.with_borrow_mut(|counts| counts.removals += 1);
     if let Some(layer) = label.layer() {
         layer.removeAnimationForKey(&NSString::from_str(ARROW_BOUNCE_ANIM_KEY));
     }
@@ -792,6 +797,8 @@ fn make_styled_text(
     color: &NSColor,
     shadow: Option<&NSShadow>,
 ) -> Retained<NSAttributedString> {
+    #[cfg(feature = "acceptance-test-utils")]
+    RENDER_COUNTS.with_borrow_mut(|counts| counts.styled_texts += 1);
     let string = NSString::from_str(text);
     let attrs = unsafe {
         let font_obj: &AnyObject = &*(font as *const NSFont as *const AnyObject);

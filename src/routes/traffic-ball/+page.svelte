@@ -322,6 +322,9 @@
     let unlistenScaleChanged: UnlistenFn | null = null;
     let snapTimer: number | null = null;
     let rafId: number | null = null;
+    let frameTimer: number | null = null;
+    let staleTimer: number | null = null;
+    let modeSyncTimer: number | null = null;
     let lastFrameMs = 0;
 
     // Smooth visual spring state (starts at a balanced composed phase for crisp initial frame)
@@ -369,24 +372,24 @@
     }
 
     function stopAnimationLoop() {
+      if (frameTimer != null) {
+        window.clearTimeout(frameTimer);
+        frameTimer = null;
+      }
       if (rafId != null) {
         window.cancelAnimationFrame(rafId);
         rafId = null;
       }
     }
 
-    function shouldAnimate(): boolean {
-      return mounted
-        && surfaceVisible
-        && !document.hidden
-        && live
-        && !motionMedia.matches;
+    function drawable() {
+      return mounted && surfaceVisible && !document.hidden;
     }
 
     function tick(now: number) {
       rafId = null;
-      if (!shouldAnimate()) {
-        // Snap cleanly to settled state and draw final calm frame
+      if (!drawable()) return;
+      if (!live || motionMedia.matches) {
         animFill = targetFillFrac;
         animEnergy = targetEnergy;
         animUp = targetUploadActivity;
@@ -414,24 +417,24 @@
       sparkleTime += dt;
 
       paintCanvasFrame();
-      rafId = window.requestAnimationFrame(tick);
+      // Sleep through frames we would discard, then align to the next repaint.
+      frameTimer = window.setTimeout(() => {
+        frameTimer = null;
+        if (drawable()) rafId = window.requestAnimationFrame(tick);
+      }, Math.max(0, frameBudgetMs - 16 - (performance.now() - now)));
     }
 
     function kickVisualLoop() {
-      if (!mounted) return;
-      if (!shouldAnimate()) {
+      if (!drawable()) {
         stopAnimationLoop();
-        animFill = targetFillFrac;
-        animEnergy = targetEnergy;
-        animUp = targetUploadActivity;
-        paintCanvasFrame();
         return;
       }
-      lastFrameMs = 0;
-      paintCanvasFrame();
-      if (rafId == null) {
-        rafId = window.requestAnimationFrame(tick);
+      if (!live || motionMedia.matches) {
+        stopAnimationLoop();
+        lastFrameMs = 0;
       }
+      // Coalesce event + reactive invalidations without resetting the frame budget.
+      if (rafId == null && frameTimer == null) rafId = window.requestAnimationFrame(tick);
     }
 
     scheduleDraw = kickVisualLoop;
@@ -458,9 +461,27 @@
     const handleWindowResize = () => {
       void syncLogicalSize();
     };
-    const handleVisibilityChange = () => {
+    function stopTimers() {
+      if (staleTimer != null) window.clearInterval(staleTimer);
+      if (modeSyncTimer != null) window.clearInterval(modeSyncTimer);
+      staleTimer = modeSyncTimer = null;
+    }
+
+    function expireTraffic() {
+      if (lastTrafficAt > 0 && Date.now() - lastTrafficAt > STALE_AFTER_MS) resetTraffic();
+    }
+
+    function handleVisibilityChange() {
+      stopTimers();
+      if (drawable()) {
+        expireTraffic();
+        staleTimer = window.setInterval(expireTraffic, 1_000);
+        modeSyncTimer = window.setInterval(() => void syncRuntimeMode(), MODE_SYNC_INTERVAL_MS);
+      } else {
+        lastFrameMs = 0;
+      }
       kickVisualLoop();
-    };
+    }
 
     darkMedia.addEventListener('change', syncTheme);
     motionMedia.addEventListener('change', kickVisualLoop);
@@ -474,7 +495,7 @@
     surfaceVisible = true;
     void seedTrafficSnapshot();
     void syncRuntimeMode();
-    kickVisualLoop();
+    handleVisibilityChange();
 
     void listen(TRAFFIC_BALL_SHOWN_EVENT, () => {
       resetTraffic();
@@ -483,7 +504,7 @@
       void syncLogicalSize();
       void seedTrafficSnapshot();
       void syncRuntimeMode();
-      kickVisualLoop();
+      handleVisibilityChange();
     }).then((unlisten) => {
       if (mounted) unlistenShown = unlisten;
       else unlisten();
@@ -493,15 +514,14 @@
       surfaceVisible = false;
       invalidateModeSync();
       resetTraffic();
-      stopAnimationLoop();
+      handleVisibilityChange();
     }).then((unlisten) => {
       if (mounted) unlistenHidden = unlisten;
       else unlisten();
     });
 
     void ballWindow.isVisible().then((visible) => {
-      if (!mounted || !visible) return;
-      surfaceVisible = true;
+      if (!mounted || !visible || !surfaceVisible) return;
       void syncLogicalSize();
       if (!live && lastTrafficAt === 0) {
         void seedTrafficSnapshot();
@@ -511,7 +531,6 @@
 
     void listen<TrafficRateSample>('traffic:rate-sampled', (event) => {
       applyTraffic(event.payload);
-      kickVisualLoop();
     }).then((unlisten) => {
       if (mounted) unlistenTraffic = unlisten;
       else unlisten();
@@ -579,21 +598,6 @@
       else unlisten();
     }).catch(() => {});
 
-    const staleTimer = window.setInterval(() => {
-      if (surfaceVisible && lastTrafficAt > 0 && Date.now() - lastTrafficAt > STALE_AFTER_MS) {
-        uploadBytesPerSecond = 0;
-        downloadBytesPerSecond = 0;
-        live = false;
-        kickVisualLoop();
-      }
-    }, 1_000);
-
-    const modeSyncTimer = window.setInterval(() => {
-      if (surfaceVisible && !document.hidden) {
-        void syncRuntimeMode();
-      }
-    }, MODE_SYNC_INTERVAL_MS);
-
     return () => {
       mounted = false;
       scheduleDraw = null;
@@ -603,8 +607,7 @@
       window.removeEventListener('storage', handleStorage);
       window.removeEventListener('resize', handleWindowResize);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      window.clearInterval(staleTimer);
-      window.clearInterval(modeSyncTimer);
+      stopTimers();
       if (snapTimer != null) window.clearTimeout(snapTimer);
       unlistenShown?.();
       unlistenHidden?.();

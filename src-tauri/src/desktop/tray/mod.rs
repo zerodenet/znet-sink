@@ -5,6 +5,8 @@ mod environment;
 mod menu;
 mod presentation;
 pub(crate) mod rate;
+#[cfg(target_os = "macos")]
+mod theme_macos;
 
 use crate::state::app_state::AppState;
 pub(crate) use menu::install;
@@ -68,6 +70,8 @@ pub(crate) struct TrayMenuItems {
     live: Mutex<TrayLiveState>,
     #[cfg(not(target_os = "macos"))]
     icon_badge: Mutex<badge_icon::TrayBadgeIconState>,
+    #[cfg(target_os = "macos")]
+    theme_icons: Mutex<theme_macos::ThemeIcons>,
     status: tauri::menu::MenuItem<tauri::Wry>,
     rate: tauri::menu::MenuItem<tauri::Wry>,
     profile: tauri::menu::MenuItem<tauri::Wry>,
@@ -222,17 +226,27 @@ fn apply_tray_status(
 /// themes while preserving any active routing/capture status badge on Windows
 /// and Linux.
 #[tauri::command]
-pub(crate) fn tray_set_theme_icon(
+pub(crate) async fn tray_set_theme_icon(
     app: tauri::AppHandle,
     icon_bytes: Vec<u8>,
 ) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        let image = tauri::image::Image::from_bytes(&icon_bytes).map_err(|e| e.to_string())?;
-        if let Some(tray) = app.tray_by_id("main-tray") {
-            tray.set_icon(Some(image)).map_err(|e| e.to_string())?;
-        }
-        Ok(())
+        // Only the final small bitmap needs the main thread. Never block the
+        // event loop decoding or resizing a full-resolution theme asset.
+        tauri::async_runtime::spawn_blocking(move || {
+            let tray = app.tray_by_id("main-tray").ok_or("tray not installed")?;
+            let menu = app.state::<TrayMenuItems>();
+            let mut icons = menu
+                .theme_icons
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            icons.apply(icon_bytes, |image| {
+                tray.set_icon(Some(image)).map_err(|e| e.to_string())
+            })
+        })
+        .await
+        .map_err(|err| err.to_string())?
     }
 
     #[cfg(not(target_os = "macos"))]

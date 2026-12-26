@@ -22,7 +22,8 @@ pub mod macos_tray_acceptance {
     pub use crate::desktop::tray::badge_icon::{render_badged_rgba, TrayIconBase};
     pub use crate::desktop::tray::rate::macos_acceptance::{
         apply_stacked_rate, apply_stacked_rate_with_bps, clear_stacked_rate, is_tray_target_view,
-        set_stacked_rate_style, TrayCaptureMode, TrayRateStyle, TrayRoutingMode,
+        set_stacked_rate_style, take_render_counts, RenderCounts, TrayCaptureMode, TrayRateStyle,
+        TrayRoutingMode,
     };
 }
 

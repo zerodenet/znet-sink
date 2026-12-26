@@ -383,3 +383,29 @@ test('Host workspace keeps sampling active and preserves endpoint peak history a
   offAgain();
   workspace.dispose();
 });
+
+test('hidden host views retain history but publish only the latest snapshot on resume', async () => {
+  const { HostTrafficSession } = await import('../src/lib/features/traffic/host-workspace.ts');
+  let push;
+  const subscriptions = [];
+  const published = [];
+  const session = new HostTrafficSession({
+    listenView: async handler => { push = handler; return () => {}; },
+    subscribeView: async active => { subscriptions.push(active); return session.view; },
+  }, view => published.push(view));
+  await session.start();
+  await flush();
+  published.length = 0;
+  for (let cycle = 0; cycle < 3; cycle++) {
+    session.setVisible(false);
+    for (let i = 0; i < 60; i++) push({ ...session.view, result: String(i) });
+    assert.equal(published.length, cycle);
+    session.setVisible(true);
+    session.setVisible(true);
+    assert.equal(published.length, cycle + 1);
+    assert.equal(published.at(-1).result, '59');
+  }
+  assert.deepEqual(subscriptions, [true]);
+  session.dispose();
+  assert.deepEqual(subscriptions, [true, false]);
+});

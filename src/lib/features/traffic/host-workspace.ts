@@ -31,6 +31,8 @@ const EMPTY_VIEW: TrafficView = {
 export class HostTrafficSession implements TrafficSessionController {
   view: TrafficView = EMPTY_VIEW;
   private alive = true;
+  private visible = true;
+  private pendingPublish = false;
   private hasConsumers = false;
   private watchedKeys: string[] = [];
   private lastSyncSig = '';
@@ -47,7 +49,8 @@ export class HostTrafficSession implements TrafficSessionController {
   private applyView(next: TrafficView) {
     if (!this.alive) return;
     this.view = next;
-    this.publish(this.view);
+    this.pendingPublish = !this.visible;
+    if (this.visible) this.publish(next);
   }
 
   private syncSubscription(force = false) {
@@ -89,8 +92,14 @@ export class HostTrafficSession implements TrafficSessionController {
   }
 
   setVisible(visible: boolean) {
-    // Host sampling is owned by the application, not by page visibility.
-    void visible;
+    // Each host view contains the full bounded history. Only coalesce UI
+    // publications, never the subscription, samples or reset results.
+    if (!this.alive || this.visible === visible) return;
+    this.visible = visible;
+    if (visible && this.pendingPublish) {
+      this.pendingPublish = false;
+      this.publish(this.view);
+    }
   }
 
   watch(keys: string[]) {

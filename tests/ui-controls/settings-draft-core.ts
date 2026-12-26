@@ -86,3 +86,11 @@ export async function getGuiTrafficStats() {
     stable: true,
   };
 }
+
+export async function getGuiProxyModeStatus() {
+  return { currentMode: 'rule' };
+}
+
+export async function getGuiTunStatus() {
+  return { enabled: false, state: 'stopped' };
+}

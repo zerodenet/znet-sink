@@ -141,6 +141,8 @@ pub(crate) fn install(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Er
         icon_badge: Mutex::new(super::badge_icon::TrayBadgeIconState::new(
             initial_icon_base,
         )),
+        #[cfg(target_os = "macos")]
+        theme_icons: Mutex::default(),
         status: status_item,
         rate: rate_item,
         profile: profile_item,
@@ -150,9 +152,14 @@ pub(crate) fn install(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Er
         restart_core: restart_core_item,
     });
 
+    let icon = app.default_window_icon().unwrap();
+    #[cfg(target_os = "macos")]
+    let icon = super::badge_icon::bounded_tray_image(icon);
+    #[cfg(not(target_os = "macos"))]
+    let icon = icon.clone();
     let _tray_menu = TrayIconBuilder::with_id("main-tray")
         .tooltip("ZNet Sink · 已停止")
-        .icon(app.default_window_icon().unwrap().clone())
+        .icon(icon)
         .menu(&tray_menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {

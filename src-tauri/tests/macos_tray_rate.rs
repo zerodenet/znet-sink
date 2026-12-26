@@ -10,8 +10,8 @@ fn main() {}
 fn main() {
     use gui_lib::macos_tray_acceptance::{
         apply_stacked_rate, apply_stacked_rate_with_bps, clear_stacked_rate, is_tray_target_view,
-        render_badged_rgba, set_stacked_rate_style, TrayCaptureMode, TrayIconBase, TrayRateStyle,
-        TrayRoutingMode,
+        render_badged_rgba, set_stacked_rate_style, take_render_counts, RenderCounts,
+        TrayCaptureMode, TrayIconBase, TrayRateStyle, TrayRoutingMode,
     };
     use objc2::{define_class, msg_send, rc::Retained, AnyThread, MainThreadOnly};
     use objc2_app_kit::{
@@ -199,6 +199,26 @@ fn main() {
     set_stacked_rate_style(&button, mtm, rule_proxy);
     apply_stacked_rate(&status_item, mtm, "143 B/s", "125 B/s");
     spin_runloop(0.15);
+    // Count actual AppKit work, not just the diff returned by the presenter.
+    take_render_counts();
+    for _ in 0..100 {
+        apply_stacked_rate(&status_item, mtm, "143 B/s", "125 B/s");
+    }
+    assert_eq!(take_render_counts(), RenderCounts::default());
+    for i in 0..100 {
+        let up = if i % 2 == 0 { "144 B/s" } else { "143 B/s" };
+        apply_stacked_rate(&status_item, mtm, up, "125 B/s");
+    }
+    assert_eq!(
+        take_render_counts(),
+        RenderCounts {
+            styled_texts: 100,
+            ..Default::default()
+        }
+    );
+    apply_stacked_rate(&status_item, mtm, "143 B/s", "126 B/s");
+    assert_eq!(take_render_counts().styled_texts, 1);
+    apply_stacked_rate(&status_item, mtm, "143 B/s", "125 B/s");
     let stacked_bounds = button.bounds();
     assert_eq!(status_item.length(), stacked_bounds.size.width);
     assert!(
@@ -372,6 +392,7 @@ fn main() {
     // 7. Peak speed in Combined (Bold) + active directional arrow pulse must fit
     // with zero jitter, zero clipping, and TaoTrayTarget still topmost.
     set_stacked_rate_style(&button, mtm, rule_combined);
+    take_render_counts();
     apply_stacked_rate_with_bps(
         &status_item,
         mtm,
@@ -380,6 +401,21 @@ fn main() {
         99_900_000,
         12_500_000_000,
     );
+    let first = take_render_counts();
+    assert_eq!(first.styled_texts, 2);
+    // Respect Reduce Motion; if enabled neither arrow should start.
+    let reduced =
+        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    assert_eq!(first.pulses, if reduced { 0 } else { 2 });
+    apply_stacked_rate_with_bps(
+        &status_item,
+        mtm,
+        "99.9 MB/s",
+        "12.5 GB/s",
+        99_900_000,
+        12_500_000_000,
+    );
+    assert_eq!(take_render_counts(), RenderCounts::default());
     assert_eq!(button.bounds().size.width, stacked_bounds.size.width);
     assert!(button
         .subviews()

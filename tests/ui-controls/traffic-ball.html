@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head><meta charset="utf-8" /><title>Traffic ball lifecycle</title></head>
+  <body>
+    <script type="module">
+      import { mount } from 'svelte';
+      import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
+      import Ball from '../../src/routes/traffic-ball/+page.svelte';
+      mockWindows('traffic-ball');
+      mockIPC(command => {
+        switch (command) {
+          case 'plugin:window|inner_size': return { width: 54, height: 54 };
+          case 'plugin:window|scale_factor': return 1;
+          case 'plugin:window|is_visible': return true;
+          case 'plugin:window|get_all_windows': return ['traffic-ball'];
+          default: throw new Error(command);
+        }
+      }, { shouldMockEvents: true });
+      mount(Ball, { target: document.body });
+    </script>
+  </body>
+</html>

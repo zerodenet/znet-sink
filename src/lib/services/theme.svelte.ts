@@ -8,7 +8,10 @@ export type ThemeMode = 'light' | 'dark' | 'system';
 
 const MAIN_TRAY_ID = 'main-tray';
 const nativeIconCache = new Map<string, Uint8Array>();
+// Includes in-flight requests. Reset on failure so reapplying can retry.
+let requestedIcon: string | null = null;
 let nativeIconRequestId = 0;
+let nativeIconQueue = Promise.resolve();
 
 export function applyTheme(mode: ThemeMode) {
   if (!browser) return;
@@ -22,7 +25,7 @@ export function applyTheme(mode: ThemeMode) {
   }
   root.classList.toggle('dark', isDark);
   updateFavicon(isDark);
-  void updateNativeIcon(isDark);
+  updateNativeIcon(isDark);
 }
 
 /** Switch the browser tab favicon to match the current theme. */
@@ -34,12 +37,20 @@ function updateFavicon(isDark: boolean) {
 }
 
 /** Keep the native window/taskbar and tray icons aligned with the UI theme. */
-async function updateNativeIcon(isDark: boolean) {
+function updateNativeIcon(isDark: boolean) {
   if (!(window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) return;
 
-  const requestId = ++nativeIconRequestId;
   const iconPath = isDark ? '/app-icon.png' : '/app-icon-bg.png';
+  if (requestedIcon === iconPath) return;
+  requestedIcon = iconPath;
+  const requestId = ++nativeIconRequestId;
+  // A slow native decode must not overwrite a newer theme after it finishes.
+  nativeIconQueue = nativeIconQueue.then(() => {
+    if (requestId === nativeIconRequestId) return installNativeIcon(iconPath, requestId);
+  });
+}
 
+async function installNativeIcon(iconPath: string, requestId: number) {
   try {
     let iconBytes = nativeIconCache.get(iconPath);
     if (!iconBytes) {
@@ -53,18 +64,23 @@ async function updateNativeIcon(isDark: boolean) {
     const updateTrayIcon = async () => {
       try {
         await invoke('tray_set_theme_icon', { iconBytes: Array.from(iconBytes) });
-      } catch {
+      } catch (error) {
         const tray = await TrayIcon.getById(MAIN_TRAY_ID);
         if (requestId !== nativeIconRequestId) return;
-        await tray?.setIcon(iconBytes);
+        if (!tray) throw error;
+        await tray.setIcon(iconBytes);
       }
     };
 
-    await Promise.allSettled([
+    const results = await Promise.allSettled([
       getCurrentWindow().setIcon(iconBytes),
       updateTrayIcon(),
     ]);
+    if (requestId === nativeIconRequestId && results.some(result => result.status === 'rejected')) {
+      requestedIcon = null;
+    }
   } catch (error) {
+    if (requestId === nativeIconRequestId) requestedIcon = null;
     console.warn('[ZNet] failed to update native theme icon', error);
   }
 }

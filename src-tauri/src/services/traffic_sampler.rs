@@ -193,8 +193,15 @@ pub(crate) fn handle_stats_sample(
         "stable": rate_snapshot.stable,
     });
     let _ = app.emit_to("main", TRAFFIC_RATE_SAMPLE_EVENT, &payload);
-    if app.get_webview_window(TRAFFIC_BALL_LABEL).is_some() {
-        let _ = app.emit_to(TRAFFIC_BALL_LABEL, TRAFFIC_RATE_SAMPLE_EVENT, payload);
+    if let Some(ball) = app.get_webview_window(TRAFFIC_BALL_LABEL) {
+        // The ball is hidden and reused, not destroyed. Check visibility on
+        // the UI thread without making the shared event consumer wait for it.
+        let _ = app.run_on_main_thread(move || {
+            if ball.is_visible().unwrap_or(true) {
+                let app = ball.app_handle();
+                let _ = app.emit_to(TRAFFIC_BALL_LABEL, TRAFFIC_RATE_SAMPLE_EVENT, payload);
+            }
+        });
     }
 }
 

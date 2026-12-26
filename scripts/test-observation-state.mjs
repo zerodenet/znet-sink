@@ -298,3 +298,59 @@ test('degraded core.statusChanged preserves live telemetry while engine.stopped 
   h.event('core.statusChanged',{healthy:false},h.state.generation,'engine.stopped');
   assert.equal(h.adapters['$lib/services/overview-data.svelte'].overviewData.isLive,false);
 });
+
+test('native theme updates coalesce, stay ordered and retry a rejected write', async () => {
+  const writes = [];
+  const windows = [];
+  const gate = deferred();
+  let failure = false;
+  const adapters = {
+    '$app/environment': { browser: true },
+    './store.svelte': { store: {} },
+    '@tauri-apps/api/tray': { TrayIcon: { getById: async () => null } },
+    '@tauri-apps/api/window': { getCurrentWindow: () => ({ setIcon: async bytes => windows.push(bytes[0]) }) },
+    '@tauri-apps/api/core': { invoke: async (name, { iconBytes }) => {
+      assert.equal(name, 'tray_set_theme_icon');
+      writes.push(iconBytes[0]);
+      if (failure) throw new Error('tray unavailable');
+      await gate.promise;
+    } },
+  };
+  const context = createContext({
+    console,
+    document: { documentElement: { classList: { toggle() {} } }, querySelector: () => null },
+    window: { __TAURI_INTERNALS__: {}, matchMedia: () => ({ matches: true }) },
+    fetch: async path => ({ ok: true, arrayBuffer: async () => [path === '/app-icon.png' ? 1 : 2] }),
+  });
+  const source = await readFile(new URL('../src/lib/services/theme.svelte.ts', import.meta.url), 'utf8');
+  const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
+  const theme = new SourceTextModule(code, { context });
+  await theme.link(async specifier => {
+    const values = adapters[specifier];
+    return new SyntheticModule(Object.keys(values), function () {
+      for (const [key, value] of Object.entries(values)) this.setExport(key, value);
+    }, { context });
+  });
+  await theme.evaluate();
+  const { applyTheme } = theme.namespace;
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  applyTheme('dark');
+  await settle();
+  for (let i = 0; i < 100; i++) applyTheme('system');
+  applyTheme('light');
+  await settle();
+  assert.deepEqual(writes, [1]);
+  gate.resolve();
+  await settle();
+  applyTheme('light');
+  await settle();
+  assert.deepEqual(writes, [1, 2]);
+  failure = true;
+  applyTheme('dark');
+  await settle();
+  failure = false;
+  applyTheme('dark');
+  await settle();
+  assert.deepEqual(writes, [1, 2, 1, 1]);
+  assert.deepEqual(windows, writes);
+});

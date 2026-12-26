@@ -29,7 +29,16 @@ pub async fn app_config_update(
     if cancelling_tun {
         state.runtime_host().cancel_tun_restore();
     }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let update_tray_rate = patch
+        .ui
+        .as_ref()
+        .is_some_and(|ui| ui.tray_rate_enabled.is_some());
     let result = app_config::update_and_apply(state.inner(), patch).await?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if update_tray_rate {
+        crate::desktop::tray::rate::set_rate_display_enabled(&app, result.0.ui.tray_rate_enabled);
+    }
     if cancelling_tun {
         runtime_state::schedule_refresh(&app, runtime_state::RefreshScope::Full);
     }
@@ -47,10 +56,18 @@ pub fn app_config_export_kernel_settings(
 
 #[tauri::command]
 pub async fn app_config_import_kernel_settings(
+    app: AppHandle,
     state: State<'_, AppState>,
     path: String,
 ) -> AppResult<(AppConfig, Option<ApplyOutcome>)> {
     let old = app_config::get(state.inner())?;
     let next = kernel_settings::import_from_path(state.capabilities(), &old, path)?;
-    app_config::commit_and_apply(state.inner(), old, next).await
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let update_tray_rate = old.ui.tray_rate_enabled != next.ui.tray_rate_enabled;
+    let result = app_config::commit_and_apply(state.inner(), old, next).await?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if update_tray_rate {
+        crate::desktop::tray::rate::set_rate_display_enabled(&app, result.0.ui.tray_rate_enabled);
+    }
+    Ok(result)
 }
