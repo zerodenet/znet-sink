@@ -7,6 +7,7 @@ export interface TrafficWorkspaceController {
   readonly endpointTraffic: EndpointTrafficHistory;
   tab: 'endpoints' | 'traffic';
   statistics: { kind: TrafficScope['kind']; plane: string; query: string; offset: number };
+  ensureStarted?(): void;
   connect(listener: (view: TrafficView) => void): () => void;
   dispose(): void;
 }
@@ -27,14 +28,16 @@ export class TrafficWorkspace implements TrafficWorkspaceController {
       for (const listener of this.listeners) listener(view);
     });
   }
+  ensureStarted() {
+    if (this.disposed || this.started) return;
+    this.started = true;
+    void this.session.start();
+  }
   connect(listener: (view: TrafficView) => void): () => void {
     if (this.disposed) throw new Error('统计工作区已关闭');
     this.listeners.add(listener);
     listener(this.session.view);
-    if (!this.started) {
-      this.started = true;
-      void this.session.start();
-    }
+    this.ensureStarted();
     return () => { this.listeners.delete(listener); };
   }
   dispose() {

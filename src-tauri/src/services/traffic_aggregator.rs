@@ -71,8 +71,9 @@ pub struct TrafficViewPayload {
 
 struct TrafficAggregatorInner {
     active: bool,
-    /// Once any UI consumer subscribed, host-owned sampling and reconciliation
-    /// keep running even while the page is hidden so request history survives.
+    /// Once the kernel event stream is subscribed or any UI consumer connects,
+    /// host-owned sampling and reconciliation keep running even while the page
+    /// is unopened/hidden so endpoint history is ready on the first visit.
     engaged: bool,
     subscribed: bool,
     permission_denied: bool,
@@ -278,6 +279,14 @@ fn discovery_host_supported(discovery: Option<&Value>) -> bool {
         .and_then(Value::as_u64)
         .is_some_and(|v| v >= 1);
     has_feature && host_sampling && min_supported && current
+}
+
+fn is_endpoint_scope(snapshot: &Value) -> bool {
+    snapshot
+        .get("scope")
+        .and_then(|s| s.get("kind"))
+        .and_then(Value::as_str)
+        == Some("endpoint")
 }
 
 fn plane_metric(plane: Option<&Value>, key: &str) -> Option<u64> {
@@ -518,6 +527,23 @@ impl TrafficAggregatorInner {
         pruned
     }
 
+    fn auto_watch_endpoints(&mut self, scopes: &[Value]) {
+        for snap in scopes {
+            if self.watched.len() >= MAX_HISTORY_SCOPES {
+                break;
+            }
+            if !is_endpoint_scope(snap) {
+                continue;
+            }
+            let Some(key) = snap.get("scope").and_then(scope_key) else {
+                continue;
+            };
+            if self.watched_set.insert(key.clone()) {
+                self.watched.push(key);
+            }
+        }
+    }
+
     fn accept_inventory(&mut self, page: Value, now_ms: u64) -> AppResult<()> {
         let instance = parse_opt_str(page.get("core_instance_id"))
             .ok_or_else(|| AppError::internal("missing core_instance_id in traffic page"))?
@@ -561,6 +587,7 @@ impl TrafficAggregatorInner {
 
         self.instance = Some(instance);
         self.registry = parse_u64(page.get("registry_revision")).map(|v| v.to_string());
+        self.auto_watch_endpoints(scopes);
 
         let mut next_rows: HashMap<String, ObservedRow> = HashMap::with_capacity(scopes.len());
         let mut next_order: Vec<String> = Vec::with_capacity(scopes.len());
@@ -750,7 +777,7 @@ fn emit_view_if_active(app: &AppHandle, force: bool) {
 }
 
 fn spawn_sync(app: &AppHandle, rediscover: bool) {
-    let (revision, should_start) = {
+    let (revision, effective_rediscover, should_start) = {
         let Ok(mut guard) = store().lock() else {
             return;
         };
@@ -760,16 +787,17 @@ fn spawn_sync(app: &AppHandle, rediscover: bool) {
             return;
         }
         if guard.in_flight {
-            if rediscover {
-                guard.pending_recovery = true;
-                guard.pending_rediscover = true;
-            }
+            guard.pending_recovery = true;
+            guard.pending_rediscover = guard.pending_rediscover || rediscover;
             return;
         }
+        let effective_rediscover = rediscover || guard.pending_rediscover;
+        guard.pending_recovery = false;
+        guard.pending_rediscover = false;
         guard.in_flight = true;
         guard.loading = true;
         guard.last_attempt_ms = common::now_unix_ms();
-        (guard.revision, true)
+        (guard.revision, effective_rediscover, true)
     };
     if !should_start {
         return;
@@ -778,7 +806,7 @@ fn spawn_sync(app: &AppHandle, rediscover: bool) {
 
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        let _ = run_sync_task(&app_handle, revision, rediscover).await;
+        let _ = run_sync_task(&app_handle, revision, effective_rediscover).await;
     });
 }
 
@@ -1008,24 +1036,42 @@ fn finish_sync_finally(app: &AppHandle, guard: &mut TrafficAggregatorInner) -> O
 
 // ── Public lifecycle hooks called by `gui_events.rs` ─────────────────────────
 
+impl TrafficAggregatorInner {
+    fn note_stream_status_inner(&mut self, status: &str) -> (bool, bool) {
+        let subscribed = status == "subscribed";
+        if subscribed {
+            // Engage background sampling as soon as the kernel event stream is
+            // live so endpoint curves already carry recent history before the
+            // user ever opens the Endpoints menu. `active` stays false until a
+            // UI consumer subscribes, so no WebView events are emitted in the
+            // background.
+            self.engaged = true;
+        }
+        let streaming = subscribed && discovery_sampling_supported(self.discovery.as_ref());
+        let changed = subscribed != self.subscribed || streaming != self.streaming;
+        self.subscribed = subscribed;
+        self.streaming = streaming;
+        if changed || matches!(status, "reconnecting" | "subscribed" | "stopped" | "error") {
+            self.invalidate_all();
+            self.pending_recovery = true;
+            self.pending_rediscover = subscribed;
+            (self.engaged && !self.resetting && subscribed, true)
+        } else {
+            (false, false)
+        }
+    }
+
+    fn should_skip_background_tick(&self) -> bool {
+        !self.engaged || self.resetting || self.in_flight || (!self.active && !self.subscribed)
+    }
+}
+
 pub fn note_stream_status(app: &AppHandle, status: &str) {
     let (should_sync, rediscover) = {
         let Ok(mut guard) = store().lock() else {
             return;
         };
-        let subscribed = status == "subscribed";
-        let streaming = subscribed && discovery_sampling_supported(guard.discovery.as_ref());
-        let changed = subscribed != guard.subscribed || streaming != guard.streaming;
-        guard.subscribed = subscribed;
-        guard.streaming = streaming;
-        if changed || matches!(status, "reconnecting" | "subscribed" | "stopped" | "error") {
-            guard.invalidate_all();
-            guard.pending_recovery = true;
-            guard.pending_rediscover = subscribed;
-            (guard.engaged && !guard.resetting && subscribed, true)
-        } else {
-            (false, false)
-        }
+        guard.note_stream_status_inner(status)
     };
     emit_view_if_active(app, true);
     if should_sync {
@@ -1081,7 +1127,7 @@ pub fn tick(app: &AppHandle) {
         let Ok(mut guard) = store().lock() else {
             return;
         };
-        if !guard.engaged || guard.resetting || guard.in_flight {
+        if guard.should_skip_background_tick() {
             return;
         }
         let mut force_emit = guard.dirty_emit;
@@ -1606,5 +1652,129 @@ mod tests {
             .any(|p| p.at == peak_at && p.values["flow.bytes_down"] == Some(2000.0)));
         assert_eq!(row.points.back().unwrap().at, 18_000);
         assert!(row.points.len() >= 3);
+    }
+
+    #[test]
+    fn background_stream_initializes_and_retains_endpoint_history_before_first_visit() {
+        let global_scope = json!({ "kind": "global" });
+        let endpoint_scope = json!({ "kind": "endpoint", "endpoint_id": "wg-bg" });
+        let global_key = scope_key(&global_scope).unwrap();
+        let endpoint_key = scope_key(&endpoint_scope).unwrap();
+
+        let mut inner = TrafficAggregatorInner::default();
+        assert!(!inner.active);
+        assert!(!inner.engaged);
+        assert!(inner.watched.is_empty());
+
+        // Kernel event stream becomes subscribed while the user has never
+        // opened the Endpoints tab (`active` remains false).
+        let (should_sync, rediscover) = inner.note_stream_status_inner("subscribed");
+        assert!(should_sync);
+        assert!(rediscover);
+        assert!(inner.engaged);
+        assert!(!inner.active);
+        assert!(inner.subscribed);
+
+        // Initial background sync discovers support and ingests inventory.
+        inner.discovery = Some(supported_discovery());
+        inner.streaming = true;
+        let init_page = json!({
+            "core_instance_id": "core-1",
+            "registry_revision": "10",
+            "sampled_at_unix_ms": "10000",
+            "scopes": [
+                sample_snapshot(global_scope.clone(), 1_000_000_000, 10_000, 1_000, 500, "ep-g"),
+                sample_snapshot(endpoint_scope.clone(), 1_000_000_000, 10_000, 1_000, 500, "ep-1")
+            ],
+            "total": 2,
+            "next_offset": null
+        });
+        inner.accept_inventory(init_page, 10_000).unwrap();
+        assert!(inner.watched_set.contains(&endpoint_key));
+        assert!(!inner.watched_set.contains(&global_key));
+
+        // Background samples arrive while the Endpoints tab is still unopened.
+        let ev1 = json!({
+            "core_instance_id": "core-1",
+            "registry_revision": "10",
+            "scopes": [
+                sample_snapshot(global_scope.clone(), 3_000_000_000, 12_000, 3_000, 700, "ep-g"),
+                sample_snapshot(endpoint_scope.clone(), 3_000_000_000, 12_000, 5_000, 1_500, "ep-1")
+            ]
+        });
+        let (changed1, sync1, _) =
+            inner.apply_kernel_event_inner("traffic.scopesSampled", &ev1, 12_000);
+        assert!(changed1);
+        assert!(!sync1);
+
+        let ev2 = json!({
+            "core_instance_id": "core-1",
+            "registry_revision": "10",
+            "scopes": [
+                sample_snapshot(global_scope, 5_000_000_000, 14_000, 4_000, 800, "ep-g"),
+                sample_snapshot(endpoint_scope.clone(), 5_000_000_000, 14_000, 6_000, 1_700, "ep-1")
+            ]
+        });
+        let (changed2, sync2, _) =
+            inner.apply_kernel_event_inner("traffic.scopesSampled", &ev2, 14_000);
+        assert!(changed2);
+        assert!(!sync2);
+
+        // Only endpoint scopes retain background points; global remains unwatched.
+        assert_eq!(inner.rows[&endpoint_key].points.len(), 3);
+        assert!(inner.rows[&global_key].points.is_empty());
+
+        // User opens the Endpoints menu for the first time: EndpointsTab first
+        // subscribes with an empty watched list before catalog loads.
+        inner.active = true;
+        inner.update_watched(Vec::new());
+        let first_open = inner.snapshot_payload();
+        assert_eq!(first_open.rows[&endpoint_key].points.len(), 3);
+        assert_eq!(
+            first_open.rows[&endpoint_key].points[1].values["flow.bytes_down"],
+            Some(2000.0)
+        );
+        assert_eq!(
+            first_open.rows[&endpoint_key].points[2].values["flow.bytes_down"],
+            Some(500.0)
+        );
+
+        // Once NetworkEndpointsPanel watches the endpoint explicitly, subsequent
+        // samples keep extending the same curve.
+        inner.update_watched(vec![endpoint_key.clone()]);
+        let ev3 = json!({
+            "core_instance_id": "core-1",
+            "registry_revision": "10",
+            "scopes": [
+                sample_snapshot(endpoint_scope, 7_000_000_000, 16_000, 8_000, 2_100, "ep-1")
+            ]
+        });
+        let (changed3, sync3, _) =
+            inner.apply_kernel_event_inner("traffic.scopesSampled", &ev3, 16_000);
+        assert!(changed3);
+        assert!(!sync3);
+        assert_eq!(inner.rows[&endpoint_key].points.len(), 4);
+        assert_eq!(
+            inner.rows[&endpoint_key].points.back().unwrap().values["flow.bytes_down"],
+            Some(1000.0)
+        );
+    }
+
+    #[test]
+    fn tick_skips_background_polling_when_offline_and_inactive() {
+        let mut inner = TrafficAggregatorInner::default();
+        assert!(inner.should_skip_background_tick());
+
+        inner.engaged = true;
+        inner.active = false;
+        inner.subscribed = false;
+        assert!(inner.should_skip_background_tick());
+
+        inner.subscribed = true;
+        assert!(!inner.should_skip_background_tick());
+
+        inner.subscribed = false;
+        inner.active = true;
+        assert!(!inner.should_skip_background_tick());
     }
 }

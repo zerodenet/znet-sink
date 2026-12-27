@@ -14,6 +14,13 @@ export function provideTrafficWorkspace() {
     const synchronizeVisibility = () => workspace.session.setVisible(document.visibilityState !== 'hidden');
     synchronizeVisibility();
     document.addEventListener('visibilitychange', synchronizeVisibility);
+    // Desktop Tauri apps aggregate traffic in the Rust host (`traffic_aggregator`)
+    // without emitting WebView events until the Endpoints view connects. Non-host
+    // environments start the JS workspace on app mount so endpoint curves are
+    // already populated on the first visit to the Endpoints menu.
+    if (!hostClient) {
+      workspace.ensureStarted?.();
+    }
     return () => document.removeEventListener('visibilitychange', synchronizeVisibility);
   });
   onDestroy(() => workspace.dispose());

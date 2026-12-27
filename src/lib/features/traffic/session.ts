@@ -202,6 +202,11 @@ export class TrafficSession implements TrafficSessionController {
     }
     for (const snapshot of page.scopes) if (this.retiredEpochs.get(scopeKey(snapshot.scope))?.includes(snapshot.stats_epoch)) throw new Error('忽略已结束统计周期的快照');
     this.instance = page.core_instance_id; this.registry = page.registry_revision;
+    for (const snapshot of page.scopes) {
+      if (snapshot.scope.kind === 'endpoint' && this.watched.size < MAX_HISTORY_SCOPES) {
+        this.watched.add(scopeKey(snapshot.scope));
+      }
+    }
     const rows: Record<string, Observation> = {};
     for (const snapshot of page.scopes) {
       const key = scopeKey(snapshot.scope), previous = this.view.rows[key];

@@ -409,3 +409,32 @@ test('hidden host views retain history but publish only the latest snapshot on r
   session.dispose();
   assert.deepEqual(subscriptions, [true, false]);
 });
+
+test('workspace started in background retains endpoint history before first connect without duplicate subscription', async () => {
+  const g = new FixtureGateway();
+  const workspace = new TrafficWorkspace(g);
+  let subscriptions = 0;
+  const subscribe = g.subscribe.bind(g);
+  g.subscribe = (...args) => { subscriptions++; return subscribe(...args); };
+  try {
+    workspace.ensureStarted();
+    await flush();
+    const endpointKey = scopeKey(scopes[3]);
+    const globalKey = scopeKey(scopes[0]);
+    g.advance(undefined, 1000, 2000);
+    g.push();
+    g.advance(undefined, 1000, 500);
+    g.push();
+
+    let firstView;
+    const detach = workspace.connect(view => { firstView = view; });
+    assert.equal(subscriptions, 1);
+    assert(firstView.rows[endpointKey].points.length >= 3);
+    assert.equal(firstView.rows[endpointKey].points.at(-2).values['inner.rx_bytes'], 2000);
+    assert.equal(firstView.rows[endpointKey].points.at(-1).values['inner.rx_bytes'], 500);
+    assert.equal(firstView.rows[globalKey].points.length, 0);
+    detach();
+  } finally {
+    workspace.dispose();
+  }
+});

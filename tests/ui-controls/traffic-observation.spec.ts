@@ -245,3 +245,22 @@ test('deleted scope is removed only after inventory recovery and cannot leave a 
   await open(page);await page.getByRole('radio',{name:/^Peer\s*1$/}).click();await scope(page,'peer-1').getByRole('checkbox').check();await expect(page.getByRole('button',{name:'清空选中统计',exact:true})).toContainText('(1)');
   await page.evaluate(()=>window.dispatchEvent(new Event('fixture-traffic-remove-peer')));await expect(scope(page,'peer-1')).toHaveCount(0);await expect(page.getByRole('button',{name:'清空选中统计',exact:true})).not.toContainText('(1)');await expect(page.getByRole('button',{name:'清空选中统计',exact:true})).toBeDisabled();
 });
+
+test('endpoint curve is already populated on the first visit to the Endpoints tab',async({page})=>{
+  await page.goto('/?panel=endpoints-shell&traffic-v1=1');
+  await expect(page.locator('.nodes-root')).toBeVisible();
+  await expect(page.locator('.endpoints-workspace')).toHaveCount(0);
+  await expect(page.locator('#traffic-fixture')).toContainText('"subscriptions":1');
+
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('fixture-traffic-step',{detail:{ms:1000,bytes:2000}})));
+  await page.evaluate(()=>window.dispatchEvent(new CustomEvent('fixture-traffic-step',{detail:{ms:1000,bytes:500}})));
+
+  await page.getByRole('tab',{name:'端点',exact:true}).click();
+  const row=page.getByRole('article',{name:'端点 wg-a',exact:true});
+  await expect(row.getByLabel('inner 流量曲线')).toBeVisible();
+  await expect(row.locator('path.receive')).toHaveAttribute('d',/L/);
+  expect(Number(await row.locator('.mini-chart svg').getAttribute('data-ceiling'))).toBeGreaterThanOrEqual(2048);
+  const calls=JSON.parse(await page.locator('#traffic-fixture').textContent()??'{}');
+  expect(calls.subscriptions).toBe(1);
+  expect(calls.stops).toBe(0);
+});
