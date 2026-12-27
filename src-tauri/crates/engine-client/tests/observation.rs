@@ -209,3 +209,28 @@ async fn v2_traffic_accepts_instance_only_and_rejects_changed_or_malformed_ident
         }
     }
 }
+
+#[tokio::test]
+async fn periodic_flow_reconcile_is_fenced_by_both_instance_and_config_revision() {
+    for after in [runtime("a", 1), runtime("b", 1), runtime("a", 2)] {
+        let client = client(vec![
+            (json!({"runtime":{}}), Ok(runtime("a", 1))),
+            (
+                json!({"active_flows":{"limit":500,"filter":{}}}),
+                Ok(json!({"active_flows":{"items":[42]}})),
+            ),
+            (json!({"runtime":{}}), Ok(after.clone())),
+        ]);
+        let result = client
+            .reconcile_active(&FlowFilter {
+                limit: Some(500),
+                ..Default::default()
+            })
+            .await;
+        if after == runtime("a", 1) {
+            assert_eq!(result.unwrap(), (after, json!({"items":[42]})));
+        } else {
+            assert!(matches!(result, Err(ObservationError::RuntimeChanged)));
+        }
+    }
+}

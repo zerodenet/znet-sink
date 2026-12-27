@@ -40,6 +40,32 @@ const TRAFFIC_BALL_READY_EVENT: &str = "traffic-ball:ready";
 pub const TRAFFIC_BALL_RUNTIME_CHANGED_EVENT: &str = "traffic-ball:runtime-changed";
 
 static TRAY_BASELINE: OnceLock<Mutex<RateBaseline>> = OnceLock::new();
+// The main-thread queue is not a sample history. Preserve only the newest
+// pending ball presentation, even if UI dispatch stalls for many seconds.
+static BALL_DISPATCH: Mutex<BallDispatch> = Mutex::new(BallDispatch {
+    scheduled: false,
+    rate: None,
+    runtime_changed: false,
+});
+
+#[derive(Default)]
+struct BallDispatch {
+    scheduled: bool,
+    rate: Option<(u64, serde_json::Value)>,
+    runtime_changed: bool,
+}
+
+impl BallDispatch {
+    fn enqueue(&mut self, rate: Option<(u64, serde_json::Value)>) -> bool {
+        if let Some(sample) = rate {
+            self.rate = Some(sample);
+        } else {
+            self.runtime_changed = true;
+        }
+        !std::mem::replace(&mut self.scheduled, true)
+    }
+}
+
 static TRAFFIC_BALL_CREATING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
@@ -102,6 +128,7 @@ impl RateBaseline {
 
 /// Reset the process-global tray traffic baseline (used when switching kernels).
 pub(crate) fn reset_baseline() {
+    BALL_DISPATCH.lock().unwrap_or_else(|e| e.into_inner()).rate = None;
     *tray_baseline()
         .lock()
         .unwrap_or_else(|error| error.into_inner()) = RateBaseline::default();
@@ -193,15 +220,44 @@ pub(crate) fn handle_stats_sample(
         "stable": rate_snapshot.stable,
     });
     let _ = app.emit_to("main", TRAFFIC_RATE_SAMPLE_EVENT, &payload);
-    if let Some(ball) = app.get_webview_window(TRAFFIC_BALL_LABEL) {
-        // The ball is hidden and reused, not destroyed. Check visibility on
-        // the UI thread without making the shared event consumer wait for it.
-        let _ = app.run_on_main_thread(move || {
-            if ball.is_visible().unwrap_or(true) {
-                let app = ball.app_handle();
-                let _ = app.emit_to(TRAFFIC_BALL_LABEL, TRAFFIC_RATE_SAMPLE_EVENT, payload);
+    dispatch_ball(app, Some((generation, payload)));
+}
+
+fn dispatch_ball(app: &AppHandle, rate: Option<(u64, serde_json::Value)>) {
+    let Some(ball) = app.get_webview_window(TRAFFIC_BALL_LABEL) else {
+        return;
+    };
+    if !BALL_DISPATCH
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .enqueue(rate)
+    {
+        return;
+    }
+    if app
+        .run_on_main_thread(move || {
+            let pending =
+                std::mem::take(&mut *BALL_DISPATCH.lock().unwrap_or_else(|e| e.into_inner()));
+            if !ball.is_visible().unwrap_or(true) {
+                return;
             }
-        });
+            let app = ball.app_handle();
+            if let Some((generation, payload)) = pending.rate {
+                if app
+                    .state::<AppState>()
+                    .observations()
+                    .is_current(generation)
+                {
+                    let _ = app.emit_to(TRAFFIC_BALL_LABEL, TRAFFIC_RATE_SAMPLE_EVENT, payload);
+                }
+            }
+            if pending.runtime_changed {
+                let _ = app.emit_to(TRAFFIC_BALL_LABEL, TRAFFIC_BALL_RUNTIME_CHANGED_EVENT, ());
+            }
+        })
+        .is_err()
+    {
+        *BALL_DISPATCH.lock().unwrap_or_else(|e| e.into_inner()) = BallDispatch::default();
     }
 }
 
@@ -209,11 +265,7 @@ pub(crate) fn handle_stats_sample(
 /// changes, without subscribing that lightweight WebView to high-frequency
 /// global connection/flow events.
 pub fn notify_traffic_ball_runtime_changed(app: &AppHandle) {
-    if let Some(ball) = app.get_webview_window(TRAFFIC_BALL_LABEL) {
-        if ball.is_visible().unwrap_or(false) {
-            let _ = app.emit_to(TRAFFIC_BALL_LABEL, TRAFFIC_BALL_RUNTIME_CHANGED_EVENT, ());
-        }
-    }
+    dispatch_ball(app, None);
 }
 
 #[cfg(test)]
@@ -286,9 +338,7 @@ fn rate_sample_for_kernel(
 }
 
 pub(crate) fn clear_runtime_traffic_state(app: &AppHandle) {
-    *tray_baseline()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = RateBaseline::default();
+    reset_baseline();
 
     let state = app.state::<AppState>();
     if let Ok(mut sample) = state.traffic_sample().lock() {
@@ -379,6 +429,20 @@ pub fn spawn(app_handle: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::{rate_sample, RateBaseline};
+
+    #[test]
+    fn stalled_ball_dispatch_is_single_flight_latest_only_without_losing_runtime_changes() {
+        let mut pending = super::BallDispatch::default();
+        assert!(pending.enqueue(None));
+        for seq in 1..=1000 {
+            assert!(!pending.enqueue(Some((4, serde_json::json!(seq)))));
+        }
+        assert!(!pending.enqueue(None));
+        let delivered = std::mem::take(&mut pending);
+        assert!(delivered.runtime_changed);
+        assert_eq!(delivered.rate.unwrap(), (4, serde_json::json!(1000)));
+        assert!(pending.enqueue(Some((5, serde_json::json!(1)))));
+    }
 
     #[test]
     fn new_subscription_rebuilds_rates_from_its_own_counters() {

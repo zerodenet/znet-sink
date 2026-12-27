@@ -595,3 +595,21 @@ fn real_kernel_forwarding_vetoes_silent_control_then_frozen_child_is_reaped() {
     read_observations(endpoint, next_pid, Duration::from_secs(2), 0);
     println!("replacement PID {next_pid}, generation {next_generation}: new bidirectional CONNECT + PID-bound transfer and TUN off confirmed");
 }
+
+#[test]
+#[ignore = "requires ZNET_TEST_ZERO_BINARY and disposable loopback flows"]
+fn real_kernel_gui_event_consumer_matches_burst_sequences() {
+    let fixture = start_isolated_kernel(1024 * 1024);
+    let addr = fixture.proxy_addr;
+    crate::services::gui_events::ipc_tests::verify_burst(
+        &fixture.state,
+        &fixture.endpoint,
+        fixture.pid,
+        move || {
+            let mut flows: Vec<_> = (0..32).map(|_| open_flow(addr)).collect();
+            for flow in &mut flows {
+                transfer(flow);
+            }
+        },
+    );
+}

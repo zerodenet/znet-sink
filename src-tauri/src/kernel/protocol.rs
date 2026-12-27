@@ -227,6 +227,11 @@ async fn request_bound(
 
     // Send the request and await its response over the multiplexed connection.
     let t0 = std::time::Instant::now();
+    let response_timeout = if frame_value["type"] == "command" {
+        connection::ResponseBudget::Control(response_timeout)
+    } else {
+        connection::ResponseBudget::Read(response_timeout)
+    };
     let raw_response = conn
         .request(frame_bytes, request_id_str, response_timeout)
         .await;

@@ -906,7 +906,7 @@ impl AppState {
         if let Ok(mut applied) = self.last_applied.lock() {
             *applied = None;
         }
-        self.observations().stop();
+        crate::services::gui_events::stop(self);
         self.core_event_generation.fetch_add(1, Ordering::AcqRel);
         self.client_core_instance_lost();
         crate::services::traffic_sampler::reset_baseline();

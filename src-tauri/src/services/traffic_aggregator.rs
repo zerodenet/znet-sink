@@ -79,6 +79,7 @@ struct TrafficAggregatorInner {
     permission_denied: bool,
     revision: u64,
     in_flight: bool,
+    cancel_sync: Option<tokio::sync::oneshot::Sender<()>>,
     pending_recovery: bool,
     pending_rediscover: bool,
     discovery: Option<Value>,
@@ -112,6 +113,7 @@ impl Default for TrafficAggregatorInner {
             permission_denied: false,
             revision: 0,
             in_flight: false,
+            cancel_sync: None,
             pending_recovery: false,
             pending_rediscover: false,
             discovery: None,
@@ -777,16 +779,11 @@ fn emit_view_if_active(app: &AppHandle, force: bool) {
 }
 
 fn spawn_sync(app: &AppHandle, rediscover: bool) {
-    let (revision, effective_rediscover, should_start) = {
+    let (revision, effective_rediscover, cancelled) = {
         let Ok(mut guard) = store().lock() else {
             return;
         };
-        if guard.resetting {
-            guard.pending_recovery = true;
-            guard.pending_rediscover = guard.pending_rediscover || rediscover;
-            return;
-        }
-        if guard.in_flight {
+        if guard.resetting || guard.in_flight {
             guard.pending_recovery = true;
             guard.pending_rediscover = guard.pending_rediscover || rediscover;
             return;
@@ -797,16 +794,24 @@ fn spawn_sync(app: &AppHandle, rediscover: bool) {
         guard.in_flight = true;
         guard.loading = true;
         guard.last_attempt_ms = common::now_unix_ms();
-        (guard.revision, effective_rediscover, true)
+        let (cancel, cancelled) = tokio::sync::oneshot::channel();
+        guard.cancel_sync = Some(cancel);
+        (guard.revision, effective_rediscover, cancelled)
     };
-    if !should_start {
-        return;
-    }
     emit_view_if_active(app, true);
 
     let app_handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        let _ = run_sync_task(&app_handle, revision, effective_rediscover).await;
+        tokio::select! {
+            biased;
+            _ = cancelled => {
+                let follow_up = store().lock().ok().and_then(|mut guard| finish_sync_finally(&mut guard));
+                if let Some(rediscover) = follow_up {
+                    spawn_sync(&app_handle, rediscover);
+                }
+            }
+            _ = run_sync_task(&app_handle, revision, effective_rediscover) => {}
+        }
     });
 }
 
@@ -903,7 +908,11 @@ async fn run_sync_task(app: &AppHandle, revision: u64, rediscover: bool) -> AppR
                     return Ok(());
                 };
                 if guard.revision != revision {
-                    finish_sync_finally(app, &mut guard);
+                    let next = finish_sync_finally(&mut guard);
+                    drop(guard);
+                    if let Some(rediscover) = next {
+                        spawn_sync(app, rediscover);
+                    }
                     return Ok(());
                 }
                 if guard.permission_denied {
@@ -925,7 +934,11 @@ async fn run_sync_task(app: &AppHandle, revision: u64, rediscover: bool) -> AppR
             return Ok(());
         };
         if guard.revision != revision {
-            finish_sync_finally(app, &mut guard);
+            let next = finish_sync_finally(&mut guard);
+            drop(guard);
+            if let Some(rediscover) = next {
+                spawn_sync(app, rediscover);
+            }
             return Ok(());
         }
         if !discovery_supported(guard.discovery.as_ref()) {
@@ -933,7 +946,7 @@ async fn run_sync_task(app: &AppHandle, revision: u64, rediscover: bool) -> AppR
             guard.order.clear();
             guard.stale = false;
             guard.error = None;
-            finish_sync_finally(app, &mut guard);
+            finish_sync_finally(&mut guard);
             drop(guard);
             emit_view_if_active(app, true);
             return Ok(());
@@ -969,7 +982,7 @@ async fn run_sync_task(app: &AppHandle, revision: u64, rediscover: bool) -> AppR
                         ));
                     }
                 }
-                finish_sync_finally(app, &mut guard)
+                finish_sync_finally(&mut guard)
             };
             emit_view_if_active(app, true);
             if let Some(next_rediscover) = follow_up {
@@ -1004,7 +1017,7 @@ fn finish_sync_error(app: &AppHandle, revision: u64, rediscover: bool, err: AppE
                 }
             }
         }
-        finish_sync_finally(app, &mut guard)
+        finish_sync_finally(&mut guard)
     };
     emit_view_if_active(app, true);
     if let Some(next_rediscover) = follow_up {
@@ -1012,10 +1025,13 @@ fn finish_sync_error(app: &AppHandle, revision: u64, rediscover: bool, err: AppE
     }
 }
 
-fn finish_sync_finally(app: &AppHandle, guard: &mut TrafficAggregatorInner) -> Option<bool> {
-    let _ = app;
+fn finish_sync_finally(guard: &mut TrafficAggregatorInner) -> Option<bool> {
+    guard.cancel_sync = None;
     guard.in_flight = false;
     guard.loading = false;
+    if !guard.subscribed && !guard.active {
+        return None;
+    }
     if guard.engaged && guard.pending_recovery && !guard.resetting {
         let next_rediscover = guard.pending_rediscover;
         guard.pending_recovery = false;
@@ -1053,7 +1069,11 @@ impl TrafficAggregatorInner {
         self.streaming = streaming;
         if changed || matches!(status, "reconnecting" | "subscribed" | "stopped" | "error") {
             self.invalidate_all();
-            self.pending_recovery = true;
+            // The old inventory and its buffered samples belong to the old
+            // stream. The single-flight slot is released by the task itself.
+            self.cancel_sync.take();
+            self.buffered_events.clear();
+            self.pending_recovery = subscribed;
             self.pending_rediscover = subscribed;
             (self.engaged && !self.resetting && subscribed, true)
         } else {
@@ -1079,19 +1099,9 @@ pub fn note_stream_status(app: &AppHandle, status: &str) {
     }
 }
 
-pub fn note_raw_kernel_gap(app: &AppHandle) {
-    let should_sync = {
-        let Ok(mut guard) = store().lock() else {
-            return;
-        };
-        guard.invalidate_all();
-        guard.pending_recovery = true;
-        guard.pending_rediscover = true;
-        guard.engaged && !guard.resetting
-    };
-    emit_view_if_active(app, true);
-    if should_sync {
-        spawn_sync(app, true);
+pub(crate) fn stop_stream() {
+    if let Ok(mut guard) = store().lock() {
+        guard.note_stream_status_inner("stopped");
     }
 }
 
@@ -1758,6 +1768,29 @@ mod tests {
             inner.rows[&endpoint_key].points.back().unwrap().values["flow.bytes_down"],
             Some(1000.0)
         );
+    }
+
+    #[test]
+    fn disconnect_cancels_inventory_without_a_zombie_follow_up() {
+        let mut inner = TrafficAggregatorInner::default();
+        inner.note_stream_status_inner("subscribed");
+        let (cancel, mut cancelled) = tokio::sync::oneshot::channel();
+        inner.cancel_sync = Some(cancel);
+        inner.in_flight = true;
+        inner.buffered_events.insert("old".into(), json!({}));
+        let revision = inner.revision;
+        inner.note_stream_status_inner("reconnecting");
+        assert_ne!(inner.revision, revision);
+        assert!(matches!(
+            cancelled.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
+        assert!(inner.buffered_events.is_empty());
+        assert_eq!(finish_sync_finally(&mut inner), None);
+        assert!(inner.should_skip_background_tick());
+        inner.note_stream_status_inner("subscribed");
+        assert_eq!(finish_sync_finally(&mut inner), Some(true));
+        assert_eq!(finish_sync_finally(&mut inner), None);
     }
 
     #[test]

@@ -118,8 +118,24 @@ impl<T: QueryTransport> ObservationClient<T> {
     /// Recover traffic without fetching policy or flow lists. Reject a
     /// runtime/configuration change between the reads.
     pub async fn traffic(&self) -> Result<(Value, Value), ObservationError<T::Error>> {
+        self.coherent_read("stats", json!({})).await
+    }
+
+    /// A periodic reconcile must not import flows from a replacement runtime.
+    pub async fn reconcile_active(
+        &self,
+        filter: &FlowFilter,
+    ) -> Result<(Value, Value), ObservationError<T::Error>> {
+        self.coherent_read("active_flows", filter.request()).await
+    }
+
+    async fn coherent_read(
+        &self,
+        name: &str,
+        request: Value,
+    ) -> Result<(Value, Value), ObservationError<T::Error>> {
         let before = self.query("runtime", json!({})).await?;
-        let stats = self.query("stats", json!({})).await?;
+        let value = self.query(name, request).await?;
         let after = self.query("runtime", json!({})).await?;
         let before_id = identity(&before).ok_or(ObservationError::InvalidResponse(
             "runtime identity missing",
@@ -130,7 +146,7 @@ impl<T: QueryTransport> ObservationClient<T> {
         if before_id != after_id {
             return Err(ObservationError::RuntimeChanged);
         }
-        Ok((after, stats))
+        Ok((after, value))
     }
 }
 

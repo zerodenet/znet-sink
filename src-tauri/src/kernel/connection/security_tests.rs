@@ -240,3 +240,38 @@ fn line_framing_is_bounded_before_allocation_and_invalid_json_has_no_secret_echo
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn only_control_requests_protect_their_existing_response_deadline() {
+    let peer = Peer::new(|_, _| {});
+    let conn = peer.connect();
+    let options = crate::models::core::CoreIpcOptions {
+        socket: Some(peer.endpoint.path.clone()),
+        timeout_ms: Some(2_000),
+    };
+    let read_options = options.clone();
+    let read = tauri::async_runtime::spawn(async move {
+        crate::kernel::protocol::query(json!({"stats":{}}), Some(read_options)).await
+    });
+    until(|| conn.has_pending_requests()).await;
+    assert!(conn.pending_control_deadline().is_none());
+    let start = Instant::now();
+    let control = tauri::async_runtime::spawn(async move {
+        crate::kernel::protocol::command_with_response_timeout(
+            "test.control".into(),
+            None,
+            Some(options),
+            Some(Duration::from_secs(60)),
+        )
+        .await
+    });
+    until(|| conn.pending_control_deadline().is_some()).await;
+    let deadline = conn.pending_control_deadline().unwrap();
+    assert!(deadline >= start + Duration::from_secs(60));
+    assert!(deadline <= Instant::now() + Duration::from_secs(60));
+    control.abort();
+    read.abort();
+    until(|| !conn.has_pending_requests()).await;
+    assert!(conn.pending_control_deadline().is_none());
+    assert!(conn.is_alive());
+}

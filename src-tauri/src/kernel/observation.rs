@@ -81,6 +81,22 @@ impl FlowObservation {
         Ok(parsing::parse_connection_list(&value, filter.limit()))
     }
 
+    pub(crate) async fn reconcile_active(&self) -> AppResult<(Value, Vec<GuiConnection>)> {
+        let filter = FlowFilter {
+            limit: Some(500),
+            ..Default::default()
+        };
+        let (runtime, value) = self
+            .client
+            .reconcile_active(&filter)
+            .await
+            .map_err(map_error)?;
+        Ok((
+            runtime,
+            parsing::parse_connection_list(&value, filter.limit()).items,
+        ))
+    }
+
     pub async fn recent(
         &self,
         options: Option<GuiConnectionListOptions>,

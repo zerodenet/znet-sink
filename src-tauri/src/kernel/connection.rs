@@ -76,7 +76,7 @@ mod security_tests;
 /// consumer falls behind and [`broadcast::Receiver`] reports
 /// [`Lagged`](broadcast::error::RecvError::Lagged), which the event
 /// forwarders tolerate.
-const EVENT_CHANNEL_CAPACITY: usize = 128;
+pub(crate) const EVENT_CHANNEL_CAPACITY: usize = 128;
 const MAX_EVENT_BYTES: usize = 256 * 1024;
 const MAX_PENDING_REQUESTS: usize = 64;
 
@@ -84,7 +84,38 @@ pub(crate) fn is_gap_event(frame: &Value) -> bool {
     frame.get("event_type").and_then(Value::as_str) == Some("znet.transport_gap")
 }
 
+static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
+
+/// Local metadata never changes the JSON contract or enters the WebView.
+#[derive(Clone, Debug)]
+pub struct ReceivedEvent {
+    pub(crate) frame: Arc<Value>,
+    pub(crate) received: Instant,
+    pub(crate) enqueued: Instant,
+}
+
+impl std::ops::Deref for ReceivedEvent {
+    type Target = Value;
+    fn deref(&self) -> &Self::Target {
+        &self.frame
+    }
+}
+
+/// Only a mutation needs its original deadline protected during push loss.
+/// Neither variant changes the transport or response budget.
+pub enum ResponseBudget {
+    Read(Duration),
+    Control(Duration),
+}
+
+impl From<Duration> for ResponseBudget {
+    fn from(timeout: Duration) -> Self {
+        Self::Read(timeout)
+    }
+}
+
 struct PendingRequest {
+    control_deadline: Option<Instant>,
     nonce: u64,
     sender: oneshot::Sender<Result<Value, AppError>>,
 }
@@ -141,7 +172,9 @@ struct Inner {
     closer: KernelCloser,
     pending: Mutex<HashMap<String, PendingRequest>>,
     next_pending_nonce: AtomicU64,
-    event_tx: broadcast::Sender<Value>,
+    event_tx: broadcast::Sender<ReceivedEvent>,
+    connection_id: u64,
+    last_push_us: AtomicU64,
     alive: AtomicBool,
     started_at: Instant,
     last_received_offset_ms: AtomicU64,
@@ -202,6 +235,8 @@ impl MultiplexedConnection {
             pending: Mutex::new(HashMap::new()),
             next_pending_nonce: AtomicU64::new(1),
             event_tx,
+            connection_id: NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed),
+            last_push_us: AtomicU64::new(0),
             alive: AtomicBool::new(true),
             started_at: Instant::now(),
             last_received_offset_ms: AtomicU64::new(0),
@@ -306,8 +341,12 @@ impl MultiplexedConnection {
         &self,
         frame_bytes: Vec<u8>,
         request_id: String,
-        response_timeout: Duration,
+        response_timeout: impl Into<ResponseBudget>,
     ) -> Result<Value, AppError> {
+        let (response_timeout, control) = match response_timeout.into() {
+            ResponseBudget::Read(timeout) => (timeout, false),
+            ResponseBudget::Control(timeout) => (timeout, true),
+        };
         if !self.inner.alive.load(Ordering::Acquire) {
             return Err(AppError::connection_closed(&self.inner.endpoint));
         }
@@ -349,7 +388,14 @@ impl MultiplexedConnection {
                     }
                 }
             };
-            pending.insert(request_id.clone(), PendingRequest { nonce, sender: tx });
+            pending.insert(
+                request_id.clone(),
+                PendingRequest {
+                    nonce,
+                    sender: tx,
+                    control_deadline: control.then(|| deadline.into_std()),
+                },
+            );
         }
         let nonce = recover_lock(&self.inner.pending)
             .get(&request_id)
@@ -482,8 +528,30 @@ impl MultiplexedConnection {
     }
 
     /// Subscribe to the kernel event stream broadcast.
-    pub fn subscribe_events(&self) -> broadcast::Receiver<Value> {
+    pub fn subscribe_events(&self) -> broadcast::Receiver<ReceivedEvent> {
         self.inner.event_tx.subscribe()
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn event_backlog(&self) -> usize {
+        self.inner.event_tx.len()
+    }
+
+    pub(crate) fn connection_id(&self) -> u64 {
+        self.inner.connection_id
+    }
+
+    /// Responses (including successful recovery reads) are not pushes.
+    pub(crate) fn last_push(&self) -> Instant {
+        self.inner.started_at
+            + Duration::from_micros(self.inner.last_push_us.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn pending_control_deadline(&self) -> Option<Instant> {
+        recover_lock(&self.inner.pending)
+            .values()
+            .filter_map(|entry| entry.control_deadline)
+            .max()
     }
 
     /// Whether the connection is still usable.
@@ -554,10 +622,11 @@ fn reader_loop(reader: KernelReader, inner: Arc<Inner>) {
             }
         };
 
-        inner.last_received_offset_ms.store(
-            inner.started_at.elapsed().as_millis() as u64,
-            Ordering::Release,
-        );
+        let received = Instant::now();
+        let offset = received.duration_since(inner.started_at);
+        inner
+            .last_received_offset_ms
+            .store(offset.as_millis() as u64, Ordering::Release);
 
         let is_response = frame
             .as_object()
@@ -636,8 +705,20 @@ fn reader_loop(reader: KernelReader, inner: Arc<Inner>) {
             }
             // Response with no matching id → drop.
         } else {
+            inner
+                .last_push_us
+                .store(offset.as_micros() as u64, Ordering::Release);
+            let publish = |frame| {
+                let _ = inner.event_tx.send(ReceivedEvent {
+                    frame: Arc::new(frame),
+                    received,
+                    enqueued: Instant::now(),
+                });
+            };
             if serde_json::to_vec(&frame).map_or(true, |bytes| bytes.len() > MAX_EVENT_BYTES) {
-                let _ = inner.event_tx.send(serde_json::json!({"event_type":"znet.transport_gap","reason":"event_byte_budget"}));
+                publish(
+                    serde_json::json!({"event_type":"znet.transport_gap","reason":"event_byte_budget"}),
+                );
                 continue;
             }
             // Event frame: fan out to every subscriber. No subscriber → ignore.
@@ -651,7 +732,7 @@ fn reader_loop(reader: KernelReader, inner: Arc<Inner>) {
                 elapsed_ms: None,
                 error: None,
             });
-            let _ = inner.event_tx.send(frame);
+            publish(frame);
         }
     }
 

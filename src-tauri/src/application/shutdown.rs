@@ -8,6 +8,7 @@ pub(super) fn prepare(app: &tauri::AppHandle) -> znet_plugin_sandbox::runtime::E
     crate::services::macos_privilege::begin_shutdown();
     let state = app.state::<crate::state::app_state::AppState>();
     state.shutting_down_handle().store(true, Ordering::SeqCst);
+    crate::services::gui_events::stop(&state);
     state.plugins().close_page_documents();
     let executor = state.plugins().executor_shutdown_handle();
     executor.close(std::time::Duration::ZERO);
