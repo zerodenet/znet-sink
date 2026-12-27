@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "ZNet Sink",
-  "version": "0.0.3-dev.202612262259",
+  "version": "0.0.3-dev.202612272219",
   "identifier": "org.zerodenet.znetsink",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -81,11 +81,11 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "bundleVersion": "614"
+      "bundleVersion": "617"
     },
     "windows": {
       "wix": {
-        "version": "0.0.3.614"
+        "version": "0.0.3.617"
       },
       "nsis": {
         "installerHooks": "./nsis/uninstall.nsh"
