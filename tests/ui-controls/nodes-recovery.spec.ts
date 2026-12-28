@@ -48,10 +48,10 @@ for (const [view,theme,width,height] of [['grid','light',1200,800],['list','dark
     await expect(popover.locator('.popover-stats-target')).toHaveText('出口 B');
     await page.screenshot({path:testInfo.outputPath('exit.png')});
     await page.locator('.group-name[title="auto"]').click();
-    await expect(page.locator('.decision-note')).toContainText('相差 70 ms · 容差 50 ms');
-    await page.getByText(/未参与比较的节点/).click();
-    await expect(page.getByText(/C 测速已过期/)).toBeVisible();
-    await page.screenshot({path:testInfo.outputPath('decision.png')});
+    await expect(page.locator('.decision-note')).toHaveCount(0);
+    await expect(page.getByText(/未参与比较的节点/)).toHaveCount(0);
+    await expect(page.getByText(/容差 \d+ ms/)).toHaveCount(0);
+    await page.screenshot({path:testInfo.outputPath('auto-group-clean.png')});
   });
 }
 

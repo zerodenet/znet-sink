@@ -4,16 +4,14 @@
   import { Choice } from '$lib/components/ui/choice';
   import { Button } from '$lib/components/ui/button';
   import * as Dialog from '$lib/components/ui/dialog';
-  import type { PolicyGroup, ProbeJobSnapshot, ProbeObservation } from '$lib/types/gui-api';
+  import type { NodeScreenSnapshot, PolicyGroup, ProbeJobSnapshot, ProbeObservation } from '$lib/types/gui-api';
   import type { ProxyNode } from '$lib/types/protocol';
   import { mobileGroups, ungroupedNodes } from '$lib/features/nodes/mobile-view';
   import { nodesDisplayPreferences } from '$lib/components/tabs/nodes-display-preferences.svelte';
   import { resolveEffectiveNodeSelection } from '$lib/components/tabs/nodes-view-model';
   import { formatDelay } from '$lib/services/node-utils';
-  import { decisionText } from '$lib/features/probes/decision';
-  import type { ProbeDecision, NodeScreenSnapshot } from '$lib/types/gui-api';
-  let { groups, nodes, decisions = [], probeMode, query = $bindable(''), scopeKey, locationTags = [], ready, busy, probingTags, jobs, error, loading, onSelect, onProbe, onProbeGroup, onStop, onRetry, stopping = false, stopRequested = false, draining = null, drainingError = null, lastJob = null, historyForTag = () => [] } : {
-    decisions?: ProbeDecision[]; probeMode?: NodeScreenSnapshot['probeMode'];
+  let { groups, nodes, probeMode, query = $bindable(''), scopeKey, locationTags = [], ready, busy, probingTags, jobs, error, loading, onSelect, onProbe, onProbeGroup, onStop, onRetry, stopping = false, stopRequested = false, draining = null, drainingError = null, lastJob = null, historyForTag = () => [] } : {
+    probeMode?: NodeScreenSnapshot['probeMode'];
     groups: PolicyGroup[]; nodes: ProxyNode[]; query?: string; scopeKey: string; locationTags?: string[]; ready: boolean; busy: boolean;
     probingTags: ReadonlySet<string>; jobs: ProbeJobSnapshot[]; error: string | null; loading: boolean; stopping?: boolean; stopRequested?: boolean; draining?: number | null; drainingError?: string | null; lastJob?: ProbeJobSnapshot | null; historyForTag?: (tag: string) => ProbeObservation[];
     onSelect: (node: ProxyNode, group: string) => void | Promise<void>;
@@ -57,10 +55,8 @@
   {#if onRetry}<Button variant="outline" disabled={!ready || busy} onclick={onRetry}>仅重试失败目标</Button>{/if}
   {#each visibleGroups as {group,members} (group.name)}
     {@const open=!!query.trim() || expanded.has(group.name) || revealed.has(group.name)}
-      {@const decision = decisions.find(item => item.policyTag === group.name)}
     <article class="group" data-group-tag={group.name} class:location-target={revealed.has(group.name)} id={`mobile-group-${encodeURIComponent(group.name)}`}>
       <header><button data-slot="surface-button" class="group-toggle" aria-expanded={open} onclick={()=>toggle(group.name)}><strong>{group.name}</strong><span>{group.kind ?? '未知类型'} · {selectionLabel(group)}</span></button>{#if onProbeGroup}<Button variant="ghost" disabled={!ready || busy || group.outbounds.length===0 || group.outbounds.some(member=>probingTags.has(member.tag))} onclick={()=>onProbeGroup?.(group)} aria-label={`测速组 ${group.name}`}>本组测速</Button>{/if}</header>
-      {#if open && decision}<p class="note">{decisionText(decision)}</p>{/if}
       {#if open}<div role="list" aria-label={`${group.name} 成员`}>
         {#each members as node (node.tag)}
           {@const child=groups.find(candidate=>candidate.name===node.tag)}
