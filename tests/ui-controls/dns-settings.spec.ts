@@ -1,9 +1,59 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
+
+async function editClientDns(page: Page) {
+  await page.getByRole('switch', { name: 'DNS 劫持', exact: true }).click();
+}
+
+test('DNS actions follow edits and retire after a confirmed apply in desktop settings', async ({ page }) => {
+  await page.goto('/?panel=dns&shell&dns-endpoints&scope=proxy');
+  await page.getByRole('navigation', { name: '设置' }).getByRole('button', { name: '域名解析' }).click();
+  const mode = page.getByRole('radio', { name: 'Fake-IP', exact: true });
+  const save = page.getByRole('button', { name: '保存并应用', exact: true });
+  const discard = page.getByRole('button', { name: '放弃', exact: true });
+  const capture = page.getByText('未开启', { exact: true });
+  await expect(mode).toBeVisible();
+  await expect(capture).toBeVisible();
+  await expect(save).toHaveCount(0);
+  await mode.click();
+  await expect(save).toBeInViewport();
+  await expect(capture).toBeVisible();
+  await discard.click();
+  await expect(mode).toHaveAttribute('aria-checked', 'false');
+  await expect(save).toHaveCount(0);
+  await mode.click();
+  await save.press('Enter');
+  const applied = page.getByRole('status').filter({ hasText: '已应用' });
+  await expect(applied).toBeVisible();
+  await expect(page.getByRole('button', { name: /已保存|保存并应用/ })).toHaveCount(0);
+  await expect(applied).toHaveCount(0);
+  await expect(capture).toBeVisible();
+  await expect(mode).toHaveAttribute('aria-checked', 'true');
+});
+
+test('DNS creation and reset are explicit edits even without changing another field', async ({ page }) => {
+  await page.goto('/?panel=dns&scope=proxy');
+  const create = page.getByRole('button', { name: '创建覆盖' });
+  await create.click();
+  await expect(page.getByRole('button', { name: '保存并应用' })).toBeEnabled();
+  await page.getByRole('button', { name: '放弃', exact: true }).click();
+  await expect(create).toBeVisible();
+  await page.getByRole('button', { name: '编辑客户端 DNS' }).click();
+  await page.getByRole('button', { name: '恢复自动默认' }).click();
+  await page.getByRole('button', { name: '恢复默认', exact: true }).click();
+  await expect(page.getByLabel('保存结果')).toContainText('"dnsCustomized":false');
+  const pending = page.getByRole('status').filter({ hasText: '已保存，待内核确认' });
+  await expect(pending).toBeVisible();
+  await editClientDns(page);
+  await page.getByRole('button', { name: '放弃', exact: true }).click();
+  await expect(pending).toBeVisible();
+  await expect(page.getByRole('button', { name: /已保存|保存并应用/ })).toHaveCount(0);
+});
 
 test('WireGuard DNS detour is editable and persists as a global client DNS edit', async ({ page }) => {
   await page.goto('/?panel=dns', { waitUntil: 'domcontentloaded' });
   const save = page.getByRole('button', { name: '保存并应用', exact: true });
-  await expect(save).toBeEnabled();
+  await expect(page.getByRole('button', { name: '编辑 wg-a-dns', exact: true })).toBeVisible();
+  await expect(save).toHaveCount(0);
   await expect(page.getByText('出站 wg-a 已不存在', { exact: false })).toHaveCount(0);
   await page.getByRole('button', { name: '编辑 wg-a-dns', exact: true }).click();
   const dialog = page.getByRole('dialog');
@@ -15,6 +65,7 @@ test('WireGuard DNS detour is editable and persists as a global client DNS edit'
   await page.keyboard.press('Escape');
   await dialog.getByRole('spinbutton', { name: '端口', exact: true }).fill('5353');
   await dialog.getByRole('button', { name: '保存修改', exact: true }).click();
+  await expect(save).toBeEnabled();
   await save.click();
   const saved = page.getByLabel('保存结果');
   await expect(saved).toContainText('"dns"');
@@ -28,18 +79,21 @@ test('WireGuard DNS detour is editable and persists as a global client DNS edit'
 
 test('missing concrete detours still block save', async ({ page }) => {
   await page.goto('/?panel=dns&mode=missing-target', { waitUntil: 'domcontentloaded' });
+  await editClientDns(page);
   await expect(page.getByText('servers.wg-a-dns.detour：出站 wg-a 已不存在或未进入活动配置')).toBeVisible();
   await expect(page.getByRole('button', { name: '保存并应用', exact: true })).toBeDisabled();
 });
 
 test('unavailable target inventory does not misreport an existing detour as deleted', async ({ page }) => {
   await page.goto('/?panel=dns&mode=target-read-failure', { waitUntil: 'domcontentloaded' });
+  await editClientDns(page);
   await expect(page.getByRole('button', { name: '保存并应用', exact: true })).toBeEnabled();
   await expect(page.getByText('出站 wg-a 已不存在', { exact: false })).toHaveCount(0);
 });
 
 test('unavailable rule inventory reports an unknown reference instead of a deleted rule', async ({ page }) => {
   await page.goto('/?panel=dns&mode=rule-read-failure', { waitUntil: 'domcontentloaded' });
+  await editClientDns(page);
   await expect(page.getByText('规则集引用暂未确认：Rule inventory unavailable')).toBeVisible();
   await expect(page.getByText('以下 DNS 分流规则集已失效：', { exact: false })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '保存并应用', exact: true })).toBeEnabled();
@@ -49,6 +103,7 @@ test('unavailable rule inventory reports an unknown reference instead of a delet
 
 test('confirmed missing rules still block applying DNS configuration', async ({ page }) => {
   await page.goto('/?panel=dns&mode=rule-missing', { waitUntil: 'domcontentloaded' });
+  await editClientDns(page);
   await expect(page.getByText('以下 DNS 分流规则集已失效：dler-domestic。')).toBeVisible();
   await expect(page.getByRole('button', { name: '保存并应用', exact: true })).toBeDisabled();
 });
@@ -133,6 +188,7 @@ test('C4 DNS capability limitations are collapsed as notes, include Chinese fall
   await expect(notes).toContainText('内核能力边界说明（5 项）');
 
   // Ordinary UDP split dispatch stays savable even with all 4 limitations + unknown code present
+  await editClientDns(page);
   const save = page.getByRole('button', { name: '保存并应用', exact: true });
   await expect(save).toBeEnabled();
 
@@ -148,7 +204,6 @@ test('C4 DNS capability limitations are collapsed as notes, include Chinese fall
   await expect(notes.getByRole('button', { name: '复制诊断码', exact: true })).toBeVisible();
 
   // Toggling DNS hijack reveals contextual takeover note
-  await page.getByRole('switch', { name: 'DNS 劫持', exact: true }).click();
   await expect(page.getByText(/浏览器或应用自带加密 DNS 会绕过本机 53 端口劫持/)).toBeVisible();
 
   // Contextual hints inside server dialog for system and DoQ
@@ -300,7 +355,9 @@ test('DNS panel avoids horizontal overflow and topbar squeezing at default 900x6
   // Default desktop window (900x650) with SectionWorkspace nav (~672px panel width) + long profile name
   await page.setViewportSize({ width: 900, height: 650 });
   await page.goto('/?panel=dns&dns-showcase&dns-customized&dns-long-name', { waitUntil: 'domcontentloaded' });
-  await page.getByRole('button', { name: '保存并应用', exact: true }).waitFor({ state: 'visible' });
+  await expect(page.getByRole('switch', { name: 'DNS 劫持' })).toBeVisible();
+  await editClientDns(page);
+  await expect(page.getByRole('button', { name: '保存并应用', exact: true })).toBeEnabled();
   await page.addStyleTag({ content: '.dns-shell { max-width: 672px !important; }' });
 
   const desktopMetrics = await page.evaluate(() => {

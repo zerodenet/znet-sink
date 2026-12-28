@@ -112,7 +112,7 @@
       ...(next.dnsHijack !== undefined ? { systemProxy: { tun: { dnsHijack: next.dnsHijack } } } : {}),
     });
     clientDnsCustomized = Boolean(updated.dnsCustomized);
-    savedPending = outcome == null || outcome.status !== 'succeeded';
+    saveResult = outcome?.status === 'succeeded' ? 'applied' : 'pending';
     return {
       config: updated.dns,
       dnsHijack: updated.systemProxy.tun.dnsHijack,
@@ -125,7 +125,7 @@
   import MobileSettingsDraftGuard from '$lib/components/mobile/MobileSettingsDraftGuard.svelte';
   import HostsSettingsSection from './HostsSettingsSection.svelte';
   import { settingsDraftKey, captureSettingsDraftRead, canAcceptSettingsDraftRead } from '$lib/features/mobile/settings-draft';
-  import { AlertTriangle, ArrowUpRight, Braces, Check, ChevronDown, ChevronUp, Copy, FileDiff, FlaskConical, Info, Pencil, Plus, RefreshCw, RotateCcw, Save, Server, Trash2 } from '@lucide/svelte';
+  import { AlertTriangle, ArrowUpRight, Braces, Check, ChevronDown, ChevronUp, Copy, FileDiff, FlaskConical, Info, Pencil, Plus, RefreshCw, RotateCcw, Server, Trash2 } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import ErrorRecoveryActions from '$lib/components/core/ErrorRecoveryActions.svelte';
   import * as Dialog from '$lib/components/ui/dialog';
@@ -186,8 +186,8 @@
   let saving = $state(false);
   let error = $state('');
   let errorCode = $state<string | undefined>(undefined);
-  let saved = $state(false);
-  let savedPending = $state(false);
+  let saveResult = $state<'applied' | 'pending' | null>(null);
+
   let source = $state<DnsSettingsInput | null>(null);
   let draft = $state<DnsSettingsDraft | null>(null);
   let jsonDialogOpen = $state(false);
@@ -250,7 +250,20 @@
   let acceptedDraft = $state.raw<DnsSettingsDraft | null>(null);
   let readNotice = $state<string | null>(null);
   let alive = true, readGeneration = 0, dnsReferenceGeneration = 0;
-  const dirty = $derived(draft !== null && settingsDraftKey(draft) !== settingsDraftKey(acceptedDraft));
+  // Creating an override or reverting to automatic DNS changes ownership even with identical values.
+  const dirty = $derived(draft !== null && (
+    creatingProxyDns || resettingClientToDefault || settingsDraftKey(draft) !== settingsDraftKey(acceptedDraft)
+  ));
+  $effect(() => {
+    if (saving || saveResult !== 'applied') return;
+    if (dirty) {
+      saveResult = null;
+      return;
+    }
+    const timer = setTimeout(() => { saveResult = null; }, 1800);
+    return () => clearTimeout(timer);
+  });
+
   function acceptDraft(next: DnsSettingsDraft) {
     draft = cloneDnsValue(next); acceptedDraft = cloneDnsValue(next);
     nativeJson = JSON.stringify(next.dns, null, 2); readNotice = null;
@@ -259,8 +272,10 @@
     if (acceptedDraft) draft = cloneDnsValue(acceptedDraft);
     nativeJson = draft ? JSON.stringify(draft.dns, null, 2) : '';
     resettingClientToDefault = false;
+    creatingProxyDns = false;
+    scopeSwitchNotice = '';
     jsonDialogOpen = false; serverDialogOpen = false; dispatchDialogOpen = false;
-    error = ''; errorCode = undefined; nativeError = ''; saved = false; savedPending = false; readNotice = null;
+    error = ''; errorCode = undefined; nativeError = ''; readNotice = null;
   }
   onDestroy(() => { alive = false; readGeneration++; });
 
@@ -529,8 +544,6 @@
   function touch() {
     if (draft) draft = JSON.parse(JSON.stringify(draft)) as DnsSettingsDraft;
     resettingClientToDefault = false;
-    saved = false;
-    savedPending = false;
     error = '';
     errorCode = undefined;
     nativeError = '';
@@ -572,8 +585,7 @@
       dnsHijack: draft.dnsHijack,
     });
     nativeJson = JSON.stringify(draft.dns, null, 2);
-    saved = false;
-    savedPending = false;
+    resettingClientToDefault = false;
     error = '';
     nativeError = '';
     jsonDialogOpen = false;
@@ -596,7 +608,7 @@
         loadDnsReferences(config),
       ]);
       if (!alive || generation !== readGeneration) return false;
-      if (!canAcceptSettingsDraftRead(read, acceptedDraft, draft)) {
+      if (dirty || !canAcceptSettingsDraftRead(read, acceptedDraft, draft)) {
         readNotice = '来源已刷新，未覆盖未保存草稿；请继续编辑或明确放弃。';
         return false;
       }
@@ -655,8 +667,7 @@
       }
       jsonDialogOpen = false;
       nativeError = '';
-      saved = false;
-      savedPending = false;
+      saveResult = null;
       return true;
     } catch (cause) {
       if (!alive || generation !== readGeneration) return false;
@@ -671,12 +682,14 @@
 
   function changeMode(mode: DnsMode) {
     if (!draft) return;
-    draft = setDnsMode(draft, mode, source?.config ? {} : {
+    const next = setDnsMode(draft, mode, source?.config ? {} : {
       features: compatibility.features,
       addressFamily: automaticAddressFamilyPolicy,
     });
-    saved = false;
-    savedPending = false;
+    // A profile can change its DNS answer mode, but only the client owns system DNS capture.
+    if (editorScope === 'proxy') next.dnsHijack = draft.dnsHijack;
+    draft = next;
+    resettingClientToDefault = false;
     error = '';
   }
 
@@ -721,7 +734,7 @@
       features: compatibility.features,
       addressFamily: automaticAddressFamilyPolicy,
     });
-    if (draft.mode === 'fake_ip') {
+    if (editorScope === 'client' && draft.mode === 'fake_ip') {
       draft.dnsHijack = compatibility.features?.tunDnsSystemAuto.state !== 'unsupported';
     }
     touch();
@@ -737,7 +750,7 @@
   }
 
   function switchScope(nextScope: 'client' | 'proxy') {
-    if (nextScope === editorScope) return;
+    if (saving || nextScope === editorScope) return;
     if (nextScope === 'proxy' && !activeProfile) return;
     if (dirty) {
       scopeSwitchNotice = '当前作用域有未保存修改；请先保存或放弃当前草稿再切换作用域。';
@@ -746,8 +759,7 @@
     scopeSwitchNotice = '';
     editorScope = nextScope;
     creatingProxyDns = false;
-    saved = false;
-    savedPending = false;
+    saveResult = null;
     error = '';
     errorCode = undefined;
     dryRunResult = null;
@@ -774,8 +786,6 @@
     creatingProxyDns = true;
     draft = cloneDnsValue(base);
     nativeJson = JSON.stringify(draft.dns, null, 2);
-    saved = false;
-    savedPending = false;
     error = '';
   }
 
@@ -789,8 +799,7 @@
     scopeSwitchNotice = '';
     error = '';
     errorCode = undefined;
-    saved = false;
-    savedPending = false;
+    saveResult = null;
     try {
       const [updated, outcome] = await setProxyConfigDnsPreference({
         configId: activeProfile.id,
@@ -804,8 +813,7 @@
       profileDnsName = (updatedRawDns != null || Boolean(updated.capabilities?.featureKeys?.includes('dns')))
         ? updated.name
         : '';
-      savedPending = outcome == null || outcome.status !== 'succeeded';
-      saved = true;
+      saveResult = outcome?.status === 'succeeded' ? 'applied' : 'pending';
     } catch (cause) {
       const info = getAppErrorInfo(cause, '切换当前配置的 DNS 来源策略失败');
       errorCode = info.code;
@@ -1208,10 +1216,10 @@
   }
 
   async function save() {
-    if (!draft || !source || saving || loading || proxyReadOnly || proxyInheriting) return;
+    if (!dirty || !draft || !source || saving || loading || proxyReadOnly || proxyInheriting) return;
+    scopeSwitchNotice = '';
     saving = true;
-    saved = false;
-    savedPending = false;
+    saveResult = null;
     error = '';
     errorCode = undefined;
     nativeError = '';
@@ -1242,12 +1250,11 @@
         proxyOwnDns = savedDns;
         profileDnsName = updatedProfile.name;
         creatingProxyDns = false;
-        savedPending = outcome == null || outcome.status !== 'succeeded';
+        saveResult = outcome?.status === 'succeeded' ? 'applied' : 'pending';
         source = { config: savedDns, dnsHijack: clientSourceCache?.dnsHijack ?? false };
         const confirmedDraft = readDnsSettings(source);
         acceptedDraft = cloneDnsValue(confirmedDraft);
         if (settingsDraftKey(draft) === submittedKey) acceptDraft(confirmedDraft);
-        saved = settingsDraftKey(draft) === settingsDraftKey(acceptedDraft);
       } else {
         const nextCustomized = !resettingClientToDefault;
         source = await applyGlobalDnsSettings(source, nextDraft, nextCustomized);
@@ -1257,7 +1264,6 @@
         const confirmedDraft = readDnsSettings(source);
         acceptedDraft = cloneDnsValue(confirmedDraft);
         if (settingsDraftKey(draft) === submittedKey) acceptDraft(confirmedDraft);
-        saved = settingsDraftKey(draft) === settingsDraftKey(acceptedDraft);
       }
     } catch (cause) {
       const info = getAppErrorInfo(cause, '保存 DNS 配置失败，已保留上次可用配置');
@@ -1350,7 +1356,7 @@
 {#if readNotice}<div class="dns-notice" role="status">{readNotice}</div>{/if}
 <fieldset class="dns-editor" disabled={saving}>
 
-{#if scopeSwitchNotice}
+{#if dirty && scopeSwitchNotice}
   <div class="issues warning" role="status">{scopeSwitchNotice}</div>
 {/if}
 
@@ -1421,7 +1427,11 @@
     <div class="issues error" role="alert">
       <div>当前内核无法在 TUN DNS 劫持时自动排除 system DNS，保存已被阻止。</div>
       <div class="inline-actions">
-        <Button variant="outline" size="sm" onclick={disableDnsHijackForCompatibility}>关闭 DNS 劫持</Button>
+        {#if editorScope === 'client'}
+          <Button variant="outline" size="sm" onclick={disableDnsHijackForCompatibility}>关闭 DNS 劫持</Button>
+        {:else}
+          <Button variant="outline" size="sm" onclick={() => switchScope('client')}>编辑客户端 DNS</Button>
+        {/if}
         <Button variant="outline" size="sm" onclick={() => store.openSettings('core')}>升级内核</Button>
       </div>
     </div>
@@ -1842,6 +1852,9 @@
 
   {#if warnings.length}<div class="issues warning">{#each warnings as issue}<div>{issue.message}</div>{/each}</div>{/if}
   {#if errors.length}<div class="issues error">{#each errors as issue}<div>{issue.field}：{issue.message}</div>{/each}</div>{/if}
+{/if}
+
+{#if draft && !loading}
   {#if error}
     <div class="issues error" role="alert">
       <div class="runtime-error-head">
@@ -1849,34 +1862,31 @@
         {#if errorCode}<code class="capability-note-code">{errorCode}</code>{/if}
       </div>
       <div>{error}</div>
-      <ErrorRecoveryActions code={errorCode} context="dns" onretry={save} />
+      <ErrorRecoveryActions code={errorCode} context="dns" onretry={dirty ? save : undefined} />
     </div>
   {/if}
 
-  <div class="actions">
-    <div class="actions-status">
-      {#if dirty}
-        <span class="dirty-dot"></span>
-        <span>有未保存更改</span>
-        <Button type="button" variant="ghost" size="xs" onclick={discardDraft} disabled={saving}>放弃</Button>
-      {:else if saved}
-        <span>{savedPending ? '已保存，待内核确认' : '已保存并生效'}</span>
-      {/if}
+  {#if dirty && !proxySealedWithDns && !proxyInheriting}
+    <div class="actions">
+      <Button type="button" variant="ghost" onclick={discardDraft} disabled={saving}>放弃</Button>
+      <Button onclick={save} disabled={saving || errors.length > 0 || proxyReadOnly}>
+        {saving ? '保存中…' : resettingClientToDefault ? '恢复默认' : '保存并应用'}
+      </Button>
     </div>
-    <Button onclick={save} disabled={saving || errors.length > 0 || proxyReadOnly}>
-      <Save />{saving
-        ? '保存中…'
-        : saved
-          ? savedPending
-            ? '已保存（待生效）'
-            : '已保存'
-          : resettingClientToDefault && editorScope === 'client'
-            ? '恢复默认'
-            : '保存并应用'}
-    </Button>
-  </div>
+  {/if}
 {/if}
 
+{#if !dirty && (saving || saveResult)}
+  <div class="save-result" role="status">
+    {#if saving}
+      保存中…
+    {:else if saveResult === 'pending'}
+      已保存，待内核确认
+    {:else}
+      <Check aria-hidden="true" size={16} />已应用
+    {/if}
+  </div>
+{/if}
 </fieldset>
 {/if}
 </div>
@@ -2553,14 +2563,13 @@
   .head-actions,
   .setting-row,
   .actions,
-  .actions-status {
+  .save-result {
     display: flex;
     align-items: center;
   }
 
   .section-head,
-  .setting-row,
-  .actions {
+  .setting-row {
     justify-content: space-between;
   }
 
@@ -3310,19 +3319,6 @@
     font-weight: 600;
   }
 
-  .actions-status {
-    gap: 6px;
-    color: var(--muted-foreground);
-    font-size: 12px;
-  }
-
-  .dirty-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 999px;
-    background: var(--primary);
-  }
-
   .dns-test-bar {
     display: flex;
     align-items: center;
@@ -3373,16 +3369,22 @@
     color: var(--destructive);
   }
 
-  .actions {
+  .actions,
+  .save-result {
     position: sticky;
     bottom: 0;
     z-index: 2;
-    gap: 12px;
-    margin: 14px 0 0;
-    padding: 12px 2px 4px;
-    border-top: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
-    background: color-mix(in srgb, var(--background) 88%, transparent);
-    backdrop-filter: blur(8px);
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 8px;
+    padding-block: 8px;
+    background: var(--card);
+  }
+
+  .save-result {
+    gap: 4px;
+    color: var(--muted-foreground);
+    font-size: 12px;
   }
 
   @media (max-width: 780px) {

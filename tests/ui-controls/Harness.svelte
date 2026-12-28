@@ -54,6 +54,7 @@
   let radio = $state('keep');
   let checked = $state(false);
   const selectedPanel = new URLSearchParams(window.location.search).get('panel');
+  const dnsShell = selectedPanel === 'dns' && new URLSearchParams(window.location.search).has('shell');
   if (selectedPanel === 'connections-shell') {
     store.activeTab = 'connections';
     const empty = new URLSearchParams(window.location.search).has('empty');
@@ -75,7 +76,7 @@
 </script>
 
 <div style="position:fixed;top:8px;left:0;right:0;z-index:9999"><Toast /></div>
-{#if selectedPanel === 'diagnostics-shell' || selectedPanel === 'profiles-shell' || selectedPanel === 'connections-shell'}
+{#if dnsShell || selectedPanel === 'diagnostics-shell' || selectedPanel === 'profiles-shell' || selectedPanel === 'connections-shell'}
   <div class="flex h-dvh flex-col overflow-hidden bg-background">
     <TitleBar />
     <div class="shrink-0 px-5 pt-2.5"><AppHeader /></div>
