@@ -128,7 +128,7 @@ fn signed_page_resources_render_without_filesystem_or_network_urls() {
 // Fixtures exercise the real Host, which checks the compiled client version.
 const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 fn registration() -> Registration {
-    serde_json::from_value(serde_json::json!({"id":"org.example.plugin","repository":"https://github.com/example/plugin","publisher":{"id":"example","public_key":STANDARD.encode(ed25519_dalek::SigningKey::from_bytes(&SEED).verifying_key().to_bytes())},"name":"Example","description":"Test","license":"MIT","maintainers":["example"],"release_source":{"type":"github-releases","metadata_asset":"marketplace-entry.json"},"surfaces":[],"capabilities":["plugin.self.read","network.get","network.request","network.configured.request","records.summary.read","subscriptions.manage","tasks.schedule","plugin.storage.write","browser.callback"]})).unwrap()
+    serde_json::from_value(serde_json::json!({"id":"org.example.plugin","repository":"https://github.com/example/plugin","publisher":{"id":"example","public_key":STANDARD.encode(ed25519_dalek::SigningKey::from_bytes(&SEED).verifying_key().to_bytes())},"name":"Example","description":"Test","license":"MIT","maintainers":["example"],"release_source":{"type":"github-releases","metadata_asset":"marketplace-entry.json"},"surfaces":[],"capabilities":["plugin.self.read","network.get","network.request","network.configured.request","records.summary.read","subscriptions.manage","tasks.schedule","plugin.storage.read","plugin.storage.write","crypto.device.use","browser.callback","secrets.persistent.read","secrets.persistent.write"]})).unwrap()
 }
 pub(super) fn setup(unsupported: bool) -> (tempfile::TempDir, Host, Manager) {
     let source = "JSON.parse(hostCall('{\"capability\":\"plugin.self.read\",\"scope\":\"self\"}'))";
@@ -156,7 +156,12 @@ fn setup_component_with_configuration(
         ..Host::default()
     };
     let manager = Manager::default();
-    let manifest: Manifest = serde_json::from_value(serde_json::json!({"schema_version":1,"host":"znet-sink","plugin_id":"org.example.plugin","component_id":"identity","version":"1.0.0","requires_host":format!("={HOST_VERSION}"),"api_version":1,"runtime":"javascript-v1","minimum_isolation":"vm","targets":"any","required":[request],"optional":[],"configuration":configuration,"source_sha256":sha256(source.as_bytes()),"limits":Limits::default()})).unwrap();
+    let required = if request.is_array() {
+        request
+    } else {
+        serde_json::json!([request])
+    };
+    let manifest: Manifest = serde_json::from_value(serde_json::json!({"schema_version":1,"host":"znet-sink","plugin_id":"org.example.plugin","component_id":"identity","version":"1.0.0","requires_host":format!("={HOST_VERSION}"),"api_version":1,"runtime":"javascript-v1","minimum_isolation":"vm","targets":"any","required":required,"optional":[],"configuration":configuration,"source_sha256":sha256(source.as_bytes()),"limits":Limits::default()})).unwrap();
     let payload = Payload {
         schema_version: 1,
         host: "znet-sink".into(),
@@ -1583,3 +1588,190 @@ fn enabled_startup_hook_restores_consent_and_atomically_updates_opaque_state() {
 
 #[path = "tests/execution_boundary.rs"]
 mod execution_boundary;
+
+#[test]
+fn vault_compare_exchange_rejects_stale_updates_and_write_only_grants() {
+    use serde_json::json;
+    for allow_read in [false, true] {
+        let write = json!({"capability":"secrets.persistent.write","scope":"self"});
+        let mut grants = vec![write.clone()];
+        if allow_read {
+            grants.push(json!({"capability":"secrets.persistent.read","scope":"self"}));
+        }
+        let (_root, host, manager) = setup_component("42", json!(grants));
+        let review = host.snapshot(&manager).components.remove(0).review.unwrap();
+        host.authorize(
+            &manager,
+            review,
+            serde_json::from_value(json!(grants)).unwrap(),
+        )
+        .unwrap();
+        let replace = |expected: &str, value: &str| {
+            let call = serde_json::from_value(json!({
+                "version":1, "request":write, "method":"persistent_secret_compare_exchange",
+                "arguments":{"key":"demo","expectedBase64":expected,"valueBase64":value}
+            }))
+            .unwrap();
+            host.sdk_call(&manager, "org.example.plugin", "identity", call)
+        };
+        if !allow_read {
+            assert!(replace("", "YQ==").is_err());
+            assert!(host
+                .vault_get("org.example.plugin", "demo")
+                .unwrap()
+                .is_none());
+            continue;
+        }
+        assert_eq!(replace("", "YQ==").unwrap(), true);
+        assert_eq!(replace("", "Yg==").unwrap(), false);
+        assert_eq!(replace("YQ==", "Yg==").unwrap(), true);
+        assert_eq!(replace("YQ==", "Yw==").unwrap(), false);
+        assert!(replace("Yg==", "").is_err());
+        assert_eq!(
+            host.vault_get("org.example.plugin", "demo")
+                .unwrap()
+                .unwrap()
+                .as_slice(),
+            b"b"
+        );
+    }
+}
+
+#[test]
+fn state_compare_exchange_publishes_together_and_requires_read() {
+    use serde_json::json;
+    for read in [false, true] {
+        let write = json!({"capability":"plugin.storage.write","scope":"self"});
+        let mut grants = vec![write.clone()];
+        if read {
+            grants.push(json!({"capability":"plugin.storage.read","scope":"self"}));
+        }
+        let (_root, host, manager) = setup_component("42", json!(grants));
+        let review = host.snapshot(&manager).components.remove(0).review.unwrap();
+        host.authorize(
+            &manager,
+            review,
+            serde_json::from_value(json!(grants)).unwrap(),
+        )
+        .unwrap();
+        let replace = |old: Option<&str>, value: &str| {
+            let call = serde_json::from_value(json!({
+                "version":1, "request":write, "method":"storage_compare_exchange",
+                "arguments":{"key":"binding","expected":old,"updates":{"binding":value,"revision":value}}
+            })).unwrap();
+            host.sdk_call(&manager, "org.example.plugin", "identity", call)
+        };
+        if !read {
+            assert!(replace(None, "YQ==").is_err());
+            continue;
+        }
+        assert_eq!(replace(None, "YQ==").unwrap(), true);
+        assert_eq!(replace(Some("YQ=="), "Yg==").unwrap(), true);
+        assert_eq!(replace(Some("YQ=="), "Yw==").unwrap(), false);
+        assert_eq!(
+            host.storage_get("org.example.plugin", namespace::Area::State, "revision")
+                .unwrap()
+                .as_deref(),
+            Some("Yg==")
+        );
+    }
+}
+
+#[test]
+fn device_key_lookup_does_not_recreate_a_missing_identity() {
+    use serde_json::json;
+    let grant = json!({"capability":"crypto.device.use","scope":"self"});
+    let (_root, host, manager) = setup_component("42", json!([grant]));
+    let review = host.snapshot(&manager).components.remove(0).review.unwrap();
+    host.authorize(
+        &manager,
+        review,
+        serde_json::from_value(json!([grant])).unwrap(),
+    )
+    .unwrap();
+    let call = |method: &str, args: serde_json::Value| {
+        let request = serde_json::from_value(
+            json!({"version":1,"request":grant,"method":method,"arguments":args}),
+        )
+        .unwrap();
+        host.sdk_call(&manager, "org.example.plugin", "identity", request)
+            .unwrap()
+    };
+    let lookup = || {
+        call(
+            "crypto_key_generate",
+            json!({"keyName":"device","existingOnly":true}),
+        )
+    };
+    assert!(lookup().is_null());
+    assert!(lookup().is_null());
+    let created = call("crypto_key_generate", json!({"keyName":"device"}));
+    assert!(!created.is_null());
+    assert_eq!(lookup(), created);
+    let random = || {
+        STANDARD
+            .decode(
+                call("crypto_random", json!({}))["randomBase64"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap()
+    };
+    assert_eq!(random().len(), 32);
+    assert_ne!(random(), random());
+}
+
+#[test]
+fn successful_one_shot_responses_release_handles_across_many_sources() {
+    use hpke::{
+        aead::ChaCha20Poly1305, kdf::HkdfSha256, kem::X25519HkdfSha256 as Kem, setup_sender,
+        Deserializable, Kem as KemTrait, OpModeS, Serializable,
+    };
+    use serde_json::json;
+    let grant = json!({"capability":"crypto.device.use","scope":"self"});
+    let (_root, host, manager) = setup_component("42", json!([grant]));
+    let review = host.snapshot(&manager).components.remove(0).review.unwrap();
+    host.authorize(
+        &manager,
+        review,
+        serde_json::from_value(json!([grant])).unwrap(),
+    )
+    .unwrap();
+    let call = |method: &str, arguments: serde_json::Value| {
+        let call = serde_json::from_value(
+            json!({"version":1,"request":grant,"method":method,"arguments":arguments}),
+        )
+        .unwrap();
+        host.sdk_call(&manager, "org.example.plugin", "identity", call)
+    };
+    assert!(call("crypto_hpke_key_generate", json!({"lifetimeMs":600001})).is_err());
+    let (sk, pk) = Kem::gen_keypair();
+    for index in 0..65 {
+        let key = call("crypto_hpke_key_generate", json!({"lifetimeMs":150000})).unwrap();
+        let bytes = STANDARD
+            .decode(key["publicKeyBase64"].as_str().unwrap())
+            .unwrap();
+        let recipient =
+            <<Kem as KemTrait>::PublicKey as Deserializable>::from_bytes(&bytes).unwrap();
+        let (encap, mut sender) = setup_sender::<ChaCha20Poly1305, HkdfSha256, Kem>(
+            &OpModeS::Auth((sk.clone(), pk.clone())),
+            &recipient,
+            b"",
+        )
+        .unwrap();
+        let sealed = sender.seal(b"reply", b"").unwrap();
+        let mut args = json!({"privateKeyHandle":key["privateKeyHandle"],"senderPublicKeyBase64":STANDARD.encode(pk.to_bytes()),
+            "infoBase64":"","aadBase64":"","encapsulationBase64":STANDARD.encode(encap.to_bytes()),"ciphertextBase64":STANDARD.encode(sealed)});
+        if index == 0 {
+            assert!(call("crypto_hpke_open", args.clone()).is_ok());
+        }
+        args["releaseOnSuccess"] = json!(true);
+        assert_eq!(
+            call("crypto_hpke_open", args.clone()).unwrap()["plaintextBase64"],
+            STANDARD.encode(b"reply")
+        );
+        if index == 0 {
+            assert!(call("crypto_hpke_open", args).is_err());
+        }
+    }
+}

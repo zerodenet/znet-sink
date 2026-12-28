@@ -17,7 +17,9 @@ use zeroize::Zeroizing;
 
 const MASTER_KEY_BYTES: usize = 32;
 const NONCE_BYTES: usize = 12;
-const MAX_KEYS: usize = 32;
+// Allow 16 sources to coexist during split-credential migration, while
+// retaining the per-value and serialized vault byte limits.
+const MAX_KEYS: usize = 96;
 const MAX_VALUE_BYTES: usize = 16 * 1024;
 const MAX_TOTAL_BYTES: usize = 128 * 1024;
 pub(super) type KeyReader =
@@ -452,6 +454,37 @@ impl Host {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    #[test]
+    fn migration_can_hold_five_secrets_per_source_without_removing_vault_limits() {
+        let (root, _host, _manager) = super::super::tests::setup(false);
+        let mut entries = Entries::default();
+        let persist = |values: &Entries| save(root.path(), "example", "org.example.plugin", values);
+        for source in 0..16 {
+            for name in ["device", "trust", "current", "access", "renewal"] {
+                entries
+                    .0
+                    .insert(format!("source/{source}/{name}"), "a".repeat(96));
+            }
+        }
+        persist(&entries).unwrap();
+        let mut oversized = Entries::default();
+        oversized
+            .0
+            .insert("large".into(), "a".repeat(2 * MAX_TOTAL_BYTES));
+        assert!(persist(&oversized).is_err());
+        for index in entries.0.len()..=MAX_KEYS {
+            entries.0.insert(format!("extra/{index}"), "a".into());
+        }
+        assert!(persist(&entries).is_err());
+        assert_eq!(
+            load(root.path(), "example", "org.example.plugin")
+                .unwrap()
+                .0
+                .len(),
+            80
+        );
+    }
+
     #[test]
     fn authoritative_cached_snapshot_does_not_wait_for_inflight_native_secret_io() {
         use std::{sync::mpsc, thread, time::Duration};

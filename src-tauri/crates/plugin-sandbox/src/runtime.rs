@@ -380,9 +380,15 @@ fn execute_vm(
             }
             for (const key of ['eval','Function']) Object.defineProperty(globalThis,key,{value:undefined,writable:false,configurable:false});
         "#).map_err(|_| Error::GuestException)?;
-        let input = serde_json::to_string(&input.unwrap_or(serde_json::Value::Null))
+        // State is separately bounded by the namespace owner. Preserve the
+        // existing interactive payload ceiling even for larger saved state.
+        let input = input.unwrap_or(serde_json::Value::Null);
+        let state_bytes = if input.get("state").is_some_and(|v| v.is_object()) {
+            serde_json::to_vec(&input["state"]).map_err(|_| Error::InvalidOutput)?.len()
+        } else { 0 };
+        let input = serde_json::to_string(&input)
             .map_err(|_| Error::InvalidOutput)?;
-        let input_limit = if scheduled { 256 * 1024 } else { 16 * 1024 };
+        let input_limit = if scheduled { 256 * 1024 } else { 16 * 1024 + state_bytes.min(192 * 1024) };
         if input.len() > input_limit {
             return Err(Error::BudgetExceeded);
         }
@@ -397,6 +403,20 @@ fn execute_vm(
             });
             delete globalThis.__pluginInputJson;
         "#).map_err(|_| Error::InvalidOutput)?;
+        // Pure string codecs. No host IO or access to keys, and time stays
+        // charged to the guest. Avoid quadratic JS concatenation on large data.
+        let codec = Function::new(ctx.clone(), |mode: String, value: String| -> Option<String> {
+            use base64::{engine::general_purpose::{STANDARD,URL_SAFE_NO_PAD}, Engine};
+            if value.len() > 8 * 1024 * 1024 { return None; }
+            match mode.as_str() {
+                "utf8ToBase64" => Some(STANDARD.encode(value.as_bytes())),
+                "base64ToUtf8" => String::from_utf8(STANDARD.decode(value).ok()?).ok(),
+                "urlToBase64" => Some(STANDARD.encode(URL_SAFE_NO_PAD.decode(value).ok()?)),
+                _ => None,
+            }
+        }).map_err(|_| Error::GuestException)?;
+        ctx.globals().set("hostBase64",codec).map_err(|_| Error::GuestException)?;
+        ctx.eval::<(),_>("Object.defineProperty(globalThis,'hostBase64',{writable:false,configurable:false});").map_err(|_| Error::GuestException)?;
         let callback_lease = lease.clone();
         let callback_failure = failure.clone();
         let callback_cancel = cancelled.clone();

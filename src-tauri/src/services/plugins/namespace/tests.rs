@@ -313,3 +313,29 @@ fn migration_marker_io_failure_does_not_expose_cause_or_claim_content_was_rolled
     assert!(!content.0.contains_key("original"));
     assert!(marker.is_dir());
 }
+
+#[test]
+fn runtime_state_handles_multiple_sources_but_remains_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let plugin = "org.example.plugin";
+    let store = |i| {
+        put(
+            root,
+            "publisher",
+            plugin,
+            Area::State,
+            format!("s/{i}"),
+            STANDARD.encode(vec![1; 6144]),
+        )
+        .unwrap()
+    };
+    for i in 0..16 {
+        store(i);
+    }
+    assert_eq!(runtime_state(root, "publisher", plugin).unwrap().len(), 16);
+    for i in 16..25 {
+        store(i);
+    }
+    assert!(runtime_state(root, "publisher", plugin).is_err());
+}

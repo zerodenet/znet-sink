@@ -15,13 +15,13 @@ export type Capability =
 
 export interface Permission { capability: Capability; scope: string }
 export type Method =
-  | 'storage_get' | 'storage_put' | 'storage_delete' | 'storage_list' | 'storage_export' | 'storage_clear' | 'storage_migrate'
+  | 'storage_get' | 'storage_put' | 'storage_compare_exchange' | 'storage_delete' | 'storage_list' | 'storage_export' | 'storage_clear' | 'storage_migrate'
   | 'notification_post' | 'schedule_put' | 'schedule_list' | 'schedule_delete'
   | 'browser_open' | 'callback_create' | 'callback_poll' | 'callback_cancel'
   | 'file_read' | 'file_write' | 'material_submit' | 'material_drop'
   | 'secret_receive' | 'configured_request' | 'crypto_use'
-  | 'persistent_secret_get' | 'persistent_secret_put' | 'persistent_secret_delete'
-  | 'crypto_key_generate' | 'crypto_sign' | 'crypto_verify' | 'crypto_digest' | 'crypto_hpke_key_generate' | 'crypto_hpke_seal' | 'crypto_hpke_open'
+  | 'persistent_secret_get' | 'persistent_secret_put' | 'persistent_secret_compare_exchange' | 'persistent_secret_delete'
+  | 'crypto_key_generate' | 'crypto_sign' | 'crypto_verify' | 'crypto_digest' | 'crypto_random' | 'crypto_hpke_key_generate' | 'crypto_hpke_seal' | 'crypto_hpke_open'
   | 'subscription_apply' | 'subscription_metadata_update' | 'subscription_sync_complete' | 'subscription_remove' | 'protected_load'
   | 'runtime_status_read';
 

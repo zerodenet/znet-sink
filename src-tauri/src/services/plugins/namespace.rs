@@ -15,7 +15,7 @@ const MAX_KEYS: usize = 256;
 const MAX_VALUE_BYTES: usize = 128 * 1024;
 const MAX_STATE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CACHE_BYTES: usize = 4 * 1024 * 1024;
-const MAX_RUNTIME_STATE_BYTES: usize = 8 * 1024;
+const MAX_RUNTIME_STATE_BYTES: usize = 192 * 1024;
 pub(super) const MIGRATION_UNCERTAIN: &str =
     "插件存储内容已写入，但版本标记未确认；请先读取内容与版本，不要自动重试迁移";
 
@@ -369,7 +369,7 @@ pub(super) fn runtime_state(
     let bytes = serde_json::to_vec(&values.0).map_err(io::failure)?;
     if bytes.len() > MAX_RUNTIME_STATE_BYTES {
         return Err(AppError::invalid_argument(
-            "插件后台运行状态超过 8 KiB，请由管理页面缩减运行态数据",
+            "插件后台运行状态超过 192 KiB，请由管理页面缩减运行态数据",
         ));
     }
     Ok(values.0)

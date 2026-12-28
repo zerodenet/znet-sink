@@ -184,6 +184,8 @@ pub enum Method {
     LogWrite,
     StorageGet,
     StoragePut,
+    /// Compare one base64 state value and publish a bounded batch under the same guard.
+    StorageCompareExchange,
     StorageDelete,
     StorageList,
     StorageExport,
@@ -206,11 +208,16 @@ pub enum Method {
     CryptoUse,
     PersistentSecretGet,
     PersistentSecretPut,
+    /// Conditionally replace a persistent value. Requires both read and write grants.
+    /// An empty expectedBase64 means absent. A mismatch returns false without writing.
+    PersistentSecretCompareExchange,
     PersistentSecretDelete,
     CryptoKeyGenerate,
     CryptoSign,
     CryptoVerify,
     CryptoDigest,
+    /// Return 32 bytes of operating system randomness in standard base64.
+    CryptoRandom,
     CryptoHpkeKeyGenerate,
     CryptoHpkeSeal,
     CryptoHpkeOpen,
@@ -230,9 +237,11 @@ impl Method {
         match self {
             Self::LogWrite => Capability::LogsWrite,
             Self::StorageGet | Self::StorageList | Self::StorageExport => Capability::StorageRead,
-            Self::StoragePut | Self::StorageDelete | Self::StorageClear | Self::StorageMigrate => {
-                Capability::StorageWrite
-            }
+            Self::StoragePut
+            | Self::StorageCompareExchange
+            | Self::StorageDelete
+            | Self::StorageClear
+            | Self::StorageMigrate => Capability::StorageWrite,
             Self::NotificationPost => Capability::NotificationsPost,
             Self::SchedulePut | Self::ScheduleList | Self::ScheduleDelete => {
                 Capability::TasksSchedule
@@ -248,12 +257,13 @@ impl Method {
             Self::ConfiguredRequest => Capability::NetworkConfiguredRequest,
             Self::CryptoUse => Capability::CryptoSessionUse,
             Self::PersistentSecretGet => Capability::PersistentSecretsRead,
-            Self::PersistentSecretPut | Self::PersistentSecretDelete => {
-                Capability::PersistentSecretsWrite
-            }
+            Self::PersistentSecretPut
+            | Self::PersistentSecretCompareExchange
+            | Self::PersistentSecretDelete => Capability::PersistentSecretsWrite,
             Self::CryptoKeyGenerate
             | Self::CryptoSign
             | Self::CryptoVerify
+            | Self::CryptoRandom
             | Self::CryptoDigest
             | Self::CryptoHpkeKeyGenerate
             | Self::CryptoHpkeSeal

@@ -195,6 +195,14 @@ struct StorageGetArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct StateCompareArgs {
+    key: String,
+    expected: Option<String>,
+    updates: std::collections::BTreeMap<String, Option<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StoragePutArgs {
     area: namespace::Area,
     key: String,
@@ -324,7 +332,17 @@ struct PersistentSecretArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CompareSecretArgs {
+    key: String,
+    expected_base64: String,
+    value_base64: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CryptoKeyArgs {
+    #[serde(default)]
+    existing_only: bool,
     key_name: String,
     #[serde(default)]
     data_base64: Option<String>,
@@ -356,6 +374,8 @@ struct HpkeSealArgs {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct HpkeOpenArgs {
+    #[serde(default)]
+    release_on_success: bool,
     private_key_handle: String,
     sender_public_key_base64: String,
     info_base64: String,
@@ -1010,6 +1030,41 @@ impl Host {
                 serde_json::to_value(self.storage_get(plugin_id, args.area, &args.key)?)
                     .map_err(io::failure)?
             }
+            Method::StorageCompareExchange => {
+                let _guard = self.operation_guard()?;
+                let read = Request {
+                    capability: Capability::StorageRead,
+                    scope: call.request.scope.clone(),
+                };
+                let check = || {
+                    lease.check(Some(&read)).map_err(invocation_failure)?;
+                    lease.check(Some(&call.request)).map_err(invocation_failure)
+                };
+                check()?;
+                let args: StateCompareArgs = decode(call.arguments)?;
+                let publisher = self.namespace_publisher(plugin_id)?;
+                let root = self.root()?;
+                let current = namespace::get(
+                    &root,
+                    &publisher,
+                    plugin_id,
+                    namespace::Area::State,
+                    &args.key,
+                )?;
+                check()?;
+                if current != args.expected {
+                    Value::Bool(false)
+                } else {
+                    namespace::apply_runtime_updates_checked(
+                        &root,
+                        &publisher,
+                        plugin_id,
+                        args.updates,
+                        &check,
+                    )?;
+                    Value::Bool(true)
+                }
+            }
             Method::StoragePut => {
                 let args: StoragePutArgs = decode(call.arguments)?;
                 self.storage_put_checked(plugin_id, args.area, args.key, args.value, &|| {
@@ -1330,6 +1385,39 @@ impl Host {
                     None => Value::Null,
                 }
             }
+            Method::PersistentSecretCompareExchange => {
+                // Serialize the read and write with ordinary vault operations, including
+                // other processes. Never expose an equality oracle to write-only guests.
+                let _operation = self.operation_guard()?;
+                let read = Request {
+                    capability: Capability::PersistentSecretsRead,
+                    scope: call.request.scope.clone(),
+                };
+                let check = || {
+                    lease.check(Some(&read)).map_err(invocation_failure)?;
+                    lease.check(Some(&call.request)).map_err(invocation_failure)
+                };
+                check()?;
+                let args: CompareSecretArgs = decode(call.arguments)?;
+                let decode_secret = |encoded: String| {
+                    let encoded = zeroize::Zeroizing::new(encoded);
+                    STANDARD
+                        .decode(encoded.as_bytes())
+                        .map(zeroize::Zeroizing::new)
+                        .map_err(|_| AppError::invalid_argument("插件凭据不是有效的 Base64"))
+                };
+                let expected = decode_secret(args.expected_base64)?;
+                let value = decode_secret(args.value_base64)?;
+                let current = self.vault_get_checked(plugin_id, &args.key, &check)?;
+                if current.as_ref().map(|v| v.as_slice())
+                    == (!expected.is_empty()).then_some(expected.as_slice())
+                {
+                    self.vault_put_checked(plugin_id, &args.key, &value, &check)?;
+                    Value::Bool(true)
+                } else {
+                    Value::Bool(false)
+                }
+            }
             Method::PersistentSecretPut => {
                 let _operation = self.operation_guard()?;
                 lease
@@ -1371,6 +1459,7 @@ impl Host {
                     lease.check(Some(&call.request)).map_err(invocation_failure)
                 })? {
                     Some(value) => value,
+                    None if args.existing_only => return Ok(Value::Null),
                     None => {
                         let mut seed = zeroize::Zeroizing::new(vec![0u8; 32]);
                         getrandom::fill(&mut seed).map_err(io::failure)?;
@@ -1440,14 +1529,25 @@ impl Host {
                     .map_err(|_| AppError::invalid_argument("摘要数据无效"))?;
                 json!({"digestBase64":STANDARD.encode(Sha256::digest(data))})
             }
+            Method::CryptoRandom => {
+                let mut bytes = zeroize::Zeroizing::new([0u8; 32]);
+                getrandom::fill(bytes.as_mut()).map_err(io::failure)?;
+                json!({"randomBase64": STANDARD.encode(bytes.as_slice())})
+            }
             Method::CryptoHpkeKeyGenerate => {
+                let lifetime_ms = match call.arguments.get("lifetimeMs") {
+                    Some(value) => value
+                        .as_u64()
+                        .ok_or_else(|| AppError::invalid_argument("响应密钥有效期无效"))?,
+                    None => 10 * 60 * 1000,
+                };
                 let (private, public) = HpkeKem::gen_keypair();
                 let private_bytes = private.to_bytes().to_vec();
                 let (handle, expires_at_unix_ms) = self.sensitive.insert(
                     format!("{plugin_id}/{component_id}"),
                     "hpke-private".into(),
                     private_bytes,
-                    10 * 60 * 1000,
+                    lifetime_ms,
                 )?;
                 json!({
                     "privateKeyHandle":handle,
@@ -1523,6 +1623,9 @@ impl Host {
                 let plaintext = context
                     .open(&ciphertext, &aad)
                     .map_err(|_| AppError::invalid_argument("HPKE 响应校验或解密失败"))?;
+                if args.release_on_success {
+                    self.sensitive.remove(&owner, &args.private_key_handle)?;
+                }
                 json!({"plaintextBase64":STANDARD.encode(plaintext)})
             }
             Method::CryptoUse => {
