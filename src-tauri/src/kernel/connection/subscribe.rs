@@ -68,13 +68,12 @@ pub(super) fn write_frame<W: Write>(
         }
         remaining_bytes = &remaining_bytes[written..];
     }
-    let remaining = deadline
-        .checked_duration_since(Instant::now())
-        .filter(|value| !value.is_zero())
-        .ok_or_else(|| subscribe_timeout(endpoint, connect_timeout))?;
-    set_timeout(writer, remaining).map_err(|error| {
-        AppError::from_io("failed to set IPC subscribe flush timeout", endpoint, error)
-    })?;
+    // Both KernelWriter transports are unbuffered. Reconfiguring the socket
+    // after the last byte can fail on Darwin when the peer has already sent
+    // a rejection and closed, hiding the acknowledgement queued for the reader.
+    if Instant::now() >= deadline {
+        return Err(subscribe_timeout(endpoint, connect_timeout).into());
+    }
     writer
         .flush()
         .map_err(|error| closed_write("failed to flush IPC subscribe frame", endpoint, error))?;

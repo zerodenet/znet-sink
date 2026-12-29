@@ -137,9 +137,37 @@ fn interrupted_partial_writes_preserve_bytes_and_the_original_budget() {
     assert_eq!(writer.bytes, FRAME);
     assert_eq!(writer.writes, 4);
     assert_eq!(writer.flushes, 1);
-    assert_eq!(timeouts.len(), 5);
+    assert_eq!(timeouts.len(), writer.writes);
     assert!(timeouts[0] <= budget);
     assert!(timeouts.windows(2).all(|pair| pair[1] <= pair[0]));
+}
+
+#[test]
+fn completed_subscribe_does_not_reconfigure_a_peer_that_already_replied_and_closed() {
+    let mut writer = Writer::default();
+    writer.steps.push_back(Step::Bytes(3));
+    let mut timeout_offsets = Vec::new();
+    let budget = Duration::from_secs(1);
+    let result = write_frame(
+        &mut writer,
+        FRAME,
+        &endpoint(),
+        Instant::now() + budget,
+        budget,
+        |writer, _| {
+            timeout_offsets.push(writer.bytes.len());
+            if writer.bytes == FRAME {
+                // Darwin rejects SO_SNDTIMEO on a disconnected Unix socket
+                // even when the peer's rejection is still queued for reading.
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            Ok(())
+        },
+    );
+    assert!(result.is_ok());
+    assert_eq!(timeout_offsets, [0, 3]);
+    assert_eq!(writer.bytes, FRAME);
+    assert_eq!(writer.flushes, 1);
 }
 
 #[test]
