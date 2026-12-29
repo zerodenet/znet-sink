@@ -247,7 +247,7 @@ test('a fresh market install uses the latest stable compatible release without a
   await expect(market.getByText('在线示例', { exact: true })).toBeVisible();
   await expect(market.getByRole('button', { name: '从本地安装', exact: true })).toBeVisible();
   await expect(market.getByRole('button', { name: '全屏', exact: true })).toBeVisible();
-  await market.getByRole('button', { name: '安装最新版' }).click();
+  await market.getByRole('button', { name: '查看版本', exact: true }).click();
   await expect(installWindow.getByText('v1.1.0（正式版）', { exact: true })).toBeVisible();
   await expect(installWindow.getByText('最新兼容版本', { exact: true })).toBeVisible();
   await expect(installWindow.getByRole('button', { name: '目标版本', exact: true })).toHaveCount(0);
@@ -460,10 +460,10 @@ test('an update with unchanged permissions keeps a stopped plugin stopped', asyn
   await expect(page.locator('.installed-plugin-card').getByRole('switch')).toHaveAttribute('aria-checked', 'false');
   await expect(page.getByRole('button', { name: '检查权限并启用' })).toHaveCount(0);
 });
-test('foundation execution explains the self-check and keeps technical JSON collapsed', async ({ page }) => {
+test('permissionless components use their declared ID and keep technical results collapsed', async ({ page }) => {
   await fixture(page, false, 1, true, false, true, '1.0.0', true);
   await openInstalledPlugin(page);
-  await expect(page.getByText('基础验证组件', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'foundation', exact: true })).toBeVisible();
   await page.getByRole('textbox', { name: '来源名称', exact: true }).fill('我的面板');
   await page.getByRole('textbox', { name: '服务地址', exact: true }).fill('https://panel.example.com');
   await page.getByRole('button', { name: '保存配置', exact: true }).click();
@@ -472,9 +472,14 @@ test('foundation execution explains the self-check and keeps technical JSON coll
   await page.getByRole('radio', { name: '管理', exact: true }).click();
   await page.locator('.plugin-diagnostics summary').click();
   await page.getByRole('button', { name: '运行诊断', exact: true }).click();
-  await expect(page.getByText('基础组件自检完成', { exact: true }).first()).toBeVisible();
-  await expect(page.getByText('这个基础组件不会执行设备授权、订阅同步或消息读取。', { exact: false })).toBeVisible();
-  await expect(page.getByText('configured-foundation', { exact: false })).not.toBeVisible();
+  const result = page.locator('.plugin-diagnostics .plugins-result');
+  await expect(result.getByText('插件操作完成', { exact: true })).toBeVisible();
+  await expect(result.getByText('可展开查看插件返回的结果。', { exact: true })).toBeVisible();
+  const output = result.locator('pre');
+  await expect(output).toContainText('configured-foundation');
+  await expect(output).toBeHidden();
+  await result.getByText('查看技术结果', { exact: true }).click();
+  await expect(output).toBeVisible();
 });
 test('catalog errors can be retried and an empty catalog has an honest empty state', async ({ page }) => {
   await page.addInitScript(() => {
