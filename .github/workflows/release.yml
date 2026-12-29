@@ -213,10 +213,11 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             platform-key: windows-x86_64
-          - os: macos-latest
+          # Build both Mac bundles on Intel; --target selects the output architecture.
+          - os: macos-26-intel
             target: aarch64-apple-darwin
             platform-key: darwin-aarch64
-          - os: macos-latest
+          - os: macos-26-intel
             target: x86_64-apple-darwin
             platform-key: darwin-x86_64
           - os: ubuntu-latest

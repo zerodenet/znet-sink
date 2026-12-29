@@ -44,7 +44,8 @@ jobs:
     needs: change-scope
     if: needs.change-scope.outputs.scope != 'docs'
     name: Product composition (${{ matrix.product }})
-    runs-on: macos-latest
+    # Keep the five compile checks off the ARM pool used by native download tests.
+    runs-on: macos-26-intel
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -62,6 +63,8 @@ jobs:
           node-version: 22
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -70,6 +73,8 @@ jobs:
       - run: pnpm build
       - run: node scripts/check-product-artifact.mjs "$ZNET_PRODUCT"
       - run: pnpm product check "$ZNET_PRODUCT"
+        env:
+          CARGO_BUILD_TARGET: aarch64-apple-darwin
       - run: pnpm exec playwright install chromium
       - run: pnpm exec playwright test product-composition.spec.ts --project=chromium
 
