@@ -122,17 +122,15 @@ impl Backend for Live<'_> {
                 let pinned = &self.pinned;
                 pinned.verify().await?;
                 let status = pinned.control.tun_status().await?;
-                if status.enabled {
+                // Let the caller observe a concurrent start, never overlap it.
+                if status.lifecycle_state() == TunLifecycleState::Starting {
                     return Ok(());
                 }
-                match status.lifecycle_state() {
-                    TunLifecycleState::Stopping => {
-                        return Err(conflict());
-                    }
-                    // A concurrent start is already in flight; do not submit a
-                    // duplicate command, let the caller poll for confirmation.
-                    TunLifecycleState::Starting => return Ok(()),
-                    _ => {}
+                if !status.lifecycle_settled() {
+                    return Err(conflict());
+                }
+                if status.enabled {
+                    return Ok(());
                 }
                 if !status.supported {
                     return Err(AppError::invalid_argument("当前内核或平台不支持 TUN 接管"));
@@ -551,18 +549,10 @@ async fn start_and_confirm(
         if matches(&snapshot.tun, plan) {
             return Ok(());
         }
-        if snapshot.tun.enabled && snapshot.tun.healthy && !matches_plan(&snapshot.tun, plan) {
+        if snapshot.tun.lifecycle_settled() && snapshot.tun.enabled && snapshot.tun.healthy {
             return Err(conflict());
         }
-        let state = snapshot.tun.lifecycle_state();
-        let explicit_unknown_phase =
-            state == TunLifecycleState::Unknown && snapshot.tun.lifecycle_phase.is_some();
-        if !submitted
-            && !snapshot.tun.enabled
-            && state != TunLifecycleState::Stopping
-            && state != TunLifecycleState::Starting
-            && !explicit_unknown_phase
-        {
+        if !submitted && !snapshot.tun.enabled && snapshot.tun.lifecycle_settled() {
             submitted = true;
             match backend.start(plan).await {
                 Ok(()) => {}
@@ -670,6 +660,13 @@ async fn apply(
     candidate: &Value,
 ) -> AppResult<KernelRuntimeIdentity> {
     let before = backend.snapshot().await.map_err(pre_side_effect)?;
+    if !before.tun.lifecycle_settled() {
+        return Err(pre_side_effect(AppError {
+            code: "capture_preflight_rejected",
+            message: "TUN 状态尚未稳定，未应用新配置，请稍后重试".into(),
+            details: Some(json!({"tunLifecyclePhase": before.tun.lifecycle_phase_label()})),
+        }));
+    }
     if !before.tun.enabled || before.tun.managed_by_config {
         return backend.apply(next).await;
     }
@@ -686,7 +683,9 @@ async fn apply(
     let mut applied = false;
     let result = async {
         stop_and_confirm(backend, &expected, previous).await?;
-        observe(backend, &expected).await?;
+        if !stopped_confirmed(&observe(backend, &expected).await?.tun, false) {
+            return Err(conflict());
+        }
         let confirmed = backend.apply(next).await?;
         if confirmed.core_instance_id != expected.core_instance_id {
             return Err(conflict());
@@ -720,6 +719,9 @@ async fn apply(
                 .await?;
             }
             if applied {
+                if !stopped_confirmed(&observe(backend, &expected).await?.tun, false) {
+                    return Err(conflict());
+                }
                 let restored = backend.apply(old).await?;
                 if restored.core_instance_id != expected.core_instance_id {
                     return Err(conflict());
@@ -1107,6 +1109,51 @@ mod tests {
         );
         assert!(!error.message.contains("Capacity"));
         assert!(backend.current.lock().unwrap().enabled);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unsettled_tun_cannot_take_the_disabled_apply_path() {
+        let next = json!({"outbounds": [{"tag": "replacement"}]});
+        for phase in ["stopping", "starting", "running", "unknown"] {
+            let backend = ScriptedFake::new(ScriptedState {
+                phase: Some(phase),
+                ..ScriptedState::stopped()
+            });
+            let error = apply(&backend, None, &next, &tun_plan(1400))
+                .await
+                .unwrap_err();
+            assert!(is_proven_pre_side_effect(&error));
+            assert!(backend.writes().is_empty(), "{phase}");
+        }
+        for phase in [Some("stopped"), None] {
+            let backend = ScriptedFake::new(ScriptedState {
+                phase,
+                ..ScriptedState::stopped()
+            });
+            apply(&backend, None, &next, &tun_plan(1400)).await.unwrap();
+            assert_eq!(backend.writes(), ["apply:replacement"]);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unsettled_recheck_after_stop_blocks_candidate_and_restart() {
+        let backend = ScriptedFake::new(ScriptedState::running());
+        backend.on_stop.lock().unwrap().extend([
+            ScriptedStep::State(ScriptedState::stopped()),
+            ScriptedStep::State(ScriptedState::stopping()),
+        ]);
+        let old = json!({"outbounds": [{"tag": "original"}]});
+        let next = json!({"outbounds": [{"tag": "replacement"}]});
+        let error = apply(
+            &backend,
+            Some((&old, &tun_plan(1400))),
+            &next,
+            &tun_plan(1500),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "config_apply_uncertain");
+        assert_eq!(backend.writes(), ["stop"]);
     }
 
     #[tokio::test(start_paused = true)]

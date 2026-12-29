@@ -331,6 +331,47 @@ async fn timeout_while_stopping_never_enables_tun() {
 }
 
 #[tokio::test]
+async fn unsettled_enable_reply_is_not_proof_of_restoration() {
+    let queries = Cell::new(0);
+    let starts = Cell::new(0);
+    restore(
+        || {
+            queries.set(queries.get() + 1);
+            ready(Ok(match queries.get() {
+                1 => phase_status(false, false, "stopped"),
+                2 => phase_status(true, true, "starting"),
+                _ => phase_status(true, true, "running"),
+            }))
+        },
+        || {
+            starts.set(starts.get() + 1);
+            ready(Ok(phase_status(true, true, "stopping")))
+        },
+        Duration::from_secs(1),
+        Duration::ZERO,
+    )
+    .await
+    .unwrap();
+    assert_eq!(queries.get(), 3);
+    assert_eq!(starts.get(), 1);
+}
+
+#[tokio::test]
+async fn unsettled_disabled_snapshot_never_submits_start() {
+    for phase in ["running", "unknown"] {
+        let error = restore(
+            || ready(Ok(phase_status(false, false, phase))),
+            || async { panic!("unexpected start during {phase}") },
+            Duration::ZERO,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "tun_restore_unconfirmed");
+    }
+}
+
+#[tokio::test]
 async fn stopping_with_healthy_flag_is_not_reported_as_restored() {
     let starts = Cell::new(0);
     let error = restore(

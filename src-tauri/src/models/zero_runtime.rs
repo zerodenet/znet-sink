@@ -85,9 +85,19 @@ impl GuiTunStatus {
             Some("starting") => TunLifecycleState::Starting,
             Some("running") => TunLifecycleState::Running,
             Some("stopping") => TunLifecycleState::Stopping,
-            _ if self.enabled => TunLifecycleState::Running,
+            None if self.enabled => TunLifecycleState::Running,
             _ => TunLifecycleState::Unknown,
         }
+    }
+
+    /// Legacy kernels report only `running`. An explicit phase must agree
+    /// with it before the snapshot can authorize a mutation or confirm success.
+    pub(crate) fn lifecycle_settled(&self) -> bool {
+        self.lifecycle_phase.is_none()
+            || matches!(
+                (self.enabled, self.lifecycle_state()),
+                (true, TunLifecycleState::Running) | (false, TunLifecycleState::Stopped)
+            )
     }
 
     pub(crate) fn lifecycle_phase_label(&self) -> String {

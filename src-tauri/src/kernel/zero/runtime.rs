@@ -42,6 +42,13 @@ pub(crate) async fn enable_tun_params(
     // platform dependencies. An unsupported or temporarily unreadable Zero
     // must never cause a speculative Wintun download.
     let status = tun_status(options.clone()).await?;
+    if !status.lifecycle_settled() {
+        return Err(AppError::conflict(
+            "tun",
+            "enable",
+            "TUN 尚未完成状态切换，请稍后重试",
+        ));
+    }
     if status.enabled || !status.supported {
         return Ok(status);
     }
