@@ -239,7 +239,7 @@ test('local package review stays inside the install window and returns to the ca
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
-test('a fresh market install uses the latest stable compatible release without a version picker', async ({ page }) => {
+test('a fresh market install defaults to the latest compatible release and lets users pick versions', async ({ page }) => {
   await fixture(page, true, 1, false, false, false);
   await page.getByRole('button', { name: '安装插件', exact: true }).first().click();
   const installWindow = page.getByRole('dialog');
@@ -248,9 +248,9 @@ test('a fresh market install uses the latest stable compatible release without a
   await expect(market.getByRole('button', { name: '从本地安装', exact: true })).toBeVisible();
   await expect(market.getByRole('button', { name: '全屏', exact: true })).toBeVisible();
   await market.getByRole('button', { name: '查看版本', exact: true }).click();
-  await expect(installWindow.getByText('v1.1.0（正式版）', { exact: true })).toBeVisible();
+  await expect(installWindow.getByRole('list', { name: '可选版本' })).toBeVisible();
+  await expect(installWindow.getByText('v1.1.0', { exact: true })).toBeVisible();
   await expect(installWindow.getByText('最新兼容版本', { exact: true })).toBeVisible();
-  await expect(installWindow.getByRole('button', { name: '目标版本', exact: true })).toHaveCount(0);
   await expect(page.getByRole('dialog')).toHaveCount(1);
   await installWindow.getByRole('button', { name: '查看发行说明' }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__openedPluginUrl)).toBe('https://github.com/example/plugin/releases/tag/v1.1.0');
@@ -270,7 +270,7 @@ test('permission-expanding updates show an exact review before installation', as
   await page.getByRole('button', { name: '安装插件', exact: true }).click();
   const market = page.getByRole('dialog');
   await market.getByRole('button', { name: '版本管理', exact: true }).click();
-  await expect(market.getByRole('button', { name: '目标版本', exact: true })).toBeVisible();
+  await expect(market.getByRole('list', { name: '可选版本' })).toBeVisible();
   await market.getByRole('button', { name: '下载并更新' }).click();
   await expect(market.getByText('此更新申请新增或扩大权限', { exact: true })).toBeVisible();
   await expect(market.getByText('https://panel.example.com', { exact: true })).toBeVisible();
@@ -376,8 +376,9 @@ test('a signed plugin management page owns its workflow through the bound host s
 });
 test('an installed local build cannot be mistaken for an older remote update', async ({ page }) => {
   await fixture(page, true, 1, false, false, true, '2.0.0');
-  await expect(page.getByText('没有发现适用更新', { exact: false })).toBeVisible();
   await expect(page.locator('.plugin-update-indicator')).toHaveCount(0);
+  await page.getByRole('button', { name: '检查已安装插件' }).click();
+  await expect(page.getByText('没有发现适用更新', { exact: false })).toBeVisible();
   await page.getByRole('button', { name: '安装插件', exact: true }).click();
   const market = page.getByRole('dialog');
   await market.getByRole('button', { name: '版本管理', exact: true }).click();
@@ -408,18 +409,16 @@ test('installed check reports the selected channel and opens the target update f
   await expect(page.getByRole('dialog').getByText('市场已刷新，发现 1 个已登记插件', { exact: false })).toBeVisible();
   await page.keyboard.press('Escape');
   await card.locator('.plugin-update-indicator').click();
-  await expect(page.getByRole('dialog').getByText('v1.1.0（正式版）', { exact: false }).first()).toBeVisible();
+  await expect(page.getByRole('dialog').getByText('v1.1.0', { exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '安装插件', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: '版本管理', exact: true }).click();
-  await page.getByRole('dialog').getByRole('button', { name: '插件发行通道' }).click();
-  await page.getByRole('option', { name: '开发版' }).click();
+  await page.getByRole('dialog').getByRole('radio', { name: /开发版/ }).click();
   await expect(card.locator('.plugin-update-indicator')).toHaveAttribute('aria-label', '示例插件有更新：开发版 v2.0.0-beta');
 });
 
 test('empty or unavailable market never reports an update', async ({ page }) => {
   await fixture(page, false, 1, false, false, true, '1.0.0', false, 1, false, false, { noRelease: true });
-  await expect(page.getByText('没有发现适用更新', { exact: false })).toBeVisible();
   await expect(page.locator('.plugin-update-indicator')).toHaveCount(0);
   await page.getByRole('button', { name: '检查已安装插件' }).click();
   await expect(page.getByText('没有发现适用更新', { exact: false })).toBeVisible();
@@ -600,3 +599,162 @@ test('plugin management page syncs live light and dark theme switches without re
   await expect(frame.locator('html')).not.toHaveClass(/dark/);
   expect(await page.evaluate(() => (window as any).__pluginFixture.pageLoads())).toBe(1);
 });
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`release install progress and pending-authorization cards stay clean and deduplicated (${theme})`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.addInitScript(() => {
+      let installed = false;
+      let finishInstall: (() => void) | null = null;
+      const state = () => ({
+        checked: true,
+        components: installed ? [{
+          plugin_id: 'org.zerodenet.connect.znet-sink',
+          name: 'Connect',
+          description: 'Connects compatible subscription providers and clients for device authorization, managed subscription synchronization, and read-only provider messages.',
+          component_id: 'connect',
+          version: '0.0.2-dev.202612290305',
+          publisher: 'zerodenet',
+          repository: 'https://github.com/zerodenet/connect',
+          documentation: null,
+          homepage: null,
+          license: 'MPL-2.0',
+          surfaces: ['znet-sink.ui.management.v1'],
+          review: { key: 'org.zerodenet.connect.znet-sink/connect', identity: 'digest', registration: 1, revision: 0 },
+          permissions: [{ request: { capability: 'plugin.self.read', scope: 'self' }, required: true, supported: true, granted: false }],
+          enabled: false,
+          permission_review_required: true,
+          running: false,
+          blocked: null,
+          configuration: null,
+        }] : [],
+        pages: [],
+        notices: [],
+      });
+      Object.assign(window, {
+        __finishPluginInstall: () => finishInstall?.(),
+        __TAURI_INTERNALS__: {
+          invoke: async (command: string, args: any) => {
+            if (command === 'plugins_supported') return true;
+            if (command === 'plugins_snapshot' || command === 'plugins_refresh') return state();
+            if (command === 'plugins_catalog') return [{
+              id: 'org.zerodenet.connect.znet-sink',
+              name: 'Connect',
+              description: 'Connects compatible subscription providers and clients for device authorization, managed subscription synchronization, and read-only provider messages.',
+              publisher: { id: 'zerodenet' },
+              repository: 'https://github.com/zerodenet/connect',
+              surfaces: ['znet-sink.ui.management.v1'],
+              capabilities: ['plugin.self.read', 'subscriptions.manage'],
+            }];
+            if (command === 'plugins_releases') return Array.from({ length: 12 }, (_, index) => {
+              const day = String(29 - index).padStart(2, '0');
+              const suffix = index === 0 ? '0305' : index === 1 ? '1410' : '0900';
+              const tag = `v0.0.2-dev.202612${day}${suffix}`;
+              return {
+                tag_name: tag,
+                channel: 'dev',
+                prerelease: true,
+                published_at: `2026-12-${day}T03:05:00Z`,
+                body: index === 1 ? '修复设备授权重试边界问题。' : '',
+                html_url: `https://github.com/zerodenet/connect/releases/tag/${tag}`,
+              };
+            });
+            if (command === 'plugins_preview_release') return {
+              plugin_id: 'org.zerodenet.connect.znet-sink',
+              current_version: null,
+              candidate_version: '0.0.2-dev.202612290305',
+              candidate_digest: 'digest',
+              first_install: true,
+              requires_approval: false,
+              added_permissions: [],
+              removed_permissions: [],
+            };
+            if (command === 'plugins_install_release') {
+              await new Promise<void>(resolve => { finishInstall = resolve; });
+              installed = true;
+              return state();
+            }
+            if (command === 'app_config_get' || command === 'client_settings_get') return { tun: { enabled: false } };
+            if (command === 'gui_tun_status') return { enabled: false, healthy: false };
+            throw new Error(`Unexpected command: ${command}`);
+          },
+        },
+      });
+    });
+
+    await page.goto(`/?panel=plugins-shell&mode=pro&theme=${theme}`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: '安装插件', exact: true }).click();
+    const modal = page.getByRole('dialog');
+    await modal.getByRole('button', { name: '查看版本', exact: true }).click();
+    await modal.getByRole('radio', { name: /开发版/ }).click();
+    await expect(modal.getByRole('list', { name: '可选版本' }).getByRole('listitem')).toHaveCount(12);
+    const versionFilter = modal.getByRole('textbox', { name: '筛选版本' });
+    await expect(versionFilter).toBeVisible();
+    await versionFilter.fill('20261228');
+    await expect(modal.getByRole('list', { name: '可选版本' }).getByRole('listitem')).toHaveCount(1);
+    await modal.getByText('v0.0.2-dev.202612281410', { exact: true }).click();
+    await expect(modal.getByText('修复设备授权重试边界问题。')).toBeVisible();
+    await versionFilter.fill('');
+    await expect(modal.getByRole('list', { name: '可选版本' }).getByRole('listitem')).toHaveCount(12);
+    await modal.getByText('v0.0.2-dev.202612290305', { exact: true }).click();
+    const versionList = modal.getByRole('list', { name: '可选版本' });
+    const listScroll = await versionList.evaluate(el => {
+      const style = getComputedStyle(el);
+      const before = el.scrollTop;
+      el.scrollTop = el.scrollHeight;
+      const after = el.scrollTop;
+      el.scrollTop = 0;
+      return {
+        height: el.getBoundingClientRect().height,
+        scrollable: el.scrollHeight > el.clientHeight,
+        scrolled: after > before,
+        scrollbarWidth: style.scrollbarWidth,
+      };
+    });
+    expect(listScroll.height).toBeGreaterThanOrEqual(260);
+    expect(listScroll.scrollable).toBe(true);
+    expect(listScroll.scrolled).toBe(true);
+    expect(listScroll.scrollbarWidth).toBe('none');
+
+    await modal.getByRole('button', { name: '安装 v0.0.2-dev.202612290305' }).click();
+    await expect(modal.getByRole('progressbar')).toBeVisible();
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent('plugin:download-progress', {
+      detail: {
+        pluginId: 'org.zerodenet.connect.znet-sink',
+        tag: 'v0.0.2-dev.202612290305',
+        state: 'verifying',
+        percent: 100,
+      },
+    })));
+    await expect(modal.getByText('正在校验插件')).toBeVisible();
+    await expect(modal.getByText('100%')).toBeVisible();
+    await page.waitForTimeout(240);
+    await expect(modal.locator('progress')).toHaveCount(0);
+    const modalMetrics = await modal.evaluate(el => {
+      const hero = el.querySelector('.plugin-release-hero')!.getBoundingClientRect();
+      const notesBtn = el.querySelector('.release-notes-link')!.getBoundingClientRect();
+      const scroll = el.querySelector('.plugin-release-scroll')!.getBoundingClientRect();
+      const footer = el.querySelector('.plugin-release-footer')!.getBoundingClientRect();
+      const progress = el.querySelector('[role="progressbar"]')!.getBoundingClientRect();
+      return {
+        notesInHero: notesBtn.top >= hero.top - 2 && notesBtn.bottom <= hero.bottom + 2,
+        heroNotClipped: hero.top >= scroll.top - 1,
+        progressInFooter: progress.top >= footer.top - 2 && progress.bottom <= footer.bottom + 2,
+      };
+    });
+    expect(modalMetrics.notesInHero).toBe(true);
+    expect(modalMetrics.heroNotClipped).toBe(true);
+    expect(modalMetrics.progressInFooter).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath(`preview-install-modal-${theme}.png`) });
+
+    await page.evaluate(() => (window as any).__finishPluginInstall());
+    await expect(modal).toHaveCount(0);
+    await page.getByRole('radio', { name: '卡片视图' }).click();
+    await expect(page.locator('.plugin-authorization-notice')).toHaveCount(0);
+    await expect(page.locator('.plugins-feedback')).toHaveCount(0);
+    const card = page.locator('.installed-plugin-card');
+    await expect(card.locator('.plugin-state-pill[data-state="pending"]')).toContainText('待确认权限');
+    await expect(card.getByRole('button', { name: '检查权限并启用' })).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath(`preview-installed-card-${theme}.png`) });
+  });
+}

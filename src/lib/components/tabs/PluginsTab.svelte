@@ -47,11 +47,9 @@
   let installedViewMode = $state<ViewMode>('list');
   let releaseChannel = $state<PluginChannel>('stable');
   let updateCandidates = $state<Record<string, PluginRelease>>({});
-  let updateCheckMessage = $state('');
   let updateCheckError = $state('');
   let checkingUpdates = $state(false);
   let requestedUpdate = $state<{ pluginId: string; tag: string } | null>(null);
-  let pendingAuthorization = $state<string | null>(null);
   let selectedPluginId = $state<string | null>(null);
   let initialRoute = $state<PluginNavigationRequest | null>(null);
   let detailSection = $state<'manage' | 'permissions' | 'about'>('manage');
@@ -161,10 +159,9 @@
     localInstallError = ''; localInstallInspection = '';
     installOpen = true;
   }
-  async function checkUpdates(catalog?: PluginListing[], components = snapshot.components) {
+  async function checkUpdates(catalog?: PluginListing[], components = snapshot.components, notify = false) {
     const generation = ++updateGeneration;
     checkingUpdates = true;
-    updateCheckMessage = '';
     updateCheckError = '';
     updateCandidates = {};
     try {
@@ -182,11 +179,14 @@
       }
       if (!alive || generation !== updateGeneration) return;
       updateCandidates = found;
-      const unpublished = versions.size - ids.length;
-      const result = Object.keys(found).length ? `${Object.keys(found).length} 个有更新` : '没有发现适用更新';
-      updateCheckMessage = unavailable
-        ? `已按${pluginChannelLabel[releaseChannel]}检查 ${ids.length - unavailable} 个插件：${result}；${unavailable} 个发行信息暂不可用，无法判断其更新状态${unpublished ? `；${unpublished} 个未在市场登记` : ''}。`
-        : `已按${pluginChannelLabel[releaseChannel]}检查 ${versions.size} 个已安装插件：${result}${unpublished ? `；${unpublished} 个未在市场登记` : ''}。`;
+      if (notify) {
+        const unpublished = versions.size - ids.length;
+        const result = Object.keys(found).length ? `${Object.keys(found).length} 个有更新` : '没有发现适用更新';
+        const summary = unavailable
+          ? `已按${pluginChannelLabel[releaseChannel]}检查 ${ids.length - unavailable} 个插件：${result}；${unavailable} 个发行信息暂不可用${unpublished ? `；${unpublished} 个未在市场登记` : ''}。`
+          : `已按${pluginChannelLabel[releaseChannel]}检查 ${versions.size} 个已安装插件：${result}${unpublished ? `；${unpublished} 个未在市场登记` : ''}。`;
+        toast.info(summary);
+      }
     } catch (reason) {
       if (alive && generation === updateGeneration) updateCheckError = `市场不可用，暂时无法判断插件更新：${getAppErrorInfo(reason, '检查失败').message}`;
     } finally { if (alive && generation === updateGeneration) checkingUpdates = false; }
@@ -196,10 +196,9 @@
     try {
       const next = await pluginApi.refresh();
       snapshot = next;
-      await checkUpdates(undefined, next.components);
+      await checkUpdates(undefined, next.components, true);
     } catch (reason) {
       updateCandidates = {};
-      updateCheckMessage = '';
       updateCheckError = `检查已安装插件失败：${getAppErrorInfo(reason, '检查失败').message}`;
     } finally { busy = false; }
   }
@@ -222,13 +221,14 @@
     const requiresAuthorization = review.first_install || !review.current_version || review.added_permissions.length > 0
       || next.components.some(component => component.plugin_id === review.plugin_id && !component.enabled
         && component.permissions.some(permission => permission.required && !permission.granted));
-    pendingAuthorization = requiresAuthorization ? review.plugin_id : null;
-    message = requiresAuthorization
+    const notice = requiresAuthorization
       ? `${review.first_install || !review.current_version ? '插件包已安装' : '安装包已更新'}，运行权限尚未确认。请检查权限后启用插件。`
       : next.components.some(component => component.plugin_id === review.plugin_id && component.enabled)
         ? '插件已更新，原有启用状态和权限已保留。'
         : '插件已更新，仍保持原来的停用状态。';
+    message = '';
     error = '';
+    toast.success(notice);
     void checkUpdates(undefined, next.components);
   }
   async function action(work: () => Promise<PluginSnapshot>, success: string): Promise<boolean> {
@@ -265,7 +265,6 @@
       const installed = await pluginApi.install(path);
       if (!alive) return;
       installationFinished(installed, review);
-      toast.success('插件已安装');
     } catch (reason) {
       if (!alive) return;
       localInstallError = getAppErrorInfo(reason, '本地插件预检失败').message;
@@ -302,7 +301,6 @@
       localInstallPath = '';
       localInstallPlan = '';
       localInstallReview = null;
-      toast.success(pendingAuthorization ? '插件已安装，待确认运行权限' : '插件已更新');
     } catch (reason) {
       if (!alive) return;
       localInstallError = getAppErrorInfo(reason, '本地插件安装失败').message;
@@ -379,6 +377,11 @@
     if (!count) return '未启用';
     return count === plugin.components.length ? '已启用' : '部分启用';
   }
+  function pluginStatusTone(plugin: InstalledPlugin): 'active' | 'pending' | 'blocked' | 'inactive' {
+    if (plugin.components.every(component => !!component.blocked)) return 'blocked';
+    if (plugin.components.some(component => component.configuration?.configured === false || component.permission_review_required)) return 'pending';
+    return plugin.components.some(component => component.enabled || component.running) ? 'active' : 'inactive';
+  }
   async function togglePlugin(plugin: InstalledPlugin, checked: boolean) {
     if (checked) {
       openDetails(plugin, plugin.components.some(component => component.configuration?.configured === false) ? 'manage' : 'permissions');
@@ -392,7 +395,8 @@
         if (component.review && (component.enabled || component.running)) next = await pluginApi.stop(component.review.key, component.review);
       }
       snapshot = next;
-      message = '插件已停用；已批准权限会在下次启用时继续使用';
+      if (selectedPluginId) message = '插件已停用；已批准权限会在下次启用时继续使用';
+      else toast.info('插件已停用；已批准权限会在下次启用时继续使用');
     } catch (reason) { error = getAppErrorInfo(reason, '停用失败').message; await reload(true).catch(() => {}); }
     finally { busy = false; }
   }
@@ -414,7 +418,6 @@
     selectedPluginId = pluginId;
     initialRoute = null;
     detailSection = 'permissions';
-    pendingAuthorization = null;
     permissionSelections = Object.fromEntries(components.map(component => [componentKey(component), initialPermissionSelection(component)]));
     configurationDrafts = Object.fromEntries(components.filter(component => component.configuration).map(component => [componentKey(component), { ...component.configuration!.values }]));
     configurationReviews = Object.fromEntries(components.map(component => [componentKey(component), component.review ? $state.snapshot(component.review) : undefined]));
@@ -425,8 +428,7 @@
     if (!component.review) return;
     const selected = permissionSelections[componentKey(component)] ?? [];
     if (!canApprove(component, selected)) return;
-    const succeeded = await action(() => pluginApi.authorize(component.review!, selectedGrants(component, selected)), '组件已启用');
-    if (succeeded && !snapshot.components.some(value => value.plugin_id === component.plugin_id && value.permission_review_required)) pendingAuthorization = null;
+    await action(() => pluginApi.authorize(component.review!, selectedGrants(component, selected)), '组件已启用');
   }
   async function run(component: PluginComponent) {
     if (!component.review) return;
@@ -547,6 +549,16 @@
         {/if}
       </div>
       <div class="plugins-header-actions">
+        {#if supported && (allPlugins.length > 0 || installedQuery.trim())}
+          <div class="plugins-search"><Search size={14} aria-hidden="true" /><Input class="pl-8" aria-label="搜索已安装插件" placeholder="搜索已安装插件…" bind:value={installedQuery} oninput={() => { updateCheckError = ''; }} /></div>
+          {#if allPlugins.length}
+            <SegmentedControl.Root value={installedViewMode} onValueChange={(value) => setInstalledViewMode(value as ViewMode)} aria-label="已安装插件显示方式">
+              <SegmentedControl.Item value="card" size="icon" title="卡片视图" aria-label="卡片视图"><LayoutGrid class="h-3.5 w-3.5" /></SegmentedControl.Item>
+              <SegmentedControl.Item value="list" size="icon" title="列表视图" aria-label="列表视图"><List class="h-3.5 w-3.5" /></SegmentedControl.Item>
+            </SegmentedControl.Root>
+          {/if}
+          <span class="plugins-header-divider" aria-hidden="true"></span>
+        {/if}
         <Button variant="ghost" size="sm" onclick={() => { removePlugin = null; removeOpen = true; }}>卸载记录</Button>
         {#if supported}
           <Button variant="outline" size="sm" aria-label="检查已安装插件" disabled={busy || checkingUpdates || runningKey !== null} onclick={refreshInstalled}>
@@ -567,7 +579,7 @@
         <div class="plugin-update-banner" role="status"><ArrowUpCircle size={17} /><span>可更新至 {updateCandidates[selectedPlugin.id].tag_name}（{pluginChannelLabel[releaseChannel]}）</span><Button size="sm" onclick={() => openUpdate(selectedPlugin.id, updateCandidates[selectedPlugin.id].tag_name)}>查看更新</Button></div>
       {/if}
       {#if selectedPlugin.components.some(component => component.permission_review_required)}
-        <div class="plugin-authorization-notice" role="status"><span>新版插件已安装，但新增或必需的运行权限尚未确认，因此暂未启用。</span><Button size="sm" onclick={() => { detailSection = 'permissions'; }}>检查权限</Button></div>
+        <div class="plugin-authorization-notice" role="status"><ShieldCheck size={16} class="plugin-notice-icon" /><span>新版插件已安装，但新增或必需的运行权限尚未确认，因此暂未启用。</span><Button variant="outline" size="sm" onclick={() => { detailSection = 'permissions'; }}>检查权限</Button></div>
       {/if}
       <div class="plugin-detail-toolbar">
         <SegmentedControl.Root value={detailSection} onValueChange={(value) => { detailSection = value as typeof detailSection; error = ''; }} aria-label="插件详情栏目">
@@ -651,29 +663,9 @@
       {/if}
     </div>
   {:else}
-    {#if allPlugins.length > 0 || installedQuery.trim() || checkingUpdates || updateCheckMessage}
-      <div class="plugins-toolbar">
-        <div class="plugins-toolbar-status">
-          {#if checkingUpdates}
-            <span class="plugins-inline-status" role="status">正在核对{pluginChannelLabel[releaseChannel]}发行包…</span>
-          {:else if updateCheckMessage}
-            <span class="plugins-inline-status" role="status" title={updateCheckMessage}>{updateCheckMessage}</span>
-          {/if}
-        </div>
-        <div class="plugins-toolbar-actions">
-          <div class="plugins-search"><Search size={14} aria-hidden="true" /><Input class="pl-8" aria-label="搜索已安装插件" placeholder="搜索已安装插件…" bind:value={installedQuery} oninput={() => { updateCheckError = ''; }} /></div>
-          {#if allPlugins.length}
-            <SegmentedControl.Root value={installedViewMode} onValueChange={(value) => setInstalledViewMode(value as ViewMode)} aria-label="已安装插件显示方式">
-              <SegmentedControl.Item value="card" size="icon" title="卡片视图" aria-label="卡片视图"><LayoutGrid class="h-3.5 w-3.5" /></SegmentedControl.Item>
-              <SegmentedControl.Item value="list" size="icon" title="列表视图" aria-label="列表视图"><List class="h-3.5 w-3.5" /></SegmentedControl.Item>
-            </SegmentedControl.Root>
-          {/if}
-        </div>
-      </div>
-    {/if}
     <div class="plugins-scroll">
       {#if updateCheckError}<p class="plugins-notice plugins-error" role="alert">{updateCheckError}</p>{/if}
-      {#if pendingAuthorization}<div class="plugin-authorization-notice" role="status"><span>插件包已安装，运行权限尚未确认，因此暂未启用。</span><Button size="sm" onclick={() => openPermissionGuide(pendingAuthorization!)}>检查权限并启用</Button></div>{/if}
+      {#if error}<p class="plugins-notice plugins-error" role="alert">{error}</p>{/if}
       {#if !snapshot.checked}<p class="plugins-notice">请先检查插件登记，再确认访问权限。</p>{/if}
       {#each snapshot.notices as notice}<p class="plugins-notice">{notice}</p>{/each}
       {#if allPlugins.length === 0}
@@ -683,6 +675,8 @@
       {:else}
         <div class="plugins-collection installed-plugins" class:card-view={installedViewMode === 'card'} class:list-view={installedViewMode === 'list'}>
           {#each installedPlugins as plugin (plugin.id)}
+            {@const needsPermissions = plugin.components.some(component => component.permission_review_required)}
+            {@const needsConfig = plugin.components.some(component => component.configuration?.configured === false)}
             <article class="plugin-card installed-plugin-card">
               <button class="plugin-card-open" data-slot="surface-button" type="button" aria-label={`打开 ${plugin.name} 详情`} onclick={() => openDetails(plugin)}></button>
               <div class="plugin-card-heading">
@@ -690,19 +684,28 @@
                 <div class="plugin-identity">
                   <div class="plugin-name-row">
                     <strong title={plugin.name}>{plugin.name}</strong>
+                  </div>
+                  <div class="plugin-sub-row">
+                    <span class="plugin-meta" title={`发布者 ${plugin.publisher}`}>{plugin.publisher}</span>
+                    <span class="plugin-meta-sep" aria-hidden="true">·</span>
                     <span class="plugin-version" title={plugin.version}>{plugin.version}</span>
                   </div>
-                  <span class="plugin-meta" title={`发布者 ${plugin.publisher}`}>{plugin.publisher}</span>
                 </div>
               </div>
               {#if updateCandidates[plugin.id]}<Button variant="outline" size="sm" class="plugin-update-indicator" aria-label={`${plugin.name}有更新：${pluginChannelLabel[releaseChannel]} ${updateCandidates[plugin.id].tag_name}`} title={`更新到 ${updateCandidates[plugin.id].tag_name}（${pluginChannelLabel[releaseChannel]}）`} onclick={() => openUpdate(plugin.id, updateCandidates[plugin.id].tag_name)}><ArrowUpCircle size={13} />更新</Button>{/if}
               <p class="plugin-description">{plugin.description}</p>
               <div class="plugin-card-actions plugin-toggle-action">
-                <span class="plugin-card-id" title={plugin.id}>{plugin.id}</span>
-                <label class="plugin-card-toggle">
-                  <span class="plugin-status-text" class:active={pluginEnabled(plugin)}>{pluginStatus(plugin)}</span>
-                  <Switch size="sm" checked={pluginEnabled(plugin)} disabled={busy || runningKey !== null || !snapshot.checked} onCheckedChange={(checked) => void togglePlugin(plugin, checked)} aria-label={`${plugin.name}${pluginEnabled(plugin) ? '停用' : '启用'}`} />
-                </label>
+                <span class="plugin-state-pill" data-state={pluginStatusTone(plugin)}>
+                  <span class="plugin-state-dot" aria-hidden="true"></span>
+                  <span>{pluginStatus(plugin)}</span>
+                </span>
+                {#if needsPermissions && !needsConfig}
+                  <Button variant="outline" size="xs" class="plugin-card-action-btn" disabled={busy || runningKey !== null} onclick={() => openPermissionGuide(plugin.id)}>检查权限并启用</Button>
+                {:else}
+                  <label class="plugin-card-toggle">
+                    <Switch size="sm" checked={pluginEnabled(plugin)} disabled={busy || runningKey !== null || !snapshot.checked} onCheckedChange={(checked) => void togglePlugin(plugin, checked)} aria-label={`${plugin.name}${pluginEnabled(plugin) ? '停用' : '启用'}`} />
+                  </label>
+                {/if}
               </div>
             </article>
           {/each}
@@ -710,23 +713,22 @@
       {/if}
     </div>
   {/if}
-  {#if message || error}<div class="plugins-feedback" aria-live="polite">{#if message}<p>{message}</p>{/if}{#if error}<p class="plugins-error" role="alert">{error}</p>{/if}</div>{/if}
+  {#if selectedPlugin && (message || error)}<div class="plugins-feedback" aria-live="polite">{#if message}<p>{message}</p>{/if}{#if error}<p class="plugins-error" role="alert">{error}</p>{/if}</div>{/if}
 </div>
 
 <DraggableModal
   title="安装插件"
-  description="插件中心提供目录，客户端从作者的 GitHub Releases 查询版本和下载安装包。也可从本地安装。"
   open={installOpen}
   onClose={() => { if (!busy) { installOpen = false; cancelLocalInstallReview(); } }}
   closeDisabled={busy || runningKey !== null}
   bodyScrollable={false}
-  width="min(1080px, calc(100vw - 32px))"
+  width="min(780px, calc(100vw - 32px))"
 >
   <div class="plugin-install-modal-body">
     <div class="plugin-install-market" class:plugin-install-hidden={!!localInstallReview}>
       {#if localInstallError && !localInstallReview}<p class="plugins-error plugin-install-error" role="alert">{localInstallError}</p>{/if}
-      <PluginCatalog installed={snapshot.components} channel={releaseChannel} onchannelchange={selectReleaseChannel} {requestedUpdate} onrefresh={(catalog) => checkUpdates(catalog)} onlocalinstall={installLocal} onmanage={() => { installOpen = false; }} disabled={busy || runningKey !== null} oninstalled={(value, review) => { installationFinished(value, review); toast.success(pendingAuthorization ? '插件已安装，待确认运行权限' : '插件已更新'); }} />
-          </div>
+      <PluginCatalog installed={snapshot.components} channel={releaseChannel} onchannelchange={selectReleaseChannel} {requestedUpdate} onrefresh={(catalog) => checkUpdates(catalog)} onlocalinstall={installLocal} onmanage={() => { installOpen = false; }} disabled={busy || runningKey !== null} oninstalled={(value, review) => { installationFinished(value, review); }} />
+    </div>
     {#if localInstallReview}
       <div class="plugin-local-review">
         <div class="plugin-local-review-nav"><Button variant="ghost" size="sm" disabled={busy} onclick={cancelLocalInstallReview}><ArrowLeft size={14} />返回插件市场</Button><span>{localInstallReview.first_install ? '确认本地插件来源' : '确认插件更新范围'}</span></div>
