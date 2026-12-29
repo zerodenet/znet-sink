@@ -60,13 +60,29 @@ impl Directory {
             return Err("unsupported directory".into());
         }
         let mut ids = BTreeSet::new();
+        let mut products = BTreeSet::new();
         for entry in &directory.plugins {
-            if !ids.insert(&entry.id) {
+            if !ids.insert(&entry.id)
+                || entry
+                    .product_id
+                    .as_ref()
+                    .is_some_and(|id| !products.insert(id))
+            {
                 return Err("duplicate registration".into());
             }
             entry.validate()?;
         }
         Ok(directory)
+    }
+    /// Keep the current and rollback packages verifiable across catalog refreshes.
+    /// These declarations do not grant runtime permissions or widen download_target.
+    pub fn retain_package_boundaries(&mut self, previous: &Directory) {
+        for item in &mut self.plugins {
+            let Ok(old) = previous.find(&item.id) else {
+                continue;
+            };
+            item.retain_package_boundary(old);
+        }
     }
     pub fn find(&self, id: &str) -> Result<&Registration> {
         self.plugins
@@ -76,6 +92,29 @@ impl Directory {
     }
 }
 impl Registration {
+    pub fn retain_package_boundary(&mut self, old: &Self) {
+        if old.id != self.id {
+            return;
+        }
+        if old.publisher.id != self.publisher.id
+            || old.publisher.public_key != self.publisher.public_key
+            || old.repository != self.repository
+            || (old.product_id.is_some() && old.product_id != self.product_id)
+        {
+            return;
+        }
+        for permission in &old.capabilities {
+            if !self.capabilities.contains(permission) {
+                self.capabilities.push(permission.clone());
+            }
+        }
+        for surface in &old.surfaces {
+            if !self.surfaces.contains(surface) {
+                self.surfaces.push(surface.clone());
+            }
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.id.is_empty()
             || self.id.len() > 128
@@ -94,6 +133,13 @@ impl Registration {
         if self.release_source.kind != "github-releases"
             || self.release_source.metadata_asset.is_empty()
             || self.release_source.metadata_asset.len() > 128
+            || !self.release_source.metadata_asset.ends_with(".json")
+            || self.release_source.metadata_asset.contains("..")
+            || !self
+                .release_source
+                .metadata_asset
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
             || self.release_source.metadata_asset.contains(['/', '\\'])
         {
             return Err("unsupported release source".into());

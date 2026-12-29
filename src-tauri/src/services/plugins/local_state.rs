@@ -349,7 +349,10 @@ pub(super) fn effective_directory(
         host: "znet-sink".into(),
         plugins: Vec::new(),
     });
-    for registration in trust.plugins.into_values() {
+    for mut registration in trust.plugins.into_values() {
+        if let Ok(central) = directory.find(&registration.id) {
+            registration.retain_package_boundary(central);
+        }
         directory
             .plugins
             .retain(|value| value.id != registration.id);

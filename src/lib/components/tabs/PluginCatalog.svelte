@@ -233,7 +233,7 @@
             }}>查看发行说明</Button>
           {/if}
         {:else if !versionError}
-          <p>市场尚无适用于当前客户端与平台的{pluginChannelLabel[channel]}发行包。</p>
+          <p>暂未找到适用于当前客户端与平台的{pluginChannelLabel[channel]}发行包。</p>
         {/if}
         {#if versionError}<p class="error" role="alert">{versionError}</p>{/if}
         {#if versionError && !releases.length}<Button variant="outline" disabled={installing} onclick={() => { if (selected) void choose(selected); }}>重试</Button>{/if}
@@ -254,7 +254,7 @@
     </div>
   {:else}
     <div class="plugin-catalog-toolbar">
-      <div><strong>线上插件市场</strong><span>安装包直接从作者 GitHub Release 下载</span></div>
+      <div><strong>线上插件市场</strong></div>
       <div class="plugins-toolbar-actions">
         {#if catalog.length}
           <SegmentedControl.Root value={viewMode} onValueChange={(value) => setViewMode(value as ViewMode)} aria-label="插件市场显示方式">
@@ -279,14 +279,13 @@
             <article class="plugin-card">
               <div class="plugin-card-heading"><div class="plugin-icon"><Puzzle size={18} /></div><div class="plugin-identity"><strong title={plugin.name}>{plugin.name}</strong><span class="plugin-meta" title={`发布者 ${plugin.publisher.id}`}>发布者 {plugin.publisher.id}</span></div>{#if installedById.has(plugin.id)}<span class="plugin-status authorized" title={`已安装 ${installedById.get(plugin.id)?.version}`}>已安装 {installedById.get(plugin.id)?.version}</span>{/if}</div>
               <p class="plugin-description" title={plugin.description}>{plugin.description}</p>
-              {#if installedById.has(plugin.id) && !(plugin.surfaces?.length)}<p class="plugin-foundation">当前市场版本未声明管理页面。</p>{/if}
               <div class="plugin-card-actions">
                 <Button size="sm" variant="ghost" class="mr-auto" onclick={async () => {
                   try { await openUrl(plugin.repository); }
                   catch (reason) { error = getAppErrorInfo(reason, '无法打开插件仓库').message; }
                 }}><ExternalLink size={13} />仓库</Button>
                 {#if installedById.has(plugin.id)}<Button size="sm" variant="outline" disabled={disabled || installing} onclick={onmanage}>管理插件</Button>{/if}
-                <Button size="sm" variant={installedById.has(plugin.id) ? 'outline' : 'default'} disabled={disabled || installing} onclick={() => choose(plugin)}><Download size={14} />{installedById.has(plugin.id) ? '版本管理' : '安装最新版'}</Button>
+                <Button size="sm" variant={installedById.has(plugin.id) ? 'outline' : 'default'} disabled={disabled || installing} onclick={() => choose(plugin)}><Download size={14} />{installedById.has(plugin.id) ? '版本管理' : '查看版本'}</Button>
               </div>
             </article>
           {/each}
@@ -305,7 +304,6 @@
   .release-version-summary strong { margin-left: auto; color: var(--foreground); }
   .release-version-summary em { padding: 2px 6px; border-radius: 4px; background: color-mix(in srgb, var(--success) 10%, transparent); color: var(--success); font-style: normal; }
   .release-notes { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 12px; max-height: 180px; overflow: auto; padding: 12px; border-radius: 8px; border: 1px solid var(--border); }
-  .plugin-foundation { padding: 8px 10px; border-radius: 8px; background: var(--muted); }
   .version-notice { padding: 10px 12px; border-radius: 8px; background: var(--muted); color: var(--foreground); line-height: 1.6; }
   .download-progress { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--primary) 24%, var(--border)); border-radius: 8px; background: color-mix(in srgb, var(--primary) 6%, var(--card)); }
   .download-progress > div { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; }
@@ -318,7 +316,6 @@
   .plugin-catalog-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; padding: 0 0 12px; border-bottom: 1px solid var(--border); }
   .plugin-catalog-toolbar > div:first-child { display: grid; gap: 2px; min-width: 0; }
   .plugin-catalog-toolbar strong { font-size: 12px; }
-  .plugin-catalog-toolbar span { color: var(--muted-foreground); font-size: 10.5px; }
   .plugin-catalog-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px 2px 2px; }
   .plugin-release-workspace { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; flex: 1; min-height: 0; overflow: hidden; }
   .plugin-release-nav { display: flex; align-items: center; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }

@@ -139,3 +139,19 @@ test('late policy events retain newer manual recovery; newer failures still appl
  assert.equal(state.policyGroups[0].outbounds[0].alive,false);
  assert.equal(state.policyGroups[0].outbounds[0].delayMs,undefined);
 });
+
+test('plugin discovery and controls use declared identities and capabilities', () => {
+  const specialized = /\b(?:plugin_id|component_id|product_id|repository|publisher|plugin\.id|component\.id)\s*(?:!={1,2}|={2,3})\s*["'][^"']+["']/;
+  assert.match("if (component.component_id === 'demo')", specialized);
+  for (const path of [
+    'src/lib/components/tabs/PluginsTab.svelte',
+    'src/lib/components/tabs/PluginCatalog.svelte',
+    'src-tauri/src/services/plugins/discovery.rs',
+    'src-tauri/src/services/plugins/operations.rs',
+    'src-tauri/crates/plugin-sandbox/src/distribution/remote/publisher.rs',
+    'src-tauri/crates/plugin-sandbox/src/distribution/directory.rs',
+  ]) {
+    const source = readFileSync(path, 'utf8');
+    assert.doesNotMatch(source, specialized, path);
+  }
+});

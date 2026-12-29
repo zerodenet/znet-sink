@@ -260,10 +260,10 @@ impl Host {
 
     pub fn refresh(&self, manager: &Manager) -> AppResult<Snapshot> {
         let _operation = self.operation_guard()?;
-        let directory = match io::directory(manager) {
-            Ok(directory) => directory,
-            Err(error) => return Err(error),
-        };
+        let mut directory = io::directory(manager)?;
+        if let Some(previous) = local_state::load_directory(&self.root()?)? {
+            directory.retain_package_boundaries(&previous);
+        }
         local_state::save_directory(&self.root()?, &directory)?;
         self.state.lock().unwrap().directory =
             local_state::effective_directory(&self.root()?, Some(directory))?;

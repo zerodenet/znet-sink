@@ -1,31 +1,5 @@
 use super::*;
-use znet_plugin_sandbox::distribution::{
-    directory::Registration,
-    remote::{Release, Remote},
-};
-
-fn remote(manager: &Manager) -> AppResult<Remote<'_>> {
-    Remote::with_fetch(move |url, limit| {
-        let lease = io::lease(
-            manager,
-            ["https://zerodenet.github.io"]
-                .into_iter()
-                .map(|origin| Permission::new("network.get", origin))
-                .collect(),
-        )
-        .map_err(|_| "plugin network authorization failed")?;
-        let response =
-            znet_client_capabilities::network::get(&lease, url, "ZNet-Sink-Plugin/1", limit, &[])
-                .and_then(|resource| resource.take(&lease))
-                .map_err(|_| "plugin download failed")?;
-        if response.status != 200 {
-            return Err("plugin download response failed".into());
-        }
-        Ok(response.body)
-    })
-    .and_then(|remote| remote.for_host(env!("CARGO_PKG_VERSION")))
-    .map_err(io::marketplace_failure)
-}
+use znet_plugin_sandbox::distribution::{directory::Registration, remote::Release};
 
 impl Host {
     pub fn catalog(&self, manager: &Manager) -> AppResult<Vec<Registration>> {
@@ -34,9 +8,13 @@ impl Host {
     }
     pub fn releases(&self, manager: &Manager, id: &str) -> AppResult<Vec<Release>> {
         let _operation = self.operation_guard()?;
-        let directory = io::directory(manager)?;
+        let remote = io::remote(manager)?;
+        let mut directory = io::directory(manager)?;
+        remote
+            .resolve(&mut directory, id, None)
+            .map_err(io::marketplace_failure)?;
         let registration = directory.find(id).map_err(io::failure)?;
-        remote(manager)?
+        remote
             .releases(registration)
             .map_err(io::marketplace_failure)
     }
@@ -55,12 +33,19 @@ impl Host {
         if host_generation.is_some() && approval_digest.is_none() {
             return Err(AppError::invalid_argument("移动安装必须确认已审阅的包摘要"));
         }
-        let directory = io::directory(manager)?;
-        let registration = directory.find(id).map_err(io::failure)?;
-        let remote = remote(manager)?.with_package_fetch(|url, limit, sha256| {
+        let mut directory = io::directory(manager)?;
+        let remote = io::remote(manager)?.with_package_fetch(|url, limit, sha256| {
             io::download_package(manager, url, limit, sha256, &progress)
                 .map_err(|error| std::io::Error::other(error.message).into())
         });
+        remote
+            .resolve(&mut directory, id, Some(tag))
+            .map_err(io::marketplace_failure)?;
+        self.restore_cached(manager);
+        if let Some(previous) = self.state.lock().unwrap().directory.as_ref() {
+            directory.retain_package_boundaries(previous);
+        }
+        let registration = directory.find(id).map_err(io::failure)?;
         let release = remote
             .release(registration, tag)
             .map_err(io::marketplace_failure)?;
@@ -83,12 +68,19 @@ impl Host {
         progress: impl Fn(crate::services::download::Progress),
     ) -> AppResult<InstallReview> {
         let _operation = self.operation_guard()?;
-        let directory = io::directory(manager)?;
-        let registration = directory.find(id).map_err(io::failure)?;
-        let remote = remote(manager)?.with_package_fetch(|url, limit, sha256| {
+        let mut directory = io::directory(manager)?;
+        let remote = io::remote(manager)?.with_package_fetch(|url, limit, sha256| {
             io::download_package(manager, url, limit, sha256, &progress)
                 .map_err(|error| std::io::Error::other(error.message).into())
         });
+        remote
+            .resolve(&mut directory, id, Some(tag))
+            .map_err(io::marketplace_failure)?;
+        self.restore_cached(manager);
+        if let Some(previous) = self.state.lock().unwrap().directory.as_ref() {
+            directory.retain_package_boundaries(previous);
+        }
+        let registration = directory.find(id).map_err(io::failure)?;
         let release = remote
             .release(registration, tag)
             .map_err(io::marketplace_failure)?;

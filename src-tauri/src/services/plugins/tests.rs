@@ -15,6 +15,14 @@ struct ExternalPluginBootstrap {
     configuration: BTreeMap<String, String>,
     state: BTreeMap<String, String>,
     vault_base64: BTreeMap<String, String>,
+    #[serde(default)]
+    managed_actions: Vec<(String, serde_json::Value)>,
+    #[serde(default)]
+    state_contains: BTreeMap<String, String>,
+    #[serde(default)]
+    managed_state_equals: BTreeMap<String, String>,
+    managed_usage: Option<[serde_json::Value; 3]>,
+    managed_calls: Option<[usize; 3]>,
     scheduled_action: String,
     expected: serde_json::Value,
 }
@@ -400,7 +408,7 @@ fn external_local_package_import_runs_in_vm_when_requested() {
         .expect("ZNET_EXTERNAL_PLUGIN_ID is required with ZNET_EXTERNAL_PLUGIN_PACKAGE");
     let bytes = std::fs::read(&package_path).expect("read external plugin package");
     let managed_acceptance = std::env::var_os("ZNET_EXTERNAL_PLUGIN_MANAGED_ACCEPTANCE").is_some();
-    let mut bootstrap = std::env::var("ZNET_EXTERNAL_PLUGIN_BOOTSTRAP")
+    let bootstrap = std::env::var("ZNET_EXTERNAL_PLUGIN_BOOTSTRAP")
         .ok()
         .map(|path| {
             serde_json::from_slice::<ExternalPluginBootstrap>(
@@ -408,19 +416,10 @@ fn external_local_package_import_runs_in_vm_when_requested() {
             )
             .expect("decode external plugin bootstrap")
         });
-    if managed_acceptance {
-        let bootstrap = bootstrap
-            .as_mut()
-            .expect("managed subscription acceptance requires a bootstrap fixture");
-        let binding = bootstrap
-            .state
-            .get_mut("source/source-1/subscription/binding")
-            .expect("managed subscription acceptance binding");
-        let mut value: serde_json::Value =
-            serde_json::from_str(binding).expect("decode managed subscription binding");
-        value["revision"] = serde_json::Value::Null;
-        *binding = serde_json::to_string(&value).unwrap();
-    }
+    assert!(
+        !managed_acceptance || bootstrap.is_some(),
+        "managed acceptance requires a fixture"
+    );
     #[cfg(feature = "acceptance-test-utils")]
     if bootstrap.is_some() {
         let ca_path = std::env::var("ZNET_EXTERNAL_PLUGIN_CA")
@@ -454,11 +453,17 @@ fn external_local_package_import_runs_in_vm_when_requested() {
     let mut installed = host
         .install_local_bytes(&manager, &bytes, &plugin_id, Some(&review.candidate_digest))
         .expect("install explicitly approved local package");
+    let component_id = installed
+        .components
+        .first()
+        .expect("installed external component")
+        .component_id
+        .clone();
     if let Some(bootstrap) = &bootstrap {
         installed = host
             .configure(
                 &manager,
-                &format!("{plugin_id}/provider-source"),
+                &format!("{plugin_id}/{component_id}"),
                 bootstrap.configuration.clone(),
             )
             .expect("configure external plugin acceptance source");
@@ -494,18 +499,28 @@ fn external_local_package_import_runs_in_vm_when_requested() {
         .run(&manager, review.clone())
         .expect("execute external plugin in QuickJS VM");
     assert_eq!(raw["znet_plugin_result"], 1);
-    assert_eq!(raw["value"]["phase"], "needs-configuration");
-    let status = host
-        .invoke(
-            &manager,
-            None,
-            &plugin_id,
-            "provider-source",
-            "status.get".into(),
-            serde_json::Value::Null,
-        )
-        .expect("invoke installed external plugin");
-    assert_eq!(status["phase"], "needs-configuration");
+    if let Ok(input) = std::env::var("ZNET_EXTERNAL_PLUGIN_PROBE") {
+        #[derive(serde::Deserialize)]
+        struct Probe {
+            action: String,
+            expected: BTreeMap<String, serde_json::Value>,
+        }
+        let probe: Probe = serde_json::from_str(&input).expect("decode external plugin probe");
+        let response = host
+            .invoke(
+                &manager,
+                None,
+                &plugin_id,
+                &component_id,
+                probe.action,
+                serde_json::Value::Null,
+            )
+            .expect("invoke installed external plugin");
+        for (field, value) in probe.expected {
+            assert_eq!(raw["value"].get(&field), Some(&value));
+            assert_eq!(response.get(&field), Some(&value));
+        }
+    }
 
     if let Some(bootstrap) = bootstrap {
         for (key, value) in bootstrap.state {
@@ -650,7 +665,7 @@ fn external_local_package_import_runs_in_vm_when_requested() {
                             .sdk_call_with_lease(
                                 &dispatch_manager,
                                 &dispatch_plugin,
-                                "provider-source",
+                                &component_id,
                                 lease,
                                 call,
                                 None,
@@ -669,35 +684,12 @@ fn external_local_package_import_runs_in_vm_when_requested() {
                     .map_err(|_| znet_plugin_sandbox::contract::Error::InvalidOutput)
             },
         );
-        let scheduled_cases = if managed_acceptance {
-            vec![
-                (
-                    "lifecycle.scheduled.sync.source-1".to_owned(),
-                    serde_json::json!({"ok":true,"changed":true}),
-                ),
-                (
-                    "lifecycle.scheduled.sync.source-1".to_owned(),
-                    serde_json::json!({"ok":true,"changed":false}),
-                ),
-                (
-                    "lifecycle.scheduled.usage.source-1".to_owned(),
-                    serde_json::json!({"ok":true,"updated":true}),
-                ),
-                (
-                    "lifecycle.scheduled.usage.source-1".to_owned(),
-                    serde_json::json!({"ok":true,"updated":true}),
-                ),
-                (
-                    bootstrap.scheduled_action.clone(),
-                    bootstrap.expected.clone(),
-                ),
-            ]
+        let mut scheduled_cases = if managed_acceptance {
+            bootstrap.managed_actions
         } else {
-            vec![(
-                bootstrap.scheduled_action.clone(),
-                bootstrap.expected.clone(),
-            )]
+            Vec::new()
         };
+        scheduled_cases.push((bootstrap.scheduled_action, bootstrap.expected));
         for (action, expected) in scheduled_cases {
             let envelope = znet_plugin_sandbox::runtime::execute_scheduled_for_host_with_input(
                 &component,
@@ -725,41 +717,34 @@ fn external_local_package_import_runs_in_vm_when_requested() {
             namespace::apply_runtime_updates(root.path(), &publisher, &plugin_id, updates).unwrap();
             plugin_state = namespace::runtime_state(root.path(), &publisher, &plugin_id).unwrap();
         }
-        let summary = host
-            .storage_get(
-                &plugin_id,
-                namespace::Area::State,
-                "source/source-1/messages/summary",
-            )
-            .unwrap()
-            .expect("scheduled message summary update");
-        let summary = STANDARD.decode(summary).unwrap();
-        assert!(String::from_utf8(summary).unwrap().contains("checked_at"));
-
-        if let Some(store) = &managed_store {
-            let usage_error = host
-                .storage_get(
-                    &plugin_id,
-                    namespace::Area::State,
-                    "source/source-1/subscription/usage_error",
-                )
+        let read_state = |key: &str| {
+            let encoded = host
+                .storage_get(&plugin_id, namespace::Area::State, key)
                 .unwrap()
-                .expect("scheduled usage error state");
-            let usage_error = String::from_utf8(STANDARD.decode(usage_error).unwrap()).unwrap();
-            assert_eq!(
-                usage_error, "null",
-                "real Connect usage refresh reported an error"
+                .expect("missing expected state");
+            String::from_utf8(STANDARD.decode(encoded).unwrap()).unwrap()
+        };
+        for (key, substring) in bootstrap.state_contains {
+            assert!(
+                read_state(&key).contains(&substring),
+                "unexpected state for {key}"
             );
+        }
+        if let Some(store) = &managed_store {
+            for (key, expected) in bootstrap.managed_state_equals {
+                assert_eq!(read_state(&key), expected, "unexpected state for {key}");
+            }
             let store = store.lock().unwrap();
             assert_eq!(
-                store.apply_count, 1,
-                "not_modified content must not reapply the managed configuration"
+                [
+                    store.apply_count,
+                    store.metadata_update_count,
+                    store.sync_complete_count
+                ],
+                bootstrap
+                    .managed_calls
+                    .expect("expected managed write counts")
             );
-            assert_eq!(
-                store.metadata_update_count, 2,
-                "scheduled usage refresh must remain independent of content changes"
-            );
-            assert_eq!(store.sync_complete_count, 1);
             let configs = store.state.get_proxy_configs().unwrap();
             assert_eq!(configs.len(), 2);
             assert_eq!(
@@ -776,9 +761,10 @@ fn external_local_package_import_runs_in_vm_when_requested() {
             let managed_id = store.managed_subscription_id.clone().unwrap();
             let managed = configs.iter().find(|p| p.id == managed_id).unwrap();
             let sub = managed.subscription.as_ref().unwrap();
-            assert_eq!(sub.used_bytes, Some(375));
-            assert_eq!(sub.total_bytes, Some(1000));
-            assert_eq!(sub.expire_at_unix_ms, Some(1_800_000_000_000));
+            assert_eq!(
+                serde_json::json!([sub.used_bytes, sub.total_bytes, sub.expire_at_unix_ms]),
+                serde_json::json!(bootstrap.managed_usage.expect("expected managed usage"))
+            );
             assert_eq!(
                 managed.managed_source.as_ref().unwrap().plugin_id,
                 plugin_id
@@ -906,11 +892,11 @@ fn marketplace_ceiling_failures_are_reported_as_specific_install_errors() {
     assert!(
         io::failure("package page exceeds registered surface ceiling")
             .message
-            .contains("管理页面超出线上插件登记范围")
+            .contains("管理页面超出发行清单声明范围")
     );
     assert!(io::failure("package exceeds registered capability ceiling")
         .message
-        .contains("权限超出线上插件登记范围"));
+        .contains("权限超出发行清单声明范围"));
 }
 
 #[test]

@@ -22,29 +22,68 @@ fn main() {
         std::process::exit(1);
     }
 }
+fn host_version() -> Result<String> {
+    // The sandbox crate is versioned independently of the desktop application.
+    #[derive(serde::Deserialize)]
+    struct Host {
+        version: String,
+    }
+    Ok(serde_json::from_str::<Host>(include_str!("../../../../tauri.conf.json"))?.version)
+}
+
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
-        [cmd] if cmd == "catalog" => println!("{}", serde_json::to_string_pretty(&Remote::new()?.directory()?)?),
+        [cmd] if cmd == "catalog" => {
+            let directory = Remote::new()?.for_host(&host_version()?)?.directory()?;
+            println!("{}", serde_json::to_string_pretty(&directory)?);
+        }
         [cmd, id] if cmd == "releases" => {
-            let remote = Remote::new()?; let directory = remote.directory()?;
-            println!("{}", serde_json::to_string_pretty(&remote.releases(directory.find(id)?)?)?);
+            let remote = Remote::new()?.for_host(&host_version()?)?;
+            let mut directory = remote.directory()?;
+            remote.resolve(&mut directory, id, None)?;
+            let releases = remote.releases(directory.find(id)?)?;
+            println!("{}", serde_json::to_string_pretty(&releases)?);
         }
         [cmd, root] if cmd == "list" => {
             for id in Store::new(root)?.list()? { println!("{id}\tinstalled (not enabled)"); }
         }
         [cmd, root, id] if cmd == "remove" => { Store::new(root)?.uninstall(id)?; println!("removed {id}"); }
         [cmd, root, id, tag] if cmd == "install" => {
-            let remote = Remote::new()?; let directory = remote.directory()?; let registration = directory.find(id)?;
+            let host = host_version()?;
+            let remote = Remote::new()?.for_host(&host)?;
+            let mut directory = remote.directory()?;
+            remote.resolve(&mut directory, id, Some(tag))?;
+            let registration = directory.find(id)?;
             let release = remote.release(registration, tag)?;
             let bytes = remote.download(registration, &release)?;
             let trusted = remote.registration_directory()?;
-            let package = Store::new(root)?.install(&bytes, trusted.find(id)?, &Target::native_desktop()?, env!("CARGO_PKG_VERSION"))?;
+            let current = trusted.find(id)?;
+            if current.publisher.public_key != registration.publisher.public_key
+                || current.publisher.id != registration.publisher.id
+                || current.product_id != registration.product_id
+                || current.repository != registration.repository
+                || current.release_source.metadata_asset != registration.release_source.metadata_asset
+            {
+                return Err("publisher changed during installation".into());
+            }
+            let store = Store::new(root)?;
+            let mut selected = registration.clone();
+            store.include_installed_declarations(&mut selected)?;
+            let package = store.install(&bytes, &selected, &Target::native_desktop()?, &host)?;
             println!("installed {} {} {} (not enabled)", package.id, package.version, package.digest);
         }
         [cmd, root, id] if cmd == "rollback" || cmd == "inspect" => {
-            let directory = Remote::new()?.registration_directory()?; let registration = directory.find(id)?; let store = Store::new(root)?;
-            let package = if cmd == "rollback" { store.rollback(registration, &Target::native_desktop()?, env!("CARGO_PKG_VERSION"))? } else { store.current(registration)? };
+            let host = host_version()?;
+            let directory = Remote::new()?.for_host(&host)?.registration_directory()?;
+            let mut registration = directory.find(id)?.clone();
+            let store = Store::new(root)?;
+            store.include_installed_declarations(&mut registration)?;
+            let package = if cmd == "rollback" {
+                store.rollback(&registration, &Target::native_desktop()?, &host)?
+            } else {
+                store.current(&registration)?
+            };
             println!("{} {} {} (not enabled)", package.id, package.version, package.digest);
             for component in package.components { println!("{}", serde_json::to_string_pretty(component.manifest())?); }
         }

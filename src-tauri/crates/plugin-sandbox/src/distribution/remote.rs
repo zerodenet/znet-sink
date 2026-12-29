@@ -8,8 +8,8 @@ use reqwest::{blocking::Client, Url};
 use serde::{Deserialize, Serialize};
 use std::{io::Read, time::Duration};
 
-/// Current public metadata endpoint. The future custom domain can replace this
-/// constant without changing the publisher-owned GitHub package path.
+pub const DIRECTORY_URL: &str = "https://plugins.zerodenet.org/api/catalogs/znet-sink.json";
+const DIRECTORY_MIRROR: &str = "https://zerodenet.github.io/plugins/api/catalogs/znet-sink.json";
 pub const MARKETPLACE_API_URL: &str = "https://zerodenet.github.io/plugins/api/plugins.json";
 
 type Fetch<'a> = dyn Fn(&str, usize) -> Result<Vec<u8>> + 'a;
@@ -133,8 +133,22 @@ impl<'a> Remote<'a> {
         Ok(self)
     }
 
-    /// The marketplace owns registrations, releases, compatibility and hashes.
+    /// Prefer the version-independent catalog. Legacy snapshots remain readable.
     pub fn registration_directory(&self) -> Result<Directory> {
+        for url in [DIRECTORY_URL, DIRECTORY_MIRROR] {
+            if let Ok(bytes) = self.get(url, 1024 * 1024) {
+                let directory = Directory::parse(&bytes)?;
+                if directory.snapshot_version.is_some()
+                    || directory
+                        .plugins
+                        .iter()
+                        .any(|p| p.product_id.is_none() || !p.releases.is_empty())
+                {
+                    return Err("invalid plugin directory".into());
+                }
+                return Ok(directory);
+            }
+        }
         Directory::parse_marketplace(
             &self.get(MARKETPLACE_API_URL, 4 * 1024 * 1024)?,
             &self.host_version,
@@ -266,10 +280,12 @@ fn allowed(url: &Url) -> bool {
         && url.username().is_empty()
         && url.password().is_none()
         && url.port().is_none()
-        && (host == "zerodenet.github.io"
+        && (host == "plugins.zerodenet.org"
+            || host == "zerodenet.github.io"
             || host == "github.com"
             || host == "api.github.com"
             || host.ends_with(".githubusercontent.com"))
 }
 
 mod marketplace;
+mod publisher;

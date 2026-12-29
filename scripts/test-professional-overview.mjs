@@ -877,18 +877,18 @@ test('large 17-group 1760-member policy graph builds lazily in O(1) lookups with
 test('plugin declarative widgets stay opt-in and gracefully hide when disabled without mutating config', () => {
   const registered = pluginWidgetMetaList([
     {
-      plugin_id: 'org.zerodenet.connect.znet-sink',
-      plugin_name: 'Connect',
-      id: 'quota_card',
+      plugin_id: 'example.provider.dashboard',
+      plugin_name: 'Example Dashboard',
+      id: 'usage_tile',
       title: '订阅流量配额',
       description: '展示订阅流量与到期状态',
-      component_id: 'connect',
+      component_id: 'metrics',
       span: 'third',
       refresh_interval_seconds: 60,
     },
   ]);
   assert.equal(registered.length, 1);
-  const widgetId = pluginOverviewWidgetId('org.zerodenet.connect.znet-sink', 'quota_card');
+  const widgetId = pluginOverviewWidgetId('example.provider.dashboard', 'usage_tile');
   assert.equal(registered[0].id, widgetId);
   assert.equal(registered[0].defaultVisible, false);
 

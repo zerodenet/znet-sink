@@ -14,7 +14,10 @@ pub(super) fn failure(error: impl std::fmt::Display) -> AppError {
     AppError::invalid_argument(format!("插件操作失败：{}", safe_reason(error)))
 }
 pub(super) fn marketplace_failure(error: impl std::fmt::Display) -> AppError {
-    AppError::invalid_argument(format!("无法读取插件中心元数据：{}", safe_reason(error)))
+    AppError::invalid_argument(format!(
+        "无法读取插件目录或发行信息：{}",
+        safe_reason(error)
+    ))
 }
 pub(super) fn package_failure(error: impl std::fmt::Display) -> AppError {
     let reason = safe_reason(error);
@@ -29,13 +32,13 @@ pub(super) fn package_failure(error: impl std::fmt::Display) -> AppError {
 fn safe_reason(error: impl std::fmt::Display) -> String {
     let message = error.to_string();
     if message.contains("package page exceeds registered surface ceiling") {
-        return "安装包声明的管理页面超出线上插件登记范围".into();
+        return "安装包声明的管理页面超出发行清单声明范围".into();
     }
     if message.contains("package widget exceeds registered surface ceiling") {
-        return "安装包声明的概览小组件超出线上插件登记范围".into();
+        return "安装包声明的概览小组件超出发行清单声明范围".into();
     }
     if message.contains("package exceeds registered capability ceiling") {
-        return "安装包申请的权限超出线上插件登记范围".into();
+        return "安装包申请的权限超出发行清单声明范围".into();
     }
     if message.contains("未携带发布者公钥")
         || message.contains("发布者签名与已安装插件不一致")
@@ -55,7 +58,7 @@ fn safe_reason(error: impl std::fmt::Display) -> String {
         return "签名与插件中心登记不一致".into();
     }
     if message.contains("digest") {
-        return "SHA256 与插件中心登记不一致".into();
+        return "SHA256 与发行清单不一致".into();
     }
     if message.contains("identity") || message.contains("publisher") {
         return "插件身份或发布者与插件中心登记不一致".into();
@@ -64,7 +67,7 @@ fn safe_reason(error: impl std::fmt::Display) -> String {
         return "该版本与当前客户端不兼容".into();
     }
     if message.contains("limit") || message.contains("size") {
-        return "安装包大小与插件中心登记不一致".into();
+        return "安装包大小与发行清单不一致".into();
     }
     "网络请求失败或元数据格式无效".into()
 }
@@ -91,26 +94,40 @@ pub(super) fn lease(manager: &Manager, permissions: BTreeSet<Permission>) -> App
         )
         .map_err(failure)
 }
-pub(super) fn directory(manager: &Manager) -> AppResult<Directory> {
-    let lease = lease(
-        manager,
-        BTreeSet::from([Permission::new(
-            "network.get",
-            "https://zerodenet.github.io",
-        )]),
-    )?;
-    Remote::with_fetch(|url, limit| {
+pub(super) fn remote(manager: &Manager) -> AppResult<Remote<'_>> {
+    Remote::with_fetch(move |url, limit| {
+        let origin =
+            znet_client_capabilities::network::origin(url).map_err(|_| "invalid plugin URL")?;
+        let mut origins = vec![origin.as_str()];
+        if origin == "https://github.com" {
+            origins.extend([
+                "https://release-assets.githubusercontent.com",
+                "https://objects.githubusercontent.com",
+            ]);
+        }
+        let lease = lease(
+            manager,
+            origins
+                .into_iter()
+                .map(|origin| Permission::new("network.get", origin))
+                .collect(),
+        )
+        .map_err(|_| "plugin network authorization failed")?;
         let response =
             znet_client_capabilities::network::get(&lease, url, "ZNet-Sink-Plugin/1", limit, &[])
-                .and_then(|resource| resource.take(&lease))?;
+                .and_then(|resource| resource.take(&lease))
+                .map_err(|_| "plugin download failed")?;
         if response.status != 200 {
-            return Err("directory response failed".into());
+            return Err("plugin download response failed".into());
         }
         Ok(response.body)
     })
     .and_then(|remote| remote.for_host(env!("CARGO_PKG_VERSION")))
-    .and_then(|remote| remote.directory())
     .map_err(marketplace_failure)
+}
+
+pub(super) fn directory(manager: &Manager) -> AppResult<Directory> {
+    remote(manager)?.directory().map_err(marketplace_failure)
 }
 
 pub(super) fn download_package(

@@ -54,3 +54,30 @@ impl HostVersion {
         Ok(current >= min && max.is_none_or(|max| current < max))
     }
 }
+
+impl MarketplaceRelease {
+    pub(super) fn check_requirements(&self, methods: Option<serde_json::Value>) -> Result<()> {
+        use crate::contract::{Capability, Method};
+        let permissions: Vec<Capability> =
+            serde_json::from_value(serde_json::to_value(&self.capabilities)?)?;
+        if let Some(value) = methods {
+            let methods: Vec<Method> = serde_json::from_value(value)?;
+            if methods.len() > 32
+                || methods.iter().enumerate().any(|(i, m)| {
+                    methods[..i].contains(m) || !permissions.contains(&m.capability())
+                })
+            {
+                return Err("unsupported plugin method".into());
+            }
+        }
+        if self.surfaces.iter().any(|s| {
+            !matches!(
+                s.as_str(),
+                "znet-sink.ui.management.v1" | "znet-sink.ui.widget.v1"
+            )
+        }) {
+            return Err("unsupported surface".into());
+        }
+        Ok(())
+    }
+}

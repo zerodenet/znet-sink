@@ -291,6 +291,37 @@ impl Store {
         self.cleanup_unreferenced_blobs(&state);
         Ok(verified)
     }
+    /// A standalone client has no host cache. Recover old declarations from
+    /// signed local bytes only after checking the new release against its own bounds.
+    pub fn include_installed_declarations(&self, registration: &mut Registration) -> Result<()> {
+        let _lock = self.lock()?;
+        let state = self.read()?;
+        let Some(entry) = state.packages.get(&registration.id) else {
+            return Ok(());
+        };
+        for file in std::iter::once(&entry.current).chain(entry.previous.iter()) {
+            let bytes = file.read(&self.root)?;
+            let package = super::package::verify_local(&bytes, registration)?;
+            for component in package.components {
+                let manifest = component.manifest();
+                for request in manifest.required.iter().chain(&manifest.optional) {
+                    let name = request.capability.as_str().to_owned();
+                    if !registration.capabilities.contains(&name) {
+                        registration.capabilities.push(name)
+                    }
+                }
+            }
+            for (present, name) in [
+                (!package.pages.is_empty(), "znet-sink.ui.management.v1"),
+                (!package.widgets.is_empty(), "znet-sink.ui.widget.v1"),
+            ] {
+                if present && !registration.surfaces.iter().any(|s| s == name) {
+                    registration.surfaces.push(name.into())
+                }
+            }
+        }
+        Ok(())
+    }
     pub fn current(&self, registration: &Registration) -> Result<VerifiedPackage> {
         let _lock = self.lock()?;
         let state = self.read()?;

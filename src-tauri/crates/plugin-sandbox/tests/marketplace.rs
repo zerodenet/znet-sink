@@ -173,6 +173,9 @@ fn current_marketplace_endpoint_is_metadata_only_and_future_domain_is_not_requir
         "https://zerodenet.github.io/plugins/api/plugins.json"
     );
     let remote = Remote::with_fetch(|url, _| {
+        if url.ends_with("/catalogs/znet-sink.json") {
+            return Err("catalog unavailable".into());
+        }
         assert_eq!(url, MARKETPLACE_API_URL);
         Ok(serde_json::to_vec(&snapshot(
             "1.0.0",
@@ -326,4 +329,97 @@ fn verified_install_upgrade_preserves_store_and_rollback() {
             .version,
         "1.0.0"
     );
+}
+
+#[test]
+fn directory_resolves_only_compatible_publisher_targets_and_rechecks_before_download() {
+    let bytes = signed(&payload("1.0.0", json!("any")));
+    let mut registration = registration();
+    registration.product_id = Some("example.product".into());
+    registration.capabilities.clear();
+    let id = registration.id.clone();
+    let catalog = json!({"schema_version":2,"host":"znet-sink","plugins":[registration]});
+    let invalid = std::cell::Cell::new(false);
+    let remote=Remote::with_fetch(|url,_|{
+ if url==znet_plugin_sandbox::distribution::remote::DIRECTORY_URL{return Ok(serde_json::to_vec(&catalog)?)}
+ let repo="https://github.com/example/plugin";
+ let versions=["2.0.0","1.9.0","1.8.0","1.7.0","1.6.0","1.5.0","1.0.0"];
+ if url=="https://api.github.com/repos/example/plugin/releases?per_page=100"{
+ let list=versions.map(|v|json!({"tag_name":format!("v{v}"),"html_url":format!("{repo}/releases/tag/v{v}"),"draft":false,"prerelease":false,"assets":[{"name":"marketplace-entry.json","size":1250,"browser_download_url":format!("{repo}/releases/download/v{v}/marketplace-entry.json")}]}));
+ return Ok(serde_json::to_vec(&list)?)
+ }
+ let version=versions.into_iter().find(|v|url==format!("{repo}/releases/download/v{v}/marketplace-entry.json")).expect("unexpected source");
+ let snapshot=snapshot(version,"stable",&bytes);
+ let product=&snapshot["products"][0];
+ let mut target=product["targets"][0]["releases"][0].clone();
+ target["host"]=json!("znet-sink");
+ target["package_id"]=json!(id);
+ match version{
+ "2.0.0"=>target["requires_methods"]=json!(["future_host_method"]),
+ "1.9.0"=>target["api_version"]=json!(2),
+ "1.8.0"=>target["host_version"]["min"]=json!("0.0.9"),
+ "1.7.0"=>target["host"]=json!("zboard"),
+ "1.6.0"=>target["package_id"]=json!("other.plugin"),
+ "1.5.0"=>target["capabilities"]=json!(["unknown.capability"]),
+ _=>{}
+ }
+ let doc=json!({"schema_version":1,"repository":repo,"publisher":product["publisher"],
+ "product_id":if invalid.get(){"changed.product"}else{"example.product"},
+ "source":{"tag":format!("v{version}"),"commit":"a".repeat(40)},
+ "release":{"version":version,"channel":"stable","notes_url":target["notes_url"],"published_at":target["published_at"],"targets":[target]}});
+ Ok(serde_json::to_vec(&doc)?)
+ }).unwrap().for_host("0.0.3-dev.1").unwrap().with_package_fetch(|_,_,_|Ok(bytes.clone()));
+    let mut catalog = remote.directory().unwrap();
+    remote.resolve(&mut catalog, &id, None).unwrap();
+    let reg = catalog.find(&id).unwrap();
+    let releases = remote.releases(reg).unwrap();
+    assert_eq!(releases.len(), 1);
+    assert_eq!(releases[0].tag_name, "v1.0.0");
+    assert!(reg.capabilities.is_empty());
+    assert!(remote.resolve(&mut catalog, &id, Some("v2.0.0")).is_err());
+    remote.resolve(&mut catalog, &id, Some("v1.0.0")).unwrap();
+    assert_eq!(
+        remote
+            .download(catalog.find(&id).unwrap(), &releases[0])
+            .unwrap(),
+        bytes
+    );
+    let mut refreshed = remote.directory().unwrap();
+    refreshed.retain_package_boundaries(&catalog);
+    assert!(package::verify(&bytes, refreshed.find(&id).unwrap()).is_ok());
+    let mut rotated = remote.directory().unwrap();
+    rotated.plugins[0].publisher.public_key =
+        base64::engine::general_purpose::STANDARD.encode([7; 32]);
+    rotated.retain_package_boundaries(&catalog);
+    assert!(rotated.plugins[0].capabilities.is_empty());
+    invalid.set(true);
+    assert!(remote.resolve(&mut catalog, &id, Some("v1.0.0")).is_err());
+}
+
+#[test]
+fn cached_snapshot_also_filters_missing_host_methods() {
+    let bytes = signed(&payload("1.0.0", json!("any")));
+    let mut doc = snapshot("1.0.0", "stable", &bytes);
+    doc["products"][0]["targets"][0]["releases"][0]["requires_methods"] =
+        json!(["future_host_method"]);
+    assert!(directory(&doc, "0.0.3").plugins[0].releases.is_empty());
+}
+
+#[test]
+fn standalone_inspection_restores_only_signed_permissions_for_the_same_key() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::new(root.path()).unwrap();
+    let mut reg = registration();
+    let bytes = signed(&payload("1.0.0", json!("any")));
+    store
+        .install(&bytes, &reg, &Target::native_desktop().unwrap(), "0.0.1")
+        .unwrap();
+    reg.capabilities.clear();
+    assert!(store.current(&reg).is_err());
+    store.include_installed_declarations(&mut reg).unwrap();
+    assert_eq!(store.current(&reg).unwrap().version, "1.0.0");
+    reg.publisher.public_key = base64::engine::general_purpose::STANDARD.encode([9; 32]);
+    reg.capabilities.clear();
+    assert!(store.include_installed_declarations(&mut reg).is_err());
+    assert!(reg.capabilities.is_empty());
 }

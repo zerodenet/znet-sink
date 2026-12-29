@@ -436,10 +436,8 @@
       const value = await pluginApi.run(component.review);
       if (generation === runGeneration && alive) {
         result = JSON.stringify(value, null, 2) ?? 'null';
-        resultTitle = isFoundation(component) ? '基础组件自检完成' : '插件操作完成';
-        resultDescription = isFoundation(component)
-          ? '安装包、配置传递和沙箱启动均已完成。这个基础组件不会执行设备授权、订阅同步或消息读取。'
-          : '插件已完成操作；技术结果可按需展开查看。';
+        resultTitle = '插件操作完成';
+        resultDescription = '可展开查看插件返回的结果。';
         message = resultTitle;
       }
     } catch (reason) {
@@ -471,12 +469,6 @@
     await action(() => pluginApi.revokePermissions(component.review!.key, component.review!), '组件权限已撤销');
     const key = componentKey(component);
     permissionSelections = { ...permissionSelections, [key]: [] };
-  }
-  function isFoundation(component: PluginComponent) {
-    return component.component_id === 'foundation' && component.permissions.length === 0;
-  }
-  function componentLabel(component: PluginComponent) {
-    return isFoundation(component) ? '基础验证组件' : component.component_id;
   }
   function configurationValid(component: PluginComponent, values: Record<string, string>) {
     if (!component.configuration) return false;
@@ -593,7 +585,7 @@
           <section class="plugin-detail-section"><div class="plugin-section-heading"><div><h3>基础配置与诊断</h3><p>此版本没有提供独立管理页面。这里仅保留宿主声明式配置和开发诊断。</p></div></div></section>
           {#each selectedPlugin.components as component (componentKey(component))}
             <section class="plugin-detail-section">
-              <div class="plugin-section-heading"><div><h3>{componentLabel(component)}</h3><p>{isFoundation(component) ? '用于验证安装、配置传递和沙箱启动，不包含业务接入。' : '由插件提供的独立服务组件。'}</p></div><span class="plugin-status" class:authorized={component.enabled && !component.blocked} class:blocked={!!component.blocked}>{component.blocked ? '暂不可用' : component.configuration?.configured === false ? '待配置' : component.enabled ? '已启用' : '未启用'}</span></div>
+              <div class="plugin-section-heading"><div><h3>{component.component_id}</h3></div><span class="plugin-status" class:authorized={component.enabled && !component.blocked} class:blocked={!!component.blocked}>{component.blocked ? '暂不可用' : component.configuration?.configured === false ? '待配置' : component.enabled ? '已启用' : '未启用'}</span></div>
               {#if component.blocked}<p class="plugins-error">{component.blocked}</p>{/if}
               {#if component.configuration}
                 <div class="plugin-configuration-grid">
@@ -625,7 +617,7 @@
           {/if}
           {#each selectedPlugin.components as component (componentKey(component))}
             <div class="plugin-permission-group">
-              <div class="plugin-section-heading"><div><strong>{componentLabel(component)}</strong><p>批准结果由客户端持久化；新增权限或扩大范围时必须重新确认。</p></div><span class="plugin-status" class:authorized={component.enabled}>{component.enabled ? '已启用' : component.permissions.some(permission => permission.granted) ? '已停用' : '未授权'}</span></div>
+              <div class="plugin-section-heading"><div><strong>{component.component_id}</strong><p>批准结果由客户端持久化；新增权限或扩大范围时必须重新确认。</p></div><span class="plugin-status" class:authorized={component.enabled}>{component.enabled ? '已启用' : component.permissions.some(permission => permission.granted) ? '已停用' : '未授权'}</span></div>
               {#if component.permissions.some(permission => permission.supported)}
                 <div class="plugin-permission-tools">
                   <span>已选择 {(permissionSelections[componentKey(component)] ?? []).length} / {component.permissions.filter(permission => permission.supported).length} 项</span>
@@ -652,7 +644,7 @@
               <p>{selectedPlugin.description}</p>
             </div>
           </div>
-          <dl><div><dt>插件 ID</dt><dd title={selectedPlugin.id}>{selectedPlugin.id}</dd></div><div><dt>发布者</dt><dd>{selectedPlugin.publisher}</dd></div>{#if selectedPlugin.license}<div><dt>许可证</dt><dd>{selectedPlugin.license}</dd></div>{/if}<div><dt>组件</dt><dd>{selectedPlugin.components.map(componentLabel).join('、')}</dd></div></dl>
+          <dl><div><dt>插件 ID</dt><dd title={selectedPlugin.id}>{selectedPlugin.id}</dd></div><div><dt>发布者</dt><dd>{selectedPlugin.publisher}</dd></div>{#if selectedPlugin.license}<div><dt>许可证</dt><dd>{selectedPlugin.license}</dd></div>{/if}<div><dt>组件</dt><dd>{selectedPlugin.components.map(component => component.component_id).join('、')}</dd></div></dl>
           <div class="plugin-about-links">{#if selectedPlugin.repository}<Button variant="outline" size="sm" onclick={() => openExternal(selectedPlugin.repository)}><ExternalLink size={14} />代码仓库</Button>{/if}{#if selectedPlugin.documentation}<Button variant="outline" size="sm" onclick={() => openExternal(selectedPlugin.documentation)}><ExternalLink size={14} />使用文档</Button>{/if}{#if selectedPlugin.homepage}<Button variant="outline" size="sm" onclick={() => openExternal(selectedPlugin.homepage)}><ExternalLink size={14} />主页</Button>{/if}</div>
           <div class="plugin-danger-zone"><div><strong>卸载插件</strong><p>卸载前可先查看将清理的内容和保留的用户数据。</p></div><Button variant="destructive" size="sm" disabled={busy || runningKey !== null} onclick={() => { removePlugin = selectedPlugin; removeOpen = true; }}><Trash2 size={14} />卸载</Button></div>
         </section>
@@ -723,7 +715,7 @@
 
 <DraggableModal
   title="安装插件"
-  description="线上版本信息来自插件中心，安装包直接从作者 GitHub Release 下载；未上架插件也可从本地安装。"
+  description="插件中心提供目录，客户端从作者的 GitHub Releases 查询版本和下载安装包。也可从本地安装。"
   open={installOpen}
   onClose={() => { if (!busy) { installOpen = false; cancelLocalInstallReview(); } }}
   closeDisabled={busy || runningKey !== null}

@@ -43,6 +43,8 @@ struct SnapshotRelease {
     #[serde(flatten)]
     release: MarketplaceRelease,
     host_version: HostVersion,
+    api_version: Option<u32>,
+    requires_methods: Option<serde_json::Value>,
 }
 impl Directory {
     pub fn parse_marketplace(bytes: &[u8], host_version: &str) -> Result<Self> {
@@ -116,7 +118,13 @@ impl Directory {
             registration.validate()?;
             for snapshot_release in target.releases {
                 validate_release(&registration, &snapshot_release.release)?;
-                if snapshot_release.host_version.supports(&current_host)? {
+                if snapshot_release.host_version.supports(&current_host)?
+                    && snapshot_release.api_version.unwrap_or(1) == 1
+                    && snapshot_release
+                        .release
+                        .check_requirements(snapshot_release.requires_methods)
+                        .is_ok()
+                {
                     registration.releases.push(snapshot_release.release);
                 }
             }
