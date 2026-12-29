@@ -51,17 +51,23 @@ export function sharedProbeSnapshot(): NodeScreenSnapshot {
         { tag: '节点选择', protocol: 'selector', latencyMs: 146, udp: false },
         { tag: siblingTag, protocol: 'shadowsocks', latencyMs: 770, udp: true },
         { tag: exitTag, protocol: 'shadowsocks', latencyMs: 146, udp: true },
-      ].map(({ tag, protocol, latencyMs, udp }) => ({
-        id: { ...scope, tag }, tag, protocol, udp,
-        groupTags: ['AI Suite'], selectedIn: tag === siblingTag ? ['AI Suite'] : [],
-        runtimeAvailable: true, actionValid: true, activeProbeJobIds: [],
-        alive: true, latencyMs, lastObservedAtUnixMs: observedAt - 120_000,
-        history: [{
-          scope, targetTag: tag, selectedTag: tag === '节点选择' ? exitTag : undefined,
-          observedAtUnixMs: observedAt - 120_000, latencyMs, reachable: true,
-          source: 'manual_outbound', jobKind: 'outbound',
-        }],
-      })),
+      ].map(({ tag, protocol, latencyMs, udp }) => {
+        const samples = tag === '节点选择'
+          ? [154, 152, 158, 150, 148, 153, 160, 155, 151, 149, 156, 152, null, 158, 154, 149, 151, 147, 149, 146]
+          : [latencyMs];
+        return {
+          id: { ...scope, tag }, tag, protocol, udp,
+          groupTags: ['AI Suite'], selectedIn: tag === siblingTag ? ['AI Suite'] : [],
+          runtimeAvailable: true, actionValid: true, activeProbeJobIds: [],
+          alive: true, latencyMs, lastObservedAtUnixMs: observedAt - 120_000,
+          history: samples.map((sample, index) => ({
+            scope, targetTag: tag, selectedTag: tag === '节点选择' ? exitTag : undefined,
+            observedAtUnixMs: observedAt - 120_000 - (samples.length - 1 - index) * 60_000,
+            latencyMs: sample ?? undefined, reachable: sample !== null,
+            source: 'manual_outbound' as const, jobKind: 'outbound' as const,
+          })),
+        };
+      }),
     };
   }
   const selected = recovered ? 'B' : 'A';
