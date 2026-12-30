@@ -24,6 +24,8 @@ pub struct PermissionView {
 }
 #[derive(Serialize)]
 pub struct ComponentView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon_png: Option<String>,
     pub plugin_id: String,
     pub name: String,
     pub description: String,

@@ -279,3 +279,26 @@ test('inbound Window identity stays fixed while replies use the captured documen
   assert.equal(port.messages.length, 3);
   assert.equal(nextPort.messages.length, 1);
 });
+
+test('long-lived channels recover capacity without resetting request identity', () => {
+  let now = 0;
+  const guard = new PageChannel(() => now);
+  const w = windowTarget();
+  guard.open(doc(), 'channel', w);
+  const send = (id) => {
+    const ticket = guard.begin(w, frame(id));
+    guard.finish(ticket, guard.result(ticket, 'x'.repeat(900000)));
+  };
+  for (let id = 1; id <= 5; id++) send(id);
+  assert.equal(w.messages.at(-1).error.code, 'budget_exceeded');
+  for (let id = 6; id <= PAGE_LIMITS.requests; id++)
+    guard.finish(guard.begin(w, frame(id)), false);
+  now = PAGE_LIMITS.windowMs - 1;
+  assert.throws(() => guard.begin(w, frame(513)), /预算/);
+  now++;
+  assert.throws(() => guard.begin(w, frame(1)), /参数无效/);
+  send(513);
+  assert.equal(w.messages.at(-1).ok, true);
+  assert.equal(guard.current.requests, 2);
+  assert.equal(guard.history.length, 32);
+});

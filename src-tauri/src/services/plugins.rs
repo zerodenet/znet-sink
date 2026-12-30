@@ -79,6 +79,7 @@ struct State {
 }
 struct Loaded {
     installation_generation: u64,
+    icon_png: Option<String>,
     component: Arc<Component>,
     authority: Option<Authority>,
     name: String,
@@ -212,6 +213,7 @@ impl Host {
                     ComponentView {
                         plugin_id: manifest.plugin_id.clone(),
                         name: loaded.name.clone(),
+                        icon_png: loaded.icon_png.clone(),
                         description: loaded.description.clone(),
                         component_id: manifest.component_id.clone(),
                         version: manifest.version.clone(),
@@ -342,6 +344,11 @@ impl Host {
                 }
             };
             let publisher_fingerprint = publisher_fingerprint(registration)?;
+            // Only the verified package supplies artwork, never an external URL.
+            let icon_png = package
+                .resources
+                .get("ui/icon.png")
+                .and_then(|data| plugin_icon(data));
             next_pages.insert(
                 id.clone(),
                 package
@@ -413,6 +420,7 @@ impl Host {
                     installation_generation,
                     component: Arc::new(component),
                     authority: None,
+                    icon_png: icon_png.clone(),
                     name: registration.name.chars().take(128).collect(),
                     description: registration.description.chars().take(800).collect(),
                     publisher: registration.publisher.id.chars().take(128).collect(),
@@ -583,6 +591,31 @@ impl Host {
             })
             .ok_or_else(stale)
     }
+}
+
+// Bound both encoded and decoded size before passing optional artwork to the UI.
+// Restrict ancillary chunks to small colour/physical metadata (no animation or text).
+fn plugin_icon(bytes: &[u8]) -> Option<String> {
+    if bytes.len() > 16 * 1024 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") {
+        return None;
+    }
+    let side = u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?);
+    if !(1..=128).contains(&side) || bytes.get(20..24)? != side.to_be_bytes() {
+        return None;
+    }
+    let mut rest = bytes.get(33..)?;
+    loop {
+        let size = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?) as usize;
+        let kind = rest.get(4..8)?;
+        rest = rest.get(size.checked_add(12)?..)?;
+        match kind {
+            b"IDAT" | b"PLTE" | b"tRNS" | b"sRGB" | b"gAMA" | b"cHRM" | b"pHYs" | b"sBIT" => {}
+            b"IEND" if size == 0 && rest.is_empty() => break,
+            _ => return None,
+        }
+    }
+    tauri::image::Image::from_bytes(bytes).ok()?;
+    Some(STANDARD.encode(bytes))
 }
 
 fn render_page(page: &VerifiedPage) -> String {

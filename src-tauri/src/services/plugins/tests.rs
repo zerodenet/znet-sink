@@ -107,6 +107,21 @@ impl ExternalManagedAcceptanceStore {
         self.state.sync_memory_from_db().unwrap();
     }
 }
+#[test]
+fn optional_plugin_icon_accepts_only_small_static_square_png() {
+    let bytes = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap();
+    assert_eq!(super::plugin_icon(&bytes), Some(STANDARD.encode(&bytes)));
+    assert!(super::plugin_icon(&bytes[..30]).is_none());
+    assert!(super::plugin_icon(b"<svg/>").is_none());
+    let mut invalid = bytes.clone();
+    invalid[19] = 129;
+    assert!(super::plugin_icon(&invalid).is_none());
+    invalid[23] = 129;
+    assert!(super::plugin_icon(&invalid).is_none());
+    invalid.resize(16 * 1024 + 1, 0);
+    assert!(super::plugin_icon(&invalid).is_none());
+}
+
 const SEED: [u8; 32] = [17; 32];
 
 #[test]

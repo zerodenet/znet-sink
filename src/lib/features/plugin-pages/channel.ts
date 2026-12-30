@@ -1,6 +1,7 @@
 import type { PluginComponent, PluginReview } from '$lib/services/plugins';
 export const PAGE_LIMITS = {
   requests: 512,
+  windowMs: 60_000,
   inFlight: 8,
   requestBytes: 256 * 1024,
   resultBytes: 1024 * 1024,
@@ -243,11 +244,13 @@ interface Epoch {
   document: PageDocument;
   active: boolean;
   ready: boolean;
-  requests: number;
+  admissions: RollingBudget;
+  readonly requests: number;
   inFlight: number;
   pending: Set<number>;
-  seen: Set<number>;
-  resultBytes: number;
+  highestId: number;
+  deliveries: RollingBudget;
+  readonly resultBytes: number;
 }
 export interface PageTicket {
   readonly epoch: Epoch;
@@ -256,7 +259,35 @@ export interface PageTicket {
   readonly args: Record<string, unknown>;
   finished: boolean;
 }
+// Only charges inside the current window are retained. Delivered messages
+// are themselves bounded by admission, including malformed requests.
+export class RollingBudget {
+  private charges: { at: number; cost: number }[] = [];
+  private total = 0;
+  private limit: number;
+  private now: () => number;
+  constructor(limit: number, now = () => performance.now()) {
+    this.limit = limit;
+    this.now = now;
+  }
+  get used() {
+    const cutoff = this.now() - PAGE_LIMITS.windowMs;
+    while (this.charges.length && this.charges[0].at <= cutoff)
+      this.total -= this.charges.shift()!.cost;
+    return this.total;
+  }
+  take(cost = 1) {
+    if (this.used + cost > this.limit) return false;
+    this.charges.push({ at: this.now(), cost });
+    this.total += cost;
+    return true;
+  }
+}
 export class PageChannel {
+  private now: () => number;
+  constructor(now = () => performance.now()) {
+    this.now = now;
+  }
   private next = 0;
   private epoch: Epoch | null = null;
   readonly history: Array<{
@@ -283,11 +314,13 @@ export class PageChannel {
       document,
       active: true,
       ready: false,
-      requests: 0,
+      admissions: new RollingBudget(PAGE_LIMITS.requests, this.now),
+      get requests() { return this.admissions.used; },
       inFlight: 0,
       pending: new Set(),
-      seen: new Set(),
-      resultBytes: 0,
+      highestId: 0,
+      deliveries: new RollingBudget(PAGE_LIMITS.totalResultBytes, this.now),
+      get resultBytes() { return this.deliveries.used; },
     };
     return this.epoch;
   }
@@ -337,9 +370,8 @@ export class PageChannel {
       input.channel !== e.channel
     )
       return null;
-    if (e.requests >= PAGE_LIMITS.requests)
+    if (!e.admissions.take())
       throw new PageChannelError('budget_exceeded');
-    e.requests++;
     if (
       !Number.isSafeInteger(input.id) ||
       Number(input.id) <= 0 ||
@@ -349,9 +381,9 @@ export class PageChannel {
       throw new PageChannelError('invalid_request');
     if (e.inFlight >= PAGE_LIMITS.inFlight)
       throw new PageChannelError('budget_exceeded');
-    if (e.seen.has(Number(input.id)))
+    if (Number(input.id) <= e.highestId)
       throw new PageChannelError('invalid_request');
-    e.seen.add(Number(input.id));
+    e.highestId = Number(input.id);
     const value = boundedJson(input, PAGE_LIMITS.requestBytes) as Record<
       string,
       unknown
@@ -387,8 +419,7 @@ export class PageChannel {
       error: publicFailure(reason),
     };
     const size = new TextEncoder().encode(JSON.stringify(message)).length;
-    if (e.resultBytes + size > PAGE_LIMITS.totalResultBytes) return false;
-    e.resultBytes += size;
+    if (!e.deliveries.take(size)) return false;
     e.deliveryTarget.postMessage(message, '*');
     return true;
   }
@@ -431,9 +462,8 @@ export class PageChannel {
       };
       boundedJson(message, PAGE_LIMITS.resultBytes + 4096);
       const size = new TextEncoder().encode(JSON.stringify(message)).length;
-      if (ticket.epoch.resultBytes + size > PAGE_LIMITS.totalResultBytes)
+      if (!ticket.epoch.deliveries.take(size))
         throw new PageChannelError('budget_exceeded');
-      ticket.epoch.resultBytes += size;
     } catch {
       message = {
         source: 'znet-plugin-host-v1',
@@ -443,9 +473,8 @@ export class PageChannel {
         error: publicFailure(new PageChannelError('budget_exceeded')),
       };
       const size = new TextEncoder().encode(JSON.stringify(message)).length;
-      if (ticket.epoch.resultBytes + size > PAGE_LIMITS.totalResultBytes)
+      if (!ticket.epoch.deliveries.take(size))
         return false;
-      ticket.epoch.resultBytes += size;
     }
     if (!this.currentTicket(ticket)) return false;
     ticket.epoch.deliveryTarget.postMessage(message, '*');

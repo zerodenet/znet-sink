@@ -1,11 +1,12 @@
 <script lang="ts">
+  import PluginIcon from './PluginIcon.svelte';
   import PluginJobStatus from './PluginJobStatus.svelte';
   import PluginUninstall from './PluginUninstall.svelte';
   import PluginCatalog from './PluginCatalog.svelte';
   import PluginPageFrame from './PluginPageFrame.svelte';
   import DraggableModal from '$lib/components/DraggableModal.svelte';
   import './plugins.css';
-  import { ArrowLeft, ArrowUpCircle, ExternalLink, LayoutGrid, List, Play, Plus, Puzzle, RefreshCw, Search, ShieldCheck, Square, Trash2 } from '@lucide/svelte';
+  import { Package, Store, History, Upload, Ellipsis, ArrowLeft, ArrowUpCircle, ExternalLink, LayoutGrid, List, Play, Plus, Puzzle, RefreshCw, Search, ShieldCheck, Square, Trash2 } from '@lucide/svelte';
   import * as SegmentedControl from '$lib/components/AppSegmentedControl';
   import { Input } from '$lib/components/ui/input';
   import FieldSelect from '$lib/components/ui/select/field-select.svelte';
@@ -70,6 +71,8 @@
   let configurationErrors = $state<Record<string, string>>({});
   let removeOpen = $state(false);
   let removePlugin = $state<InstalledPlugin | null>(null);
+  let browsing = $state(false);
+  let catalogBusy = $state(false);
   let installOpen = $state(false);
   let localInstallPath = $state('');
   let localInstallPlan = $state('');
@@ -213,8 +216,15 @@
     localInstallReview = null;
     installOpen = true;
   }
+  function manageInstalled(id: string) {
+    const plugin = allPlugins.find(item => item.id === id);
+    if (!plugin) return;
+    installOpen = false;
+    openDetails(plugin);
+  }
   function installationFinished(next: PluginSnapshot, review: PluginInstallReview) {
     snapshot = next;
+    browsing = false;
     installOpen = false;
     requestedUpdate = null;
     localInstallError = ''; localInstallInspection = '';
@@ -238,6 +248,8 @@
     finally { busy = false; }
   }
   async function installLocal() {
+    if (busy || catalogBusy || !installationAllowed || runningKey !== null) return;
+    busy = true;
     try {
       if (snapshot.platform) {
         busy = true; error = ''; message = ''; localInstallError = ''; localInstallInspection = '';
@@ -336,9 +348,12 @@
   }
   function openDetails(plugin: InstalledPlugin, tab: typeof detailSection = 'manage', route: PluginNavigationRequest | null = null) {
     reloadGeneration++;
+    browsing = false;
     selectedPluginId = plugin.id;
     initialRoute = route;
-    detailSection = tab;
+    const needsEnable = plugin.pages.some(page => page.kind === 'management')
+      && !pluginEnabled(plugin) && !plugin.components.some(component => component.configuration?.configured === false);
+    detailSection = tab === 'manage' && needsEnable ? 'permissions' : tab;
     permissionSelections = Object.fromEntries(plugin.components.map(component => [componentKey(component), initialPermissionSelection(component)]));
     configurationDrafts = Object.fromEntries(plugin.components.filter(component => component.configuration).map(component => [componentKey(component), { ...component.configuration!.values }]));
     configurationReviews = Object.fromEntries(plugin.components.map(component => [componentKey(component), component.review ? $state.snapshot(component.review) : undefined]));
@@ -360,7 +375,7 @@
 
   $effect(() => {
     const request = pluginNavigation.pending;
-    if (!request || !snapshot.checked) return;
+    if (!request || !snapshot.checked || busy || catalogBusy || installOpen || localInstallReview) return;
     const plugin = allPlugins.find(value => value.id === request.pluginId);
     if (!plugin || !plugin.pages.some(page => page.id === request.pageId)) return;
     openDetails(plugin, 'manage', request);
@@ -532,15 +547,34 @@
     </div>
   {/if}
   {#if snapshot.platform?.taskScheduling?.mode === 'android-job-scheduler'}<PluginJobStatus />{/if}
+  <div class="plugin-workspace">
+  {#if !selectedPlugin && supported}
+    <nav class="plugin-library" aria-label="插件中心">
+      <h2><Puzzle size={19} />插件</h2>
+      <Button variant={browsing ? 'ghost' : 'secondary'} size="sm" aria-current={browsing ? undefined : 'page'} disabled={catalogBusy || busy} onclick={() => { browsing = false; requestedUpdate = null; }}><Package size={16} />已安装</Button>
+      <Button variant={browsing ? 'secondary' : 'ghost'} size="sm" aria-current={browsing ? 'page' : undefined} disabled={!installationAllowed || catalogBusy || busy} onclick={() => { if (!browsing) { cancelLocalInstallReview(); requestedUpdate = null; browsing = true; } }}><Store size={16} />插件市场</Button>
+      <div class="plugin-library-fill"></div>
+      {#if !browsing}
+        <Button variant="ghost" size="sm" class="local-package" disabled={!installationAllowed || busy || runningKey !== null} onclick={installLocal}><Upload size={15} />本地安装</Button>
+      {/if}
+      <Button variant="ghost" size="sm" disabled={catalogBusy || busy} onclick={() => { removePlugin = null; removeOpen = true; }}><History size={15} />卸载记录</Button>
+    </nav>
+  {/if}
+  <div class="plugin-pane">
   {#if selectedPlugin}
     <div class="plugins-detail-header">
-      <Button variant="ghost" size="sm" onclick={closeDetails}><ArrowLeft size={15} />返回已安装插件</Button>
-      <span title={selectedPlugin.name}>{selectedPlugin.name}</span>
-      <div class="plugins-detail-header-actions">
-        <Button variant="ghost" size="sm" onclick={() => { removePlugin = null; removeOpen = true; }}>卸载记录</Button>
+      <Button variant="ghost" size="sm" aria-label="返回已安装插件" onclick={closeDetails}><ArrowLeft size={15} />所有插件</Button>
+      <PluginIcon png={selectedPlugin.components[0].icon_png} size={23} />
+      <strong title={selectedPlugin.name}>{selectedPlugin.name}</strong>
+      <div class="plugin-detail-toolbar">
+        <SegmentedControl.Root value={detailSection} onValueChange={(value) => { detailSection = value as typeof detailSection; error = ''; }} aria-label="插件详情">
+          <SegmentedControl.Item value="manage">{selectedManagementPage ? '打开插件' : '管理'}</SegmentedControl.Item>
+          <SegmentedControl.Item value="permissions">权限</SegmentedControl.Item>
+          <SegmentedControl.Item value="about">关于</SegmentedControl.Item>
+        </SegmentedControl.Root>
       </div>
     </div>
-  {:else}
+  {:else if !browsing}
     <div class="plugins-header">
       <div class="plugins-title-group">
         <h2>已安装插件</h2>
@@ -559,7 +593,6 @@
           {/if}
           <span class="plugins-header-divider" aria-hidden="true"></span>
         {/if}
-        <Button variant="ghost" size="sm" onclick={() => { removePlugin = null; removeOpen = true; }}>卸载记录</Button>
         {#if supported}
           <Button variant="outline" size="sm" aria-label="检查已安装插件" disabled={busy || checkingUpdates || runningKey !== null} onclick={refreshInstalled}>
             <RefreshCw size={13} class={busy || checkingUpdates ? 'animate-spin' : ''} />检查更新
@@ -581,13 +614,12 @@
       {#if selectedPlugin.components.some(component => component.permission_review_required)}
         <div class="plugin-authorization-notice" role="status"><ShieldCheck size={16} class="plugin-notice-icon" /><span>新版插件已安装，但新增或必需的运行权限尚未确认，因此暂未启用。</span><Button variant="outline" size="sm" onclick={() => { detailSection = 'permissions'; }}>检查权限</Button></div>
       {/if}
-      <div class="plugin-detail-toolbar">
-        <SegmentedControl.Root value={detailSection} onValueChange={(value) => { detailSection = value as typeof detailSection; error = ''; }} aria-label="插件详情栏目">
-          <SegmentedControl.Item value="manage">管理</SegmentedControl.Item><SegmentedControl.Item value="permissions">权限</SegmentedControl.Item><SegmentedControl.Item value="about">关于</SegmentedControl.Item>
-        </SegmentedControl.Root>
-        <label class="plugin-master-switch"><strong>{pluginStatus(selectedPlugin)}</strong><Switch size="sm" checked={pluginEnabled(selectedPlugin)} disabled={busy || runningKey !== null || !snapshot.checked} onCheckedChange={(checked) => void togglePlugin(selectedPlugin, checked)} aria-label={pluginEnabled(selectedPlugin) ? '停用插件' : '启用插件'} /></label>
-      </div>
-
+      {#if detailSection === 'permissions' || !selectedManagementPage}
+        <div class="plugin-permission-header">
+          <h3>{detailSection === 'permissions' ? '插件权限' : selectedPlugin.name}</h3>
+          <label class="plugin-master-switch"><strong>{pluginStatus(selectedPlugin)}</strong><Switch size="sm" checked={pluginEnabled(selectedPlugin)} disabled={busy || runningKey !== null || !snapshot.checked} onCheckedChange={(checked) => void togglePlugin(selectedPlugin, checked)} aria-label={pluginEnabled(selectedPlugin) ? '停用插件' : '启用插件'} /></label>
+        </div>
+      {/if}
       {#if detailSection === 'manage'}
         {#if selectedManagementPage}
           <div class="plugin-management-surface">
@@ -662,8 +694,14 @@
         </section>
       {/if}
     </div>
+  {:else if browsing}
+    <section class="plugin-market-pane" aria-label="插件市场">
+      {#if localInstallError && !localInstallReview}<p class="plugins-error" role="alert">{localInstallError}</p>{/if}
+      {@render catalogView()}
+    </section>
   {:else}
     <div class="plugins-scroll">
+      {#if localInstallError && !installOpen && !localInstallReview}<p class="plugins-error" role="alert">{localInstallError}</p>{/if}
       {#if updateCheckError}<p class="plugins-notice plugins-error" role="alert">{updateCheckError}</p>{/if}
       {#if error}<p class="plugins-notice plugins-error" role="alert">{error}</p>{/if}
       {#if !snapshot.checked}<p class="plugins-notice">请先检查插件登记，再确认访问权限。</p>{/if}
@@ -680,7 +718,7 @@
             <article class="plugin-card installed-plugin-card">
               <button class="plugin-card-open" data-slot="surface-button" type="button" aria-label={`打开 ${plugin.name} 详情`} onclick={() => openDetails(plugin)}></button>
               <div class="plugin-card-heading">
-                <div class="plugin-icon"><Puzzle size={17} /></div>
+                <PluginIcon png={plugin.components[0].icon_png} size={40} />
                 <div class="plugin-identity">
                   <div class="plugin-name-row">
                     <strong title={plugin.name}>{plugin.name}</strong>
@@ -699,7 +737,10 @@
                   <span class="plugin-state-dot" aria-hidden="true"></span>
                   <span>{pluginStatus(plugin)}</span>
                 </span>
-                {#if needsPermissions && !needsConfig}
+                {#if plugin.pages.some(page => page.kind === 'management') && !needsPermissions && pluginEnabled(plugin)}
+                  <Button size="sm" class="plugin-card-action-btn" onclick={() => openDetails(plugin)}>打开</Button>
+                  <Button variant="ghost" size="sm" class="plugin-card-action-btn" aria-label={plugin.name + '权限与管理'} onclick={() => openDetails(plugin, 'permissions')}><Ellipsis size={16} /></Button>
+                {:else if needsPermissions && !needsConfig}
                   <Button variant="outline" size="xs" class="plugin-card-action-btn" disabled={busy || runningKey !== null} onclick={() => openPermissionGuide(plugin.id)}>检查权限并启用</Button>
                 {:else}
                   <label class="plugin-card-toggle">
@@ -714,24 +755,30 @@
     </div>
   {/if}
   {#if selectedPlugin && (message || error)}<div class="plugins-feedback" aria-live="polite">{#if message}<p>{message}</p>{/if}{#if error}<p class="plugins-error" role="alert">{error}</p>{/if}</div>{/if}
+  </div>
+  </div>
 </div>
+
+{#snippet catalogView()}
+      <PluginCatalog installed={snapshot.components} channel={releaseChannel} onchannelchange={selectReleaseChannel} {requestedUpdate} onrefresh={(catalog) => checkUpdates(catalog)} onlocalinstall={installLocal} onmanage={manageInstalled} onbusy={(value) => { catalogBusy = value; }} disabled={busy || runningKey !== null} oninstalled={(value, review) => { installationFinished(value, review); }} />
+{/snippet}
 
 <DraggableModal
   title="安装插件"
-  open={installOpen}
-  onClose={() => { if (!busy) { installOpen = false; cancelLocalInstallReview(); } }}
-  closeDisabled={busy || runningKey !== null}
+  open={installOpen || !!localInstallReview}
+  onClose={() => { if (!busy && !catalogBusy) { installOpen = false; cancelLocalInstallReview(); } }}
+  closeDisabled={busy || catalogBusy || runningKey !== null}
   bodyScrollable={false}
   width="min(780px, calc(100vw - 32px))"
 >
   <div class="plugin-install-modal-body">
     <div class="plugin-install-market" class:plugin-install-hidden={!!localInstallReview}>
       {#if localInstallError && !localInstallReview}<p class="plugins-error plugin-install-error" role="alert">{localInstallError}</p>{/if}
-      <PluginCatalog installed={snapshot.components} channel={releaseChannel} onchannelchange={selectReleaseChannel} {requestedUpdate} onrefresh={(catalog) => checkUpdates(catalog)} onlocalinstall={installLocal} onmanage={() => { installOpen = false; }} disabled={busy || runningKey !== null} oninstalled={(value, review) => { installationFinished(value, review); }} />
+      {#if installOpen && !browsing}{@render catalogView()}{/if}
     </div>
     {#if localInstallReview}
       <div class="plugin-local-review">
-        <div class="plugin-local-review-nav"><Button variant="ghost" size="sm" disabled={busy} onclick={cancelLocalInstallReview}><ArrowLeft size={14} />返回插件市场</Button><span>{localInstallReview.first_install ? '确认本地插件来源' : '确认插件更新范围'}</span></div>
+        <div class="plugin-local-review-nav"><Button variant="ghost" size="sm" disabled={busy} onclick={cancelLocalInstallReview}><ArrowLeft size={14} />{installOpen || browsing ? '返回插件市场' : '返回已安装'}</Button><span>{localInstallReview.first_install ? '确认本地插件来源' : '确认插件更新范围'}</span></div>
         <div class="plugin-local-review-scroll">
           <section class="plugin-detail-section">
             <div class="plugin-section-heading"><div><h3>{localInstallReview.first_install ? `安装 ${localInstallReview.plugin_id}` : `更新 ${localInstallReview.plugin_id}`}</h3><p>{localInstallReview.first_install ? `首次安装版本 ${localInstallReview.candidate_version}` : `从 ${localInstallReview.current_version} 更新到 ${localInstallReview.candidate_version}`}。本地安装由你确认发布者和声明，不要求插件先上架市场。</p></div></div>

@@ -32,12 +32,19 @@ pub async fn plugins_page_check(
     app: AppHandle,
     window: tauri::Window,
     document_review: String,
+    renew: Option<bool>,
 ) -> AppResult<()> {
     page_host(&window)?;
     blocking(app, move |state| {
-        state
-            .plugins()
-            .page_check(state.capabilities(), &document_review)
+        if renew == Some(true) {
+            state
+                .plugins()
+                .page_keep_alive(state.capabilities(), &document_review)
+        } else {
+            state
+                .plugins()
+                .page_check(state.capabilities(), &document_review)
+        }
     })
     .await
 }

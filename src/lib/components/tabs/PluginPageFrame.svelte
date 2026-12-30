@@ -13,6 +13,7 @@
   import {
     PageChannel,
     PageChannelError,
+    RollingBudget,
     checkedDocument,
     componentFingerprint,
     publicFailure,
@@ -77,6 +78,22 @@
   let mounted = $state(false);
   let visible = $state(true);
   let watched = '';
+  type PageRoute = Pick<PluginNavigationRequest, 'route' | 'reference'> & { resumed?: boolean };
+  type ReadingPosition = {
+    key: string;
+    route: PageRoute | null;
+    requestId: number;
+  };
+  let position: ReadingPosition | null = null;
+  let suspended: ReadingPosition | null = null;
+  function positionKey(doc: PageDocument) {
+    return JSON.stringify([
+      doc.plugin_id,
+      doc.page_id,
+      initialRoute?.token,
+      componentFingerprint(doc.components),
+    ]);
+  }
   let readyKey = -1;
   let bootstrapLoadedKey = -1;
   let loadObservedKey = -1;
@@ -85,7 +102,7 @@
   const bridge = new PageChannel();
   const DOCUMENT_CHECK_MS = 5000;
   let documentProof = '';
-  let recognizedAttempts = 0;
+  let recognizedAttempts = new RollingBudget(PAGE_LIMITS.requests);
   let replyPort: MessagePort | null = null;
   let documentProbe: {
     epoch: NonNullable<PageChannel['current']>;
@@ -223,6 +240,7 @@
   }
   function retire(reason = '') {
     generation++;
+    position = null;
     bridge.close();
     replyPort?.close();
     replyPort = null;
@@ -247,7 +265,7 @@
   function sdk(
     channelId: string,
     id: string,
-    navigation: PluginNavigationRequest | null,
+    navigation: PageRoute | null,
     initialTheme: HostPluginThemeSnapshot,
   ) {
     const plugin = scriptJson(id),
@@ -257,6 +275,7 @@
       navigation
         ? {
             route: navigation.route,
+            ...(navigation.resumed ? { resumed: true } : {}),
             ...(navigation.reference
               ? { reference: navigation.reference }
               : {}),
@@ -303,7 +322,7 @@
   function request(method, args = {}) {
     return ready.then(()=>new Promise((resolve, reject) => {
       if(!sameDocument()){const error=new Error('插件页面已失效，请重新打开');error.code='stale';reject(error);return;}
-      if(pending.size>=8||nextId>512){const error=new Error('插件页面请求超过客户端预算');error.code='budget_exceeded';reject(error);return;}
+      if(pending.size>=8||!Number.isSafeInteger(nextId)){const error=new Error('插件页面请求超过客户端预算');error.code='budget_exceeded';reject(error);return;}
       const id = nextId++;
       pending.set(id, { resolve, reject });
       send({ source: 'znet-plugin-page-v1', channel, documentProof, id, method, args }, '*');
@@ -378,7 +397,10 @@
       get: componentId => request('configuration.get', { componentId }),
       save: (componentId, values) => request('configuration.save', { componentId, values })
     }),
-    navigation: Object.freeze({ initial: () => initialNavigation }),
+    navigation: Object.freeze({
+      initial: () => initialNavigation,
+      remember: (route, reference) => request('navigation.remember', { route, reference })
+    }),
     storage: Object.freeze({
       get: (componentId, area, key) => sdkCall(componentId, 'plugin.storage.read', 'self', 'storage_get', { area, key }),
       put: (componentId, area, key, value) => sdkCall(componentId, 'plugin.storage.write', 'self', 'storage_put', { area, key, value }),
@@ -474,6 +496,13 @@
 [data-znet-notice]{max-width:720px;margin:0 auto 14px;padding:9px 11px;border:1px solid var(--border);border-radius:8px;background:var(--muted);color:var(--muted-foreground)}[data-znet-notice="error"]{border-color:color-mix(in srgb,var(--destructive) 35%,var(--border));color:var(--destructive)}[data-znet-notice="success"]{border-color:color-mix(in srgb,var(--success) 35%,var(--border));color:var(--success)}
 [data-znet-status-list]{display:grid;gap:0}[data-znet-status]{display:grid;grid-template-columns:16px minmax(0,1fr);gap:9px;padding:10px 0;border-bottom:1px solid var(--border)}[data-znet-status]:last-child{border-bottom:0}[data-znet-status-mark]{width:8px;height:8px;margin:5px 0 0 3px;border-radius:50%;background:var(--muted-foreground)}[data-znet-status="ready"] [data-znet-status-mark]{background:var(--success)}[data-znet-status="blocked"] [data-znet-status-mark],[data-znet-status="action_required"] [data-znet-status-mark]{background:var(--warning)}[data-znet-status] strong{display:block;font-size:11.5px}[data-znet-status] small{display:block;margin-top:2px;color:var(--muted-foreground)}
 [data-znet-callout]{padding:11px 12px;border-radius:8px;background:var(--muted);color:var(--muted-foreground)}[data-znet-callout] strong{display:block;color:var(--foreground);margin-bottom:3px}[data-znet-summary]{display:grid;gap:8px;margin:0}[data-znet-summary]>div{display:grid;grid-template-columns:120px minmax(0,1fr);gap:12px;padding:7px 0;border-bottom:1px solid var(--border)}[data-znet-summary] dt{color:var(--muted-foreground)}[data-znet-summary] dd{margin:0;overflow-wrap:anywhere}pre[data-znet-code]{max-height:260px;margin:0;overflow:auto;padding:12px;border-radius:8px;background:var(--muted);color:var(--muted-foreground);font:10.5px/1.55 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+[data-znet-layout="workspace"]{display:flex;height:100%;min-width:0;overflow:hidden}
+[data-znet-workspace-nav]{flex:0 0 clamp(164px,22%,204px);overflow:auto;background:color-mix(in srgb,var(--muted) 46%,var(--card));border-right:1px solid var(--border);padding:14px 10px}
+[data-znet-workspace-main]{flex:1;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;padding:20px 26px}
+[data-znet-workspace-nav] button{width:100%;display:flex;align-items:center;gap:9px;padding:9px 11px;border:0;border-radius:7px;background:transparent;color:var(--muted-foreground);text-align:left;font-weight:500}
+[data-znet-workspace-nav] button:hover{background:var(--muted);color:var(--foreground)}
+[data-znet-workspace-nav] button[aria-current="page"]{background:var(--accent);color:var(--accent-foreground);font-weight:600}
+@media(max-width:640px){[data-znet-layout="workspace"]{flex-direction:column}[data-znet-workspace-nav]{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:3px;max-height:35%;padding:7px;border-right:0;border-bottom:1px solid var(--border)}[data-znet-workspace-nav] button{width:auto;padding:7px}[data-znet-workspace-main]{padding:14px}}
 @media(max-width:640px){[data-znet-layout="settings"]{flex-direction:column}[data-znet-settings-nav]{width:100%;min-width:0;max-height:138px;flex-flow:row wrap;align-content:flex-start;overflow:auto;border-right:0;border-bottom:1px solid var(--border);padding:8px}[data-znet-nav-title],[data-znet-nav-group]{display:none}[data-znet-settings-item]{width:auto;padding:6px 9px}[data-znet-settings-content]{padding:14px}[data-znet-summary]>div{grid-template-columns:90px minmax(0,1fr)}}
 </style>`;
   }
@@ -482,7 +511,7 @@
     html: string,
     channelId: string,
     id: string,
-    navigation: PluginNavigationRequest | null,
+    navigation: PageRoute | null,
   ) {
     const theme = readHostThemeSnapshot();
     const head = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline' data:; script-src 'unsafe-inline' data:; connect-src 'none'; media-src data:; object-src 'none'; base-uri 'none'; form-action 'none'">${hostUi(theme)}${sdk(channelId, id, navigation, theme)}`;
@@ -506,7 +535,7 @@
     );
   }
 
-  async function load() {
+  async function load(resume: ReadingPosition | null = null) {
     const id = untrack(() => pluginId),
       page = untrack(() => pageId),
       navigation = untrack(() => initialRoute);
@@ -540,7 +569,7 @@
       }
       documentBinding = doc;
       channel = crypto.randomUUID();
-      recognizedAttempts = 0;
+      recognizedAttempts = new RollingBudget(PAGE_LIMITS.requests);
       frameKey++;
       readyKey =
         bootstrapLoadedKey =
@@ -548,13 +577,18 @@
         acknowledgementKey =
         initializedKey =
           -1;
+      if (resume && resume.key === positionKey(doc)) {
+        position = { ...resume, requestId: 0 };
+      }
       pageDocument = wrap(
         doc.html,
         channel,
         id,
-        navigation?.pluginId === id && navigation.pageId === page
-          ? navigation
-          : null,
+        position
+          ? position.route
+          : navigation?.pluginId === id && navigation.pageId === page
+            ? navigation
+            : null,
       );
     } catch (reason) {
       if (current === generation) failure = publicFailure(reason).message;
@@ -615,6 +649,28 @@
     await check(ticket);
     const { method, args } = ticket;
     const doc = ticket.epoch.document;
+    if (method === 'navigation.remember') {
+      const { route, reference } = args;
+      const identifier = (value: unknown): value is string =>
+        typeof value === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(value);
+      if (
+        (route !== null && !identifier(route)) ||
+        (reference !== undefined && (route === null || !identifier(reference)))
+      )
+        throw new PageChannelError('invalid_request');
+      // Concurrent host checks can finish in reverse order.
+      assertCurrent(ticket);
+      if (!position || ticket.id > position.requestId) {
+        position = {
+          key: positionKey(doc),
+          requestId: ticket.id,
+          route: route === null
+            ? null
+            : { route, ...(reference ? { reference } : {}), resumed: true },
+        };
+      }
+      return true;
+    }
     if (method === 'context')
       return {
         pluginId: doc.plugin_id,
@@ -743,9 +799,41 @@
       ? reply
       : { version: 1, ok: false, error: publicFailure(reply.error) };
   }
+  let recovering = false;
+  async function recover() {
+    if (visible || recovering || document.hidden) return;
+    recovering = true;
+    const current = generation;
+    try {
+      const snapshot = await host.snapshot();
+      if (current !== generation || !mounted || document.hidden) return;
+      onSnapshot(snapshot);
+      visible = true;
+      const resume = suspended;
+      suspended = null;
+      void load(resume);
+    } catch {
+      if (current === generation) failure = '插件状态无法核对，请重新检查';
+    } finally {
+      if (visible || current === generation) recovering = false;
+    }
+  }
+
   onMount(() => {
     visible = !document.hidden;
     mounted = true;
+    // Keep only the existing visible document alive. Never replay an action,
+    // reopen a frame or transfer an old check to a replacement document.
+    const keepAlive = setInterval(async () => {
+      const doc = documentBinding;
+      if (!visible || document.hidden || !doc || !bridge.current?.ready) return;
+      try {
+        await host.pageCheck(doc.document_review, true);
+      } catch {
+        if (documentBinding === doc)
+          retire('插件页面身份或授权无法确认，原通道已关闭，请重新检查');
+      }
+    }, 10 * 60_000);
     const receive = (event: MessageEvent) => {
       if (event.origin !== 'null') return;
       const data = event.data;
@@ -755,7 +843,7 @@
         data?.source === 'znet-plugin-page-v1' &&
         data.channel === channel
       ) {
-        if (++recognizedAttempts > PAGE_LIMITS.requests) {
+        if (!recognizedAttempts.take()) {
           retire('插件页面超过请求预算，原通道已关闭');
           return;
         }
@@ -862,32 +950,16 @@
         .then((result) => deliver(request, result))
         .catch((reason) => deliver(request, null, reason));
     };
-    const recover = async () => {
+    const pagehide = () => {
+      if (!visible && !recovering) return;
+      if (visible) suspended = position;
+      visible = false;
+      recovering = false;
       retire();
-      if (document.hidden) {
-        visible = false;
-        return;
-      }
-      visible = true;
-      const current = generation;
-      try {
-        const snapshot = await host.snapshot();
-        if (current !== generation || !mounted || document.hidden) return;
-        onSnapshot(snapshot);
-        await load();
-      } catch {
-        if (current === generation) failure = '插件状态无法核对，请重新检查';
-      }
     };
     const visibility = () => {
-      if (document.hidden) {
-        visible = false;
-        retire();
-      } else void recover();
-    };
-    const pagehide = () => {
-      visible = false;
-      retire();
+      if (document.hidden) pagehide();
+      else void recover();
     };
     const pageshow = (event: PageTransitionEvent) => {
       if (event.persisted) visibility();
@@ -905,6 +977,7 @@
     addEventListener('pageshow', pageshow);
     return () => {
       mounted = false;
+      clearInterval(keepAlive);
       themeObserver.disconnect();
       retire();
       removeEventListener('message', receive);
@@ -931,13 +1004,7 @@
   {#if loading}<p class="plugin-page-state">正在加载插件管理页面…</p>{/if}
   {#if failure}<div class="plugin-page-state error" role="alert">
       <p>{failure}</p>
-      <Button size="sm" variant="outline" onclick={load}>重试</Button>
-    </div>{/if}
-  {#if documentBinding}<div class="plugin-page-source">
-      插件页面 · {documentBinding.plugin_id} · {documentBinding.components
-        .map((c) => c.version)
-        .filter((v, i, a) => a.indexOf(v) === i)
-        .join(' / ')}
+      <Button size="sm" variant="outline" onclick={() => visible ? load() : recover()}>重试</Button>
     </div>{/if}
   {#if pageDocument && !failure}{#key frameKey}<iframe
         bind:this={frame}
@@ -958,16 +1025,7 @@
     min-height: 0;
     height: 100%;
     overflow: hidden;
-    border: 1px solid var(--border);
-    border-radius: 9px;
     background: var(--background);
-  }
-  .plugin-page-source {
-    padding: 6px 10px;
-    border-bottom: 1px solid var(--border);
-    font-size: 11px;
-    overflow-wrap: anywhere;
-    color: var(--muted-foreground);
   }
   iframe {
     flex: 1;

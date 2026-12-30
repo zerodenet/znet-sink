@@ -30,7 +30,8 @@ pub(crate) struct PageBinding {
 impl PageBinding {
     pub(crate) fn check(&self) -> AppResult<()> {
         if Instant::now() >= self.deadline {
-            self.cancelled.store(true, Ordering::Release);
+            // A captured lease can expire before the still-visible document.
+            // Only explicit revocation or closure cancels all sibling leases.
             return Err(invocation_failure(InvocationError::Expired));
         }
         if self.cancelled.load(Ordering::Acquire) {
@@ -233,6 +234,21 @@ impl Host {
         let _operation = self.operation_guard()?;
         self.rescan_page(manager, token)?;
         self.checked_page_binding(manager, token, None).map(|_| ())
+    }
+    /// A visible host frame may extend only its still-live, identical binding.
+    /// Existing invocations keep their captured deadlines.
+    pub fn page_keep_alive(&self, manager: &Manager, token: &str) -> AppResult<()> {
+        let _operation = self.operation_guard()?;
+        self.rescan_page(manager, token)?;
+        let checked = self.checked_page_binding(manager, token, None)?;
+        let mut documents = self.page_documents.documents.lock().unwrap();
+        let current = documents
+            .get_mut(token)
+            .filter(|doc| Arc::ptr_eq(&doc.cancelled, &checked.cancelled))
+            .ok_or_else(|| invocation_failure(InvocationError::Cancelled))?;
+        current.check()?;
+        current.deadline = Instant::now() + TTL;
+        Ok(())
     }
     pub(crate) fn page_binding(
         &self,

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PluginIcon from './PluginIcon.svelte';
   import { onMount } from 'svelte';
   import { openExternalUrl as openUrl } from '$lib/services/platform';
   import { ArrowLeft, Check, Download, ExternalLink, LayoutGrid, List, Puzzle, RefreshCw, Search, Upload } from '@lucide/svelte';
@@ -14,9 +15,10 @@
   const VIEW_MODE_KEY = 'znet-plugin-market-view-mode';
   type ViewMode = 'card' | 'list';
 
-  let { oninstalled, onmanage, onlocalinstall, onrefresh, onchannelchange, requestedUpdate = null, channel = 'stable', installed = [], disabled = false }: {
+  let { oninstalled, onmanage, onlocalinstall, onbusy, onrefresh, onchannelchange, requestedUpdate = null, channel = 'stable', installed = [], disabled = false }: {
     oninstalled: (snapshot: PluginSnapshot, review: PluginInstallReview) => void;
-    onmanage: () => void;
+    onmanage: (id: string) => void;
+    onbusy?: (busy: boolean) => void;
     onlocalinstall: () => void | Promise<void>;
     onrefresh?: (catalog: PluginListing[]) => void | Promise<void>;
     onchannelchange?: (value: string) => void;
@@ -131,6 +133,7 @@
   }
   async function install() {
     if (!selected || !tag || installing || releaseRelation === 'older' || releaseRelation === 'current') return;
+    onbusy?.(true);
     installing = true; versionError = ''; progress = null;
     let unlisten: (() => void) | null = null;
     try {
@@ -163,6 +166,7 @@
       if (alive) versionError = getAppErrorInfo(reason, '在线安装失败').message;
     } finally {
       unlisten?.();
+      onbusy?.(false);
       if (alive) installing = false;
     }
   }
@@ -223,7 +227,7 @@
       </div>
       <div class="plugin-release-scroll">
         <section class="plugin-release-hero">
-          <div class="plugin-icon release-hero-icon"><Puzzle size={20} /></div>
+          <PluginIcon png={installedById.get(selected.id)?.icon_png} size={42} />
           <div class="release-hero-copy">
             <div class="release-hero-title">
               <strong>{selected.name}</strong>
@@ -453,14 +457,14 @@
         <div class="plugins-collection" class:card-view={viewMode === 'card'} class:list-view={viewMode === 'list'}>
           {#each filtered as plugin (plugin.id)}
             <article class="plugin-card">
-              <div class="plugin-card-heading"><div class="plugin-icon"><Puzzle size={18} /></div><div class="plugin-identity"><strong title={plugin.name}>{plugin.name}</strong><span class="plugin-meta" title={`发布者 ${plugin.publisher.id}`}>发布者 {plugin.publisher.id}</span></div>{#if installedById.has(plugin.id)}<span class="plugin-status authorized" title={`已安装 ${installedById.get(plugin.id)?.version}`}>已安装 {installedById.get(plugin.id)?.version}</span>{/if}</div>
+              <div class="plugin-card-heading"><PluginIcon png={installedById.get(plugin.id)?.icon_png} /><div class="plugin-identity"><strong title={plugin.name}>{plugin.name}</strong><span class="plugin-meta" title={`发布者 ${plugin.publisher.id}`}>发布者 {plugin.publisher.id}</span></div>{#if installedById.has(plugin.id)}<span class="plugin-status authorized" title={`已安装 ${installedById.get(plugin.id)?.version}`}>已安装 {installedById.get(plugin.id)?.version}</span>{/if}</div>
               <p class="plugin-description" title={plugin.description}>{plugin.description}</p>
               <div class="plugin-card-actions">
                 <Button size="sm" variant="ghost" class="mr-auto" onclick={async () => {
                   try { await openUrl(plugin.repository); }
                   catch (reason) { error = getAppErrorInfo(reason, '无法打开插件仓库').message; }
                 }}><ExternalLink size={13} />仓库</Button>
-                {#if installedById.has(plugin.id)}<Button size="sm" variant="outline" disabled={disabled || installing} onclick={onmanage}>管理插件</Button>{/if}
+                {#if installedById.has(plugin.id)}<Button size="sm" variant="outline" disabled={disabled || installing} onclick={() => onmanage(plugin.id)}>管理插件</Button>{/if}
                 <Button size="sm" variant={installedById.has(plugin.id) ? 'outline' : 'default'} disabled={disabled || installing} onclick={() => choose(plugin)}><Download size={14} />{installedById.has(plugin.id) ? '版本管理' : '查看版本'}</Button>
               </div>
             </article>
@@ -476,9 +480,9 @@
   .error { color: var(--destructive); }
   .plugin-catalog { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; }
   .plugin-catalog.is-market-list { height: min(540px, calc(100dvh - 170px)); }
-  .plugin-catalog-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; padding: 0 0 12px; border-bottom: 1px solid var(--border); }
+  .plugin-catalog-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; padding: 0 0 12px; border-bottom: 1px solid var(--border); }
   .plugin-catalog-toolbar > div:first-child { display: grid; gap: 2px; min-width: 0; }
-  .plugin-catalog-toolbar strong { font-size: 12.5px; font-weight: 600; color: var(--foreground); }
+  .plugin-catalog-toolbar strong { font-size: 16px; font-weight: 600; color: var(--foreground); }
   .plugin-catalog-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: none; -ms-overflow-style: none; padding: 12px 2px 2px; }
   .plugin-catalog-scroll::-webkit-scrollbar { display: none; width: 0; height: 0; }
   .plugin-release-workspace { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; flex: 1; min-height: 0; overflow: hidden; }
@@ -486,7 +490,6 @@
   .plugin-release-scroll { display: flex; flex-direction: column; gap: 16px; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: none; -ms-overflow-style: none; padding: 16px 2px 14px; }
   .plugin-release-scroll::-webkit-scrollbar { display: none; width: 0; height: 0; }
   .plugin-release-hero { display: flex; align-items: flex-start; gap: 14px; }
-  .release-hero-icon { width: 44px; height: 44px; border-radius: 11px; border: 1px solid color-mix(in srgb, var(--border) 75%, transparent); }
   .release-hero-copy { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
   .release-hero-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
   .release-hero-title strong { font-size: 16px; font-weight: 600; color: var(--foreground); line-height: 1.25; }

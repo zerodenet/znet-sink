@@ -40,6 +40,7 @@ export interface PluginConfiguration {
   configured: boolean;
 }
 export interface PluginComponent {
+  icon_png?: string;
   plugin_id: string; name: string; description?: string; component_id: string; version: string; publisher: string;
   repository?: string; homepage?: string | null; documentation?: string | null; license?: string; surfaces?: string[];
   review: PluginReview | null; enabled: boolean; permission_review_required?: boolean; running: boolean; blocked: string | null;
@@ -106,7 +107,7 @@ export const pluginApi = {
   page: (pluginId: string, pageId: string) => invoke<string>('plugins_page', { pluginId, pageId }),
   pageDocument: (pluginId:string,pageId:string)=>invoke<PluginPageDocument>('plugins_page_document',{pluginId,pageId}),
   pageClose: (documentReview:string)=>invoke<void>('plugins_page_close',{documentReview}),
-  pageCheck: (documentReview:string)=>invoke<void>('plugins_page_check',{documentReview}),
+  pageCheck: (documentReview:string,renew=false)=>invoke<void>('plugins_page_check',{documentReview,renew}),
   pageConfigure: (documentReview:string,review:PluginReview,values:Record<string,string>)=>invoke<PluginSnapshot>('plugins_page_configure',{documentReview,review,values}),
   pageInvoke: (documentReview:string,review:PluginReview,action:string,payload:unknown)=>invoke<unknown>('plugins_page_invoke',{documentReview,review,action,payload}),
   pageSdk: <T>(documentReview:string,review:PluginReview,call:PluginSdkCall)=>invoke<PluginSdkReply<T>>('plugins_page_sdk_call',{documentReview,review,call}),

@@ -139,6 +139,39 @@ test('file cancellation preserves the page, actual picker path is host-bound and
     'budget_exceeded:',
   );
 });
+test('visible notifications keep the active document and reading position', async ({ page }) => {
+  await open(page);
+  const result = frame(page).locator('#result');
+  await result.evaluate(node => { node.textContent = 'reading'; });
+  await page.getByRole('button', { name: 'Foreground', exact: true }).click();
+  await page.getByRole('button', { name: 'Foreground', exact: true }).click();
+  await expect(result).toHaveText('reading', {timeout: 1500});
+  expect(await counters(page)).toMatchObject({ documents: 1, closes: 0, snapshots: 0 });
+});
+
+test('only the same reviewed page can resume its in-memory route', async ({ page }) => {
+  await open(page);
+  const result = frame(page).locator('#result');
+  const resume = async () => {
+    await page.getByRole('button', {name: 'Background', exact: true}).click();
+    await expect(page.locator('iframe')).toHaveCount(0);
+    await page.getByRole('button', {name: 'Foreground', exact: true}).click();
+    await expect(result).toHaveText('ready');
+    return result.evaluate(() => (window as any).znetPlugin.navigation.initial());
+  };
+  await result.evaluate(() => (window as any).znetPlugin.navigation.remember('detail.item', '12'));
+  expect(await resume()).toEqual({route: 'detail.item', reference: '12', resumed: true});
+  expect(await result.evaluate(() => (window as any).znetPlugin.navigation.remember('https://invalid/').catch((error: Error & {code:string}) => error.code))).toBe('invalid_request');
+  await result.evaluate(() => (window as any).znetPlugin.navigation.remember(null));
+  expect(await resume()).toBeNull();
+  await result.evaluate(() => (window as any).znetPlugin.navigation.remember('detail.item', '13'));
+  await page.getByRole('button', {name: 'Background', exact: true}).click();
+  await page.getByRole('button', {name: 'New revision'}).click();
+  await page.getByRole('button', {name: 'Foreground', exact: true}).click();
+  await expect(result).toHaveText('ready');
+  expect(await result.evaluate(() => (window as any).znetPlugin.navigation.initial())).toBeNull();
+});
+
 test('background closes the old channel before authoritative foreground snapshot and new document', async ({
   page,
 }) => {
@@ -680,4 +713,18 @@ test('a genuine replacement cannot invoke with a known channel or receive old na
   });
   expect((await counters(page)).closes).toBe(1);
   expect((await counters(page)).invokes).toBe(1);
+});
+
+test('foreground idle renews the original document without remount or replay', async ({ page }) => {
+  await page.clock.install();
+  await open(page);
+  await frame(page).locator('#normal').click();
+  await expect(frame(page).locator('#result')).toContainText('document-1');
+  for (let i = 1; i <= 2; i++) {
+    await page.clock.fastForward(600_000);
+    await expect.poll(async () => (await counters(page)).renewals).toBe(i);
+  }
+  expect(await counters(page)).toMatchObject({ documents: 1, closes: 0, invokes: 1 });
+  await frame(page).locator('#normal').click();
+  await expect.poll(async () => (await counters(page)).invokes).toBe(2);
 });

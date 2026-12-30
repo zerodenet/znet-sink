@@ -151,6 +151,9 @@ fn document_budget_expiry_and_host_shutdown_fail_closed_without_new_lease() {
         .unwrap()
         .deadline = Instant::now();
     assert!(host.page_check(&manager, &doc.document_review).is_err());
+    assert!(host
+        .page_keep_alive(&manager, &doc.document_review)
+        .is_err());
     let doc = &docs[2];
     let review = doc.components[0].review.as_ref().unwrap();
     let (binding, lease) = host
@@ -479,4 +482,32 @@ fn typed_host_codes_never_copy_arbitrary_messages_or_details() {
         assert!(failure.field_path.is_none());
         assert!(failure.retry_after_ms.is_none());
     }
+}
+
+#[test]
+fn visible_document_renewal_preserves_original_authority_and_lease_deadlines() {
+    let (_root, host, manager) = setup();
+    let doc = host
+        .page_document(&manager, "org.example.page", "manage")
+        .unwrap();
+    let token = &doc.document_review;
+    let review = doc.components[0].review.as_ref().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    host.page_documents
+        .documents
+        .lock()
+        .unwrap()
+        .get_mut(token)
+        .unwrap()
+        .deadline = deadline;
+    let (mut captured, lease) = host.page_lease(&manager, token, review, &call()).unwrap();
+    host.page_keep_alive(&manager, token).unwrap();
+    assert!(host.page_documents.get(token).unwrap().deadline > deadline);
+    assert_eq!(captured.deadline, deadline);
+    captured.deadline = Instant::now();
+    assert!(captured.check_lease(&lease, Some(&call().request)).is_err());
+    host.page_check(&manager, token).unwrap();
+    host.revoke_permissions(&manager, &review.key).unwrap();
+    assert!(host.page_keep_alive(&manager, token).is_err());
+    assert!(host.page_lease(&manager, token, review, &call()).is_err());
 }

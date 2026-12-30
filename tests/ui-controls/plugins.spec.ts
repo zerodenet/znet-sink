@@ -4,10 +4,10 @@ async function openInstalledPlugin(page: Page) {
   await expect(entry).toBeVisible();
   await entry.click();
 }
-async function fixture(page: Page, discover = false, count = 1, configurable = false, duplicateCatalog = false, initialInstalled = true, installedVersion = '1.0.0', foundation = false, componentCount = 1, permissionExpansion = false, managementPage = false, options: { enabled?: boolean; previouslyAuthorized?: boolean; removal?: boolean; noRelease?: boolean; marketUnavailable?: boolean } = {}) {
+async function fixture(page: Page, discover = false, count = 1, configurable = false, duplicateCatalog = false, initialInstalled = true, installedVersion = '1.0.0', foundation = false, componentCount = 1, permissionExpansion = false, managementPage = false, options: { icon?: string; enabled?: boolean; previouslyAuthorized?: boolean; removal?: boolean; noRelease?: boolean; marketUnavailable?: boolean } = {}) {
   await page.addInitScript(({ count, configurable, duplicateCatalog, initialInstalled, installedVersion, foundation, componentCount, permissionExpansion, managementPage, options }) => {
     const component = {
-      plugin_id: 'org.example.plugin', name: '示例插件', description: '这是用于验证独立插件详情页的说明。', component_id: foundation ? 'foundation' : 'identity', version: installedVersion, publisher: 'example',
+      icon_png: options.icon, plugin_id: 'org.example.plugin', name: '示例插件', description: '这是用于验证独立插件详情页的说明。', component_id: foundation ? 'foundation' : 'identity', version: installedVersion, publisher: 'example',
       repository: 'https://github.com/example/plugin', documentation: 'https://github.com/example/plugin/blob/main/README.md', homepage: null, license: 'MIT', surfaces: [],
       review: { key: 'org.example.plugin/identity', identity: 'digest', registration: 1, revision: 0 },
       permissions: foundation ? [] : [
@@ -33,7 +33,7 @@ async function fixture(page: Page, discover = false, count = 1, configurable = f
     let snapshotCalls = 0;
     let pageLoads = 0;
     const calls: Array<{ command: string; args: any }> = [];
-    const state = () => structuredClone({ checked: true, components: installed ? components : [], pages: installed && managementPage ? [{ plugin_id: component.plugin_id, id: 'manage', title: 'Connect 管理', kind: 'management' }] : [], notices: [] });
+    const state = () => structuredClone({ checked: true, components: installed ? components : [], pages: installed && managementPage ? [{ plugin_id: component.plugin_id, id: 'manage', title: '示例插件 管理', kind: 'management' }] : [], notices: [] });
     Object.assign(window, {
       __pluginFixture: {
         revoke: () => { component.review.revision++; component.enabled = false; },
@@ -45,7 +45,7 @@ async function fixture(page: Page, discover = false, count = 1, configurable = f
       __TAURI_INTERNALS__: { invoke: async (command: string, args: any) => {
         if (command === 'plugins_catalog') {
           if (options.marketUnavailable) throw new Error('市场暂不可用');
-          const catalog = Array.from({ length: count }, (_, index) => ({ id: index === 0 ? component.plugin_id : `org.example.plugin${index}`, name: index === 0 ? '在线示例' : `插件 ${index + 1}`, description: 'Connects compatible subscription providers and clients for device authorization, managed subscription synchronization, and read-only provider messages.', publisher: { id: 'example' }, repository: 'https://github.com/example/plugin', surfaces: configurable ? ['settings'] : [] }));
+          const catalog = Array.from({ length: count }, (_, index) => ({ id: index === 0 ? component.plugin_id : `org.example.plugin${index}`, name: index === 0 ? '在线示例' : `插件 ${index + 1}`, description: 'A sample extension for browsing, filtering, and organizing a collection of local documents, with customizable display and search settings.', publisher: { id: 'example' }, repository: 'https://github.com/example/plugin', surfaces: configurable ? ['settings'] : [] }));
           return duplicateCatalog ? [...catalog, catalog[0]] : catalog;
         }
         if (command === 'plugins_releases') return options.noRelease ? [] : [{ tag_name: 'v2.0.0-beta', channel: 'dev', prerelease: true, body: '预发布说明' }, { tag_name: 'v1.1.0', channel: 'stable', prerelease: false, body: '稳定版本说明', html_url: 'https://github.com/example/plugin/releases/tag/v1.1.0' }];
@@ -94,7 +94,7 @@ async function fixture(page: Page, discover = false, count = 1, configurable = f
         if (command === 'plugins_page_check' || command === 'plugins_page_close') return;
         if (command === 'plugins_page_document') {
           pageLoads++;
-          const html = `<!doctype html><html><body><main data-znet-layout="settings"><nav data-znet-settings-nav><div data-znet-nav-title>Connect</div><button data-znet-settings-item aria-current="step">来源</button></nav><section data-znet-settings-content><header data-znet-page-header><h1>Connect 管理</h1></header><div data-znet-panel><output id="config">正在读取配置</output><label data-znet-field><span>来源名称</span><input aria-label="来源名称" /></label><button id="login" data-variant="primary">登录并同步</button><button id="usage">更新用量</button><button id="usage-error">验证错误</button><output id="result"></output><output id="host-error"></output></div></section></main><script>(async()=>{const value=await znetPlugin.configuration.get('identity');document.getElementById('config').textContent='配置 '+value.path})().catch(error=>{document.getElementById('config').textContent=error.message});document.getElementById('login').onclick=async()=>{await znetPlugin.storage.putJson('identity','state','device/session',{credential:'remote-issued'});const value=await znetPlugin.invoke('identity','login',{account:'demo'});document.getElementById('result').textContent='订阅 '+value.subscriptions.length};document.getElementById('usage').onclick=async()=>{const value=await znetPlugin.subscriptions.updateMetadata('identity','https://example.com','1',{usedBytes:123,totalBytes:1000,expireAtUnixMs:1800000000000});document.getElementById('result').textContent='用量 '+value.usedBytes};document.getElementById('usage-error').onclick=async()=>{try{await znetPlugin.subscriptions.updateMetadata('identity','https://example.com','bad',{usedBytes:123,totalBytes:0,expireAtUnixMs:1800000000000})}catch(error){document.getElementById('host-error').textContent=JSON.stringify({code:error.code,message:error.message,fieldPath:error.fieldPath,diagnostics:error.diagnostics,retryAfterMs:error.retryAfterMs})}}</script></body></html>`;
+          const html = `<!doctype html><html><body><main data-znet-layout="settings"><nav data-znet-settings-nav><div data-znet-nav-title>示例插件</div><button data-znet-settings-item aria-current="step">来源</button></nav><section data-znet-settings-content><header data-znet-page-header><h1>示例插件 管理</h1></header><div data-znet-panel><output id="config">正在读取配置</output><label data-znet-field><span>来源名称</span><input aria-label="来源名称" /></label><button id="login" data-variant="primary">登录并同步</button><button id="usage">更新用量</button><button id="usage-error">验证错误</button><output id="result"></output><output id="host-error"></output></div></section></main><script>(async()=>{const value=await znetPlugin.configuration.get('identity');document.getElementById('config').textContent='配置 '+value.path})().catch(error=>{document.getElementById('config').textContent=error.message});document.getElementById('login').onclick=async()=>{await znetPlugin.storage.putJson('identity','state','device/session',{credential:'remote-issued'});const value=await znetPlugin.invoke('identity','login',{account:'demo'});document.getElementById('result').textContent='订阅 '+value.subscriptions.length};document.getElementById('usage').onclick=async()=>{const value=await znetPlugin.subscriptions.updateMetadata('identity','https://example.com','1',{usedBytes:123,totalBytes:1000,expireAtUnixMs:1800000000000});document.getElementById('result').textContent='用量 '+value.usedBytes};document.getElementById('usage-error').onclick=async()=>{try{await znetPlugin.subscriptions.updateMetadata('identity','https://example.com','bad',{usedBytes:123,totalBytes:0,expireAtUnixMs:1800000000000})}catch(error){document.getElementById('host-error').textContent=JSON.stringify({code:error.code,message:error.message,fieldPath:error.fieldPath,diagnostics:error.diagnostics,retryAfterMs:error.retryAfterMs})}}</script></body></html>`;
           return {plugin_id:component.plugin_id,page_id:'manage',html,document_review:'signed-document',components:structuredClone(components)};
         }
         if (command === 'plugins_storage_put' || command === 'plugins_invoke' || command === 'plugins_page_invoke') {
@@ -317,10 +317,11 @@ test('a signed plugin management page owns its workflow through the bound host s
   await openInstalledPlugin(page);
   await expect(page.locator('.plugin-detail-hero')).toHaveCount(0);
   const detailToolbar = page.locator('.plugin-detail-toolbar');
-  await expect(detailToolbar.getByRole('radio', { name: '管理' })).toBeVisible();
-  await expect(detailToolbar.getByRole('switch')).toBeVisible();
-  const frame = page.frameLocator('iframe[title="Connect 管理"]');
-  await expect(frame.getByRole('heading', { name: 'Connect 管理' })).toBeVisible();
+  await expect(detailToolbar.getByRole('radio', { name: '打开插件' })).toBeVisible();
+  await expect(detailToolbar.getByRole('switch')).toHaveCount(0);
+  await expect(page.locator('.plugin-page-source')).toHaveCount(0);
+  const frame = page.frameLocator('iframe[title="示例插件 管理"]');
+  await expect(frame.getByRole('heading', { name: '示例插件 管理' })).toBeVisible();
   await expect(frame.getByText('配置 direct', { exact: true })).toBeVisible();
   await expect(frame.locator('style[data-znet-plugin-ui="1"]')).toHaveCount(1);
   await expect(frame.locator('[data-znet-panel]')).toHaveCSS('border-radius', '10px');
@@ -582,8 +583,8 @@ test('small plugin windows keep catalog and permission actions reachable', async
 test('plugin management page syncs live light and dark theme switches without reloading', async ({ page }) => {
   await fixture(page, false, 1, true, false, true, '1.0.0', false, 1, false, true, { enabled: true });
   await openInstalledPlugin(page);
-  const frame = page.frameLocator('iframe[title="Connect 管理"]');
-  await expect(frame.getByRole('heading', { name: 'Connect 管理' })).toBeVisible();
+  const frame = page.frameLocator('iframe[title="示例插件 管理"]');
+  await expect(frame.getByRole('heading', { name: '示例插件 管理' })).toBeVisible();
   await expect(frame.locator('html')).toHaveAttribute('data-znet-theme', 'light');
   await expect(frame.locator('html')).not.toHaveClass(/dark/);
 
@@ -609,18 +610,18 @@ for (const theme of ['light', 'dark'] as const) {
       const state = () => ({
         checked: true,
         components: installed ? [{
-          plugin_id: 'org.zerodenet.connect.znet-sink',
-          name: 'Connect',
-          description: 'Connects compatible subscription providers and clients for device authorization, managed subscription synchronization, and read-only provider messages.',
-          component_id: 'connect',
+          plugin_id: 'org.example.reader',
+          name: 'Reader',
+          description: 'A sample extension for browsing, filtering, and organizing a collection of local documents, with customizable display and search settings.',
+          component_id: 'reader',
           version: '0.0.2-dev.202612290305',
-          publisher: 'zerodenet',
-          repository: 'https://github.com/zerodenet/connect',
+          publisher: 'example',
+          repository: 'https://github.com/example/reader',
           documentation: null,
           homepage: null,
           license: 'MPL-2.0',
           surfaces: ['znet-sink.ui.management.v1'],
-          review: { key: 'org.zerodenet.connect.znet-sink/connect', identity: 'digest', registration: 1, revision: 0 },
+          review: { key: 'org.example.reader/reader', identity: 'digest', registration: 1, revision: 0 },
           permissions: [{ request: { capability: 'plugin.self.read', scope: 'self' }, required: true, supported: true, granted: false }],
           enabled: false,
           permission_review_required: true,
@@ -638,11 +639,11 @@ for (const theme of ['light', 'dark'] as const) {
             if (command === 'plugins_supported') return true;
             if (command === 'plugins_snapshot' || command === 'plugins_refresh') return state();
             if (command === 'plugins_catalog') return [{
-              id: 'org.zerodenet.connect.znet-sink',
-              name: 'Connect',
-              description: 'Connects compatible subscription providers and clients for device authorization, managed subscription synchronization, and read-only provider messages.',
-              publisher: { id: 'zerodenet' },
-              repository: 'https://github.com/zerodenet/connect',
+              id: 'org.example.reader',
+              name: 'Reader',
+              description: 'A sample extension for browsing, filtering, and organizing a collection of local documents, with customizable display and search settings.',
+              publisher: { id: 'example' },
+              repository: 'https://github.com/example/reader',
               surfaces: ['znet-sink.ui.management.v1'],
               capabilities: ['plugin.self.read', 'subscriptions.manage'],
             }];
@@ -656,11 +657,11 @@ for (const theme of ['light', 'dark'] as const) {
                 prerelease: true,
                 published_at: `2026-12-${day}T03:05:00Z`,
                 body: index === 1 ? '修复设备授权重试边界问题。' : '',
-                html_url: `https://github.com/zerodenet/connect/releases/tag/${tag}`,
+                html_url: `https://github.com/example/reader/releases/tag/${tag}`,
               };
             });
             if (command === 'plugins_preview_release') return {
-              plugin_id: 'org.zerodenet.connect.znet-sink',
+              plugin_id: 'org.example.reader',
               current_version: null,
               candidate_version: '0.0.2-dev.202612290305',
               candidate_digest: 'digest',
@@ -720,7 +721,7 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(modal.getByRole('progressbar')).toBeVisible();
     await page.evaluate(() => window.dispatchEvent(new CustomEvent('plugin:download-progress', {
       detail: {
-        pluginId: 'org.zerodenet.connect.znet-sink',
+        pluginId: 'org.example.reader',
         tag: 'v0.0.2-dev.202612290305',
         state: 'verifying',
         percent: 100,
@@ -758,3 +759,45 @@ for (const theme of ['light', 'dark'] as const) {
     await page.screenshot({ path: testInfo.outputPath(`preview-installed-card-${theme}.png`) });
   });
 }
+
+
+test('library opens marketplace inline and returns to the installed filter', async ({page}) => {
+  await fixture(page, true, 8);
+  const library = page.getByRole('navigation', {name:'插件中心'});
+  await page.getByRole('textbox',{name:'搜索已安装插件'}).fill('示例');
+  await library.getByRole('button',{name:'插件市场'}).click();
+  const market = page.getByRole('region',{name:'插件市场'});
+  await expect(market.getByRole('article')).toHaveCount(8);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect.poll(() => market.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await library.getByRole('button',{name:'已安装', exact:true}).click();
+  await expect(page.getByRole('textbox',{name:'搜索已安装插件'})).toHaveValue('示例');
+});
+
+test('a signed workspace can open directly and keeps authority controls outside the guest', async ({page}) => {
+  await fixture(page, false, 1, true, false, true, '1.0.0', false, 1, false, true, {enabled:true});
+  await page.getByRole('button', {name:'打开',exact:true}).click();
+  await expect(page.locator('iframe')).toHaveAttribute('sandbox','allow-scripts');
+  await page.getByRole('radio',{name:'权限',exact:true}).click();
+  await expect(page.locator('.plugin-master-switch').getByRole('switch')).toBeVisible();
+  await expect(page.locator('iframe')).toHaveCount(0);
+});
+
+test('local shortcut opens one review and cancellation returns to installed plugins', async ({ page }) => {
+  await fixture(page, false, 1, false, false, false);
+  await page.getByRole('button', { name: '本地安装', exact: true }).click();
+  const review = page.getByRole('dialog');
+  await expect(review.getByText('确认本地插件来源')).toBeVisible();
+  await review.getByRole('button', { name: '返回已安装' }).click();
+  await expect(review).toHaveCount(0);
+  await expect(page.getByText('还没有已安装的插件')).toBeVisible();
+});
+
+test('a stopped plugin with a signed icon opens its host controls before the guest', async ({ page }) => {
+  const icon = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  await fixture(page, false, 1, false, false, true, '1.0.0', false, 1, false, true, { icon, previouslyAuthorized: true });
+  await expect(page.locator('.installed-plugin-card img')).toHaveAttribute('src', 'data:image/png;base64,' + icon);
+  await openInstalledPlugin(page);
+  await expect(page.locator('.plugin-master-switch').getByRole('switch')).toBeVisible();
+  await expect(page.locator('iframe')).toHaveCount(0);
+});

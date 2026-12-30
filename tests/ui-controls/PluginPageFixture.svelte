@@ -45,6 +45,7 @@
   let components = $state([structuredClone(initial)]);
   let route = $state(null);
   let documents = $state(0),
+    renewals = $state(0),
     closes = $state(0),
     invokes = $state(0),
     sdkCalls = $state(0),
@@ -144,7 +145,8 @@
         closes++;
       }
     },
-    async pageCheck(token: string) {
+    async pageCheck(token: string, renew = false) {
+      if (renew) renewals++;
       check(token);
     },
     async pageConfigure(
@@ -282,6 +284,7 @@
   <output aria-label="Host counters"
     >{JSON.stringify({
       documents,
+      renewals,
       closes,
       invokes,
       sdkCalls,
