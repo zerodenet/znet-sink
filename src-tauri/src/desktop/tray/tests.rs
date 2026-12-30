@@ -869,3 +869,292 @@ fn failed_native_setter_never_poisons_cache_and_in_flight_click_wins_epoch() {
         assert_eq!(steady, TrayMenuDiff::default());
     }
 }
+
+#[test]
+fn concurrent_out_of_order_commits_recalibrate_both_check_items_and_fields() {
+    use super::{TrayMenuApplied, TrayMenuDiff, TrayMenuSnapshot, TrayMenuState};
+
+    fn make_snapshot(
+        system_proxy_checked: bool,
+        tun_checked: bool,
+        status_text: &str,
+    ) -> TrayMenuSnapshot {
+        TrayMenuSnapshot {
+            status_text: status_text.to_string(),
+            profile_text: "当前配置：默认".to_string(),
+            toggle_proxy_text: "关闭代理",
+            toggle_proxy_enabled: true,
+            system_proxy_text: "系统代理",
+            system_proxy_checked,
+            system_proxy_enabled: true,
+            tun_text: "TUN 模式",
+            tun_checked,
+            tun_enabled: true,
+            restart_core_enabled: true,
+            rate_style: TrayRateStyle {
+                routing: Some(TrayRoutingMode::Rule),
+                capture: TrayCaptureMode::SystemProxy,
+            },
+        }
+    }
+
+    fn applied_from(diff: &TrayMenuDiff) -> TrayMenuApplied {
+        TrayMenuApplied {
+            status_text: diff.status_text.is_some(),
+            profile_text: diff.profile_text.is_some(),
+            toggle_proxy_text: diff.toggle_proxy_text.is_some(),
+            toggle_proxy_enabled: diff.toggle_proxy_enabled.is_some(),
+            system_proxy_text: diff.system_proxy_text.is_some(),
+            system_proxy_checked: diff.system_proxy_checked.is_some(),
+            system_proxy_enabled: diff.system_proxy_enabled.is_some(),
+            tun_text: diff.tun_text.is_some(),
+            tun_checked: diff.tun_checked.is_some(),
+            tun_enabled: diff.tun_enabled.is_some(),
+            restart_core_enabled: diff.restart_core_enabled.is_some(),
+            rate_style: diff.rate_style.is_some(),
+        }
+    }
+
+    fn sync_once(
+        state: &mut TrayMenuState,
+        snap: &TrayMenuSnapshot,
+        native_sys: &mut bool,
+        native_tun: &mut bool,
+        native_status: &mut String,
+    ) -> TrayMenuDiff {
+        let (diff, versions) = state.diff(snap);
+        if let Some(v) = diff.system_proxy_checked {
+            *native_sys = v;
+        }
+        if let Some(v) = diff.tun_checked {
+            *native_tun = v;
+        }
+        if let Some(ref s) = diff.status_text {
+            *native_status = s.clone();
+        }
+        let applied = applied_from(&diff);
+        state.commit_applied(snap, &applied, versions);
+        diff
+    }
+
+    for item_id in ["toggle_system_proxy", "toggle_tun"] {
+        for initial_b in [false, true] {
+            let snap_for = |val: bool| {
+                make_snapshot(
+                    if item_id == "toggle_system_proxy" {
+                        val
+                    } else {
+                        false
+                    },
+                    if item_id == "toggle_tun" { val } else { false },
+                    "状态：规则模式 · 系统代理运行中",
+                )
+            };
+
+            // Case 1 (Cross-click late write & late commit):
+            // click 1 -> A diff(b) -> click 2 -> B writes & commits !b ->
+            // A late-writes b to OS and late-commits -> next reconcile(!b) MUST
+            // correct OS to !b once, then 100 steady reconciles emit 0 writes.
+            {
+                let mut state = TrayMenuState::initial();
+                let (mut native_sys, mut native_tun) = (false, false);
+                let mut native_status = String::new();
+                let snap_b = snap_for(initial_b);
+                let snap_not_b = snap_for(!initial_b);
+                let _ = sync_once(
+                    &mut state,
+                    &snap_b,
+                    &mut native_sys,
+                    &mut native_tun,
+                    &mut native_status,
+                );
+
+                // Click 1 invalidates and flips OS.
+                if item_id == "toggle_system_proxy" {
+                    native_sys = !native_sys;
+                } else {
+                    native_tun = !native_tun;
+                }
+                state.invalidate_check_item(item_id);
+                let (diff_a, versions_a) = state.diff(&snap_b);
+
+                // Click 2 invalidates and flips OS again; B writes and commits !b.
+                if item_id == "toggle_system_proxy" {
+                    native_sys = !native_sys;
+                } else {
+                    native_tun = !native_tun;
+                }
+                state.invalidate_check_item(item_id);
+                let _ = sync_once(
+                    &mut state,
+                    &snap_not_b,
+                    &mut native_sys,
+                    &mut native_tun,
+                    &mut native_status,
+                );
+
+                // Late A now writes stale b to OS and late-commits.
+                if let Some(v) = diff_a.system_proxy_checked {
+                    native_sys = v;
+                }
+                if let Some(v) = diff_a.tun_checked {
+                    native_tun = v;
+                }
+                let applied_a = applied_from(&diff_a);
+                state.commit_applied(&snap_b, &applied_a, versions_a);
+
+                // OS currently shows stale b; next reconcile for !b must repair it once.
+                let repair = sync_once(
+                    &mut state,
+                    &snap_not_b,
+                    &mut native_sys,
+                    &mut native_tun,
+                    &mut native_status,
+                );
+                if item_id == "toggle_system_proxy" {
+                    assert_eq!(repair.system_proxy_checked, Some(!initial_b));
+                    assert_eq!(native_sys, !initial_b);
+                } else {
+                    assert_eq!(repair.tun_checked, Some(!initial_b));
+                    assert_eq!(native_tun, !initial_b);
+                }
+                for _ in 0..100 {
+                    assert_eq!(
+                        sync_once(
+                            &mut state,
+                            &snap_not_b,
+                            &mut native_sys,
+                            &mut native_tun,
+                            &mut native_status,
+                        ),
+                        TrayMenuDiff::default()
+                    );
+                }
+            }
+
+            // Case 2 (Same-epoch interleaved host A and frontend B):
+            // click 1 -> host A diff(!b) & writes !b (uncommitted) ->
+            // frontend B diff(b), writes b & commits b -> host A commits !b ->
+            // next reconcile(!b) MUST repair OS (which holds B's b) to !b once,
+            // then 100 steady reconciles emit 0 writes.
+            {
+                let mut state = TrayMenuState::initial();
+                let (mut native_sys, mut native_tun) = (false, false);
+                let mut native_status = String::new();
+                let snap_b = snap_for(initial_b);
+                let snap_not_b = snap_for(!initial_b);
+                let _ = sync_once(
+                    &mut state,
+                    &snap_b,
+                    &mut native_sys,
+                    &mut native_tun,
+                    &mut native_status,
+                );
+
+                // Single click invalidates cache.
+                if item_id == "toggle_system_proxy" {
+                    native_sys = !native_sys;
+                } else {
+                    native_tun = !native_tun;
+                }
+                state.invalidate_check_item(item_id);
+
+                // Host A takes diff(!b) and writes !b to OS without committing yet.
+                let (diff_a, versions_a) = state.diff(&snap_not_b);
+                if let Some(v) = diff_a.system_proxy_checked {
+                    native_sys = v;
+                }
+                if let Some(v) = diff_a.tun_checked {
+                    native_tun = v;
+                }
+
+                // Frontend B takes diff(b) at the same version, writes b to OS, and commits b.
+                let _ = sync_once(
+                    &mut state,
+                    &snap_b,
+                    &mut native_sys,
+                    &mut native_tun,
+                    &mut native_status,
+                );
+
+                // Host A now commits its earlier !b write; version mismatch clears cache to None.
+                let applied_a = applied_from(&diff_a);
+                state.commit_applied(&snap_not_b, &applied_a, versions_a);
+
+                // OS still shows b from B; next reconcile(!b) must repair OS once.
+                let repair = sync_once(
+                    &mut state,
+                    &snap_not_b,
+                    &mut native_sys,
+                    &mut native_tun,
+                    &mut native_status,
+                );
+                if item_id == "toggle_system_proxy" {
+                    assert_eq!(repair.system_proxy_checked, Some(!initial_b));
+                    assert_eq!(native_sys, !initial_b);
+                } else {
+                    assert_eq!(repair.tun_checked, Some(!initial_b));
+                    assert_eq!(native_tun, !initial_b);
+                }
+                for _ in 0..100 {
+                    assert_eq!(
+                        sync_once(
+                            &mut state,
+                            &snap_not_b,
+                            &mut native_sys,
+                            &mut native_tun,
+                            &mut native_status,
+                        ),
+                        TrayMenuDiff::default()
+                    );
+                }
+            }
+        }
+    }
+
+    // Case 3: Interleaved non-checked field (status_text) also resets to unknown on version conflict.
+    {
+        let mut state = TrayMenuState::initial();
+        let (mut native_sys, mut native_tun) = (false, false);
+        let mut native_status = String::new();
+        let snap_a = make_snapshot(true, false, "状态：运行中 A");
+        let snap_b = make_snapshot(true, false, "状态：运行中 B");
+
+        let (diff_a, versions_a) = state.diff(&snap_a);
+        let _ = sync_once(
+            &mut state,
+            &snap_b,
+            &mut native_sys,
+            &mut native_tun,
+            &mut native_status,
+        );
+        if let Some(ref text) = diff_a.status_text {
+            native_status = text.clone();
+        }
+        let applied_a = applied_from(&diff_a);
+        state.commit_applied(&snap_a, &applied_a, versions_a);
+
+        // Next reconcile for snap_b repairs status_text back to B, then steady 0.
+        let repair = sync_once(
+            &mut state,
+            &snap_b,
+            &mut native_sys,
+            &mut native_tun,
+            &mut native_status,
+        );
+        assert_eq!(repair.status_text.as_deref(), Some("状态：运行中 B"));
+        assert_eq!(native_status, "状态：运行中 B");
+        for _ in 0..100 {
+            assert_eq!(
+                sync_once(
+                    &mut state,
+                    &snap_b,
+                    &mut native_sys,
+                    &mut native_tun,
+                    &mut native_status,
+                ),
+                TrayMenuDiff::default()
+            );
+        }
+    }
+}

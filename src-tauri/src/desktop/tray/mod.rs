@@ -100,9 +100,68 @@ pub(super) struct TrayMenuSnapshot {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct TrayMenuEpochs {
+pub(super) struct TrayMenuVersions {
+    pub(super) status_text: u64,
+    pub(super) profile_text: u64,
+    pub(super) toggle_proxy_text: u64,
+    pub(super) toggle_proxy_enabled: u64,
+    pub(super) system_proxy_text: u64,
     pub(super) system_proxy_checked: u64,
+    pub(super) system_proxy_enabled: u64,
+    pub(super) tun_text: u64,
     pub(super) tun_checked: u64,
+    pub(super) tun_enabled: u64,
+    pub(super) restart_core_enabled: u64,
+    pub(super) rate_style: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CachedField<T> {
+    value: Option<T>,
+    version: u64,
+}
+
+impl<T: PartialEq> CachedField<T> {
+    fn known(value: T) -> Self {
+        Self {
+            value: Some(value),
+            version: 0,
+        }
+    }
+
+    fn unknown() -> Self {
+        Self {
+            value: None,
+            version: 0,
+        }
+    }
+
+    fn invalidate(&mut self) {
+        self.value = None;
+        self.version = self.version.wrapping_add(1);
+    }
+
+    fn diff_with<U>(&self, next: &T, project: impl FnOnce(&T) -> U) -> (Option<U>, u64) {
+        let emit = if self.value.as_ref() != Some(next) {
+            Some(project(next))
+        } else {
+            None
+        };
+        (emit, self.version)
+    }
+
+    fn commit(&mut self, written: T, observed_version: u64) {
+        let matched = self.version == observed_version;
+        self.version = self.version.wrapping_add(1);
+        if matched {
+            self.value = Some(written);
+        } else {
+            // A concurrent click or setter committed between diff and commit;
+            // this late native write may have overwritten it, so clear the
+            // cached value and let the next reconcile recalibrate.
+            self.value = None;
+        }
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -145,151 +204,166 @@ pub(super) struct TrayMenuApplied {
 
 /// Last confirmed-applied native tray menu state.
 ///
-/// Only setters that succeed are committed so a transient native error never
-/// poisons the cache. Native `CheckMenuItem` toggles flip their OS checkmark
-/// before delivering the menu event (`muda` on macOS/Windows), so each check
-/// item is invalidated with a monotonic epoch before action dispatch.
+/// Native setters run outside the mutex to avoid holding locks across main
+/// thread UI calls. Each field carries a monotonic version advanced on both
+/// check-item clicks and successful commits: if a concurrent click or writer
+/// changed the version between `diff` and `commit_applied`, the field is reset
+/// to unknown (`None`) so the next reconcile always restores the real OS state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct TrayMenuState {
-    status_text: Option<String>,
-    profile_text: Option<String>,
-    toggle_proxy_text: Option<&'static str>,
-    toggle_proxy_enabled: Option<bool>,
-    system_proxy_text: Option<&'static str>,
-    system_proxy_checked: Option<bool>,
-    system_proxy_checked_epoch: u64,
-    system_proxy_enabled: Option<bool>,
-    tun_text: Option<&'static str>,
-    tun_checked: Option<bool>,
-    tun_checked_epoch: u64,
-    tun_enabled: Option<bool>,
-    restart_core_enabled: Option<bool>,
-    rate_style: Option<rate::TrayRateStyle>,
+    status_text: CachedField<String>,
+    profile_text: CachedField<String>,
+    toggle_proxy_text: CachedField<&'static str>,
+    toggle_proxy_enabled: CachedField<bool>,
+    system_proxy_text: CachedField<&'static str>,
+    system_proxy_checked: CachedField<bool>,
+    system_proxy_enabled: CachedField<bool>,
+    tun_text: CachedField<&'static str>,
+    tun_checked: CachedField<bool>,
+    tun_enabled: CachedField<bool>,
+    restart_core_enabled: CachedField<bool>,
+    rate_style: CachedField<rate::TrayRateStyle>,
 }
 
 impl TrayMenuState {
     pub(super) fn initial() -> Self {
         Self {
-            status_text: Some("状态：正在初始化".to_string()),
-            profile_text: Some("当前配置：读取中".to_string()),
-            toggle_proxy_text: Some("开启代理"),
-            toggle_proxy_enabled: Some(false),
-            system_proxy_text: Some("系统代理"),
-            system_proxy_checked: Some(false),
-            system_proxy_checked_epoch: 0,
-            system_proxy_enabled: Some(false),
-            tun_text: Some("TUN 模式"),
-            tun_checked: Some(false),
-            tun_checked_epoch: 0,
-            tun_enabled: Some(false),
-            restart_core_enabled: Some(false),
+            status_text: CachedField::known("状态：正在初始化".to_string()),
+            profile_text: CachedField::known("当前配置：读取中".to_string()),
+            toggle_proxy_text: CachedField::known("开启代理"),
+            toggle_proxy_enabled: CachedField::known(false),
+            system_proxy_text: CachedField::known("系统代理"),
+            system_proxy_checked: CachedField::known(false),
+            system_proxy_enabled: CachedField::known(false),
+            tun_text: CachedField::known("TUN 模式"),
+            tun_checked: CachedField::known(false),
+            tun_enabled: CachedField::known(false),
+            restart_core_enabled: CachedField::known(false),
             // Force the first real runtime sync to publish the initial style.
-            rate_style: None,
+            rate_style: CachedField::unknown(),
         }
     }
 
     pub(super) fn invalidate_check_item(&mut self, item_id: &str) {
         match item_id {
-            "toggle_system_proxy" => {
-                self.system_proxy_checked = None;
-                self.system_proxy_checked_epoch = self.system_proxy_checked_epoch.wrapping_add(1);
-            }
-            "toggle_tun" => {
-                self.tun_checked = None;
-                self.tun_checked_epoch = self.tun_checked_epoch.wrapping_add(1);
-            }
+            "toggle_system_proxy" => self.system_proxy_checked.invalidate(),
+            "toggle_tun" => self.tun_checked.invalidate(),
             _ => {}
         }
     }
 
-    pub(super) fn diff(&self, next: &TrayMenuSnapshot) -> (TrayMenuDiff, TrayMenuEpochs) {
-        let mut diff = TrayMenuDiff::default();
-        if self.status_text.as_deref() != Some(next.status_text.as_str()) {
-            diff.status_text = Some(next.status_text.clone());
-        }
-        if self.profile_text.as_deref() != Some(next.profile_text.as_str()) {
-            diff.profile_text = Some(next.profile_text.clone());
-        }
-        if self.toggle_proxy_text != Some(next.toggle_proxy_text) {
-            diff.toggle_proxy_text = Some(next.toggle_proxy_text);
-        }
-        if self.toggle_proxy_enabled != Some(next.toggle_proxy_enabled) {
-            diff.toggle_proxy_enabled = Some(next.toggle_proxy_enabled);
-        }
-        if self.system_proxy_text != Some(next.system_proxy_text) {
-            diff.system_proxy_text = Some(next.system_proxy_text);
-        }
-        if self.system_proxy_checked != Some(next.system_proxy_checked) {
-            diff.system_proxy_checked = Some(next.system_proxy_checked);
-        }
-        if self.system_proxy_enabled != Some(next.system_proxy_enabled) {
-            diff.system_proxy_enabled = Some(next.system_proxy_enabled);
-        }
-        if self.tun_text != Some(next.tun_text) {
-            diff.tun_text = Some(next.tun_text);
-        }
-        if self.tun_checked != Some(next.tun_checked) {
-            diff.tun_checked = Some(next.tun_checked);
-        }
-        if self.tun_enabled != Some(next.tun_enabled) {
-            diff.tun_enabled = Some(next.tun_enabled);
-        }
-        if self.restart_core_enabled != Some(next.restart_core_enabled) {
-            diff.restart_core_enabled = Some(next.restart_core_enabled);
-        }
-        if self.rate_style != Some(next.rate_style) {
-            diff.rate_style = Some(next.rate_style);
-        }
-        let epochs = TrayMenuEpochs {
-            system_proxy_checked: self.system_proxy_checked_epoch,
-            tun_checked: self.tun_checked_epoch,
-        };
-        (diff, epochs)
+    pub(super) fn diff(&self, next: &TrayMenuSnapshot) -> (TrayMenuDiff, TrayMenuVersions) {
+        let (status_text, v_status_text) =
+            self.status_text.diff_with(&next.status_text, Clone::clone);
+        let (profile_text, v_profile_text) = self
+            .profile_text
+            .diff_with(&next.profile_text, Clone::clone);
+        let (toggle_proxy_text, v_toggle_proxy_text) = self
+            .toggle_proxy_text
+            .diff_with(&next.toggle_proxy_text, |v| *v);
+        let (toggle_proxy_enabled, v_toggle_proxy_enabled) = self
+            .toggle_proxy_enabled
+            .diff_with(&next.toggle_proxy_enabled, |v| *v);
+        let (system_proxy_text, v_system_proxy_text) = self
+            .system_proxy_text
+            .diff_with(&next.system_proxy_text, |v| *v);
+        let (system_proxy_checked, v_system_proxy_checked) = self
+            .system_proxy_checked
+            .diff_with(&next.system_proxy_checked, |v| *v);
+        let (system_proxy_enabled, v_system_proxy_enabled) = self
+            .system_proxy_enabled
+            .diff_with(&next.system_proxy_enabled, |v| *v);
+        let (tun_text, v_tun_text) = self.tun_text.diff_with(&next.tun_text, |v| *v);
+        let (tun_checked, v_tun_checked) = self.tun_checked.diff_with(&next.tun_checked, |v| *v);
+        let (tun_enabled, v_tun_enabled) = self.tun_enabled.diff_with(&next.tun_enabled, |v| *v);
+        let (restart_core_enabled, v_restart_core_enabled) = self
+            .restart_core_enabled
+            .diff_with(&next.restart_core_enabled, |v| *v);
+        let (rate_style, v_rate_style) = self.rate_style.diff_with(&next.rate_style, |v| *v);
+
+        (
+            TrayMenuDiff {
+                status_text,
+                profile_text,
+                toggle_proxy_text,
+                toggle_proxy_enabled,
+                system_proxy_text,
+                system_proxy_checked,
+                system_proxy_enabled,
+                tun_text,
+                tun_checked,
+                tun_enabled,
+                restart_core_enabled,
+                rate_style,
+            },
+            TrayMenuVersions {
+                status_text: v_status_text,
+                profile_text: v_profile_text,
+                toggle_proxy_text: v_toggle_proxy_text,
+                toggle_proxy_enabled: v_toggle_proxy_enabled,
+                system_proxy_text: v_system_proxy_text,
+                system_proxy_checked: v_system_proxy_checked,
+                system_proxy_enabled: v_system_proxy_enabled,
+                tun_text: v_tun_text,
+                tun_checked: v_tun_checked,
+                tun_enabled: v_tun_enabled,
+                restart_core_enabled: v_restart_core_enabled,
+                rate_style: v_rate_style,
+            },
+        )
     }
 
     pub(super) fn commit_applied(
         &mut self,
         next: &TrayMenuSnapshot,
         applied: &TrayMenuApplied,
-        epochs: TrayMenuEpochs,
+        versions: TrayMenuVersions,
     ) {
         if applied.status_text {
-            self.status_text = Some(next.status_text.clone());
+            self.status_text
+                .commit(next.status_text.clone(), versions.status_text);
         }
         if applied.profile_text {
-            self.profile_text = Some(next.profile_text.clone());
+            self.profile_text
+                .commit(next.profile_text.clone(), versions.profile_text);
         }
         if applied.toggle_proxy_text {
-            self.toggle_proxy_text = Some(next.toggle_proxy_text);
+            self.toggle_proxy_text
+                .commit(next.toggle_proxy_text, versions.toggle_proxy_text);
         }
         if applied.toggle_proxy_enabled {
-            self.toggle_proxy_enabled = Some(next.toggle_proxy_enabled);
+            self.toggle_proxy_enabled
+                .commit(next.toggle_proxy_enabled, versions.toggle_proxy_enabled);
         }
         if applied.system_proxy_text {
-            self.system_proxy_text = Some(next.system_proxy_text);
+            self.system_proxy_text
+                .commit(next.system_proxy_text, versions.system_proxy_text);
         }
-        if applied.system_proxy_checked
-            && self.system_proxy_checked_epoch == epochs.system_proxy_checked
-        {
-            self.system_proxy_checked = Some(next.system_proxy_checked);
+        if applied.system_proxy_checked {
+            self.system_proxy_checked
+                .commit(next.system_proxy_checked, versions.system_proxy_checked);
         }
         if applied.system_proxy_enabled {
-            self.system_proxy_enabled = Some(next.system_proxy_enabled);
+            self.system_proxy_enabled
+                .commit(next.system_proxy_enabled, versions.system_proxy_enabled);
         }
         if applied.tun_text {
-            self.tun_text = Some(next.tun_text);
+            self.tun_text.commit(next.tun_text, versions.tun_text);
         }
-        if applied.tun_checked && self.tun_checked_epoch == epochs.tun_checked {
-            self.tun_checked = Some(next.tun_checked);
+        if applied.tun_checked {
+            self.tun_checked
+                .commit(next.tun_checked, versions.tun_checked);
         }
         if applied.tun_enabled {
-            self.tun_enabled = Some(next.tun_enabled);
+            self.tun_enabled
+                .commit(next.tun_enabled, versions.tun_enabled);
         }
         if applied.restart_core_enabled {
-            self.restart_core_enabled = Some(next.restart_core_enabled);
+            self.restart_core_enabled
+                .commit(next.restart_core_enabled, versions.restart_core_enabled);
         }
         if applied.rate_style {
-            self.rate_style = Some(next.rate_style);
+            self.rate_style.commit(next.rate_style, versions.rate_style);
         }
     }
 }
@@ -434,7 +508,7 @@ fn apply_tray_status(
         restart_core_enabled: managed_running,
         rate_style: presentation.rate_style,
     };
-    let (menu_diff, epochs) = menu
+    let (menu_diff, versions) = menu
         .menu_state
         .lock()
         .unwrap_or_else(|error| error.into_inner())
@@ -484,7 +558,7 @@ fn apply_tray_status(
     menu.menu_state
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .commit_applied(&next_menu, &applied, epochs);
+        .commit_applied(&next_menu, &applied, versions);
 }
 
 /// Update the base tray icon when the frontend switches between light and dark
