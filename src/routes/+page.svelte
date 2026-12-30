@@ -8,6 +8,7 @@
   import { guiState } from '$lib/services/gui-state.svelte';
   import { coreEvents } from '$lib/services/core-events.svelte';
   import { overviewData } from '$lib/services/overview-data.svelte';
+  import { overviewDigest } from '$lib/features/observations/overview-digest.svelte';
   import { foregroundObservationRecovery } from '$lib/features/observations/foreground-resume.svelte';
   import { initTheme, applyTheme } from '$lib/services/theme.svelte';
   import { updater } from '$lib/services/updater.svelte';
@@ -143,6 +144,13 @@
     }).then((unlisten) => {
       unlistenTrayAction = unlisten;
     }).catch(console.warn);
+    const syncOverviewVisibility = () => {
+      const visible = document.visibilityState !== 'hidden';
+      overviewData.setVisible(visible);
+      overviewDigest.setVisible(visible);
+    };
+    syncOverviewVisibility();
+    document.addEventListener('visibilitychange', syncOverviewVisibility);
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
     const onSystemThemeChange = () => {
       if (store.selectedTheme === 'system') applyTheme('system');
@@ -153,6 +161,9 @@
       sourceDisposed = true;
       unlistenSources?.();
       stopMobilePresentation();
+      document.removeEventListener('visibilitychange', syncOverviewVisibility);
+      overviewData.setVisible(true);
+      overviewDigest.setVisible(true);
       if (mediaQuery.removeEventListener) mediaQuery.removeEventListener('change', onSystemThemeChange);
       else mediaQuery.removeListener(onSystemThemeChange);
       unsubscribeConfigNavigation();

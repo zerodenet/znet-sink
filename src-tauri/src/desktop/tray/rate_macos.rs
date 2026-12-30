@@ -175,6 +175,9 @@ struct SpeedOverlay {
     arrows_active: (bool, bool),
     last_layout: Option<StackedRateLayout>,
     last_badge_frame: Option<CGRect>,
+    last_status_length: Option<f64>,
+    last_button_bounds: Option<CGRect>,
+    last_button_flipped: Option<bool>,
     last_up: String,
     last_down: String,
     last_style: Option<TrayRateStyle>,
@@ -187,6 +190,7 @@ pub struct RenderCounts {
     pub styled_texts: usize,
     pub pulses: usize,
     pub removals: usize,
+    pub layout_measures: usize,
 }
 
 #[cfg(feature = "acceptance-test-utils")]
@@ -345,49 +349,85 @@ pub fn apply_stacked_rate_with_bps(
             overlay.visible = true;
             overlay.last_layout = None;
             overlay.last_badge_frame = None;
+            overlay.last_status_length = None;
+            overlay.last_button_bounds = None;
+            overlay.last_button_flipped = None;
         }
 
-        let content_width = button.cell().map_or_else(
-            || {
-                let layout =
-                    resolve_layout(button, overlay.arrow_glyph_width, overlay.value_glyph_width);
-                layout.value_x + layout.value_width
-            },
-            |cell| cell.cellSize().width,
-        );
-        let width = (content_width + STATUS_ITEM_HORIZONTAL_PADDING).ceil();
-        if status_item.length() != width {
-            status_item.setLength(width);
-            button.layoutSubtreeIfNeeded();
-            sync_tray_target_frame(button);
-        }
+        let current_length = status_item.length();
+        let current_bounds = button.bounds();
+        let flipped = button.isFlipped();
+        let needs_layout = becoming_visible
+            || overlay.last_layout.is_none()
+            || overlay.last_badge_frame.is_none()
+            || overlay.last_status_length != Some(current_length)
+            || overlay.last_button_bounds != Some(current_bounds)
+            || overlay.last_button_flipped != Some(flipped);
 
-        let layout = resolve_layout(button, overlay.arrow_glyph_width, overlay.value_glyph_width);
-        if overlay.last_layout != Some(layout) {
-            overlay.up_arrow.setFrame(CGRect::new(
-                CGPoint::new(layout.arrow_x, layout.up_y),
-                CGSize::new(layout.arrow_width, layout.field_height),
-            ));
-            overlay.down_arrow.setFrame(CGRect::new(
-                CGPoint::new(layout.arrow_x, layout.down_y),
-                CGSize::new(layout.arrow_width, layout.field_height),
-            ));
-            overlay.up_value.setFrame(CGRect::new(
-                CGPoint::new(layout.value_x, layout.up_y),
-                CGSize::new(layout.value_width, layout.field_height),
-            ));
-            overlay.down_value.setFrame(CGRect::new(
-                CGPoint::new(layout.value_x, layout.down_y),
-                CGSize::new(layout.value_width, layout.field_height),
-            ));
-            overlay.last_layout = Some(layout);
-            sync_tray_target_frame(button);
-        }
+        if needs_layout {
+            #[cfg(feature = "acceptance-test-utils")]
+            RENDER_COUNTS.with_borrow_mut(|counts| counts.layout_measures += 1);
 
-        let badge_frame = resolve_badge_frame(button);
-        if overlay.last_badge_frame != Some(badge_frame) {
-            overlay.badge_view.setFrame(badge_frame);
-            overlay.last_badge_frame = Some(badge_frame);
+            let content_width = button.cell().map_or_else(
+                || {
+                    let image_rect = query_image_rect(button, current_bounds);
+                    let layout = resolve_layout_from_image(
+                        current_bounds.size.height,
+                        image_rect,
+                        overlay.arrow_glyph_width,
+                        overlay.value_glyph_width,
+                        flipped,
+                    );
+                    layout.value_x + layout.value_width
+                },
+                |cell| cell.cellSize().width,
+            );
+            let width = (content_width + STATUS_ITEM_HORIZONTAL_PADDING).ceil();
+            if status_item.length() != width {
+                status_item.setLength(width);
+                button.layoutSubtreeIfNeeded();
+                sync_tray_target_frame(button);
+            }
+
+            let settled_bounds = button.bounds();
+            let image_rect = query_image_rect(button, settled_bounds);
+            let layout = resolve_layout_from_image(
+                settled_bounds.size.height,
+                image_rect,
+                overlay.arrow_glyph_width,
+                overlay.value_glyph_width,
+                flipped,
+            );
+            if overlay.last_layout != Some(layout) {
+                overlay.up_arrow.setFrame(CGRect::new(
+                    CGPoint::new(layout.arrow_x, layout.up_y),
+                    CGSize::new(layout.arrow_width, layout.field_height),
+                ));
+                overlay.down_arrow.setFrame(CGRect::new(
+                    CGPoint::new(layout.arrow_x, layout.down_y),
+                    CGSize::new(layout.arrow_width, layout.field_height),
+                ));
+                overlay.up_value.setFrame(CGRect::new(
+                    CGPoint::new(layout.value_x, layout.up_y),
+                    CGSize::new(layout.value_width, layout.field_height),
+                ));
+                overlay.down_value.setFrame(CGRect::new(
+                    CGPoint::new(layout.value_x, layout.down_y),
+                    CGSize::new(layout.value_width, layout.field_height),
+                ));
+                overlay.last_layout = Some(layout);
+                sync_tray_target_frame(button);
+            }
+
+            let badge_frame = resolve_badge_frame_from_image(settled_bounds, image_rect, flipped);
+            if overlay.last_badge_frame != Some(badge_frame) {
+                overlay.badge_view.setFrame(badge_frame);
+                overlay.last_badge_frame = Some(badge_frame);
+            }
+
+            overlay.last_status_length = Some(status_item.length());
+            overlay.last_button_bounds = Some(button.bounds());
+            overlay.last_button_flipped = Some(flipped);
         }
 
         render_overlay_rows(
@@ -398,7 +438,7 @@ pub fn apply_stacked_rate_with_bps(
             becoming_visible,
         );
 
-        update_arrow_motion(overlay, button.isFlipped(), upload_bps, download_bps);
+        update_arrow_motion(overlay, flipped, upload_bps, download_bps);
     });
 }
 
@@ -424,6 +464,9 @@ pub fn clear_stacked_rate(status_item: &NSStatusItem, mtm: MainThreadMarker) {
                 overlay.arrows_active = (false, false);
                 overlay.last_layout = None;
                 overlay.last_badge_frame = None;
+                overlay.last_status_length = None;
+                overlay.last_button_bounds = None;
+                overlay.last_button_flipped = None;
                 overlay.last_up.clear();
                 overlay.last_down.clear();
                 overlay.last_style = None;
@@ -594,6 +637,9 @@ fn create_overlay(
         arrows_active: (false, false),
         last_layout: None,
         last_badge_frame: None,
+        last_status_length: None,
+        last_button_bounds: None,
+        last_button_flipped: None,
         last_up: String::new(),
         last_down: String::new(),
         last_style: None,
@@ -627,6 +673,10 @@ fn update_arrow_motion(
     upload_bps: u64,
     download_bps: u64,
 ) {
+    if upload_bps == 0 && download_bps == 0 && !overlay.arrows_active.0 && !overlay.arrows_active.1
+    {
+        return;
+    }
     let animate = (upload_bps > 0 || download_bps > 0) && !should_reduce_motion();
     let up = animate && upload_bps > 0;
     let down = animate && download_bps > 0;
@@ -913,28 +963,40 @@ fn build_spacer_title(slot_width: f64) -> Retained<NSAttributedString> {
     }
 }
 
-fn resolve_image_rect(button: &NSStatusBarButton) -> CGRect {
-    let bounds = button.bounds();
+fn query_image_rect(button: &NSStatusBarButton, bounds: CGRect) -> Option<CGRect> {
     button
         .image()
         .and_then(|_| button.cell())
         .map(|cell| cell.imageRectForBounds(bounds))
-        .filter(|rect| rect.size.width > 0.0 && rect.size.height > 0.0)
-        .unwrap_or_else(|| {
-            CGRect::new(
-                CGPoint::new(
-                    RATE_FALLBACK_MARGIN_X,
-                    ((bounds.size.height - RATE_ICON_WIDTH) * 0.5).max(0.0),
-                ),
-                CGSize::new(RATE_ICON_WIDTH, RATE_ICON_WIDTH),
-            )
-        })
+        .filter(|rect| rect.size.width > 0.0)
+}
+
+fn fallback_image_rect(bounds: CGRect) -> CGRect {
+    CGRect::new(
+        CGPoint::new(
+            RATE_FALLBACK_MARGIN_X,
+            ((bounds.size.height - RATE_ICON_WIDTH) * 0.5).max(0.0),
+        ),
+        CGSize::new(RATE_ICON_WIDTH, RATE_ICON_WIDTH),
+    )
 }
 
 fn resolve_badge_frame(button: &NSStatusBarButton) -> CGRect {
-    let img = resolve_image_rect(button);
+    let bounds = button.bounds();
+    let image_rect = query_image_rect(button, bounds);
+    resolve_badge_frame_from_image(bounds, image_rect, button.isFlipped())
+}
+
+fn resolve_badge_frame_from_image(
+    bounds: CGRect,
+    image_rect: Option<CGRect>,
+    flipped: bool,
+) -> CGRect {
+    let img = image_rect
+        .filter(|rect| rect.size.height > 0.0)
+        .unwrap_or_else(|| fallback_image_rect(bounds));
     let cx = img.origin.x + img.size.width - BADGE_CENTER_INSET_X;
-    let cy = if button.isFlipped() {
+    let cy = if flipped {
         img.origin.y + img.size.height - BADGE_CENTER_INSET_Y
     } else {
         img.origin.y + BADGE_CENTER_INSET_Y
@@ -946,27 +1008,24 @@ fn resolve_badge_frame(button: &NSStatusBarButton) -> CGRect {
     )
 }
 
-fn resolve_layout(
-    button: &NSStatusBarButton,
+fn resolve_layout_from_image(
+    bounds_height: f64,
+    image_rect: Option<CGRect>,
     arrow_glyph_width: f64,
     value_glyph_width: f64,
+    flipped: bool,
 ) -> StackedRateLayout {
-    let bounds = button.bounds();
-    let image_right = button
-        .image()
-        .and_then(|_| button.cell())
-        .map(|cell| cell.imageRectForBounds(bounds))
-        .filter(|rect| rect.size.width > 0.0)
+    let image_right = image_rect
         // AppKit draws the image inside the padded button while the rate
         // views start at the button's outer edge.
         .map(|rect| rect.origin.x + rect.size.width + STATUS_ITEM_HORIZONTAL_PADDING * 0.5);
 
     compute_stacked_layout(
-        bounds.size.height,
+        bounds_height,
         image_right,
         arrow_glyph_width,
         value_glyph_width,
-        button.isFlipped(),
+        flipped,
     )
 }
 

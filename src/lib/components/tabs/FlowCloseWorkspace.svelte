@@ -16,7 +16,7 @@
  export function prefill(initialSearch: string){pendingSearch=initialSearch;}
  export function begin(from:'list'|'legacy-row'='list'){fromOldRow=from==='legacy-row';search=pendingSearch;pendingSearch='';open=true;void session.start();}
  function close(){if(busy)return;session.cancel();open=false;}
- onMount(()=>{const unsubscribe=session.subscribe(value=>view=value);const timer=setInterval(()=>now=Date.now(),1000);return()=>{unsubscribe();clearInterval(timer);};});
+ onMount(()=>{const unsubscribe=session.subscribe(value=>view=value);const syncNow=()=>{if(open && document.visibilityState!=='hidden')now=Date.now();};const timer=setInterval(syncNow,1000);document.addEventListener('visibilitychange',syncNow);return()=>{unsubscribe();clearInterval(timer);document.removeEventListener('visibilitychange',syncNow);};});
 </script>
 {#if view.attempted && view.plan}<div class="flow-close-last" role="status"><span>保留原关闭操作的逐项回执；未确认项不会自动重放。</span><Button variant="outline" onclick={()=>open=true}>查看关闭结果</Button></div>{/if}
 <DraggableModal title={view.phase==='results' ? '连接关闭结果' : view.phase==='confirming' || view.phase==='submitting' ? '确认关闭所选连接' : '选择连接关闭'} description="从宿主本次真实核对的列表明确选择；活动/暂停展示不会授予新目标控制权限。" {open} onClose={close} closeDisabled={busy} width="min(720px, 96vw)">

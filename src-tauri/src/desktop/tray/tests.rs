@@ -514,3 +514,72 @@ fn tray_reflects_unknown_degraded_and_forwarding_blocked_health_while_keeping_co
     assert!(degraded.individual_controls_enabled);
     assert!(degraded.tun_control_enabled);
 }
+
+#[test]
+fn tray_menu_snapshot_deduplicates_unchanged_reconciles_and_emits_only_changed_fields() {
+    use super::{TrayMenuDiff, TrayMenuSnapshot};
+
+    let mut state = TrayMenuSnapshot::initial();
+    let rule_proxy = TrayRateStyle {
+        routing: Some(TrayRoutingMode::Rule),
+        capture: TrayCaptureMode::SystemProxy,
+    };
+    let active = TrayMenuSnapshot {
+        status_text: "状态：规则模式 · 系统代理运行中".to_string(),
+        profile_text: "当前配置：默认".to_string(),
+        toggle_proxy_text: "关闭代理",
+        toggle_proxy_enabled: true,
+        system_proxy_text: "系统代理",
+        system_proxy_checked: true,
+        system_proxy_enabled: true,
+        tun_text: "TUN 模式",
+        tun_checked: false,
+        tun_enabled: true,
+        restart_core_enabled: true,
+        rate_style: Some(rule_proxy),
+    };
+
+    let first = state.update(active.clone());
+    assert_eq!(
+        first,
+        TrayMenuDiff {
+            status_text: Some("状态：规则模式 · 系统代理运行中".to_string()),
+            profile_text: Some("当前配置：默认".to_string()),
+            toggle_proxy_text: Some("关闭代理"),
+            toggle_proxy_enabled: Some(true),
+            system_proxy_text: None,
+            system_proxy_checked: Some(true),
+            system_proxy_enabled: Some(true),
+            tun_text: None,
+            tun_checked: None,
+            tun_enabled: Some(true),
+            restart_core_enabled: Some(true),
+            rate_style: Some(rule_proxy),
+        }
+    );
+
+    // Repeated periodic runtime reconciles with identical state must emit zero
+    // native menu item updates and zero rate-style dispatches.
+    for _ in 0..100 {
+        assert_eq!(state.update(active.clone()), TrayMenuDiff::default());
+    }
+
+    // Enabling TUN only emits the fields that actually changed.
+    let rule_combined = TrayRateStyle {
+        routing: Some(TrayRoutingMode::Rule),
+        capture: TrayCaptureMode::Combined,
+    };
+    let mut combined = active.clone();
+    combined.status_text = "状态：规则模式 · 系统代理 + TUN".to_string();
+    combined.tun_checked = true;
+    combined.rate_style = Some(rule_combined);
+    assert_eq!(
+        state.update(combined),
+        TrayMenuDiff {
+            status_text: Some("状态：规则模式 · 系统代理 + TUN".to_string()),
+            tun_checked: Some(true),
+            rate_style: Some(rule_combined),
+            ..Default::default()
+        }
+    );
+}

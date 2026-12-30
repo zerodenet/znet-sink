@@ -474,7 +474,9 @@ fn main() {
     // A rate update restores the reserved slot even if its length was changed.
     status_item.setLength(icon_only_width + 20.0);
     spin_runloop(0.15);
+    take_render_counts();
     apply_stacked_rate(&status_item, mtm, "0 B/s", "1.1 KB/s");
+    assert_eq!(take_render_counts().layout_measures, 1);
     assert_eq!(status_item.length(), stacked_bounds.size.width);
     assert_eq!(button.bounds().size.width, stacked_bounds.size.width);
     assert_eq!(visible_rate_labels(&button), 4);

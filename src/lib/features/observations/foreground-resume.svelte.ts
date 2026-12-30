@@ -22,12 +22,18 @@ function isControlCommandBusy(): boolean {
 
 function isTrafficStale(now: number): boolean {
   if (!guiState.supportsTrafficStats) return false;
-  return overviewData.lastSampleAtUnixMs === 0
-    || !overviewData.isLive
-    || now - overviewData.lastSampleAtUnixMs > TRAFFIC_STALE_RESUME_MS;
+  const lastSampleAt = overviewData.latestSampleAtUnixMs;
+  const isLive = overviewData.latestIsLive;
+  return lastSampleAt === 0
+    || !isLive
+    || now - lastSampleAt > TRAFFIC_STALE_RESUME_MS;
 }
 
 function shouldRecoverForeground(reason: ForegroundRecoveryReason, now: number): boolean {
+  if (typeof document !== 'undefined' && document.visibilityState !== 'hidden') {
+    overviewData.setVisible(true);
+    overviewDigest.setVisible(true);
+  }
   if (isControlCommandBusy()) return false;
   if (reason === 'wake' || reason === 'manual') return true;
 
@@ -44,7 +50,7 @@ function shouldRecoverForeground(reason: ForegroundRecoveryReason, now: number):
 
 async function recoverForegroundObservations(): Promise<void> {
   const startedAt = Date.now();
-  const sampleBefore = overviewData.lastSampleAtUnixMs;
+  const sampleBefore = overviewData.latestSampleAtUnixMs;
   const shouldRefreshTraffic = isTrafficStale(startedAt);
 
   if (shouldRefreshTraffic) {
@@ -70,8 +76,8 @@ async function recoverForegroundObservations(): Promise<void> {
           .catch((error) => {
             // Only surface recovery failure if no newer live push arrived
             // while this pull request was in flight.
-            const newerPushArrived = overviewData.isLive
-              && overviewData.lastSampleAtUnixMs > sampleBefore;
+            const newerPushArrived = overviewData.latestIsLive
+              && overviewData.latestSampleAtUnixMs > sampleBefore;
             if (!newerPushArrived) {
               overviewData.finishRecovery(getAppErrorMessage(error, '流量采样读取失败'));
             }

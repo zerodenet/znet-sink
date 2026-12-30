@@ -26,7 +26,7 @@ async function harness() {
     '@tauri-apps/api/core':{invoke:async()=>null},
     '@tauri-apps/api/event':{listen:async(name,callback)=>{state.callbacks.set(name,callback);return ()=>state.callbacks.delete(name);}},
     '$lib/services/core':core,
-    '$lib/services/overview-data.svelte':{overviewData:{isLive:false,applyStatsEvent:value=>state.stats.push(copy(value)),applyRuntimeEvent:value=>state.runtimes.push(copy(value)),applyPolicyEvent(){},applyTrafficRateSample:value=>state.rates.push(copy(value)),refreshPolicyNodes:noOp}},
+    '$lib/services/overview-data.svelte':{overviewData:{isLive:false,setLive(value){this.isLive=value;},applyStatsEvent:value=>state.stats.push(copy(value)),applyRuntimeEvent:value=>state.runtimes.push(copy(value)),applyPolicyEvent(){},applyTrafficRateSample:value=>state.rates.push(copy(value)),refreshPolicyNodes:noOp}},
     '$lib/services/gui-state.svelte':{guiState:{get hostRuntimeStateActive(){return state.hostRuntimeStateActive;},applyRuntimeStateSnapshot:(snap)=>{state.hostRuntimeStateActive=true;state.runtimeStates.push(copy(snap));return true;},refreshPolicyGroups:async()=>{state.policyRefreshes++;if(state.policyGate)await state.policyGate;},refreshTunStatus:async()=>{state.tunRefreshes++;},refreshNodeStateAfterConfigChange:noOp,applyPolicyProbeCompleted(){},probeNetwork:noOp,refreshSelfTest:noOp,setEventStreamLive(){},noteEventStreamHeartbeat(){}}},
     '$lib/services/toast.svelte':{warning(message){state.warnings.push(message);},success(message){state.successes.push(message);}},
   };
@@ -391,4 +391,140 @@ test('watchdog phases are host-owned, not inferred from event loss or child read
   health({payload:{generation:12,phase:'recovered'}});
   assert.equal(h.service.processPhase, 'unknown');
   assert.equal(h.state.successes.length, 1);
+});
+
+test('hidden overviewData coalesces 1Hz reactive writes while preserving full history, session bytes, and live transitions', async () => {
+  const stateRune = Object.assign(value => value, { raw: value => value });
+  const context = createContext({ $state: stateRune, console, Date, Map, Set, Math, Number, Array });
+  const source = await readFile(new URL('../src/lib/services/overview-data.svelte.ts', import.meta.url), 'utf8');
+  const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
+  const mod = new SourceTextModule(code, { context });
+  await mod.link(async specifier => {
+    if (specifier === '$lib/services/core') {
+      return new SyntheticModule(['getCorePolicies'], function () {
+        this.setExport('getCorePolicies', async () => ({}));
+      }, { context });
+    }
+    return new SyntheticModule([], () => {}, { context });
+  });
+  await mod.evaluate();
+  const { overviewData } = mod.namespace;
+
+  // Establish visible live baseline and active capture session.
+  overviewData.applyTrafficRateSample({
+    uploadBytesPerSec: 1_000_000,
+    downloadBytesPerSec: 2_000_000,
+    totalUploadBytes: 10_000,
+    totalDownloadBytes: 20_000,
+    connectionCount: 3,
+    sampledAtUnixMs: 100_000,
+    stable: true,
+  });
+  overviewData.beginCaptureSession();
+  const visibleHistoryRef = overviewData.speedHistory;
+  const visibleConnRef = overviewData.connectionHistory;
+
+  // Hide main window and push 120 1Hz samples.
+  overviewData.setVisible(false);
+  for (let i = 1; i <= 120; i++) {
+    overviewData.applyTrafficRateSample({
+      uploadBytesPerSec: i * 100_000,
+      downloadBytesPerSec: i * 200_000,
+      totalUploadBytes: 10_000 + i * 1_000,
+      totalDownloadBytes: 20_000 + i * 2_000,
+      connectionCount: 3 + (i % 5),
+      sampledAtUnixMs: 100_000 + i * 1_000,
+      stable: true,
+    });
+  }
+
+  // Reactive public fields remained completely untouched while hidden (0 repaints),
+  // while non-reactive freshness accessors still reflect the newest sample.
+  assert.equal(overviewData.speedHistory, visibleHistoryRef);
+  assert.equal(overviewData.connectionHistory, visibleConnRef);
+  assert.equal(overviewData.totalDownBytes, 20_000);
+  assert.equal(overviewData.captureSessionDownBytes, 0);
+  assert.equal(overviewData.lastSampleAtUnixMs, 100_000);
+  assert.equal(overviewData.latestSampleAtUnixMs, 220_000);
+  assert.equal(overviewData.latestIsLive, true);
+
+  // Stale pull while hidden must not overwrite newer hidden push.
+  assert.equal(overviewData.applyTrafficRateSample({
+    uploadBytesPerSec: 0,
+    downloadBytesPerSec: 0,
+    totalUploadBytes: 10_000,
+    totalDownloadBytes: 20_000,
+    connectionCount: 0,
+    sampledAtUnixMs: 150_000,
+    stable: true,
+  }, { source: 'pull' }), false);
+
+  // Resume visibility -> one atomic flush restores full 120-sample curve and session totals.
+  overviewData.setVisible(true);
+  assert.equal(overviewData.speedHistory.length, 300);
+  assert.equal(overviewData.speedHistory.at(-1).up, 12);
+  assert.equal(overviewData.speedHistory.at(-1).down, 24);
+  assert.equal(overviewData.speedHistory.at(-120).up, 0.1);
+  assert.equal(overviewData.totalUpBytes, 130_000);
+  assert.equal(overviewData.totalDownBytes, 260_000);
+  assert.equal(overviewData.captureSessionUpBytes, 120_000);
+  assert.equal(overviewData.captureSessionDownBytes, 240_000);
+  assert.equal(overviewData.lastSampleAtUnixMs, 220_000);
+
+  // Hidden disconnect transition must not be overwritten by earlier hidden samples.
+  overviewData.setVisible(false);
+  overviewData.applyTrafficRateSample({
+    uploadBytesPerSec: 500_000,
+    downloadBytesPerSec: 500_000,
+    totalUploadBytes: 131_000,
+    totalDownloadBytes: 261_000,
+    connectionCount: 1,
+    sampledAtUnixMs: 221_000,
+    stable: true,
+  });
+  overviewData.setLive(false);
+  assert.equal(overviewData.latestIsLive, false);
+  assert.equal(overviewData.isLive, true);
+  overviewData.setVisible(true);
+  assert.equal(overviewData.isLive, false);
+});
+
+test('hidden overviewDigest coalesces 1Hz updates and flushes the latest digest on resume', async () => {
+  const stateRune = Object.assign(value => value, { raw: value => value });
+  const context = createContext({ $state: stateRune, console });
+  const source = await readFile(new URL('../src/lib/features/observations/overview-digest.svelte.ts', import.meta.url), 'utf8');
+  const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
+  const mod = new SourceTextModule(code, { context });
+  await mod.link(async specifier => {
+    if (specifier === '@tauri-apps/api/core') {
+      return new SyntheticModule(['invoke'], function () {
+        this.setExport('invoke', async () => null);
+      }, { context });
+    }
+    return new SyntheticModule([], () => {}, { context });
+  });
+  await mod.evaluate();
+  const { overviewDigest } = mod.namespace;
+
+  const makeDigest = seq => ({
+    generation: 1,
+    sampledAtUnixMs: 100_000 + seq * 1_000,
+    activeConnections: seq,
+    outboundDistribution: { total: seq, buckets: [] },
+    topHosts: { totalBytes: seq * 10, items: [] },
+    topProcesses: { totalBytes: seq * 10, items: [] },
+    dnsSummary: { total: seq, buckets: [], recent: [] },
+  });
+
+  overviewDigest.apply(makeDigest(1));
+  const initialRef = overviewDigest.digest;
+  overviewDigest.setVisible(false);
+  for (let i = 2; i <= 60; i++) overviewDigest.apply(makeDigest(i));
+  assert.equal(overviewDigest.digest, initialRef);
+  // Stale pull while hidden is still rejected against the buffered latest timestamp.
+  assert.equal(overviewDigest.apply(makeDigest(10), { source: 'pull' }), false);
+
+  overviewDigest.setVisible(true);
+  assert.equal(overviewDigest.digest.activeConnections, 60);
+  assert.equal(overviewDigest.digest.sampledAtUnixMs, 160_000);
 });

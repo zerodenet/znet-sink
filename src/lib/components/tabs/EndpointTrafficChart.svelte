@@ -6,8 +6,15 @@
   let { traffic, stale = false }: { traffic?: EndpointTraffic; stale?: boolean } = $props();
   let now = $state(Date.now());
   onMount(() => {
-    const timer = setInterval(() => { now = Date.now(); }, 1000);
-    return () => clearInterval(timer);
+    const syncNow = () => {
+      if (document.visibilityState !== 'hidden') now = Date.now();
+    };
+    const timer = setInterval(syncNow, 1000);
+    document.addEventListener('visibilitychange', syncNow);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', syncNow);
+    };
   });
   const expired = $derived(stale || (!!traffic?.baseline && now - traffic.baseline.at > 15000));
   const points = $derived(traffic?.points ?? []);

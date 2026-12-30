@@ -384,7 +384,7 @@ class CoreEventsService {
       case 'reconnecting':
         this.isSubscribed = false;
         this.status = 'reconnecting';
-        overviewData.isLive = false;
+        overviewData.setLive(false);
         overviewData.finishRecovery?.(null);
         this.statusTick++;
         break;
@@ -392,14 +392,14 @@ class CoreEventsService {
         this.isSubscribed = false;
         this.status = 'offline';
         this.lastError = status.error?.message ?? 'core is not available';
-        overviewData.isLive = false;
+        overviewData.setLive(false);
         overviewData.finishRecovery?.(null);
         this.statusTick++;
         break;
       case 'disconnected':
         this.isSubscribed = false;
         this.status = 'disconnected';
-        overviewData.isLive = false;
+        overviewData.setLive(false);
         overviewData.finishRecovery?.(null);
         this.statusTick++;
         break;
@@ -413,7 +413,7 @@ class CoreEventsService {
         this.isSubscribed = false;
         this.status = 'error';
         this.lastError = status.error?.message ?? 'unknown error';
-        overviewData.isLive = false;
+        overviewData.setLive(false);
         overviewData.finishRecovery?.(null);
         this.statusTick++;
         break;
@@ -645,15 +645,15 @@ class CoreEventsService {
       || (!healthy && sourceEventType === undefined && obj['healthStatus'] !== 'degraded' && obj['health_status'] !== 'degraded');
 
     if (healthy) {
-      overviewData.isLive = true;
+      overviewData.setLive(true);
       awaitIgnore(this._fetchInitialState());
     } else if (processStopped) {
-      overviewData.isLive = false;
+      overviewData.setLive(false);
       runtimeSignals.resetAll();
     } else {
       // Degraded-but-alive kernel keeps IPC and telemetry alive; only trigger
       // downstream status reconciliation without wiping live observations.
-      overviewData.isLive = true;
+      overviewData.setLive(true);
     }
     this.statusTick++;
   }

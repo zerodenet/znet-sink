@@ -68,6 +68,7 @@ fn dispatch_proxy_action(app: &tauri::AppHandle, action: &str) {
 pub(crate) struct TrayMenuItems {
     proxy_recovery_required: AtomicBool,
     live: Mutex<TrayLiveState>,
+    menu_state: Mutex<TrayMenuSnapshot>,
     #[cfg(not(target_os = "macos"))]
     icon_badge: Mutex<badge_icon::TrayBadgeIconState>,
     #[cfg(target_os = "macos")]
@@ -79,6 +80,113 @@ pub(crate) struct TrayMenuItems {
     system_proxy: tauri::menu::CheckMenuItem<tauri::Wry>,
     tun: tauri::menu::CheckMenuItem<tauri::Wry>,
     restart_core: tauri::menu::MenuItem<tauri::Wry>,
+}
+
+/// Snapshot of the last applied tray menu labels, flags, and rate style so
+/// periodic runtime reconciles skip redundant native menu/AppKit updates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TrayMenuSnapshot {
+    status_text: String,
+    profile_text: String,
+    toggle_proxy_text: &'static str,
+    toggle_proxy_enabled: bool,
+    system_proxy_text: &'static str,
+    system_proxy_checked: bool,
+    system_proxy_enabled: bool,
+    tun_text: &'static str,
+    tun_checked: bool,
+    tun_enabled: bool,
+    restart_core_enabled: bool,
+    rate_style: Option<rate::TrayRateStyle>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct TrayMenuDiff {
+    pub(super) status_text: Option<String>,
+    pub(super) profile_text: Option<String>,
+    pub(super) toggle_proxy_text: Option<&'static str>,
+    pub(super) toggle_proxy_enabled: Option<bool>,
+    pub(super) system_proxy_text: Option<&'static str>,
+    pub(super) system_proxy_checked: Option<bool>,
+    pub(super) system_proxy_enabled: Option<bool>,
+    pub(super) tun_text: Option<&'static str>,
+    pub(super) tun_checked: Option<bool>,
+    pub(super) tun_enabled: Option<bool>,
+    pub(super) restart_core_enabled: Option<bool>,
+    pub(super) rate_style: Option<rate::TrayRateStyle>,
+}
+
+impl TrayMenuSnapshot {
+    pub(super) fn initial() -> Self {
+        Self {
+            status_text: "状态：正在初始化".to_string(),
+            profile_text: "当前配置：读取中".to_string(),
+            toggle_proxy_text: "开启代理",
+            toggle_proxy_enabled: false,
+            system_proxy_text: "系统代理",
+            system_proxy_checked: false,
+            system_proxy_enabled: false,
+            tun_text: "TUN 模式",
+            tun_checked: false,
+            tun_enabled: false,
+            restart_core_enabled: false,
+            // Force the first real runtime sync to publish the initial style.
+            rate_style: None,
+        }
+    }
+
+    pub(super) fn update(&mut self, next: Self) -> TrayMenuDiff {
+        let mut diff = TrayMenuDiff::default();
+        if self.status_text != next.status_text {
+            self.status_text = next.status_text.clone();
+            diff.status_text = Some(next.status_text);
+        }
+        if self.profile_text != next.profile_text {
+            self.profile_text = next.profile_text.clone();
+            diff.profile_text = Some(next.profile_text);
+        }
+        if self.toggle_proxy_text != next.toggle_proxy_text {
+            self.toggle_proxy_text = next.toggle_proxy_text;
+            diff.toggle_proxy_text = Some(next.toggle_proxy_text);
+        }
+        if self.toggle_proxy_enabled != next.toggle_proxy_enabled {
+            self.toggle_proxy_enabled = next.toggle_proxy_enabled;
+            diff.toggle_proxy_enabled = Some(next.toggle_proxy_enabled);
+        }
+        if self.system_proxy_text != next.system_proxy_text {
+            self.system_proxy_text = next.system_proxy_text;
+            diff.system_proxy_text = Some(next.system_proxy_text);
+        }
+        if self.system_proxy_checked != next.system_proxy_checked {
+            self.system_proxy_checked = next.system_proxy_checked;
+            diff.system_proxy_checked = Some(next.system_proxy_checked);
+        }
+        if self.system_proxy_enabled != next.system_proxy_enabled {
+            self.system_proxy_enabled = next.system_proxy_enabled;
+            diff.system_proxy_enabled = Some(next.system_proxy_enabled);
+        }
+        if self.tun_text != next.tun_text {
+            self.tun_text = next.tun_text;
+            diff.tun_text = Some(next.tun_text);
+        }
+        if self.tun_checked != next.tun_checked {
+            self.tun_checked = next.tun_checked;
+            diff.tun_checked = Some(next.tun_checked);
+        }
+        if self.tun_enabled != next.tun_enabled {
+            self.tun_enabled = next.tun_enabled;
+            diff.tun_enabled = Some(next.tun_enabled);
+        }
+        if self.restart_core_enabled != next.restart_core_enabled {
+            self.restart_core_enabled = next.restart_core_enabled;
+            diff.restart_core_enabled = Some(next.restart_core_enabled);
+        }
+        if self.rate_style != next.rate_style {
+            self.rate_style = next.rate_style;
+            diff.rate_style = next.rate_style;
+        }
+        diff
+    }
 }
 
 /// Update the tray icon tooltip and the enabled state of status-dependent
@@ -165,15 +273,10 @@ fn apply_tray_status(
     proxy_mode: Option<String>,
     kernel_health: TrayKernelHealth,
 ) {
-    let ui_mode = domain
-        .get_app_config()
-        .map(|config| config.ui.ui_mode)
-        .unwrap_or_else(|_| "lite".to_string());
-    let profile_name = domain
-        .get_active_proxy_config()
-        .ok()
-        .flatten()
-        .map(|profile| profile.name);
+    let (ui_mode, profile_name) = match domain.snapshot_app_and_active() {
+        Ok((config, active)) => (config.ui.ui_mode, active.map(|profile| profile.name)),
+        Err(_) => ("lite".to_string(), None),
+    };
     let presentation = tray_presentation_with_health(
         &ui_mode,
         running,
@@ -194,32 +297,70 @@ fn apply_tray_status(
         .unwrap_or_else(|error| error.into_inner())
         .set_status(&status_summary);
     apply_live_diff(app, menu, diff);
-    update_style(app, presentation.rate_style);
 
-    let _ = menu.status.set_text(format!("状态：{status_summary}"));
-    let _ = menu.profile.set_text(format!(
-        "当前配置：{}",
-        profile_name.as_deref().unwrap_or("未选择")
-    ));
-    let _ = menu.toggle_proxy.set_text(presentation.action_label);
     // A profile is required to start capture, but never prevent users from
     // turning off a capture session that is already active.
-    let _ = menu.toggle_proxy.set_enabled(
-        profile_name.is_some()
-            || presentation.capture_enabled
-            || presentation.proxy_recovery_required,
-    );
-    let _ = menu.system_proxy.set_text(presentation.system_proxy_label);
-    let _ = menu.system_proxy.set_checked(system_proxy_enabled);
-    let _ = menu.tun.set_text(presentation.tun_label);
-    let _ = menu.tun.set_checked(tun.enabled);
     // Lite mode treats system proxy + TUN as one transaction. Individual
     // switches are advanced controls and stay available only in Pro mode.
-    let _ = menu.system_proxy.set_enabled(
-        presentation.individual_controls_enabled || presentation.proxy_recovery_required,
-    );
-    let _ = menu.tun.set_enabled(presentation.tun_control_enabled);
-    let _ = menu.restart_core.set_enabled(managed_running);
+    let next_menu = TrayMenuSnapshot {
+        status_text: format!("状态：{status_summary}"),
+        profile_text: format!("当前配置：{}", profile_name.as_deref().unwrap_or("未选择")),
+        toggle_proxy_text: presentation.action_label,
+        toggle_proxy_enabled: profile_name.is_some()
+            || presentation.capture_enabled
+            || presentation.proxy_recovery_required,
+        system_proxy_text: presentation.system_proxy_label,
+        system_proxy_checked: system_proxy_enabled,
+        system_proxy_enabled: presentation.individual_controls_enabled
+            || presentation.proxy_recovery_required,
+        tun_text: presentation.tun_label,
+        tun_checked: tun.enabled,
+        tun_enabled: presentation.tun_control_enabled,
+        restart_core_enabled: managed_running,
+        rate_style: Some(presentation.rate_style),
+    };
+    let menu_diff = menu
+        .menu_state
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .update(next_menu);
+
+    if let Some(style) = menu_diff.rate_style {
+        update_style(app, style);
+    }
+    if let Some(text) = menu_diff.status_text {
+        let _ = menu.status.set_text(text);
+    }
+    if let Some(text) = menu_diff.profile_text {
+        let _ = menu.profile.set_text(text);
+    }
+    if let Some(text) = menu_diff.toggle_proxy_text {
+        let _ = menu.toggle_proxy.set_text(text);
+    }
+    if let Some(enabled) = menu_diff.toggle_proxy_enabled {
+        let _ = menu.toggle_proxy.set_enabled(enabled);
+    }
+    if let Some(text) = menu_diff.system_proxy_text {
+        let _ = menu.system_proxy.set_text(text);
+    }
+    if let Some(checked) = menu_diff.system_proxy_checked {
+        let _ = menu.system_proxy.set_checked(checked);
+    }
+    if let Some(enabled) = menu_diff.system_proxy_enabled {
+        let _ = menu.system_proxy.set_enabled(enabled);
+    }
+    if let Some(text) = menu_diff.tun_text {
+        let _ = menu.tun.set_text(text);
+    }
+    if let Some(checked) = menu_diff.tun_checked {
+        let _ = menu.tun.set_checked(checked);
+    }
+    if let Some(enabled) = menu_diff.tun_enabled {
+        let _ = menu.tun.set_enabled(enabled);
+    }
+    if let Some(enabled) = menu_diff.restart_core_enabled {
+        let _ = menu.restart_core.set_enabled(enabled);
+    }
 }
 
 /// Update the base tray icon when the frontend switches between light and dark

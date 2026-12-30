@@ -620,10 +620,20 @@
   $effect(() => {
     if (!liveUpdates) return;
     const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
       void refreshLogsInBackground();
     }, 3_000);
+    const onVisibility = () => {
+      if (document.visibilityState !== 'hidden' && liveUpdates) {
+        void refreshLogsInBackground();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
 
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   });
 
   $effect(() => {

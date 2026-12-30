@@ -100,30 +100,61 @@ export async function setDetailStreams(opts: { connections?: boolean; dns?: bool
 
 class OverviewDigestStore {
   digest = $state.raw<OverviewObservabilityDigest | null>(null);
+  private _visible = true;
+  private _latest: OverviewObservabilityDigest | null = null;
+  private _pendingPublish = false;
+
+  setVisible(visible: boolean) {
+    if (this._visible === visible) return;
+    this._visible = visible;
+    if (visible && this._pendingPublish) {
+      this._pendingPublish = false;
+      this.digest = this._latest;
+    }
+  }
 
   apply(
     next: OverviewObservabilityDigest | null,
     options: { source?: 'push' | 'pull' } = {},
   ): boolean {
     if (!next) {
-      this.digest = null;
+      this._latest = null;
+      if (this._visible) {
+        this._pendingPublish = false;
+        this.digest = null;
+      } else {
+        this._pendingPublish = true;
+      }
       return true;
     }
     const source = options.source ?? 'push';
+    const current = this._latest ?? this.digest;
     if (
       source === 'pull'
-      && this.digest
-      && this.digest.generation === next.generation
-      && next.sampledAtUnixMs < this.digest.sampledAtUnixMs
+      && current
+      && current.generation === next.generation
+      && next.sampledAtUnixMs < current.sampledAtUnixMs
     ) {
       return false;
     }
-    this.digest = next;
+    this._latest = next;
+    if (this._visible) {
+      this._pendingPublish = false;
+      this.digest = next;
+    } else {
+      this._pendingPublish = true;
+    }
     return true;
   }
 
   reset() {
-    this.digest = null;
+    this._latest = null;
+    if (this._visible) {
+      this._pendingPublish = false;
+      this.digest = null;
+    } else {
+      this._pendingPublish = true;
+    }
   }
 }
 

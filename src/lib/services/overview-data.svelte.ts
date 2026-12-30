@@ -220,6 +220,24 @@ class OverviewDataStore {
   private _sessionLastTotalDown = 0;
   private _sessionHasBaseline = false;
 
+  // Coalesce high-frequency 1Hz reactive writes while the main window is hidden
+  // so hidden WebViews avoid SVG/DOM repaints without losing traffic history or
+  // capture-session byte totals.
+  private _visible = true;
+  private _pendingPublish = false;
+  private _bufferedSpeedHistory: { up: number; down: number }[] = Array.from(
+    { length: MAX_HISTORY },
+    () => ({ up: 0, down: 0 }),
+  );
+  private _bufferedConnectionHistory: number[] = [];
+  private _bufferedActiveConnections = 0;
+  private _bufferedIsLive = false;
+  private _bufferedLastSampleAtUnixMs = 0;
+  private _bufferedTotalUpBytes = 0;
+  private _bufferedTotalDownBytes = 0;
+  private _bufferedSessionUpBytes = 0;
+  private _bufferedSessionDownBytes = 0;
+
   // Speed calculation baseline (delta-based, matching Rust build_traffic_snapshot)
   private _lastBytesUp = 0;
   private _lastBytesDown = 0;
@@ -228,6 +246,50 @@ class OverviewDataStore {
   get totalUpMB() { return this.totalUpBytes / 1_000_000; }
   get totalDownMB() { return this.totalDownBytes / 1_000_000; }
   get captureSessionTotalBytes() { return this.captureSessionUpBytes + this.captureSessionDownBytes; }
+  get latestSampleAtUnixMs() { return this._visible ? this.lastSampleAtUnixMs : this._bufferedLastSampleAtUnixMs; }
+  get latestIsLive() { return this._visible ? this.isLive : this._bufferedIsLive; }
+
+  setVisible(visible: boolean) {
+    if (this._visible === visible) return;
+    if (!visible) {
+      // Snapshot current reactive fields into the hidden buffer before muting
+      // publications so external writes (e.g. `overviewData.isLive = false`)
+      // remain consistent.
+      this._bufferedSpeedHistory = this.speedHistory.slice();
+      this._bufferedConnectionHistory = this.connectionHistory.slice();
+      this._bufferedActiveConnections = this.activeConnections;
+      this._bufferedIsLive = this.isLive;
+      this._bufferedLastSampleAtUnixMs = this.lastSampleAtUnixMs;
+      this._bufferedTotalUpBytes = this.totalUpBytes;
+      this._bufferedTotalDownBytes = this.totalDownBytes;
+      this._bufferedSessionUpBytes = this.captureSessionUpBytes;
+      this._bufferedSessionDownBytes = this.captureSessionDownBytes;
+      this._visible = false;
+      return;
+    }
+
+    this._visible = true;
+    if (!this._pendingPublish) return;
+    this._pendingPublish = false;
+    this.speedHistory = this._bufferedSpeedHistory.slice();
+    this.connectionHistory = this._bufferedConnectionHistory.slice();
+    this.activeConnections = this._bufferedActiveConnections;
+    this.isLive = this._bufferedIsLive;
+    this.lastSampleAtUnixMs = this._bufferedLastSampleAtUnixMs;
+    this.totalUpBytes = this._bufferedTotalUpBytes;
+    this.totalDownBytes = this._bufferedTotalDownBytes;
+    this.captureSessionUpBytes = this._bufferedSessionUpBytes;
+    this.captureSessionDownBytes = this._bufferedSessionDownBytes;
+  }
+
+  setLive(live: boolean) {
+    this._bufferedIsLive = live;
+    if (this._visible) {
+      this.isLive = live;
+    } else {
+      this._pendingPublish = true;
+    }
+  }
 
   beginCaptureSession() {
     if (this.captureSessionActive) return;
@@ -235,12 +297,19 @@ class OverviewDataStore {
     this.captureSessionStartedAtUnixMs = Date.now();
     this.captureSessionUpBytes = 0;
     this.captureSessionDownBytes = 0;
+    this._bufferedSessionUpBytes = 0;
+    this._bufferedSessionDownBytes = 0;
     this._sessionLastTotalUp = this.totalUpBytes;
     this._sessionLastTotalDown = this.totalDownBytes;
     // If no real traffic sample has arrived yet, the default zero counters are
     // not a valid baseline. Let the first real sample establish it without
     // counting the kernel's pre-existing lifetime total into this GUI session.
     this._sessionHasBaseline = this.isLive;
+    if (!this._visible && this._pendingPublish) {
+      this._sessionLastTotalUp = this._bufferedTotalUpBytes;
+      this._sessionLastTotalDown = this._bufferedTotalDownBytes;
+      this._sessionHasBaseline = this._bufferedIsLive;
+    }
   }
 
   endCaptureSession() {
@@ -254,6 +323,8 @@ class OverviewDataStore {
     this.captureSessionStartedAtUnixMs = null;
     this.captureSessionUpBytes = 0;
     this.captureSessionDownBytes = 0;
+    this._bufferedSessionUpBytes = 0;
+    this._bufferedSessionDownBytes = 0;
     this._sessionLastTotalUp = this.totalUpBytes;
     this._sessionLastTotalDown = this.totalDownBytes;
     this._sessionHasBaseline = false;
@@ -279,10 +350,53 @@ class OverviewDataStore {
       ? totalDown - this._sessionLastTotalDown
       : totalDown;
 
-    this.captureSessionUpBytes += Math.max(0, upDelta);
-    this.captureSessionDownBytes += Math.max(0, downDelta);
+    this._bufferedSessionUpBytes += Math.max(0, upDelta);
+    this._bufferedSessionDownBytes += Math.max(0, downDelta);
+    if (this._visible) {
+      this.captureSessionUpBytes = this._bufferedSessionUpBytes;
+      this.captureSessionDownBytes = this._bufferedSessionDownBytes;
+    } else {
+      this._pendingPublish = true;
+    }
     this._sessionLastTotalUp = totalUp;
     this._sessionLastTotalDown = totalDown;
+  }
+
+  private commitSampleState(
+    nextSpeedPoint: { up: number; down: number },
+    connections: number,
+    totalUp: number,
+    totalDown: number,
+    sampledAt: number,
+    live: boolean,
+  ) {
+    this._bufferedIsLive = live;
+    this._bufferedLastSampleAtUnixMs = sampledAt;
+    this._bufferedActiveConnections = Math.max(0, connections);
+    this._bufferedTotalUpBytes = Math.max(0, totalUp);
+    this._bufferedTotalDownBytes = Math.max(0, totalDown);
+
+    if (this._bufferedSpeedHistory.length >= MAX_HISTORY) {
+      this._bufferedSpeedHistory.splice(0, this._bufferedSpeedHistory.length - MAX_HISTORY + 1);
+    }
+    this._bufferedSpeedHistory.push(nextSpeedPoint);
+
+    if (this._bufferedConnectionHistory.length >= 60) {
+      this._bufferedConnectionHistory.splice(0, this._bufferedConnectionHistory.length - 59);
+    }
+    this._bufferedConnectionHistory.push(this._bufferedActiveConnections);
+
+    if (this._visible) {
+      this.isLive = this._bufferedIsLive;
+      this.lastSampleAtUnixMs = this._bufferedLastSampleAtUnixMs;
+      this.speedHistory = this._bufferedSpeedHistory.slice();
+      this.activeConnections = this._bufferedActiveConnections;
+      this.connectionHistory = this._bufferedConnectionHistory.slice();
+      this.totalUpBytes = this._bufferedTotalUpBytes;
+      this.totalDownBytes = this._bufferedTotalDownBytes;
+    } else {
+      this._pendingPublish = true;
+    }
   }
 
   /**
@@ -293,9 +407,6 @@ class OverviewDataStore {
    * 2. Raw (getCoreStats IPC or legacy events): unknown shape, fallback key matching
    */
   applyStatsEvent(data: Record<string, unknown>) {
-    this.isLive = true;
-    this.lastSampleAtUnixMs = Date.now();
-
     // Primary keys (GuiTrafficStats from event stream)
     const bytesUp = pickNumber(data, ['bytesUp', 'bytes_up', 'upload', 'tx']);
     const bytesDown = pickNumber(data, ['bytesDown', 'bytes_down', 'download', 'rx']);
@@ -333,23 +444,7 @@ class OverviewDataStore {
     this._lastSampleAt = now;
 
     const nextSpeedPoint = { up: Math.max(0, upRate), down: Math.max(0, downRate) };
-    this.speedHistory = [
-      ...(this.speedHistory.length >= MAX_HISTORY
-        ? this.speedHistory.slice(this.speedHistory.length - MAX_HISTORY + 1)
-        : this.speedHistory),
-      nextSpeedPoint,
-    ];
-
-    this.activeConnections = connections;
-    const nextConn = Math.max(0, connections);
-    this.connectionHistory = [
-      ...(this.connectionHistory.length >= 60
-        ? this.connectionHistory.slice(this.connectionHistory.length - 59)
-        : this.connectionHistory),
-      nextConn,
-    ];
-    this.totalUpBytes = totalUp;
-    this.totalDownBytes = totalDown;
+    this.commitSampleState(nextSpeedPoint, connections, totalUp, totalDown, now, true);
     this.applyCaptureSessionCounters(totalUp, totalDown);
   }
 
@@ -376,47 +471,42 @@ class OverviewDataStore {
       : 0;
     if (sampledAt <= 0) return false;
 
+    const currentSampleAt = this.latestSampleAtUnixMs;
+    const currentIsLive = this.latestIsLive;
+
     // A late foreground recovery pull must never overwrite a newer push sample
     // or downgrade an already-live stream back to an unstable baseline.
-    if (source === 'pull' && this.lastSampleAtUnixMs > 0) {
-      if (sampledAt < this.lastSampleAtUnixMs) return false;
-      if (sampledAt === this.lastSampleAtUnixMs && this.isLive) {
+    if (source === 'pull' && currentSampleAt > 0) {
+      if (sampledAt < currentSampleAt) return false;
+      if (sampledAt === currentSampleAt && currentIsLive) {
         this.isRecovering = false;
         this.recoveryError = null;
         return false;
       }
-      if (!sample.stable && this.isLive && sampledAt - this.lastSampleAtUnixMs < 5_000) {
+      if (!sample.stable && currentIsLive && sampledAt - currentSampleAt < 5_000) {
         this.isRecovering = false;
         this.recoveryError = null;
         return false;
       }
     }
 
-    this.isLive = sample.stable;
-    this.lastSampleAtUnixMs = sampledAt;
-    this.isRecovering = false;
-    this.recoveryError = null;
+    if (this.isRecovering) this.isRecovering = false;
+    if (this.recoveryError !== null) this.recoveryError = null;
     const nextSpeedPoint = {
       up: Math.max(0, sample.uploadBytesPerSec) / 1_000_000,
       down: Math.max(0, sample.downloadBytesPerSec) / 1_000_000,
     };
-    this.speedHistory = [
-      ...(this.speedHistory.length >= MAX_HISTORY
-        ? this.speedHistory.slice(this.speedHistory.length - MAX_HISTORY + 1)
-        : this.speedHistory),
+    const totalUp = Math.max(0, sample.totalUploadBytes);
+    const totalDown = Math.max(0, sample.totalDownloadBytes);
+    this.commitSampleState(
       nextSpeedPoint,
-    ];
-
-    this.activeConnections = Math.max(0, sample.connectionCount);
-    this.connectionHistory = [
-      ...(this.connectionHistory.length >= 60
-        ? this.connectionHistory.slice(this.connectionHistory.length - 59)
-        : this.connectionHistory),
-      this.activeConnections,
-    ];
-    this.totalUpBytes = Math.max(0, sample.totalUploadBytes);
-    this.totalDownBytes = Math.max(0, sample.totalDownloadBytes);
-    this.applyCaptureSessionCounters(this.totalUpBytes, this.totalDownBytes);
+      sample.connectionCount,
+      totalUp,
+      totalDown,
+      sampledAt,
+      sample.stable,
+    );
+    this.applyCaptureSessionCounters(totalUp, totalDown);
     return true;
   }
 

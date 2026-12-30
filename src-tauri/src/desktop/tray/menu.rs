@@ -4,7 +4,7 @@ use super::environment::tray_open_proxy_terminal;
 use super::{
     dispatch_proxy_action, emit_tray_action, open_main_window_route,
     rate::{TrayLiveState, IDLE_RATE_MENU_TEXT},
-    toggle_main_window, TrayMenuItems,
+    toggle_main_window, TrayMenuItems, TrayMenuSnapshot,
 };
 use std::sync::Mutex;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -137,6 +137,7 @@ pub(crate) fn install(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Er
             "已停止",
             tray_rate_enabled,
         )),
+        menu_state: Mutex::new(TrayMenuSnapshot::initial()),
         #[cfg(not(target_os = "macos"))]
         icon_badge: Mutex::new(super::badge_icon::TrayBadgeIconState::new(
             initial_icon_base,
