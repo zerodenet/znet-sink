@@ -2,9 +2,9 @@ use super::environment::tray_copy_proxy_environment;
 #[cfg(target_os = "windows")]
 use super::environment::tray_open_proxy_terminal;
 use super::{
-    dispatch_proxy_action, emit_tray_action, open_main_window_route,
+    dispatch_proxy_action, emit_tray_action, invalidate_check_item, open_main_window_route,
     rate::{TrayLiveState, IDLE_RATE_MENU_TEXT},
-    toggle_main_window, TrayMenuItems, TrayMenuSnapshot,
+    toggle_main_window, TrayMenuItems, TrayMenuState,
 };
 use std::sync::Mutex;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -137,7 +137,7 @@ pub(crate) fn install(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Er
             "已停止",
             tray_rate_enabled,
         )),
-        menu_state: Mutex::new(TrayMenuSnapshot::initial()),
+        menu_state: Mutex::new(TrayMenuState::initial()),
         #[cfg(not(target_os = "macos"))]
         icon_badge: Mutex::new(super::badge_icon::TrayBadgeIconState::new(
             initial_icon_base,
@@ -166,8 +166,17 @@ pub(crate) fn install(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Er
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" | "overview" => open_main_window_route(app, "overview", None),
             "toggle_proxy" => dispatch_proxy_action(app, "toggle_proxy"),
-            "toggle_system_proxy" => dispatch_proxy_action(app, "toggle_system_proxy"),
-            "toggle_tun" => emit_tray_action(app, "toggle_tun"),
+            "toggle_system_proxy" => {
+                // Native CheckMenuItem flips its checkmark before invoking the
+                // callback. Invalidate cached checked state before dispatch so
+                // rejected, failed, or recovery-routed actions always reconcile.
+                invalidate_check_item(app, "toggle_system_proxy");
+                dispatch_proxy_action(app, "toggle_system_proxy");
+            }
+            "toggle_tun" => {
+                invalidate_check_item(app, "toggle_tun");
+                emit_tray_action(app, "toggle_tun");
+            }
             "restart_core" => emit_tray_action(app, "restart_core"),
             "nodes" => open_main_window_route(app, "nodes", None),
             "subscriptions" => open_main_window_route(app, "profiles", None),

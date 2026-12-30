@@ -517,9 +517,29 @@ fn tray_reflects_unknown_degraded_and_forwarding_blocked_health_while_keeping_co
 
 #[test]
 fn tray_menu_snapshot_deduplicates_unchanged_reconciles_and_emits_only_changed_fields() {
-    use super::{TrayMenuDiff, TrayMenuSnapshot};
+    use super::{TrayMenuApplied, TrayMenuDiff, TrayMenuSnapshot, TrayMenuState};
 
-    let mut state = TrayMenuSnapshot::initial();
+    fn apply_all(state: &mut TrayMenuState, next: &TrayMenuSnapshot) -> TrayMenuDiff {
+        let (diff, epochs) = state.diff(next);
+        let applied = TrayMenuApplied {
+            status_text: diff.status_text.is_some(),
+            profile_text: diff.profile_text.is_some(),
+            toggle_proxy_text: diff.toggle_proxy_text.is_some(),
+            toggle_proxy_enabled: diff.toggle_proxy_enabled.is_some(),
+            system_proxy_text: diff.system_proxy_text.is_some(),
+            system_proxy_checked: diff.system_proxy_checked.is_some(),
+            system_proxy_enabled: diff.system_proxy_enabled.is_some(),
+            tun_text: diff.tun_text.is_some(),
+            tun_checked: diff.tun_checked.is_some(),
+            tun_enabled: diff.tun_enabled.is_some(),
+            restart_core_enabled: diff.restart_core_enabled.is_some(),
+            rate_style: diff.rate_style.is_some(),
+        };
+        state.commit_applied(next, &applied, epochs);
+        diff
+    }
+
+    let mut state = TrayMenuState::initial();
     let rule_proxy = TrayRateStyle {
         routing: Some(TrayRoutingMode::Rule),
         capture: TrayCaptureMode::SystemProxy,
@@ -536,10 +556,10 @@ fn tray_menu_snapshot_deduplicates_unchanged_reconciles_and_emits_only_changed_f
         tun_checked: false,
         tun_enabled: true,
         restart_core_enabled: true,
-        rate_style: Some(rule_proxy),
+        rate_style: rule_proxy,
     };
 
-    let first = state.update(active.clone());
+    let first = apply_all(&mut state, &active);
     assert_eq!(
         first,
         TrayMenuDiff {
@@ -561,7 +581,7 @@ fn tray_menu_snapshot_deduplicates_unchanged_reconciles_and_emits_only_changed_f
     // Repeated periodic runtime reconciles with identical state must emit zero
     // native menu item updates and zero rate-style dispatches.
     for _ in 0..100 {
-        assert_eq!(state.update(active.clone()), TrayMenuDiff::default());
+        assert_eq!(apply_all(&mut state, &active), TrayMenuDiff::default());
     }
 
     // Enabling TUN only emits the fields that actually changed.
@@ -572,9 +592,9 @@ fn tray_menu_snapshot_deduplicates_unchanged_reconciles_and_emits_only_changed_f
     let mut combined = active.clone();
     combined.status_text = "状态：规则模式 · 系统代理 + TUN".to_string();
     combined.tun_checked = true;
-    combined.rate_style = Some(rule_combined);
+    combined.rate_style = rule_combined;
     assert_eq!(
-        state.update(combined),
+        apply_all(&mut state, &combined),
         TrayMenuDiff {
             status_text: Some("状态：规则模式 · 系统代理 + TUN".to_string()),
             tun_checked: Some(true),
@@ -582,4 +602,270 @@ fn tray_menu_snapshot_deduplicates_unchanged_reconciles_and_emits_only_changed_f
             ..Default::default()
         }
     );
+}
+
+#[test]
+fn native_check_item_pre_toggle_reconciles_after_rejection_recovery_and_success() {
+    use super::{TrayMenuApplied, TrayMenuDiff, TrayMenuSnapshot, TrayMenuState};
+
+    fn make_snapshot(
+        system_proxy_checked: bool,
+        tun_checked: bool,
+        recovery_label: bool,
+    ) -> TrayMenuSnapshot {
+        TrayMenuSnapshot {
+            status_text: if recovery_label {
+                "状态：系统代理未接管".to_string()
+            } else {
+                "状态：规则模式 · 系统代理运行中".to_string()
+            },
+            profile_text: "当前配置：默认".to_string(),
+            toggle_proxy_text: if recovery_label {
+                "处理系统代理…"
+            } else {
+                "关闭代理"
+            },
+            toggle_proxy_enabled: true,
+            system_proxy_text: if recovery_label {
+                "系统代理（未接管）"
+            } else {
+                "系统代理"
+            },
+            system_proxy_checked,
+            system_proxy_enabled: true,
+            tun_text: "TUN 模式",
+            tun_checked,
+            tun_enabled: true,
+            restart_core_enabled: true,
+            rate_style: TrayRateStyle {
+                routing: Some(TrayRoutingMode::Rule),
+                capture: if recovery_label {
+                    TrayCaptureMode::Standby
+                } else {
+                    TrayCaptureMode::SystemProxy
+                },
+            },
+        }
+    }
+
+    fn sync_native(
+        state: &mut TrayMenuState,
+        snap: &TrayMenuSnapshot,
+        native_sys: &mut bool,
+        native_tun: &mut bool,
+    ) -> TrayMenuDiff {
+        let (diff, epochs) = state.diff(snap);
+        if let Some(checked) = diff.system_proxy_checked {
+            *native_sys = checked;
+        }
+        if let Some(checked) = diff.tun_checked {
+            *native_tun = checked;
+        }
+        let applied = TrayMenuApplied {
+            status_text: diff.status_text.is_some(),
+            profile_text: diff.profile_text.is_some(),
+            toggle_proxy_text: diff.toggle_proxy_text.is_some(),
+            toggle_proxy_enabled: diff.toggle_proxy_enabled.is_some(),
+            system_proxy_text: diff.system_proxy_text.is_some(),
+            system_proxy_checked: diff.system_proxy_checked.is_some(),
+            system_proxy_enabled: diff.system_proxy_enabled.is_some(),
+            tun_text: diff.tun_text.is_some(),
+            tun_checked: diff.tun_checked.is_some(),
+            tun_enabled: diff.tun_enabled.is_some(),
+            restart_core_enabled: diff.restart_core_enabled.is_some(),
+            rate_style: diff.rate_style.is_some(),
+        };
+        state.commit_applied(snap, &applied, epochs);
+        diff
+    }
+
+    // 1. Rejection / failure from both ON and OFF starting states for both check items.
+    for item_id in ["toggle_system_proxy", "toggle_tun"] {
+        for initial_on in [false, true] {
+            let mut state = TrayMenuState::initial();
+            let (mut native_sys, mut native_tun) = (false, false);
+            let snap = make_snapshot(
+                if item_id == "toggle_system_proxy" {
+                    initial_on
+                } else {
+                    false
+                },
+                if item_id == "toggle_tun" {
+                    initial_on
+                } else {
+                    false
+                },
+                false,
+            );
+            let _ = sync_native(&mut state, &snap, &mut native_sys, &mut native_tun);
+            assert_eq!(native_sys, snap.system_proxy_checked);
+            assert_eq!(native_tun, snap.tun_checked);
+
+            // Simulate muda flipping the OS CheckMenuItem before invoking on_menu_event.
+            if item_id == "toggle_system_proxy" {
+                native_sys = !native_sys;
+            } else {
+                native_tun = !native_tun;
+            }
+            state.invalidate_check_item(item_id);
+
+            // Action is rejected/failed: business snapshot is unchanged, yet syncTrayStatus(true)
+            // must emit a corrective set_checked write restoring native checkmark == truth.
+            let corrective = sync_native(&mut state, &snap, &mut native_sys, &mut native_tun);
+            if item_id == "toggle_system_proxy" {
+                assert_eq!(corrective.system_proxy_checked, Some(initial_on));
+                assert_eq!(corrective.tun_checked, None);
+            } else {
+                assert_eq!(corrective.tun_checked, Some(initial_on));
+                assert_eq!(corrective.system_proxy_checked, None);
+            }
+            assert_eq!(native_sys, snap.system_proxy_checked);
+            assert_eq!(native_tun, snap.tun_checked);
+
+            // Subsequent 100 steady-state reconciles emit zero redundant writes.
+            for _ in 0..100 {
+                assert_eq!(
+                    sync_native(&mut state, &snap, &mut native_sys, &mut native_tun),
+                    TrayMenuDiff::default()
+                );
+            }
+        }
+    }
+
+    // 2. System proxy routed to recover_system_proxy dialog (unmanaged proxy ON, click flips OFF).
+    {
+        let mut state = TrayMenuState::initial();
+        let (mut native_sys, mut native_tun) = (false, false);
+        let unmanaged = make_snapshot(true, false, true);
+        let _ = sync_native(&mut state, &unmanaged, &mut native_sys, &mut native_tun);
+        assert!(native_sys);
+
+        native_sys = false; // OS flips checkmark before dispatch_proxy_action -> recover_system_proxy.
+        state.invalidate_check_item("toggle_system_proxy");
+
+        let corrective = sync_native(&mut state, &unmanaged, &mut native_sys, &mut native_tun);
+        assert_eq!(corrective.system_proxy_checked, Some(true));
+        assert!(native_sys);
+        for _ in 0..100 {
+            assert_eq!(
+                sync_native(&mut state, &unmanaged, &mut native_sys, &mut native_tun),
+                TrayMenuDiff::default()
+            );
+        }
+    }
+
+    // 3. Successful toggle: OS pre-flips, invalidation runs, business flips to match, then steady 0.
+    {
+        let mut state = TrayMenuState::initial();
+        let (mut native_sys, mut native_tun) = (false, false);
+        let before = make_snapshot(false, false, false);
+        let after = make_snapshot(false, true, false);
+        let _ = sync_native(&mut state, &before, &mut native_sys, &mut native_tun);
+
+        native_tun = true;
+        state.invalidate_check_item("toggle_tun");
+        let confirmed = sync_native(&mut state, &after, &mut native_sys, &mut native_tun);
+        assert_eq!(confirmed.tun_checked, Some(true));
+        assert!(native_tun);
+        for _ in 0..100 {
+            assert_eq!(
+                sync_native(&mut state, &after, &mut native_sys, &mut native_tun),
+                TrayMenuDiff::default()
+            );
+        }
+    }
+}
+
+#[test]
+fn failed_native_setter_never_poisons_cache_and_in_flight_click_wins_epoch() {
+    use super::{TrayMenuApplied, TrayMenuDiff, TrayMenuSnapshot, TrayMenuState};
+
+    let mut state = TrayMenuState::initial();
+    let snap = TrayMenuSnapshot {
+        status_text: "状态：规则模式 · 系统代理运行中".to_string(),
+        profile_text: "当前配置：默认".to_string(),
+        toggle_proxy_text: "关闭代理",
+        toggle_proxy_enabled: true,
+        system_proxy_text: "系统代理",
+        system_proxy_checked: true,
+        system_proxy_enabled: true,
+        tun_text: "TUN 模式",
+        tun_checked: true,
+        tun_enabled: true,
+        restart_core_enabled: true,
+        rate_style: TrayRateStyle {
+            routing: Some(TrayRoutingMode::Rule),
+            capture: TrayCaptureMode::Combined,
+        },
+    };
+
+    // Simulate system_proxy.set_checked and status.set_text failing transiently.
+    let (diff1, epochs1) = state.diff(&snap);
+    assert_eq!(diff1.system_proxy_checked, Some(true));
+    assert_eq!(
+        diff1.status_text.as_deref(),
+        Some("状态：规则模式 · 系统代理运行中")
+    );
+    let partial = TrayMenuApplied {
+        status_text: false,
+        profile_text: true,
+        toggle_proxy_text: true,
+        toggle_proxy_enabled: true,
+        system_proxy_text: false,
+        system_proxy_checked: false,
+        system_proxy_enabled: true,
+        tun_text: false,
+        tun_checked: true,
+        tun_enabled: true,
+        restart_core_enabled: true,
+        rate_style: true,
+    };
+    state.commit_applied(&snap, &partial, epochs1);
+
+    // Next reconcile retries ONLY the fields whose native setters failed.
+    let (diff2, epochs2) = state.diff(&snap);
+    assert_eq!(
+        diff2,
+        TrayMenuDiff {
+            status_text: Some("状态：规则模式 · 系统代理运行中".to_string()),
+            system_proxy_checked: Some(true),
+            ..Default::default()
+        }
+    );
+
+    // While diff2 is in flight, the user clicks toggle_system_proxy (advancing epoch).
+    state.invalidate_check_item("toggle_system_proxy");
+    state.commit_applied(
+        &snap,
+        &TrayMenuApplied {
+            status_text: true,
+            system_proxy_checked: true,
+            ..Default::default()
+        },
+        epochs2,
+    );
+
+    // status_text committed, but stale system_proxy_checked must NOT overwrite the newer click.
+    let (diff3, epochs3) = state.diff(&snap);
+    assert_eq!(
+        diff3,
+        TrayMenuDiff {
+            system_proxy_checked: Some(true),
+            ..Default::default()
+        }
+    );
+    state.commit_applied(
+        &snap,
+        &TrayMenuApplied {
+            system_proxy_checked: true,
+            ..Default::default()
+        },
+        epochs3,
+    );
+
+    // Once committed at the current epoch, steady-state reconciles emit zero updates.
+    for _ in 0..100 {
+        let (steady, _) = state.diff(&snap);
+        assert_eq!(steady, TrayMenuDiff::default());
+    }
 }

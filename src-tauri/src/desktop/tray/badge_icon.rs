@@ -134,22 +134,43 @@ impl TrayBadgeIconState {
         self.last_applied_style = Some(style);
         Some(render_badged_rgba(icon, style))
     }
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn invalidate_applied_style(&mut self) {
+        self.last_applied_style = None;
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn apply_style(app: &AppHandle, style: TrayRateStyle) {
+pub(super) fn apply_style(app: &AppHandle, style: TrayRateStyle) -> bool {
     let Some(menu) = app.try_state::<TrayMenuItems>() else {
-        return;
+        return false;
     };
     let rendered = menu
         .icon_badge
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .set_style(style);
-    if let Some((rgba, width, height)) = rendered {
-        if let Some(tray) = app.tray_by_id("main-tray") {
-            let _ = tray.set_icon(Some(Image::new_owned(rgba, width, height)));
-        }
+    let Some((rgba, width, height)) = rendered else {
+        return true;
+    };
+    let Some(tray) = app.tray_by_id("main-tray") else {
+        menu.icon_badge
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .invalidate_applied_style();
+        return false;
+    };
+    if tray
+        .set_icon(Some(Image::new_owned(rgba, width, height)))
+        .is_ok()
+    {
+        true
+    } else {
+        menu.icon_badge
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .invalidate_applied_style();
+        false
     }
 }
 

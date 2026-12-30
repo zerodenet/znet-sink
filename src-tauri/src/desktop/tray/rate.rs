@@ -388,12 +388,16 @@ pub(super) fn apply_live_diff(app: &AppHandle, menu: &TrayMenuItems, diff: TrayL
     let _ = diff.tooltip;
 }
 
-pub(super) fn update_style(app: &AppHandle, style: TrayRateStyle) {
+pub(super) fn update_style(app: &AppHandle, style: TrayRateStyle) -> bool {
     #[cfg(target_os = "macos")]
-    macos::update_style(app, style);
+    {
+        macos::update_style(app, style)
+    }
 
     #[cfg(not(target_os = "macos"))]
-    super::badge_icon::apply_style(app, style);
+    {
+        super::badge_icon::apply_style(app, style)
+    }
 }
 
 pub(crate) fn set_rate_display_enabled(app: &AppHandle, enabled: bool) {

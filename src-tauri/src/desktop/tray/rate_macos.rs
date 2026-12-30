@@ -237,12 +237,12 @@ pub(super) fn update_rate(
     });
 }
 
-pub(super) fn update_style(app: &AppHandle, style: TrayRateStyle) {
+pub(super) fn update_style(app: &AppHandle, style: TrayRateStyle) -> bool {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
-        return;
+        return false;
     };
 
-    let _ = tray.with_inner_tray_icon(move |inner| {
+    tray.with_inner_tray_icon(move |inner| {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
         };
@@ -253,7 +253,8 @@ pub(super) fn update_style(app: &AppHandle, style: TrayRateStyle) {
             return;
         };
         set_stacked_rate_style(&button, mtm, style);
-    });
+    })
+    .is_ok()
 }
 
 pub(super) fn clear_rate(app: &AppHandle) {
