@@ -64,7 +64,7 @@ pub(super) fn resolve_badge_visual(style: TrayRateStyle) -> BadgeVisual {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayIconBase {
     pub rgba: Vec<u8>,
     pub width: u32,
@@ -96,47 +96,147 @@ impl TrayIconBase {
     }
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BadgeKey {
+    base_id: u64,
+    style: TrayRateStyle,
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct BadgeCommitTicket {
+    key: BadgeKey,
+    version: u64,
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct BadgeRenderJob {
+    base: TrayIconBase,
+    ticket: BadgeCommitTicket,
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+impl BadgeRenderJob {
+    pub(super) fn render(&self) -> (Vec<u8>, u32, u32) {
+        render_badged_rgba(&self.base, self.ticket.key.style)
+    }
+
+    pub(super) fn ticket(&self) -> BadgeCommitTicket {
+        self.ticket
+    }
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum BadgePrepare {
+    /// OS tray icon is already confirmed to match the latest `(base, style)`.
+    UpToDate,
+    /// No base icon has been loaded yet; desired style was recorded.
+    MissingBase,
+    /// Caller must render and invoke `tray.set_icon(...)` outside the lock,
+    /// then always call `commit(job.ticket(), ok)`.
+    Render(BadgeRenderJob),
+}
+
+#[cfg(any(not(target_os = "macos"), test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BadgeCommitOutcome {
+    /// Native `set_icon` succeeded and matched the latest prepared version.
+    Committed,
+    /// Native `set_icon` failed or the tray handle was missing.
+    Failed,
+    /// Native `set_icon` succeeded, but another prepare/commit raced with it,
+    /// so the confirmed OS state was reset to unknown.
+    Conflict,
+}
+
 /// Tracks the latest theme base icon and active routing/capture style so
 /// Windows and Linux tray icons stay synchronized across both theme toggles
 /// and routing-mode transitions with zero redundant OS icon updates.
+///
+/// Uses a versioned two-phase `prepare -> set_icon -> commit` protocol so the
+/// mutex is never held across pixel compositing or native `tray.set_icon(...)`
+/// calls, while out-of-order writes, theme/style interleavings, missing tray
+/// handles, and transient `set_icon` failures always reset the confirmed cache
+/// to unknown until a clean write completes.
 #[cfg(any(not(target_os = "macos"), test))]
 #[derive(Default)]
 pub(super) struct TrayBadgeIconState {
     base: Option<TrayIconBase>,
+    base_id: u64,
     style: TrayRateStyle,
-    last_applied_style: Option<TrayRateStyle>,
+    applied: Option<BadgeKey>,
+    version: u64,
 }
 
 #[cfg(any(not(target_os = "macos"), test))]
 impl TrayBadgeIconState {
     pub(super) fn new(base: Option<TrayIconBase>) -> Self {
+        let base_id = u64::from(base.is_some());
         Self {
             base,
+            base_id,
             style: TrayRateStyle::default(),
-            last_applied_style: None,
+            applied: None,
+            version: 0,
         }
     }
 
-    pub(super) fn set_base(&mut self, base: TrayIconBase) -> Option<(Vec<u8>, u32, u32)> {
-        self.base = Some(base);
-        self.last_applied_style = Some(self.style);
-        self.base
-            .as_ref()
-            .map(|icon| render_badged_rgba(icon, self.style))
+    pub(super) fn prepare_base(&mut self, base: TrayIconBase) -> BadgePrepare {
+        if self.base.as_ref() != Some(&base) {
+            self.base = Some(base);
+            self.base_id = self.base_id.wrapping_add(1);
+        }
+        self.prepare_latest()
     }
 
-    pub(super) fn set_style(&mut self, style: TrayRateStyle) -> Option<(Vec<u8>, u32, u32)> {
+    pub(super) fn prepare_style(&mut self, style: TrayRateStyle) -> BadgePrepare {
         self.style = style;
-        if self.last_applied_style == Some(style) {
-            return None;
-        }
-        let icon = self.base.as_ref()?;
-        self.last_applied_style = Some(style);
-        Some(render_badged_rgba(icon, style))
+        self.prepare_latest()
     }
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn invalidate_applied_style(&mut self) {
-        self.last_applied_style = None;
+
+    pub(super) fn prepare_latest(&mut self) -> BadgePrepare {
+        let Some(base) = self.base.as_ref() else {
+            return BadgePrepare::MissingBase;
+        };
+        let key = BadgeKey {
+            base_id: self.base_id,
+            style: self.style,
+        };
+        if self.applied == Some(key) {
+            return BadgePrepare::UpToDate;
+        }
+        // Clear confirmed cache and advance version while a native write is in
+        // flight so a concurrent revert cannot be misclassified as UpToDate.
+        self.applied = None;
+        self.version = self.version.wrapping_add(1);
+        BadgePrepare::Render(BadgeRenderJob {
+            base: base.clone(),
+            ticket: BadgeCommitTicket {
+                key,
+                version: self.version,
+            },
+        })
+    }
+
+    pub(super) fn commit(&mut self, ticket: BadgeCommitTicket, ok: bool) -> BadgeCommitOutcome {
+        let matched = self.version == ticket.version
+            && self.base_id == ticket.key.base_id
+            && self.style == ticket.key.style;
+        self.version = self.version.wrapping_add(1);
+        if !ok {
+            self.applied = None;
+            return BadgeCommitOutcome::Failed;
+        }
+        if matched {
+            self.applied = Some(ticket.key);
+            BadgeCommitOutcome::Committed
+        } else {
+            self.applied = None;
+            BadgeCommitOutcome::Conflict
+        }
     }
 }
 
@@ -145,32 +245,33 @@ pub(super) fn apply_style(app: &AppHandle, style: TrayRateStyle) -> bool {
     let Some(menu) = app.try_state::<TrayMenuItems>() else {
         return false;
     };
-    let rendered = menu
+    let job = match menu
         .icon_badge
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .set_style(style);
-    let Some((rgba, width, height)) = rendered else {
-        return true;
-    };
-    let Some(tray) = app.tray_by_id("main-tray") else {
-        menu.icon_badge
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .invalidate_applied_style();
-        return false;
-    };
-    if tray
-        .set_icon(Some(Image::new_owned(rgba, width, height)))
-        .is_ok()
+        .prepare_style(style)
     {
-        true
-    } else {
-        menu.icon_badge
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .invalidate_applied_style();
-        false
+        BadgePrepare::UpToDate => return true,
+        BadgePrepare::MissingBase => return false,
+        BadgePrepare::Render(job) => job,
+    };
+    let (rgba, width, height) = job.render();
+    let ok = app.tray_by_id("main-tray").is_some_and(|tray| {
+        tray.set_icon(Some(Image::new_owned(rgba, width, height)))
+            .is_ok()
+    });
+    let outcome = menu
+        .icon_badge
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .commit(job.ticket(), ok);
+    match outcome {
+        BadgeCommitOutcome::Committed => true,
+        BadgeCommitOutcome::Failed => false,
+        BadgeCommitOutcome::Conflict => {
+            super::invalidate_rate_style(app);
+            false
+        }
     }
 }
 
@@ -182,17 +283,67 @@ pub(super) fn apply_theme_icon(app: &AppHandle, icon_bytes: &[u8]) -> Result<(),
     else {
         return Err("invalid tray icon dimensions".to_string());
     };
-    let rendered = if let Some(menu) = app.try_state::<TrayMenuItems>() {
-        menu.icon_badge
+    let Some(menu) = app.try_state::<TrayMenuItems>() else {
+        let tray = app.tray_by_id("main-tray").ok_or("tray not installed")?;
+        return tray
+            .set_icon(Some(Image::new_owned(base.rgba, base.width, base.height)))
+            .map_err(|error| error.to_string());
+    };
+    let mut job = match menu
+        .icon_badge
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .prepare_base(base)
+    {
+        BadgePrepare::UpToDate => return Ok(()),
+        BadgePrepare::MissingBase => return Err("invalid tray icon dimensions".to_string()),
+        BadgePrepare::Render(job) => job,
+    };
+
+    // Retry once on a concurrent version conflict so an isolated theme switch
+    // converges immediately; if another race happens, the outer rate_style
+    // invalidation guarantees the next status reconcile restores consistency.
+    for attempt in 0..2 {
+        let (rgba, width, height) = job.render();
+        let set_result = match app.tray_by_id("main-tray") {
+            Some(tray) => tray
+                .set_icon(Some(Image::new_owned(rgba, width, height)))
+                .map_err(|error| error.to_string()),
+            None => Err("tray not installed".to_string()),
+        };
+        let outcome = menu
+            .icon_badge
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .set_base(base)
-    } else {
-        Some((base.rgba, base.width, base.height))
-    };
-    if let Some((rgba, width, height)) = rendered {
-        if let Some(tray) = app.tray_by_id("main-tray") {
-            let _ = tray.set_icon(Some(Image::new_owned(rgba, width, height)));
+            .commit(job.ticket(), set_result.is_ok());
+        match (set_result, outcome) {
+            (Ok(()), BadgeCommitOutcome::Committed) => return Ok(()),
+            (Err(error), _) => {
+                super::invalidate_rate_style(app);
+                return Err(error);
+            }
+            (Ok(()), BadgeCommitOutcome::Failed) => {
+                super::invalidate_rate_style(app);
+                return Err("failed to commit tray theme icon".to_string());
+            }
+            (Ok(()), BadgeCommitOutcome::Conflict) => {
+                super::invalidate_rate_style(app);
+                if attempt == 0 {
+                    match menu
+                        .icon_badge
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .prepare_latest()
+                    {
+                        BadgePrepare::Render(next_job) => {
+                            job = next_job;
+                            continue;
+                        }
+                        BadgePrepare::UpToDate | BadgePrepare::MissingBase => return Ok(()),
+                    }
+                }
+                return Ok(());
+            }
         }
     }
     Ok(())

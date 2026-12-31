@@ -1,5 +1,6 @@
 use super::badge_icon::{
-    render_badged_rgba, resolve_badge_visual, TrayBadgeIconState, TrayIconBase,
+    render_badged_rgba, resolve_badge_visual, BadgeCommitOutcome, BadgePrepare, TrayBadgeIconState,
+    TrayIconBase,
 };
 use super::environment::{proxy_environment_command, proxy_environment_no_proxy};
 use super::presentation::{format_tray_status_summary, tray_presentation};
@@ -453,14 +454,28 @@ fn cross_platform_badge_icon_composites_scheme_b_v2_and_preserves_theme_swaps() 
     assert!(comb_rgba[comb_idx + 1] > 240);
     assert!(comb_rgba[comb_idx + 2] > 240);
 
-    // State deduplicates repeated styles and re-composites after a theme icon swap.
+    // State deduplicates repeated styles after confirmed commit and re-composites after a theme icon swap.
     let mut state = TrayBadgeIconState::new(Some(dark_base));
-    assert!(state.set_style(rule_single).is_some());
-    assert!(state.set_style(rule_single).is_none());
-    let after_theme_swap = state
-        .set_base(oversized)
-        .expect("re-renders active badge on theme swap");
+    let job = match state.prepare_style(rule_single) {
+        BadgePrepare::Render(job) => job,
+        other => panic!("expected render job on initial style, got {other:?}"),
+    };
+    assert_eq!(
+        state.commit(job.ticket(), true),
+        BadgeCommitOutcome::Committed
+    );
+    assert_eq!(state.prepare_style(rule_single), BadgePrepare::UpToDate);
+    let swap_job = match state.prepare_base(oversized.clone()) {
+        BadgePrepare::Render(job) => job,
+        other => panic!("expected re-render on theme swap, got {other:?}"),
+    };
+    let after_theme_swap = swap_job.render();
     assert_ne!(after_theme_swap.0, vec![200; 64 * 64 * 4]);
+    assert_eq!(
+        state.commit(swap_job.ticket(), true),
+        BadgeCommitOutcome::Committed
+    );
+    assert_eq!(state.prepare_base(oversized), BadgePrepare::UpToDate);
 }
 
 #[test]
@@ -1157,4 +1172,728 @@ fn concurrent_out_of_order_commits_recalibrate_both_check_items_and_fields() {
             );
         }
     }
+}
+
+#[test]
+fn badge_icon_out_of_order_style_theme_and_failures_converge_to_os_bitmap() {
+    use super::{TrayMenuApplied, TrayMenuSnapshot, TrayMenuState};
+
+    fn make_base(fill: [u8; 4]) -> TrayIconBase {
+        let mut rgba = Vec::with_capacity(18 * 18 * 4);
+        for _ in 0..(18 * 18) {
+            rgba.extend_from_slice(&fill);
+        }
+        TrayIconBase::from_rgba(rgba, 18, 18).unwrap()
+    }
+
+    fn make_snapshot(style: TrayRateStyle) -> TrayMenuSnapshot {
+        TrayMenuSnapshot {
+            status_text: "状态：规则模式 · 系统代理运行中".to_string(),
+            profile_text: "当前配置：默认".to_string(),
+            toggle_proxy_text: "关闭代理",
+            toggle_proxy_enabled: true,
+            system_proxy_text: "系统代理",
+            system_proxy_checked: true,
+            system_proxy_enabled: true,
+            tun_text: "TUN 模式",
+            tun_checked: false,
+            tun_enabled: true,
+            restart_core_enabled: true,
+            rate_style: style,
+        }
+    }
+
+    #[derive(Default)]
+    struct SimulatedOsTray {
+        present: bool,
+        fail_next: usize,
+        bitmap: Option<(Vec<u8>, u32, u32)>,
+        writes: usize,
+    }
+
+    impl SimulatedOsTray {
+        fn new() -> Self {
+            Self {
+                present: true,
+                fail_next: 0,
+                bitmap: None,
+                writes: 0,
+            }
+        }
+
+        fn set_icon(&mut self, rendered: (Vec<u8>, u32, u32)) -> bool {
+            if !self.present {
+                return false;
+            }
+            if self.fail_next > 0 {
+                self.fail_next -= 1;
+                return false;
+            }
+            self.bitmap = Some(rendered);
+            self.writes += 1;
+            true
+        }
+    }
+
+    fn reconcile_style(
+        menu: &mut TrayMenuState,
+        badge: &mut TrayBadgeIconState,
+        os: &mut SimulatedOsTray,
+        style: TrayRateStyle,
+    ) -> usize {
+        let snap = make_snapshot(style);
+        let (diff, versions) = menu.diff(&snap);
+        let writes_before = os.writes;
+        let mut applied = TrayMenuApplied::default();
+        if let Some(next_style) = diff.rate_style {
+            applied.rate_style = match badge.prepare_style(next_style) {
+                BadgePrepare::UpToDate => true,
+                BadgePrepare::MissingBase => false,
+                BadgePrepare::Render(job) => {
+                    let rendered = job.render();
+                    let ok = os.set_icon(rendered);
+                    match badge.commit(job.ticket(), ok) {
+                        BadgeCommitOutcome::Committed => true,
+                        BadgeCommitOutcome::Failed => false,
+                        BadgeCommitOutcome::Conflict => {
+                            menu.invalidate_rate_style();
+                            false
+                        }
+                    }
+                }
+            };
+        }
+        menu.commit_applied(&snap, &applied, versions);
+        os.writes - writes_before
+    }
+
+    let base_dark = make_base([20, 20, 24, 255]);
+    let base_light = make_base([235, 238, 242, 255]);
+    let base_alt = make_base([100, 120, 140, 255]);
+
+    let rule_single = TrayRateStyle {
+        routing: Some(TrayRoutingMode::Rule),
+        capture: TrayCaptureMode::SystemProxy,
+    };
+    let global_single = TrayRateStyle {
+        routing: Some(TrayRoutingMode::Global),
+        capture: TrayCaptureMode::SystemProxy,
+    };
+    let direct_combined = TrayRateStyle {
+        routing: Some(TrayRoutingMode::Direct),
+        capture: TrayCaptureMode::Combined,
+    };
+
+    // Case 1 (Mac R3 report): A prepares Rule (blue), B prepares Global (purple),
+    // B writes OS & commits first, then A late-writes Rule to OS and late-commits.
+    // Reconciling Global must repair OS once to Global, then 100 steady reconciles emit 0 writes.
+    {
+        let mut menu = TrayMenuState::initial();
+        let mut badge = TrayBadgeIconState::new(Some(base_dark.clone()));
+        let mut os = SimulatedOsTray::new();
+
+        let snap_a = make_snapshot(rule_single);
+        let (diff_a, versions_a) = menu.diff(&snap_a);
+        assert_eq!(diff_a.rate_style, Some(rule_single));
+        let job_a = match badge.prepare_style(rule_single) {
+            BadgePrepare::Render(job) => job,
+            other => panic!("expected render job A, got {other:?}"),
+        };
+        let rendered_a = job_a.render();
+
+        // B runs to completion while A is suspended before set_icon.
+        assert_eq!(
+            reconcile_style(&mut menu, &mut badge, &mut os, global_single),
+            1
+        );
+        assert_eq!(
+            os.bitmap.as_ref(),
+            Some(&render_badged_rgba(&base_dark, global_single))
+        );
+
+        // Late A overwrites OS with stale blue badge and late-commits.
+        assert!(os.set_icon(rendered_a));
+        assert_eq!(
+            os.bitmap.as_ref(),
+            Some(&render_badged_rgba(&base_dark, rule_single))
+        );
+        let outcome_a = badge.commit(job_a.ticket(), true);
+        assert_eq!(outcome_a, BadgeCommitOutcome::Conflict);
+        menu.invalidate_rate_style();
+        menu.commit_applied(&snap_a, &TrayMenuApplied::default(), versions_a);
+
+        // Next reconcile for Global repairs OS in exactly one write, then 100 steady reconciles write 0.
+        assert_eq!(
+            reconcile_style(&mut menu, &mut badge, &mut os, global_single),
+            1
+        );
+        assert_eq!(
+            os.bitmap.as_ref(),
+            Some(&render_badged_rgba(&base_dark, global_single))
+        );
+        for _ in 0..100 {
+            assert_eq!(
+                reconcile_style(&mut menu, &mut badge, &mut os, global_single),
+                0
+            );
+        }
+    }
+
+    // Case 2 (Revert while in-flight): steady Rule -> A prepares Global -> B reverts to Rule
+    // and commits -> A late-writes Global and late-commits -> reconcile repairs back to Rule.
+    {
+        let mut menu = TrayMenuState::initial();
+        let mut badge = TrayBadgeIconState::new(Some(base_dark.clone()));
+        let mut os = SimulatedOsTray::new();
+
+        assert_eq!(
+            reconcile_style(&mut menu, &mut badge, &mut os, rule_single),
+            1
+        );
+        menu.invalidate_rate_style();
+
+        let job_a = match badge.prepare_style(global_single) {
+            BadgePrepare::Render(job) => job,
+            other => panic!("expected render job A, got {other:?}"),
+        };
+        let rendered_a = job_a.render();
+
+        // Because prepare_style(Global) cleared confirmed applied state, reverting to Rule
+        // must NOT short-circuit as UpToDate.
+        assert_eq!(
+            reconcile_style(&mut menu, &mut badge, &mut os, rule_single),
+            1
+        );
+
+        // Late A overwrites OS with Global.
+        assert!(os.set_icon(rendered_a));
+        assert_eq!(
+            badge.commit(job_a.ticket(), true),
+            BadgeCommitOutcome::Conflict
+        );
+        menu.invalidate_rate_style();
+
+        assert_eq!(
+            reconcile_style(&mut menu, &mut badge, &mut os, rule_single),
+            1
+        );
+        assert_eq!(
+            os.bitmap.as_ref(),
+            Some(&render_badged_rgba(&base_dark, rule_single))
+        );
+        for _ in 0..100 {
+            assert_eq!(
+                reconcile_style(&mut menu, &mut badge, &mut os, rule_single),
+                0
+            );
+        }
+    }
+
+    // Case 3a (Theme swap vs style switch, theme late-writes stale style on new base).
+    {
+        let mut menu = TrayMenuState::initial();
+        let mut badge = TrayBadgeIconState::new(Some(base_dark.clone()));
+        let mut os = SimulatedOsTray::new();
+        assert_eq!(
+            reconcile_style(&mut menu, &mut badge, &mut os, rule_single),
+            1
+        );
+
+        // Theme swap prepares (base_light, rule_single) before style switches to global_single.
+        let theme_job = match badge.prepare_base(base_light.clone()) {
+            BadgePrepare::Render(job) => job,
+            other => panic!("expected theme render job, got {other:?}"),
+        };
+        let theme_rendered = theme_job.render();
+
+        // Style switch runs and writes (base_light, global_single).
+        assert_eq!(
+            reconcile_style(&mut menu, &mut badge, &mut os, global_single),
+            1
+        );
+        assert_eq!(
+            os.bitmap.as_ref(),
+            Some(&render_badged_rgba(&base_light, global_single))
+        );
+
+        // Late theme write overwrites OS with (base_light, rule_single).
+        assert!(os.set_icon(theme_rendered));
+        assert_eq!(
+            badge.commit(theme_job.ticket(), true),
+            BadgeCommitOutcome::Conflict
+        );
+        menu.invalidate_rate_style();
+
+        // Single converge via prepare_latest (matching apply_theme_icon conflict retry) restores OS,
+        // and subsequent reconcile + 100 steady ticks write 0.
+        let retry_job = match badge.prepare_latest() {
+            BadgePrepare::Render(job) => job,
+            other => panic!("expected latest retry job, got {other:?}"),
+        };
+        assert!(os.set_icon(retry_job.render()));
+        assert_eq!(
+            badge.commit(retry_job.ticket(), true),
+            BadgeCommitOutcome::Committed
+        );
+        assert_eq!(
+            os.bitmap.as_ref(),
+            Some(&render_badged_rgba(&base_light, global_single))
+        );
+        for _ in 0..100 {
+            assert_eq!(
+                reconcile_style(&mut menu, &mut badge, &mut os, global_single),
+                0
+            );
+        }
+    }
+
+    // Case 3b (Style switch vs theme swap, style late-writes old base).
+    {
+        let mut menu = TrayMenuState::initial();
+        let mut badge = TrayBadgeIconState::new(Some(base_dark.clone()));
+        let mut os = SimulatedOsTray::new();
+
+        // Style prepares (base_dark, global_single) before theme swaps to base_light.
+        let snap_g = make_snapshot(global_single);
+        let (_, versions_g) = menu.diff(&snap_g);
+        let style_job = match badge.prepare_style(global_single) {
+            BadgePrepare::Render(job) => job,
+            other => panic!("expected style render job, got {other:?}"),
+        };
+        let style_rendered = style_job.render();
+
+        // Theme swaps to base_light and writes (base_light, global_single).
+        let theme_job = match badge.prepare_base(base_light.clone()) {
+            BadgePrepare::Render(job) => job,
+            other => panic!("expected theme render job, got {other:?}"),
+        };
+        assert!(os.set_icon(theme_job.render()));
+        assert_eq!(
+            badge.commit(theme_job.ticket(), true),
+            BadgeCommitOutcome::Committed
+        );
+
+        // Late style write overwrites OS with stale base_dark!
+        assert!(os.set_icon(style_rendered));
+        assert_eq!(
+            os.bitmap.as_ref(),
+            Some(&render_badged_rgba(&base_dark, global_single))
+        );
+        assert_eq!(
+            badge.commit(style_job.ticket(), true),
+            BadgeCommitOutcome::Conflict
+        );
+        menu.invalidate_rate_style();
+        menu.commit_applied(&snap_g, &TrayMenuApplied::default(), versions_g);
+
+        // Next reconcile restores (base_light, global_single) in one write, then 100 steady writes = 0.
+        assert_eq!(
+            reconcile_style(&mut menu, &mut badge, &mut os, global_single),
+            1
+        );
+        assert_eq!(
+            os.bitmap.as_ref(),
+            Some(&render_badged_rgba(&base_light, global_single))
+        );
+        for _ in 0..100 {
+            assert_eq!(
+                reconcile_style(&mut menu, &mut badge, &mut os, global_single),
+                0
+            );
+        }
+    }
+
+    // Case 3c (Concurrent theme swaps base_light vs base_alt, base_light late-writes).
+    {
+        let mut menu = TrayMenuState::initial();
+        let mut badge = TrayBadgeIconState::new(Some(base_dark.clone()));
+        let mut os = SimulatedOsTray::new();
+        assert_eq!(
+            reconcile_style(&mut menu, &mut badge, &mut os, direct_combined),
+            1
+        );
+
+        let light_job = match badge.prepare_base(base_light.clone()) {
+            BadgePrepare::Render(job) => job,
+            other => panic!("expected light job, got {other:?}"),
+        };
+        let light_rendered = light_job.render();
+
+        let alt_job = match badge.prepare_base(base_alt.clone()) {
+            BadgePrepare::Render(job) => job,
+            other => panic!("expected alt job, got {other:?}"),
+        };
+        assert!(os.set_icon(alt_job.render()));
+        assert_eq!(
+            badge.commit(alt_job.ticket(), true),
+            BadgeCommitOutcome::Committed
+        );
+
+        // Late light theme overwrites OS.
+        assert!(os.set_icon(light_rendered));
+        assert_eq!(
+            badge.commit(light_job.ticket(), true),
+            BadgeCommitOutcome::Conflict
+        );
+        menu.invalidate_rate_style();
+
+        assert_eq!(
+            reconcile_style(&mut menu, &mut badge, &mut os, direct_combined),
+            1
+        );
+        assert_eq!(
+            os.bitmap.as_ref(),
+            Some(&render_badged_rgba(&base_alt, direct_combined))
+        );
+        for _ in 0..100 {
+            assert_eq!(badge.prepare_base(base_alt.clone()), BadgePrepare::UpToDate);
+            assert_eq!(
+                reconcile_style(&mut menu, &mut badge, &mut os, direct_combined),
+                0
+            );
+        }
+    }
+
+    // Case 4 (Missing base, missing tray, transient set_icon failures, and steady dedup).
+    {
+        let mut menu = TrayMenuState::initial();
+        let mut badge = TrayBadgeIconState::new(None);
+        let mut os = SimulatedOsTray::new();
+
+        // No base yet -> MissingBase, zero writes, style still remembered for first theme load.
+        assert_eq!(
+            reconcile_style(&mut menu, &mut badge, &mut os, direct_combined),
+            0
+        );
+        assert!(os.bitmap.is_none());
+
+        // Tray missing during first theme load -> fails without poisoning cache.
+        os.present = false;
+        let job1 = match badge.prepare_base(base_dark.clone()) {
+            BadgePrepare::Render(job) => job,
+            other => panic!("expected render job on first theme load, got {other:?}"),
+        };
+        assert!(!os.set_icon(job1.render()));
+        assert_eq!(
+            badge.commit(job1.ticket(), false),
+            BadgeCommitOutcome::Failed
+        );
+        menu.invalidate_rate_style();
+
+        // Tray arrives, but first two set_icon attempts fail transiently.
+        os.present = true;
+        os.fail_next = 2;
+        assert_eq!(
+            reconcile_style(&mut menu, &mut badge, &mut os, direct_combined),
+            0
+        );
+        assert_eq!(
+            reconcile_style(&mut menu, &mut badge, &mut os, direct_combined),
+            0
+        );
+        assert!(os.bitmap.is_none());
+
+        // Third attempt succeeds and renders (base_dark, direct_combined).
+        assert_eq!(
+            reconcile_style(&mut menu, &mut badge, &mut os, direct_combined),
+            1
+        );
+        assert_eq!(
+            os.bitmap.as_ref(),
+            Some(&render_badged_rgba(&base_dark, direct_combined))
+        );
+
+        // Theme swap fails once while style is steady: outer rate_style invalidation ensures
+        // the next status reconcile (or theme retry) still applies the new base.
+        os.fail_next = 1;
+        let failed_swap = match badge.prepare_base(base_light.clone()) {
+            BadgePrepare::Render(job) => job,
+            other => panic!("expected render job for failed swap, got {other:?}"),
+        };
+        assert!(!os.set_icon(failed_swap.render()));
+        assert_eq!(
+            badge.commit(failed_swap.ticket(), false),
+            BadgeCommitOutcome::Failed
+        );
+        menu.invalidate_rate_style();
+
+        assert_eq!(
+            reconcile_style(&mut menu, &mut badge, &mut os, direct_combined),
+            1
+        );
+        assert_eq!(
+            os.bitmap.as_ref(),
+            Some(&render_badged_rgba(&base_light, direct_combined))
+        );
+
+        for _ in 0..100 {
+            assert_eq!(
+                badge.prepare_base(base_light.clone()),
+                BadgePrepare::UpToDate
+            );
+            assert_eq!(
+                reconcile_style(&mut menu, &mut badge, &mut os, direct_combined),
+                0
+            );
+        }
+    }
+}
+
+#[test]
+fn badge_icon_exhaustive_interleavings_always_converge_and_quiesce() {
+    use super::{TrayMenuApplied, TrayMenuSnapshot, TrayMenuState};
+
+    fn make_base(tag: u8) -> TrayIconBase {
+        TrayIconBase::from_rgba(vec![tag; 18 * 18 * 4], 18, 18).unwrap()
+    }
+
+    fn make_snapshot(style: TrayRateStyle) -> TrayMenuSnapshot {
+        TrayMenuSnapshot {
+            status_text: "状态：运行中".to_string(),
+            profile_text: "当前配置：默认".to_string(),
+            toggle_proxy_text: "关闭代理",
+            toggle_proxy_enabled: true,
+            system_proxy_text: "系统代理",
+            system_proxy_checked: true,
+            system_proxy_enabled: true,
+            tun_text: "TUN 模式",
+            tun_checked: false,
+            tun_enabled: true,
+            restart_core_enabled: true,
+            rate_style: style,
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum WriterKind {
+        Style(TrayRateStyle),
+        Theme(u8),
+    }
+
+    // Enumerate every valid interleaving of 3 concurrent writers (each performing
+    // step 0 = prepare, step 1 = set_icon, step 2 = commit; 9! / (3!)^3 = 1,680 schedules)
+    // across mixed style + theme combinations.
+    let base0 = make_base(10);
+    let base1 = make_base(80);
+    let base2 = make_base(200);
+    let bases = [base0.clone(), base1.clone(), base2.clone()];
+
+    let rule = TrayRateStyle {
+        routing: Some(TrayRoutingMode::Rule),
+        capture: TrayCaptureMode::SystemProxy,
+    };
+    let global = TrayRateStyle {
+        routing: Some(TrayRoutingMode::Global),
+        capture: TrayCaptureMode::SystemProxy,
+    };
+    let direct = TrayRateStyle {
+        routing: Some(TrayRoutingMode::Direct),
+        capture: TrayCaptureMode::Combined,
+    };
+
+    let workloads: [[WriterKind; 3]; 4] = [
+        [
+            WriterKind::Style(rule),
+            WriterKind::Style(global),
+            WriterKind::Style(direct),
+        ],
+        [
+            WriterKind::Style(rule),
+            WriterKind::Theme(1),
+            WriterKind::Style(global),
+        ],
+        [
+            WriterKind::Theme(1),
+            WriterKind::Style(global),
+            WriterKind::Theme(2),
+        ],
+        [
+            WriterKind::Style(global),
+            WriterKind::Style(TrayRateStyle::default()),
+            WriterKind::Theme(1),
+        ],
+    ];
+
+    fn run_schedules(
+        workload: &[WriterKind; 3],
+        bases: &[TrayIconBase; 3],
+        initial_style: TrayRateStyle,
+        counts: &mut [u8; 3],
+        seq: &mut Vec<usize>,
+        total_checked: &mut usize,
+    ) {
+        if seq.len() == 9 {
+            let mut menu = TrayMenuState::initial();
+            let mut badge = TrayBadgeIconState::new(Some(bases[0].clone()));
+            let mut os_bitmap: Option<(Vec<u8>, u32, u32)> = None;
+            let mut latest_base_idx = 0usize;
+            let mut latest_style = initial_style;
+
+            // Seed steady initial state.
+            let init_snap = make_snapshot(initial_style);
+            let (_, init_v) = menu.diff(&init_snap);
+            if let BadgePrepare::Render(job) = badge.prepare_style(initial_style) {
+                os_bitmap = Some(job.render());
+                assert_eq!(
+                    badge.commit(job.ticket(), true),
+                    BadgeCommitOutcome::Committed
+                );
+            }
+            menu.commit_applied(
+                &init_snap,
+                &TrayMenuApplied {
+                    rate_style: true,
+                    ..Default::default()
+                },
+                init_v,
+            );
+
+            struct Pending {
+                menu_versions: Option<super::TrayMenuVersions>,
+                job: Option<super::badge_icon::BadgeRenderJob>,
+            }
+            let mut pending = [
+                Pending {
+                    menu_versions: None,
+                    job: None,
+                },
+                Pending {
+                    menu_versions: None,
+                    job: None,
+                },
+                Pending {
+                    menu_versions: None,
+                    job: None,
+                },
+            ];
+            let mut phase = [0u8; 3];
+
+            for &w in seq.iter() {
+                let step = phase[w];
+                phase[w] += 1;
+                match (workload[w], step) {
+                    (WriterKind::Style(style), 0) => {
+                        let snap = make_snapshot(style);
+                        let (diff, versions) = menu.diff(&snap);
+                        if let Some(s) = diff.rate_style {
+                            latest_style = s;
+                            pending[w].menu_versions = Some(versions);
+                            if let BadgePrepare::Render(job) = badge.prepare_style(s) {
+                                pending[w].job = Some(job);
+                            }
+                        }
+                    }
+                    (WriterKind::Theme(idx), 0) => {
+                        latest_base_idx = idx as usize;
+                        if let BadgePrepare::Render(job) =
+                            badge.prepare_base(bases[idx as usize].clone())
+                        {
+                            pending[w].job = Some(job);
+                        }
+                    }
+                    (_, 1) => {
+                        if let Some(job) = pending[w].job.as_ref() {
+                            os_bitmap = Some(job.render());
+                        }
+                    }
+                    (WriterKind::Style(style), 2) => {
+                        let Some(versions) = pending[w].menu_versions.take() else {
+                            continue;
+                        };
+                        let applied_style = if let Some(job) = pending[w].job.take() {
+                            match badge.commit(job.ticket(), true) {
+                                BadgeCommitOutcome::Committed => true,
+                                BadgeCommitOutcome::Failed => false,
+                                BadgeCommitOutcome::Conflict => {
+                                    menu.invalidate_rate_style();
+                                    false
+                                }
+                            }
+                        } else {
+                            true
+                        };
+                        let snap = make_snapshot(style);
+                        menu.commit_applied(
+                            &snap,
+                            &TrayMenuApplied {
+                                rate_style: applied_style,
+                                ..Default::default()
+                            },
+                            versions,
+                        );
+                    }
+                    (WriterKind::Theme(_), 2) => {
+                        if let Some(job) = pending[w].job.take() {
+                            if badge.commit(job.ticket(), true) != BadgeCommitOutcome::Committed {
+                                menu.invalidate_rate_style();
+                            }
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+
+            // Once all in-flight writers settle, at most one reconcile for latest_style
+            // must guarantee OS bitmap == render_badged_rgba(latest_base, latest_style).
+            let final_snap = make_snapshot(latest_style);
+            let (diff, versions) = menu.diff(&final_snap);
+            let mut applied = TrayMenuApplied::default();
+            if let Some(s) = diff.rate_style {
+                applied.rate_style = match badge.prepare_style(s) {
+                    BadgePrepare::UpToDate => true,
+                    BadgePrepare::MissingBase => false,
+                    BadgePrepare::Render(job) => {
+                        os_bitmap = Some(job.render());
+                        badge.commit(job.ticket(), true) == BadgeCommitOutcome::Committed
+                    }
+                };
+            }
+            menu.commit_applied(&final_snap, &applied, versions);
+
+            let expected = render_badged_rgba(&bases[latest_base_idx], latest_style);
+            assert_eq!(
+                os_bitmap.as_ref(),
+                Some(&expected),
+                "OS bitmap diverged for schedule {seq:?}"
+            );
+
+            // Subsequent steady-state reconciles must emit zero writes.
+            for _ in 0..10 {
+                let (steady_diff, _) = menu.diff(&final_snap);
+                assert_eq!(steady_diff.rate_style, None);
+                assert_eq!(badge.prepare_style(latest_style), BadgePrepare::UpToDate);
+                assert_eq!(
+                    badge.prepare_base(bases[latest_base_idx].clone()),
+                    BadgePrepare::UpToDate
+                );
+            }
+            *total_checked += 1;
+            return;
+        }
+
+        for w in 0..3 {
+            if counts[w] < 3 {
+                counts[w] += 1;
+                seq.push(w);
+                run_schedules(workload, bases, initial_style, counts, seq, total_checked);
+                seq.pop();
+                counts[w] -= 1;
+            }
+        }
+    }
+
+    let mut total_checked = 0usize;
+    for workload in &workloads {
+        let mut counts = [0u8; 3];
+        let mut seq = Vec::with_capacity(9);
+        run_schedules(
+            workload,
+            &bases,
+            TrayRateStyle::default(),
+            &mut counts,
+            &mut seq,
+            &mut total_checked,
+        );
+    }
+    assert_eq!(total_checked, 4 * 1_680);
 }

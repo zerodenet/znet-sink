@@ -252,6 +252,11 @@ impl TrayMenuState {
         }
     }
 
+    #[cfg(any(not(target_os = "macos"), test))]
+    pub(super) fn invalidate_rate_style(&mut self) {
+        self.rate_style.invalidate();
+    }
+
     pub(super) fn diff(&self, next: &TrayMenuSnapshot) -> (TrayMenuDiff, TrayMenuVersions) {
         let (status_text, v_status_text) =
             self.status_text.diff_with(&next.status_text, Clone::clone);
@@ -376,6 +381,17 @@ pub(super) fn invalidate_check_item(app: &tauri::AppHandle, item_id: &str) {
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .invalidate_check_item(item_id);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn invalidate_rate_style(app: &tauri::AppHandle) {
+    let Some(menu) = app.try_state::<TrayMenuItems>() else {
+        return;
+    };
+    menu.menu_state
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .invalidate_rate_style();
 }
 
 /// Update the tray icon tooltip and the enabled state of status-dependent
