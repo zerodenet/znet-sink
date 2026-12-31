@@ -252,7 +252,10 @@ pub(super) fn apply_style(app: &AppHandle, style: TrayRateStyle) -> bool {
         .prepare_style(style)
     {
         BadgePrepare::UpToDate => return true,
-        BadgePrepare::MissingBase => return false,
+        BadgePrepare::MissingBase => {
+            super::invalidate_rate_style(app);
+            return false;
+        }
         BadgePrepare::Render(job) => job,
     };
     let (rgba, width, height) = job.render();
@@ -267,8 +270,11 @@ pub(super) fn apply_style(app: &AppHandle, style: TrayRateStyle) -> bool {
         .commit(job.ticket(), ok);
     match outcome {
         BadgeCommitOutcome::Committed => true,
-        BadgeCommitOutcome::Failed => false,
-        BadgeCommitOutcome::Conflict => {
+        BadgeCommitOutcome::Failed | BadgeCommitOutcome::Conflict => {
+            // `prepare_style` already recorded the new desired style and cleared
+            // `applied`. Invalidate the outer menu cache as well so reverting to
+            // a previously confirmed style after a failed write or theme swap is
+            // never skipped by outer deduplication.
             super::invalidate_rate_style(app);
             false
         }
